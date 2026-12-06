@@ -1,0 +1,522 @@
+"""Read-only, bounded provenance capture for future local benchmark sets.
+
+No model load, inference, acquisition, network service query or live Kuzu access.
+Collection failures produce explicit unknowns, never a failed benchmark attempt.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+import ast
+import hashlib
+import importlib.metadata
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+
+
+PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinking',
+    'agent_reasoning_budget', 'agent_max_tokens', 'agent_temperature', 'agent_top_p',
+    'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
+    'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
+    'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',
+    'agent_steering_profile', 'agent_steering_l14', 'agent_steering_l13',
+    'reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device',
+    'speech_models_enabled', 'share_reasoning_voice_gpu', 'live_tts_model', 'tts_model',
+    'device', 'image_compute_mode', 'image_model', 'sampling_revision', 'context_budget_revision')
+SETTINGS_KEYS = PROFILE_KEYS + (
+    'conversation_tools_enabled', 'autonomous_decisions', 'conversation_max_tool_calls',
+    'fast_spoken_replies', 'coding_specialist_enabled', 'coding_specialist_model',
+    'memory_ram_enabled', 'memory_ram_checkpoint_seconds', 'memory_buffer_pool_mib',
+    'memory_history_enabled', 'memory_context_enabled', 'reflection_enabled',
+    'reflection_allow_images', 'reflection_allow_knowledge', 'reflection_allow_learning',
+    'reflection_allow_skills', 'reflection_idle_seconds', 'reflection_interval_seconds',
+    'reflection_max_cycles_per_hour', 'reflection_max_images_per_hour',
+    'image_steps', 'image_guidance', 'image_threads', 'image_width', 'image_height',
+    'image_seed', 'image_sampler', 'image_scheduler', 'image_clip_skip',
+    'image_use_agent_prompt', 'mesh_model', 'mesh_compute_mode', 'mesh_mv_variant',
+    'mesh_dtype', 'mesh_steps', 'mesh_guidance', 'mesh_flashvdm', 'mesh_view_size',
+    'asr_device', 'asr_language', 'asr_threads', 'diarization_backend', 'diarization_threads',
+    'tts_threads', 'tts_interop_threads', 'kokoro_threads', 'kokoro_device',
+    'system_prompt_override_enabled', 'voice_prompt_override_enabled')
+PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice_prompt_override',
+    'reflection_instruction', 'memory_instruction', 'avatar_instruction', 'image_prompt_instruction',
+    'creator_mission')
+PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
+RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device')
+SOURCE_FILES = ('benchmark_manifest.py', 'visual_trials.py', 'visual_trials_controller.py',
+    'strata_vision.py', 'strata_vision_server.py', 'gpu_resource_leases.py', 'image_runtime.py',
+    'system_resources.py', 'native_runtime_diagnostics.py', 'inference_failures.py', 'visual_level_stats.py',
+    'visual_decision.py', 'visual_interaction.py', 'visual_evidence.py', 'structured_json.py', 'vision_messages.py', 'action_sequences.py', 'workspace_sequences.py',
+    'workspace_registry.py', 'mini_task_contract.py', 'conversation.py', 'cached_llama.py',
+    'qwen_reasoned_tools.py', 'qwen4_tools.py', 'alternative_runtime.py', 'strata_runtime.py', 'strata_qwen36.py', 'model_runtimes.py', 'strata_tools.py', 'owned_process.py',
+    'conversation_grammar.py', 'agent_runtime.py', 'model_context.py',
+    'compute_policy.py', 'gpu_devices.py', 'arc_environment.py', 'arc_environment_worker.py',
+    'arc_scoring.py', 'llamampere_runtime.py', 'config.py', 'self_knowledge.py')
+PACKAGES = ('PyQt6', 'numpy', 'Pillow', 'jsonschema', 'kuzu', 'psutil', 'requests',
+            'torch', 'transformers', 'llama-cpp-python', 'ollama', 'arc-agi', 'arcengine',
+            'nvidia-cuda-runtime-cu12', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12',
+            'ctranslate2', 'onnxruntime-gpu', 'faster-whisper')
+ENVIRONMENT_KEYS = ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS',
+    'NUMEXPR_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'CUDA_DEVICE_ORDER',
+    'CUDA_VISIBLE_DEVICES', 'HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE')
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                                    ensure_ascii=False, allow_nan=False).encode('utf8')).hexdigest()
+
+
+def _scalars(source, keys):
+    if not isinstance(source, dict):
+        return {}
+    return {key: value for key in keys if key in source
+            and ((value := source[key]) is None or type(value) in (str, int, bool)
+                 or type(value) is float and math.isfinite(value))}
+
+
+def _unknown(exc=None):
+    # Exceptions can contain paths, endpoints or credentials; retain only class.
+    return {'status': 'unavailable', 'reason': type(exc).__name__ if exc else 'Not collected'}
+
+
+def _small_json(path):
+    path = Path(path)
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError('Metadata exceeds its bounded read budget.')
+    value = json.loads(path.read_text(encoding='utf8'))
+    if not isinstance(value, dict):
+        raise ValueError('Expected metadata object.')
+    return value
+
+
+def _file_identity(path, *, hash_small=False):
+    """Stat large files. Hash only a small source/runtime file when requested."""
+    path = Path(path)
+    stat = path.stat()
+    value = {'filename': path.name, 'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+    if hash_small and stat.st_size <= 4 * 1024**2:
+        value['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+        value['sha256_source'] = 'current_small_file'
+    return value
+
+
+def _hardware(_context):
+    from .gpu_devices import gpu_inventory, nvidia_smi_path
+    cpu = {'model': platform.processor() or None, 'logical_cores': os.cpu_count(),
+           'physical_cores': None, 'architecture': platform.machine()}
+    memory = {'total_bytes': None, 'available_bytes_at_capture': None}
+    process_affinity = None
+    try:
+        import psutil
+        cpu['physical_cores'] = psutil.cpu_count(logical=False)
+        vm = psutil.virtual_memory()
+        memory.update(total_bytes=int(vm.total), available_bytes_at_capture=int(vm.available))
+        try:
+            process_affinity = psutil.Process().cpu_affinity()
+        except (AttributeError, OSError, psutil.Error):
+            pass
+    except (ImportError, OSError, RuntimeError):
+        pass
+    if os.name == 'nt':
+        # psutil is optional in the GUI environment; native APIs keep resource
+        # evidence available without installing a dependency or importing Torch.
+        try:
+            from .system_resources import windows_resources
+            native = windows_resources()
+            cpu['physical_cores'] = cpu['physical_cores'] or native['physical_cores']
+            for key in memory:
+                if memory[key] is None:
+                    memory[key] = native[key]
+            if process_affinity is None:
+                process_affinity = native['host_process_cpu_affinity']
+        except (OSError, AttributeError, ValueError):
+            pass
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                    r'HARDWARE\DESCRIPTION\System\CentralProcessor\0') as key:
+                cpu['model'] = winreg.QueryValueEx(key, 'ProcessorNameString')[0].strip()
+        except OSError:
+            pass
+    drivers = {}
+    try:
+        executable = nvidia_smi_path()
+        if executable:
+            probe = subprocess.run([executable, '--query-gpu=index,driver_version',
+                '--format=csv,noheader,nounits'], capture_output=True, text=True, timeout=3,
+                check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            for line in probe.stdout.splitlines():
+                index, version = [x.strip() for x in line.split(',', 1)]
+                drivers[int(index)] = version
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    gpus = []
+    for row in gpu_inventory():
+        gpu = _scalars(row, ('index', 'uuid', 'name', 'total_mib', 'free_mib', 'used_mib', 'compute_capability'))
+        gpu['driver_version'] = drivers.get(row['index'])
+        gpus.append(gpu)
+    return {'status': 'available', 'cpu': cpu, 'ram': memory, 'gpus': gpus,
+            'host_process_cpu_affinity': process_affinity,
+            'gpu_probe': 'NVIDIA inventory only; empty means unavailable or no NVIDIA device',
+            'probe_timeout_seconds': {'inventory': 5, 'driver': 3}}
+
+
+def _software(_context):
+    packages = {}
+    for name in PACKAGES:
+        try:
+            packages[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            packages[name] = None
+    installed = {}
+    try:
+        for distribution in importlib.metadata.distributions():
+            name = distribution.metadata.get('Name')
+            if name:
+                installed[str(name)] = str(distribution.version)
+    except (OSError, ValueError):
+        pass
+    torch_build = {}
+    try:
+        version_file = Path(importlib.metadata.distribution('torch').locate_file('torch/version.py'))
+        if version_file.stat().st_size <= 65536:
+            for node in ast.parse(version_file.read_text('utf8')).body:
+                name = (node.targets[0].id if isinstance(node, ast.Assign) and len(node.targets) == 1
+                        and isinstance(node.targets[0], ast.Name) else
+                        node.target.id if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) else None)
+                if name in {'cuda', 'hip', '__version__', 'debug'}:
+                    try:
+                        torch_build[name] = ast.literal_eval(node.value)
+                    except (ValueError, TypeError):
+                        pass
+    except (OSError, SyntaxError, importlib.metadata.PackageNotFoundError):
+        pass
+    return {'status': 'available', 'os': {'system': platform.system(), 'release': platform.release(),
+            'version': platform.version(), 'machine': platform.machine()},
+            'python': {'version': platform.python_version(), 'implementation': platform.python_implementation(),
+                       'bits': 64 if sys.maxsize > 2**32 else 32}, 'packages': packages,
+            'installed_distributions': dict(sorted(installed.items(), key=lambda item:item[0].lower())),
+            'torch_build_metadata_without_import': torch_build or None,
+            'ollama_python_client_version': packages['ollama'],
+            'ollama_server_version': {'status':'not_queried', 'reason':'No running service queries or binary launches.'},
+            'scope': 'Host packages; environment-specific SDK versions are captured in environment receipts.'}
+
+
+def _quantization(filename):
+    match = re.search(r'(?:UD-)?Q\d(?:_[A-Z0-9]+)*|MXFP\d|AI\d|F(?:16|32)|BF16', filename, re.I)
+    return match.group(0) if match else None
+
+
+def _server_version(executable):
+    """Version-only local process: no model arguments or existing service query."""
+    try:
+        output = subprocess.run([str(executable), '--version'], capture_output=True, text=True,
+            encoding='utf8', errors='replace', timeout=3, check=False,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if output.returncode != 0:
+            return {'status':'unavailable', 'reason':'Version command did not complete successfully.'}
+        for line in (output.stdout + '\n' + output.stderr)[:8192].splitlines():
+            match = re.fullmatch(r'\s*(?:llama(?:\.cpp)?(?:[- ]server)?\s+)?(?:version|build)\s*[:=]\s*'
+                r'([A-Za-z0-9.+_-]+)(?:\s+\(([a-f0-9]{7,40})\))?\s*', line, re.I)
+            if match:
+                return {'status':'available', 'build':match.group(1), 'commit':match.group(2),
+                        'source':'local executable --version'}
+        return {'status':'unavailable', 'reason':'Version output did not contain a recognized build identifier.'}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _unknown(exc)
+
+
+def _cached_asset(identifier, cache):
+    from .cache import SPECS
+    from .cached_llama import SHARED_MODELS
+    spec = SPECS.get(identifier)
+    if spec is None:
+        shared = SHARED_MODELS.get(identifier)
+        if shared is None:
+            return dict(id=identifier, **_unknown())
+        path, expected_size = shared
+        return {'id': identifier, 'status': 'available', 'file': _file_identity(path),
+                'expected_bytes': expected_size, 'revision': None, 'sha256': None,
+                'checksum_status': 'No registered digest; weights were not hashed.',
+                'quantization_label': _quantization(Path(path).name)}
+    info = {'id': identifier, 'repository': spec.repo, 'catalog_revision': spec.revision or None,
+            'expected_sha256': spec.sha256 or None, 'expected_bytes': spec.file_bytes or None,
+            'quantization_label': _quantization(spec.required[0]), 'quantization_source': 'declared filename',
+            'checksum_status': 'Pinned expected digest; current file not rehashed or certified by this capture.'}
+    if spec.files:
+        info['expected_bytes'] = sum(size for _, size, _ in spec.files)
+        info['files'] = [{'relative_filename':name, 'expected_bytes':size, 'expected_sha256':digest}
+                         for name, size, digest in spec.files]
+    try:
+        folder = cache.resolve(identifier)
+        path = folder / spec.required[0]
+        info.update(status='available', file=_file_identity(path))
+        for file in info.get('files', []):
+            file['file'] = _file_identity(folder / file['relative_filename'])
+        try:
+            entry = _small_json(cache.manifest).get(identifier, {})
+            info['cache_registration'] = _scalars(entry, ('repo', 'revision', 'sha256', 'verified_at'))
+        except (OSError, ValueError):
+            info['cache_registration'] = None
+        if path.suffix.lower() == '.gguf':
+            from .model_context import gguf_context_info
+            try:
+                header = gguf_context_info(path)
+                info['gguf_header'] = _scalars(header, ('architecture', 'metadata_key', 'native_context_length'))
+            except (OSError, ValueError, RuntimeError):
+                info['gguf_header'] = _unknown()
+    except Exception as exc:
+        info.update(_unknown(exc))
+    return info
+
+
+def _models(context):
+    from .cache import ModelCache
+    from .cached_llama import VISION_PROJECTORS, QWEN4_MODEL_ID
+    from .llamampere_runtime import MODEL_ID, SIDECAR_ID
+    cache, results = ModelCache(), {}
+    for model in context['profiles']:
+        if context['profiles'][model].get('agent_provider') != 'llama_cached':
+            results[model] = {'status': 'unavailable', 'reason': 'Provider not inspected; no Ollama/service query was made.'}
+            continue
+        item = {'model': _cached_asset(model, cache), 'projector': None, 'sidecar': None}
+        if model in VISION_PROJECTORS:
+            item['projector'] = _cached_asset(VISION_PROJECTORS[model], cache)
+        if model == MODEL_ID:
+            item['sidecar'] = _cached_asset(SIDECAR_ID, cache)
+        if model == QWEN4_MODEL_ID:
+            item['mtp'] = _cached_asset('qwen4-mtp-q8', cache)
+            item['mtp_enabled'] = bool(context['profiles'][model].get('agent_qwen4_mtp', False))
+        results[model] = item
+    return results
+
+
+def _strata_vision_policy(settings, options, inventory):
+    from .gpu_devices import resolve_gpu
+    selector = options.get('vision_gpu_device', settings.get('agent_strata_vision_gpu_device', 'cpu'))
+    device = resolve_gpu(selector, devices=inventory) if selector != 'cpu' else None
+    return {'vision_projector_selector': selector,
+            'vision_projector_device': device['uuid'] if device else 'cpu',
+            'vision_projector_gpu': _scalars(device or {}, ('index', 'uuid', 'name', 'total_mib'))}
+
+
+def _runtime(context):
+    from .background_coder import SERVER
+    from .cached_llama import cached_runtime_options, VISION_PROJECTORS, QWEN4_MODEL_ID
+    from .compute_policy import reasoning_gpu_conflict
+    from .gpu_devices import resolve_gpu
+    from .llamampere_runtime import MODEL_ID, VERSION, RUNTIME_DIR, ARCHIVE_SHA256, CUDA_STACK_LIMIT_BYTES
+    hardware = context.get('hardware', {})
+    inventory = hardware.get('gpus', [])
+    available_ram = (hardware.get('ram') or {}).get('available_bytes_at_capture')
+    results = {}
+    for model, profile in context['profiles'].items():
+        configured = dict(context['settings'], **profile)
+        if configured.get('agent_provider') != 'llama_cached':
+            results[model] = {'status': 'unavailable', 'reason': 'External runtime not queried; configured values retained.'}
+            continue
+        ampere = model == MODEL_ID
+        qwen4 = model == QWEN4_MODEL_ID
+        settings = _scalars(configured, PROFILE_KEYS)
+        try:
+            options = profile.get('cached_runtime_options') or cached_runtime_options(settings)
+            gpu = settings.get('reasoning_gpu_device') != 'cpu' and not reasoning_gpu_conflict(
+                settings, image_priority=settings.get('image_compute_mode') == 'gpu_image_priority')
+            selected = resolve_gpu(settings.get('reasoning_gpu_device', 'auto'), devices=inventory) if gpu else None
+            native = (((context.get('models', {}).get(model) or {}).get('model') or {}).get('gguf_header') or {}).get('native_context_length')
+            requested = settings.get('agent_context') or 65536
+            effective = min(requested, native) if type(native) is int and type(requested) is int else requested
+            long_qwen = gpu and model in {'qwen35-9b-q4','qwen36-35b-a3b-q4','qwen38-27b-q4'} and effective >= 65536
+            row = {'status': 'available', 'implementation': 'llamAmpere' if ampere else 'llama.cpp',
+                'configured_context': requested, 'effective_context_from_model_header': effective,
+                'native_context': native, 'runtime_options': _scalars(options, RUNTIME_OPTION_KEYS),
+                'thread_allocation': {'reasoning_decode_threads':settings.get('agent_native_threads',8),
+                    'reasoning_prompt_batch_threads':options.get('threads_batch'),
+                    'asr_threads':context['settings'].get('asr_threads'),
+                    'tts_threads':context['settings'].get('tts_threads'),
+                    'tts_interop_threads':context['settings'].get('tts_interop_threads'),
+                    'image_threads':context['settings'].get('image_threads'),
+                    'kokoro_threads':context['settings'].get('kokoro_threads')},
+                'reasoning_device': _scalars(selected or {}, ('index', 'uuid', 'name', 'total_mib')) if gpu else 'cpu',
+                'launch_policy': {'parallel_slots': 1, 'offline': True, 'seed': 0,
+                    'auto_fit': gpu, 'actual_gpu_layers': None, 'split_mode': 'none' if gpu else None,
+                    'kv_type_k': 'preset' if ampere else 'q8_0' if long_qwen or qwen4 else 'runtime default',
+                    'kv_type_v': 'preset' if ampere else 'q8_0' if long_qwen or qwen4 else 'runtime default',
+                    'flash_attention': 'preset' if ampere else 'on' if long_qwen or qwen4 else 'runtime default',
+                    'batch_size': 'preset' if ampere else 256, 'microbatch_size': 'preset' if ampere else 256,
+                    'prefix_cache_mib_at_capture': 8192 if qwen4 else
+                        ((8192 if (long_qwen or ampere) and available_ram >= 32*1024**3 else 128)
+                         if type(available_ram) is int else None),
+                    'vision_projector_device': ('cpu' if not gpu or ampere or qwen4 else 'selected GPU') if model in VISION_PROJECTORS else None,
+                    'cpu_moe': model == 'nemotron-3-super-120b'},
+                'effective_runtime_note': 'Launch policy snapshot, not proof of resident allocation; actual auto-fit layers/KV memory remain unknown. Per-decision metrics record worker reuse, timings and effective context.'}
+            row['configured_role_mapping'] = {}
+            for role in ('reasoning', 'speech', 'studio', 'image'):
+                selector = settings.get(role + '_gpu_device') or 'auto'
+                if role == 'studio' and selector == 'auto':
+                    selector = settings.get('speech_gpu_device') or 'auto'
+                try:
+                    device = resolve_gpu(selector, role='speech' if role == 'studio' else role, devices=inventory)
+                    row['configured_role_mapping'][role] = {'selector': selector,
+                        'device': _scalars(device, ('index','uuid','name','total_mib')) if device else 'cpu'}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    row['configured_role_mapping'][role] = {'selector':selector, **_unknown(exc)}
+            if qwen4:
+                from .alternative_runtime import DEFAULT_QWEN4_ENGINE, runtime_files, runtime_spec, require_capabilities
+                engine = options.get('runtime_engine') or settings.get('agent_qwen4_engine') or DEFAULT_QWEN4_ENGINE
+                if engine == 'auto':
+                    engine = DEFAULT_QWEN4_ENGINE
+                spec = runtime_spec(engine)
+                require_capabilities(engine, vision=model in VISION_PROJECTORS, grammar=engine != 'strata', schema=True)
+                executable = runtime_files(engine)
+                row['implementation'] = 'llama.cpp' if engine == 'llama_cpp_qwen4' else engine
+                row['runtime_engine'] = engine
+                row['runtime_version'] = {'status':'available', 'version':spec.version, 'source':'verified local runtime registration'}
+                row['runtime_attestation'] = {'version':spec.version, 'assets':[
+                    {'filename':asset.filename, 'expected_bytes':asset.size, 'expected_sha256':asset.sha256}
+                    for asset in spec.assets]}
+                row['executable'] = _file_identity(executable, hash_small=True)
+                row['cuda_build_label'] = ('CUDA12.4 from the pinned runtime archive name' if engine == 'llama_cpp_qwen4'
+                                           else 'CUDA12.9 from the pinned runtime archive name' if engine == 'strata' else None)
+                row['launch_policy'].update(ple_device='cpu', ple_mode='ram', lazy_mode='off',
+                    ple_tensor_override=None, ple_placement='upstream_CPU_input_tensor', os_memory_lock=False,
+                    mtp_enabled=bool(options.get('mtp_enabled', settings.get('agent_qwen4_mtp', False))),
+                    mtp_max_draft_tokens=3 if options.get('mtp_enabled', settings.get('agent_qwen4_mtp', False)) else None,
+                    runtime_agent_enabled=False)
+                if engine == 'strata':
+                    from .config import DATA
+                    from .strata_runtime import (SOURCE_COMMIT, ENGINE_VERSION, ARCHIVE_SHA256,
+                                                 prompt_cache_every, PROMPT_CACHE_EVERY_ENV, VISION_MIN_TOKENS, VISION_MAX_TOKENS)
+                    derived = DATA / 'models' / 'strata-qwen4-derived'
+                    row['runtime_attestation'].update(source_commit=SOURCE_COMMIT,
+                        engine_version=ENGINE_VERSION, archive_sha256=ARCHIVE_SHA256)
+                    row['derived_model_receipt'] = _small_json(derived / 'derived-receipt.json')
+                    row['tool_adapter'] = 'pandora.strata_tools.StrataToolClient; JSON schema plus host validation'
+                    row['schema_enforcement'] = 'prompted JSON with buffered host validation; no raw GBNF'
+                    row['launch_policy'].update(kv_type_k='int8', kv_type_v='int8',
+                        auto_fit='expert-cache auto', actual_gpu_layers=None, split_mode=None,
+                        flash_attention='runtime default', microbatch_size=None,
+                        ple_placement='original shard2 via --ple-gguf', mtp_enabled=False,
+                        mtp_max_draft_tokens=None, speculation='suffix/prompt lookup', spec_tokens=2,
+                        prompt_cache_every_tokens=prompt_cache_every(),
+                        prompt_cache_every_source=('startup_environment' if PROMPT_CACHE_EVERY_ENV in os.environ
+                                                   else 'pandora_default'),
+                        vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
+                        seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
+            elif model == 'qwen36-35b-a3b-q4' and options.get('runtime_engine') == 'strata':
+                from .strata_runtime import (VERSION as STRATA_VERSION, ENGINE_VERSION, SOURCE_COMMIT,
+                                             VISION_MIN_TOKENS, VISION_MAX_TOKENS)
+                from .strata_qwen36 import runtime_files as q36_runtime_files
+                row.update(implementation='strata', runtime_engine='strata',
+                    runtime_version={'status': 'available', 'version': STRATA_VERSION},
+                    executable=_file_identity(q36_runtime_files(), hash_small=True),
+                    runtime_attestation={'engine_version': ENGINE_VERSION, 'source_commit': SOURCE_COMMIT},
+                    cuda_build_label='CUDA12.9 from the pinned Strata runtime',
+                    tool_adapter='pandora.strata_tools.StrataToolClient; JSON schema plus host validation',
+                    schema_enforcement='prompted JSON with buffered host validation; no raw GBNF')
+                row['launch_policy'].update(kv_type_k='fp16', kv_type_v='fp16',
+                    auto_fit='Strata native qwen35moe expert placement', mtp_enabled=False,
+                    microbatch_size=None, flash_attention='runtime default', actual_gpu_layers=None,
+                    prefix_cache_mib_at_capture=None,
+                    vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
+                    runtime_agent_enabled=False, seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
+            elif ampere:
+                marker = _small_json(RUNTIME_DIR/'verified.json')
+                relative = Path(marker.get('server', ''))
+                executable = (RUNTIME_DIR/relative).resolve()
+                if not executable.is_relative_to(RUNTIME_DIR.resolve()):
+                    raise ValueError('Runtime executable must stay inside its pinned directory.')
+                row['runtime_version'] = VERSION
+                row['cuda_build_label'] = 'CUDA12 from the pinned runtime archive name'
+                row['runtime_attestation'] = _scalars(marker, ('version','archive_sha256','archive_bytes','server_bytes','server_sha256'))
+                row['runtime_attestation']['matches_pinned_archive'] = marker.get('archive_sha256') == ARCHIVE_SHA256
+                row['executable'] = _file_identity(executable, hash_small=True)
+                row['launch_policy'].update(preset=['12dense','headless'], image_min_tokens=1024,
+                                            checkpoint_min_step=1024, ram_checkpoints=8,
+                                            cuda_stack_limit_bytes=CUDA_STACK_LIMIT_BYTES,
+                                            cuda_stack_policy='Restore documented driver default; overrides zero-stack optimization')
+            else:
+                row['runtime_version'] = _server_version(SERVER)
+                row['cuda_build_label'] = None
+                row['executable'] = _file_identity(SERVER, hash_small=True)
+            results[model] = row
+        except Exception as exc:
+            results[model] = _unknown(exc)
+    return results
+
+
+def _harness(_context):
+    from .visual_decision import SYSTEM_PROMPT, VisualDecisionLimits, visual_system_prompt
+    from .workspace_registry import WORKSPACE_REGISTRY
+    from .self_knowledge import ARCHITECTURE_VERSION
+    from dataclasses import asdict
+    files = {}
+    for filename in SOURCE_FILES:
+        try:
+            files[filename] = _file_identity(Path(__file__).with_name(filename), hash_small=True)
+        except OSError as exc:
+            files[filename] = _unknown(exc)
+    return {'source_files_at_capture': files,
+            'loaded_visual_system_prompt_sha256': hashlib.sha256(SYSTEM_PROMPT.encode('utf8')).hexdigest(),
+            'loaded_visual_evidence_prompt_sha256': hashlib.sha256(visual_system_prompt(evidence_enabled=True).encode('utf8')).hexdigest(),
+            'visual_evidence_protocol': 'public-evidence-linked-text-v3',
+            'workspace_registry_sha256': _digest(WORKSPACE_REGISTRY),
+            'self_knowledge_architecture': ARCHITECTURE_VERSION,
+            'visual_decision_defaults': asdict(VisualDecisionLimits()),
+            'prompt_scope': 'Visual decisions use their isolated public protocol; private persona/startup prompts are not submitted.'}
+
+
+def capture_benchmark_manifest(profiles, settings=None, *, collectors=None):
+    """Return an immutable JSON snapshot; injecting collectors avoids any probes.
+
+    Each collector receives a detached context and returns finite JSON. Unknown
+    data is explicit. No call here changes settings, agendas or an active trial.
+    """
+    raw_settings = settings if isinstance(settings, dict) else {}
+    safe_profiles = {}
+    for identifier, profile in (profiles.items() if isinstance(profiles, dict) else ()):
+        if not isinstance(identifier, str) or not isinstance(profile, dict):
+            continue
+        row = _scalars(profile, PROFILE_KEYS)
+        row['cached_runtime_options'] = _scalars(profile.get('cached_runtime_options'), RUNTIME_OPTION_KEYS)
+        safe_profiles[identifier] = row
+    hashes = {}
+    for key in PROMPT_KEYS + PARAMETER_KEYS:
+        if key in raw_settings:
+            try:
+                hashes[key] = _digest(raw_settings[key])
+            except (TypeError, ValueError, RecursionError):
+                hashes[key] = None
+    try:
+        complete_settings_hash = _digest(raw_settings)
+    except (TypeError, ValueError, RecursionError):
+        complete_settings_hash = None
+    context = {'settings': _scalars(raw_settings, SETTINGS_KEYS), 'profiles': safe_profiles}
+    selected = collectors if collectors is not None else {
+        'hardware': _hardware, 'software': _software, 'models': _models, 'runtime': _runtime, 'harness': _harness}
+    result = {'version': 1, 'captured_at_utc': datetime.now(timezone.utc).isoformat(),
+              **deepcopy(context), 'private_prompt_and_parameter_hashes': hashes,
+              'complete_settings_sha256': complete_settings_hash,
+              'complete_settings_hash_note': 'Canonical full configuration fingerprint only; unknown/new fields affect this hash but their values are not exported.',
+              'selected_host_environment_knobs': {key:os.environ.get(key) for key in ENVIRONMENT_KEYS},
+              'environment_note': 'Only listed threading/offline/CUDA controls. Cached worker launch removes LLAMA_ARG_* and sets explicit CUDA device/offline controls; no raw environment dump.',
+              'capture_policy': {'local_only': True, 'models_loaded': False, 'weights_rehashed': False,
+                                 'secrets_raw_prompts_and_user_content_excluded': True},
+              'comparison_note': 'Compare model, hardware, driver, runtime, harness/prompt hashes, settings and trial protocol. Different conditions require separate groups; a score change alone does not establish self-improvement.'}
+    for name in ('hardware', 'software', 'models', 'runtime', 'harness'):
+        collect = selected.get(name)
+        try:
+            section = collect(deepcopy(context)) if callable(collect) else _unknown()
+            section = json.loads(json.dumps(section, allow_nan=False))
+        except Exception as exc:
+            section = _unknown(exc)
+        result[name] = section
+        context[name] = deepcopy(section)
+    result['snapshot_sha256'] = _digest(result)
+    return result

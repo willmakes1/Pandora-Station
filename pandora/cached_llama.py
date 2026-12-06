@@ -1,0 +1,830 @@
+"""Launch an owned, offline llama.cpp server for a selected local GGUF."""
+from contextlib import contextmanager, ExitStack
+import hashlib
+import json
+import os
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from .background_coder import CACHE, MODEL, MODEL_BYTES, SERVER, available_memory
+from .cache import CacheMissing, ModelCache, SPECS
+from .config import DATA
+from .conversation import LlamaCppClient, LocalServiceError, MODEL_TIMEOUT, bounded_messages, conversation_budget
+from .owned_process import OwnedProcessJob
+from .model_context import capped_context
+from .gpu_devices import resolve_gpu, validate_selector, worker_gpu_environment
+from .llamampere_runtime import (MODEL_ID as AMPERE_MODEL_ID, runtime_files as ampere_runtime_files,
+                                CUDA_STACK_LIMIT_BYTES as AMPERE_CUDA_STACK_LIMIT_BYTES)
+from .native_runtime_diagnostics import launch_metadata, persist_failure, diagnostic_tail
+
+
+SHARED_MODELS = {
+    "nemotron-3-nano-4b": (CACHE / "models/llama-cpp/NVIDIA-Nemotron-3-Nano-4B-GGUF/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf", 2837072864),
+    "gemma-4-12b-qat": (CACHE / "models/llama-cpp/gemma-4-12B-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf", 6975877728),
+    "nemotron-3-super-120b": (MODEL, MODEL_BYTES),
+}
+QWEN4_MODEL_ID = 'qwen4-35b-a3b-q4'
+QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
+STRATA_MODELS = {QWEN4_MODEL_ID, QWEN36_MODEL_ID}
+PANDORA_MODELS = (QWEN4_MODEL_ID, "qwen35-9b-q4", "qwen36-35b-a3b-q4", "qwen38-27b-q4", AMPERE_MODEL_ID, "gpt-oss-20b-mxfp4", "devstral-small-2-q4",
+                  "kimi-linear-48b-q4", "kimi-vl-thinking-q4")
+VISION_PROJECTORS = {QWEN4_MODEL_ID: 'qwen4-projector-f16', "kimi-vl-thinking-q4": "kimi-vl-projector-f16",
+                     QWEN36_MODEL_ID: 'qwen36-35b-projector-f16',
+                     "qwen35-9b-q4": "qwen35-9b-projector-f16",
+                     "qwen38-27b-q4": "qwen38-27b-projector-f16",
+                     AMPERE_MODEL_ID: "qwen38-27b-projector-f16"}
+
+LOCAL_SERVER = DATA / 'runtime/llama.cpp/llama-server.exe'
+
+
+def legacy_runtime_executable():
+    """Prefer the local Pandora install, retaining the owner's legacy runtime.
+
+    The installer must provision the complete compatible llama.cpp runtime
+    (including DLLs) here. No PATH lookup, acquisition, or execution happens in
+    discovery; a present but broken local install is not silently substituted.
+    """
+    return LOCAL_SERVER if LOCAL_SERVER.is_file() else SERVER
+
+
+def cached_runtime_options(settings):
+    """Keep extra fit headroom when a voice worker can share the reasoner GPU."""
+    from .compute_policy import devices_share_gpu
+    voice_shares_gpu = any(devices_share_gpu(settings, 'reasoning', role)
+                           for role in ('speech', 'studio'))
+    ampere_headless = settings.get('agent_model') == AMPERE_MODEL_ID and not settings.get('speech_models_enabled', True)
+    result = {
+        'threads_batch': settings.get('agent_native_batch_threads', settings.get('agent_native_threads', 8)),
+        # Auto-fit still measures free VRAM. A separate voice card leaves a
+        # smaller, but bounded, allowance for display and allocation changes.
+        'gpu_reserve_mib': 512 if ampere_headless else 2048 if voice_shares_gpu else 1024,
+    }
+    if settings.get('agent_model') == QWEN4_MODEL_ID:
+        from .alternative_runtime import DEFAULT_QWEN4_ENGINE
+        result.update(runtime_engine=settings.get('agent_qwen4_engine', DEFAULT_QWEN4_ENGINE),
+                      mtp_enabled=bool(settings.get('agent_qwen4_mtp', False)))
+    elif settings.get('agent_model') == QWEN36_MODEL_ID:
+        from .model_runtimes import runtime_engine_for
+        engine = runtime_engine_for(settings)
+        if engine != 'auto':
+            result.update(runtime_engine=engine, mtp_enabled=False)
+    if result.get('runtime_engine') == 'strata':
+        result['vision_gpu_device'] = settings.get('agent_strata_vision_gpu_device', 'cpu')
+    return result
+
+
+def _runtime_controls(threads, threads_batch, gpu_reserve_mib):
+    threads_batch = threads if threads_batch is None else threads_batch
+    if type(threads_batch) is not int or not 1 <= threads_batch <= 256:
+        raise ValueError('Prompt CPU threads must be an integer between 1 and 256.')
+    if type(gpu_reserve_mib) is not int or gpu_reserve_mib < 512:
+        raise ValueError('GPU reserve must be an integer of at least 512 MiB.')
+    return threads_batch, gpu_reserve_mib
+
+
+def cached_projector(model, cache=None):
+    """Resolve the explicitly registered local projector; never auto-download."""
+    identifier = VISION_PROJECTORS.get(model)
+    if identifier is None:
+        return None
+    cache = cache or ModelCache()
+    return cache.resolve(identifier) / SPECS[identifier].required[0]
+
+
+class _HarmonyClient(LlamaCppClient):
+    """Begin host-constrained generation in the Harmony final-answer channel."""
+
+    def _completion_request(self, payload, cancel):
+        if 'grammar' not in payload:
+            return super()._completion_request(payload, cancel)
+        with self._open('/apply-template', {'messages': payload['messages']}, cancel=cancel) as response:
+            if response is None:
+                return '/completion', {}
+            prompt = json.load(response).get('prompt')
+        if not isinstance(prompt, str) or not prompt.endswith('<|start|>assistant'):
+            raise LocalServiceError("The installed GPT-OSS template did not return an assistant turn.")
+        return '/completion', {
+            'prompt': prompt + '<|channel|>final<|message|>', 'grammar': payload['grammar'],
+            'n_predict': payload.get('max_tokens', -1), 'temperature': 0, 'seed': 0,
+            'stream': True, 'cache_prompt': True,
+        }
+
+    def _completion_event(self, event, path):
+        if path != '/completion':
+            return event
+        finish = None
+        if event.get('stop'):
+            reason = event.get('stop_type')
+            finish = 'stop' if reason in {'eos', 'word'} else 'length' if reason == 'limit' else 'unknown'
+            if event.get('truncated'):
+                # Keep the terminal counts and outward partial output available
+                # to the same length-recovery path as chat-completion providers.
+                self.last_metrics['agent_context_truncated'] = True
+                finish = 'length'
+        return {'choices': [{'delta': {'content': event.get('content', '')}, 'finish_reason': finish}],
+                'usage': {'prompt_tokens': event.get('tokens_evaluated'), 'completion_tokens': event.get('tokens_predicted')},
+                'timings': event.get('timings', {})}
+
+
+def cached_models():
+    executable = legacy_runtime_executable()
+    legacy_runtime = executable.is_file()
+    result = {}
+    cache = ModelCache()
+    for name in PANDORA_MODELS:
+        if not legacy_runtime and name not in {QWEN4_MODEL_ID, AMPERE_MODEL_ID}:
+            continue
+        try:
+            path = cache.resolve(name) / SPECS[name].required[0]
+            cached_projector(name, cache)
+            if name == AMPERE_MODEL_ID:
+                ampere_runtime_files(cache)
+            result[name] = path
+        except CacheMissing:
+            continue
+    for name, (path, size) in SHARED_MODELS.items():
+        if legacy_runtime and path.is_file() and path.stat().st_size == size:
+            result[name] = path
+    if not result and not legacy_runtime:
+        raise LocalServiceError(f'No usable cached runtime/model pair; llama.cpp is missing: {executable}')
+    return result
+
+
+class CachedLlamaServer:
+    def __init__(self):
+        self.lease = threading.Lock()
+        self.lock = threading.RLock()
+        self.process = self.job = self.log = self.identity = self.keyfile = None
+        self.runtime_directory = None
+        self._worker_diagnostic = None
+        self.last_native_runtime_diagnostic = None
+
+    def _record_failure(self, event, process, *, error=None, client=None):
+        """Called under lock; never substitute diagnostics for the original error."""
+        state = self._worker_diagnostic
+        if state is None or state['process'] is not process or state['intentional_stop']:
+            return None
+        cancel = state.get('cancel')
+        if cancel is not None and cancel.is_set():
+            return None
+        code = process.poll()
+        if state.get('exit_reference') is not None:
+            reference = state['exit_reference']
+        else:
+            if self.runtime_directory is not None and self.log is not None:
+                # The Python front end and native engine have separate logs.
+                # Preserve the native failure before deleting the owned files.
+                try:
+                    with (Path(self.runtime_directory.name) / 'engine.log').open('rb') as stream:
+                        stream.seek(max(0, stream.seek(0, 2) - 65536))
+                        self.log.write(b'\nStrata native engine tail:\n' + stream.read())
+                        self.log.flush()
+                except OSError:
+                    pass
+            reference = persist_failure(state['metadata'], self.log if self.process is process else None,
+                event=event, exit_code=code, pid=getattr(process, 'pid', None), error=error,
+                generation_id=getattr(client, 'last_generation_id', None))
+            if reference is not None and code is not None:
+                state['exit_reference'] = reference
+        if reference is not None:
+            self.last_native_runtime_diagnostic = reference
+            if isinstance(error, LocalServiceError):
+                error.native_runtime_diagnostic = dict(reference)
+        return reference
+
+    def _watch_worker(self, process):
+        try:
+            code = process.wait()
+            if type(code) is not int:
+                return
+            with self.lock:
+                if self.process is process:
+                    self._record_failure('unexpected_exit', process)
+        except (OSError, ValueError):
+            pass
+
+    def close(self, *, cancelled=False):
+        with self.lock:
+            from .gpu_resource_leases import unregister
+            unregister(self)
+            if self.process is not None:
+                # Capture an already-dead worker before closing its anonymous log.
+                # An exit caused by the close below is always intentional.
+                if not cancelled and self.process.poll() is not None:
+                    self._record_failure('unexpected_exit', self.process)
+                if self._worker_diagnostic is not None:
+                    self._worker_diagnostic['intentional_stop'] = True
+            if self.job:
+                if self.runtime_directory is not None:
+                    self.job.close(wait_timeout=10)
+                else:
+                    self.job.close()
+            if self.process:
+                if self.process.poll() is None:
+                    self.process.kill()
+                self.process.wait(timeout=8)
+            if self.log:
+                self.log.close()
+            if self.keyfile:
+                self.keyfile.unlink(missing_ok=True)
+            if self.runtime_directory is not None:
+                from .strata_runtime import cleanup_directory
+                cleanup_directory(self.runtime_directory)
+                self.runtime_directory = None
+            self.process = self.job = self.log = self.identity = self.keyfile = None
+
+    @contextmanager
+    def _park_vision(self, expected_process, cancel):
+        """Lease only the secondary image encoder; text inference stays resident."""
+        with self.lock:
+            current = self.process is expected_process and self.process.poll() is None
+            endpoint, secret = getattr(self, 'endpoint', None), getattr(self, 'secret', None)
+        if not current:
+            yield
+            return
+        client = LlamaCppClient(endpoint, api_key=secret, timeout=40)
+        lease_id = secrets.token_hex(16)
+        attempted = False
+        try:
+            while not cancel.is_set():
+                attempted = True
+                try:
+                    with client._open('/v1/pandora/vision/park',
+                            {'lease_id': lease_id, 'wait_seconds': 1}, cancel=cancel) as response:
+                        result = json.load(response) if response is not None else {}
+                    if result.get('lease_id') == lease_id and result.get('parked'):
+                        break
+                    if not cancel.is_set():
+                        raise LocalServiceError('The vision worker did not acknowledge the GPU handoff.')
+                except LocalServiceError as exc:
+                    if (exc.status_code or getattr(exc.__cause__, 'code', None)) != 409:
+                        raise
+                    cancel.wait(.1)
+            if cancel.is_set():
+                from .gpu_resource_leases import ResourceLeaseCancelled
+                raise ResourceLeaseCancelled('Vision handoff cancelled.')
+            yield
+        finally:
+            # An interrupted HTTP response may still have parked the encoder.
+            # Resume by our id even without an acknowledgement, independently of cancellation.
+            with self.lock:
+                current = self.process is expected_process and self.process.poll() is None
+            if attempted and current:
+                try:
+                    deadline = time.monotonic() + 8
+                    while True:
+                        try:
+                            # _json uses a fixed 15-second timeout. Reader
+                            # shutdown/reload can take longer; cleanup must not
+                            # inherit the cancelled render's event either.
+                            with client._open('/v1/pandora/vision/resume',
+                                    {'lease_id': lease_id, 'reload': True}, timeout=40) as response:
+                                if response is None:
+                                    raise LocalServiceError('The vision worker did not acknowledge resume.')
+                                json.load(response)
+                            break
+                        except LocalServiceError as exc:
+                            code = exc.status_code or getattr(exc.__cause__, 'code', None)
+                            if code != 409:
+                                raise
+                            if time.monotonic() >= deadline:
+                                if not cancel.is_set():
+                                    raise
+                                # Preserve the original cancellation exception.
+                                # A healthy busy/other-owner response is not a
+                                # reason to unload the independent reasoner.
+                                break
+                            time.sleep(.1)
+                except LocalServiceError as exc:
+                    # A broken owned frontend must not strand future image requests behind its lease.
+                    code = exc.status_code or getattr(exc.__cause__, 'code', None)
+                    if code != 409:
+                        with self.lock:
+                            if self.process is expected_process:
+                                self.close()
+                    raise
+
+    def _start(self, identity, model_path):
+        name, context, gpu, threads = identity[:4]
+        ampere = name == AMPERE_MODEL_ID
+        executable, sidecar = ampere_runtime_files() if ampere else (legacy_runtime_executable(), None)
+        qwen4 = name == QWEN4_MODEL_ID
+        strata36 = name == QWEN36_MODEL_ID and len(identity) > 7 and identity[7] == 'strata'
+        engine = identity[7] if qwen4 or strata36 else None
+        vision_gpu_device = identity[9] if engine == 'strata' and len(identity) > 9 else 'cpu'
+        if qwen4:
+            from .alternative_runtime import runtime_files, require_capabilities
+            require_capabilities(engine, vision=True, grammar=engine != 'strata', schema=True)
+            executable = runtime_files(engine)
+        elif strata36:
+            from .strata_qwen36 import runtime_files
+            executable = runtime_files()
+        if ampere and not gpu:
+            raise LocalServiceError('llamAmpere AI3 requires its CUDA GPU runtime. Select the RTX 3060 or switch to a standard cached model for CPU use.')
+        gpu_device = identity[4] if len(identity) > 4 else 'auto'
+        threads_batch, gpu_reserve_mib = _runtime_controls(
+            threads, identity[5] if len(identity) > 5 else None,
+            identity[6] if len(identity) > 6 else 2048)
+        projector = cached_projector(name)
+        model_bytes = (sum(x[1] for x in SPECS[name].files) if qwen4 else model_path.stat().st_size)
+        if model_bytes > 12 * 1024**3 and available_memory() < model_bytes + 8 * 1024**3:
+            raise LocalServiceError("Insufficient free system RAM for this hybrid model. Choose a smaller cached model.")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.endpoint = f"http://127.0.0.1:{port}"
+        self.secret = secrets.token_urlsafe(32)
+        with tempfile.NamedTemporaryFile(mode="w", delete=False) as key:
+            self.keyfile = Path(key.name)
+            key.write(self.secret)
+        # Bound reusable prefixes in RAM; q8 KV reduces long-context GPU pressure.
+        qwen_long_context = gpu and name in {"qwen35-9b-q4", "qwen36-35b-a3b-q4", "qwen38-27b-q4"} and context >= 65536
+        prefix_cache_mib = 8192 if (qwen_long_context or ampere) and available_memory() >= 32 * 1024**3 else 128
+        command = [str(executable), "-m", str(model_path), "--alias", name, "--offline",
+                   "--host", "127.0.0.1", "--port", str(port), "--api-key-file", str(self.keyfile),
+                   "--no-webui", "--no-webui-mcp-proxy", "--timeout", str(MODEL_TIMEOUT),
+                   "--metrics",
+                   "-c", str(context), "-np", "1", "-t", str(threads), "-tb", str(threads_batch),
+                   "--cache-ram", str(prefix_cache_mib)]
+        from .qwen_reasoned_tools import QWEN_MODELS
+        if name in QWEN_MODELS:
+            # Historical assistant observations (including reconsiderations)
+            # are complete messages. Every Pandora request starts a fresh
+            # assistant turn, never continuation of the last observation.
+            command += ['--no-prefill-assistant']
+        if ampere:
+            # The preset owns the low-memory KV/LSA/MTP settings. In particular,
+            # baseline q8 K/V and microbatch flags must not override this profile.
+            command += ['--preset', '12dense', 'headless', '--attn-sparse-map', str(sidecar),
+                        '--image-min-tokens', '1024', '--checkpoint-min-step', '1024',
+                        '--cache-ram-checkpoints', '8']
+        else:
+            command += ['-b', '256', '-ub', '256']
+        command += ["--mmproj", str(projector)] if projector is not None else ["--no-mmproj"]
+        if projector is not None and (not gpu or ampere):
+            # Keep AI3's 12 GB weight/cache budget intact. Only image encoding
+            # runs on CPU; multimodal reasoning still uses the selected GPU.
+            command += ["--no-mmproj-offload"]
+        if gpu:
+            if qwen_long_context:
+                command += ["--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+            command += ["--device", "CUDA0", "--split-mode", "none", "--main-gpu", "0",
+                        "--fit", "on", "--fit-target", str(gpu_reserve_mib)]
+        else:
+            command += ["--device", "none", "-ngl", "0", "--fit", "off"]
+        if name == "nemotron-3-super-120b":
+            command += ["--cpu-moe", "--no-repack"]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LLAMA_ARG_")}
+        env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+        env = worker_gpu_environment(gpu_device if gpu else 'cpu', role='reasoning', env=env)
+        if ampere:
+            # The pinned runtime otherwise sets the CUDA thread stack to zero.
+            # Restore the driver default for the observed local-memory failure.
+            env['GGML_CUDA_STACK_LIMIT'] = str(AMPERE_CUDA_STACK_LIMIT_BYTES)
+        if qwen4:
+            from .alternative_runtime import build_launch
+            mtp_enabled = bool(identity[8])
+            mtp = (ModelCache().resolve('qwen4-mtp-q8') / SPECS['qwen4-mtp-q8'].required[0]
+                   if mtp_enabled else None)
+            if engine == 'strata':
+                self.runtime_directory = tempfile.TemporaryDirectory(prefix='pandora-strata-')
+            launch = build_launch(engine, executable, model_path, port=port, context=context,
+                                  gpu=gpu, threads=threads, threads_batch=threads_batch,
+                                  projector=projector, alias=name, keyfile=self.keyfile,
+                                  secret=self.secret, gpu_reserve_mib=gpu_reserve_mib, env=env,
+                                  mtp=mtp, mtp_enabled=mtp_enabled, ple_mode='ram',
+                                  vision_gpu_device=vision_gpu_device,
+                                  run_directory=self.runtime_directory.name if self.runtime_directory else None)
+            command, env = list(launch.command), launch.env
+        elif strata36:
+            from .strata_qwen36 import build_launch
+            self.runtime_directory = tempfile.TemporaryDirectory(prefix='pandora-strata-q36-')
+            launch = build_launch(executable, model_path, port=port, context=context,
+                gpu=gpu, threads=threads, threads_batch=threads_batch, projector=projector,
+                alias=name, secret=self.secret, gpu_reserve_mib=gpu_reserve_mib, env=env,
+                vision_gpu_device=vision_gpu_device,
+                run_directory=self.runtime_directory.name)
+            command, env = list(launch.command), launch.env
+        metadata = launch_metadata(identity, executable, model_path, command, env,
+                                   projector=projector, sidecar=sidecar)
+        if qwen4:
+            from .native_runtime_diagnostics import file_identity
+            metadata.update(runtime_engine=engine, mtp=file_identity(mtp),
+                            ple_device='cpu', ple_mode='ram', ple_placement='upstream_CPU_input_tensor',
+                            mtp_enabled=mtp_enabled)
+            if engine == 'strata':
+                from .strata_runtime import (VERSION, ENGINE_VERSION, SOURCE_COMMIT, DERIVED,
+                                            prompt_cache_every, PROMPT_CACHE_EVERY_ENV, VISION_MIN_TOKENS, VISION_MAX_TOKENS)
+                metadata.update(runtime_version=VERSION, engine_version=ENGINE_VERSION,
+                    source_commit=SOURCE_COMMIT, derived_receipt=str(DERIVED / 'derived-receipt.json'),
+                    schema_method='prompt_and_host_validation', vision_device=vision_gpu_device,
+                    vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
+                    conversation_cache_mib=8192, kv_cache='int8', lookup_spec=2,
+                    prompt_cache_every_tokens=prompt_cache_every(env),
+                    prompt_cache_every_source=('startup_environment' if PROMPT_CACHE_EVERY_ENV in env
+                                               else 'pandora_default'),
+                    ple_placement='Strata_explicit_RAM_PLE', mtp_enabled=False)
+        elif strata36:
+            from .strata_runtime import VERSION, ENGINE_VERSION, SOURCE_COMMIT, VISION_MIN_TOKENS, VISION_MAX_TOKENS
+            metadata.update(runtime_engine='strata', model_family='qwen35moe', runtime_version=VERSION,
+                engine_version=ENGINE_VERSION, source_commit=SOURCE_COMMIT, kv_cache='fp16',
+                mtp_enabled=False, vision_device=vision_gpu_device,
+                vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
+                schema_method='prompt_and_host_validation')
+        self.log = tempfile.TemporaryFile()
+        self.process = subprocess.Popen(command, cwd=launch.cwd if qwen4 or strata36 else executable.parent, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=self.log, stderr=subprocess.STDOUT,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self._worker_diagnostic = {'process': self.process, 'metadata': metadata,
+                                   'intentional_stop': False, 'cancel': None}
+        self.job = OwnedProcessJob(self.process)
+        self.identity = identity
+        threading.Thread(target=self._watch_worker, args=(self.process,),
+                         name='PandoraNativeWorkerExit', daemon=True).start()
+
+    @contextmanager
+    def connect(self, model, options, gpu, threads, cancel, *, gpu_device='auto',
+                threads_batch=None, gpu_reserve_mib=2048, runtime_engine='auto', mtp_enabled=False,
+                vision_gpu_device='cpu'):
+        if runtime_engine == 'strata' and model not in STRATA_MODELS:
+            raise LocalServiceError('Strata does not support this registered model architecture. Select its native runtime.',
+                                    failure_kind='configuration')
+        if model == QWEN36_MODEL_ID and (runtime_engine not in ('auto', 'strata') or mtp_enabled):
+            raise LocalServiceError('Qwen3.6 uses its native runtime or Strata without an MTP sidecar.',
+                                    failure_kind='configuration')
+        threads_batch, gpu_reserve_mib = _runtime_controls(threads, threads_batch, gpu_reserve_mib)
+        loading_resources = ExitStack()
+        lease_started = time.perf_counter()
+        while not self.lease.acquire(timeout=.1):
+            if cancel.is_set():
+                yield None
+                return
+        try:
+            lease_seconds = time.perf_counter() - lease_started
+            if cancel.is_set():
+                yield None
+                return
+            path = cached_models().get(model)
+            if path is None:
+                raise LocalServiceError("Select a downloaded model in llama.cpp Ã‚Â· cached models.")
+            context, native = capped_context(options['context_size'], path)
+            options = dict(options, context_size=context)
+            identity = (model, context, gpu, threads)
+            if gpu:
+                selected = resolve_gpu(gpu_device, role='reasoning')
+                if selected is None:
+                    raise LocalServiceError('GPU reasoning requires a GPU selection, not CPU.')
+                identity += (selected['uuid'],)
+            # Keep legacy identities for callers using the original controls.
+            # Any actual launch-control change must retire the resident worker.
+            if threads_batch != threads or (gpu and gpu_reserve_mib != 2048):
+                if not gpu:
+                    identity += ('cpu',)
+                identity += (threads_batch, gpu_reserve_mib if gpu else 2048)
+            if model == QWEN4_MODEL_ID:
+                from .alternative_runtime import DEFAULT_QWEN4_ENGINE
+                identity = (model, context, gpu, threads,
+                            identity[4] if gpu else 'cpu', threads_batch, gpu_reserve_mib,
+                            DEFAULT_QWEN4_ENGINE if runtime_engine == 'auto' else runtime_engine, bool(mtp_enabled))
+            elif model == QWEN36_MODEL_ID and runtime_engine == 'strata':
+                identity = (model, context, gpu, threads, identity[4] if gpu else 'cpu',
+                            threads_batch, gpu_reserve_mib, 'strata', False)
+            is_strata = model in STRATA_MODELS and len(identity) > 7 and identity[7] == 'strata'
+            if is_strata and vision_gpu_device != 'cpu':
+                vision = resolve_gpu(vision_gpu_device, role='speech')
+                identity += (vision['uuid'],)
+                if self.identity != identity or self.process is None or self.process.poll() is not None:
+                    from .gpu_resource_leases import vision_loading_lease
+                    # This gate must precede self.lock: image handoff callbacks snapshot that lock.
+                    loading_resources.enter_context(vision_loading_lease(vision['uuid'], cancel))
+            with self.lock:
+                fresh = self.identity != identity or self.process is None or self.process.poll() is not None
+                load_started = time.perf_counter()
+                if fresh:
+                    self.close()
+                    try:
+                        self._start(identity, path)
+                    except BaseException:
+                        self.close()
+                        raise
+                process = self.process
+                if self._worker_diagnostic is not None:
+                    self._worker_diagnostic['cancel'] = cancel
+                from .qwen_reasoned_tools import QwenReasonedToolClient, QWEN_MODELS
+                from .qwen4_tools import Qwen4ToolClient
+                from .strata_tools import StrataToolClient
+                client_type = (_HarmonyClient if model == 'gpt-oss-20b-mxfp4' else
+                               StrataToolClient if is_strata else
+                               Qwen4ToolClient if model == QWEN4_MODEL_ID else
+                               QwenReasonedToolClient if model in QWEN_MODELS else LlamaCppClient)
+                if model not in QWEN_MODELS:
+                    options.pop('reasoning_budget_tokens', None)
+                client = client_type(self.endpoint, api_key=self.secret,
+                                     **dict(options, supports_images=model in VISION_PROJECTORS))
+            if fresh:
+                deadline = time.monotonic() + MODEL_TIMEOUT
+                try:
+                    while not cancel.is_set():
+                        with self.lock:
+                            if process.poll() is not None or self.process is not process:
+                                error = LocalServiceError(f"Cached llama.cpp exited during load ({process.returncode}).")
+                                self._record_failure('startup_failure', process, error=error)
+                                raise error
+                        try:
+                            health = client._json('/health')
+                            loaded = health.get('loaded') is True if is_strata else True
+                            if is_strata and loaded:
+                                if model == QWEN36_MODEL_ID:
+                                    from .strata_qwen36 import validate_health
+                                else:
+                                    from .strata_runtime import validate_health
+                                validate_health(health, context=context, alias=model)
+                            if health.get('status') in {'ok', 'ready'} and loaded and model in client.models():
+                                break
+                        except LocalServiceError:
+                            pass
+                        if time.monotonic() >= deadline:
+                            raise LocalServiceError("Cached llama.cpp did not finish loading within 48 hours.")
+                        cancel.wait(.2)
+                    with self.lock:
+                        if not cancel.is_set() and self.process is process and self._worker_diagnostic is not None:
+                            metadata = self._worker_diagnostic['metadata']
+                            metadata['ready_at'] = time.time()
+                            allocation = diagnostic_tail(self.log, include_allocations=True).get('allocation')
+                            if allocation:
+                                metadata['allocation'] = allocation
+                            # Startup facts must survive later request logging
+                            # pushing the applied setting out of the stderr tail.
+                            observed = diagnostic_tail(self.log, from_start=True)
+                            if 'actual_cuda_stack_limit_bytes' not in observed:
+                                observed = diagnostic_tail(self.log)
+                            if 'actual_cuda_stack_limit_bytes' in observed:
+                                metadata['actual_cuda_stack_limit_bytes'] = observed['actual_cuda_stack_limit_bytes']
+                                metadata['actual_cuda_stack_limit_source'] = 'native_startup_log'
+                        if self.keyfile:
+                            self.keyfile.unlink(missing_ok=True)
+                            self.keyfile = None
+                        if cancel.is_set():
+                            self.close(cancelled=True)
+                except BaseException as error:
+                    with self.lock:
+                        if isinstance(error, Exception) and not cancel.is_set():
+                            self._record_failure('startup_failure', process, error=error)
+                        # Existing validation tools may save this field; keep it
+                        # safe for persistence too, never raw server request data.
+                        self.last_startup_log = '\n'.join(diagnostic_tail(self.log)['stderr_tail']).encode('utf8')
+                        self.close(cancelled=cancel.is_set())
+                    raise
+            if fresh and is_strata and len(identity) > 9 and not cancel.is_set():
+                from .gpu_resource_leases import register
+                register(self, identity[9], lambda event: self._park_vision(process, event))
+            loading_resources.close()
+            client.generation_metrics_enabled = True
+            client.generation_runtime_metrics = {
+                'runtime': identity[7] if model == QWEN4_MODEL_ID or is_strata else 'llamampere' if model == AMPERE_MODEL_ID else 'llama.cpp',
+                'agent_worker_pid': getattr(process, 'pid', None),
+                'agent_worker_reused': not fresh,
+                'agent_worker_load_seconds': time.perf_counter() - load_started if fresh else 0.,
+                'agent_server_lease_wait_seconds': lease_seconds,
+                'agent_decode_threads': threads, 'agent_batch_threads': threads_batch,
+            }
+            if is_strata:
+                client.generation_runtime_metrics['agent_vision_device_requested'] = identity[9] if len(identity) > 9 else 'cpu'
+                # Use this worker's launch receipt: environment/defaults may
+                # have changed since it started. Do not mistake policy for hits.
+                state = self._worker_diagnostic
+                if state is not None and state['process'] is process:
+                    from .generation_metrics import cache_runtime_metrics
+                    client.generation_runtime_metrics.update(cache_runtime_metrics(state['metadata']))
+            try:
+                yield None if cancel.is_set() else client
+            except LocalServiceError as error:
+                if not cancel.is_set():
+                    with self.lock:
+                        self._record_failure('generation_failure', process, error=error, client=client)
+                raise
+            finally:
+                with self.lock:
+                    state = self._worker_diagnostic
+                    if state is not None and state['process'] is process:
+                        if self.process is process and process.poll() is not None:
+                            self._record_failure('unexpected_exit', process, client=client)
+                        # Cancellation belongs to this connection. An unrelated
+                        # later idle exit must still be captured; close() marks
+                        # intentional shutdowns before terminating the worker.
+                        state['cancel'] = None
+        finally:
+            loading_resources.close()
+            self.lease.release()
+
+
+class CachedLlamaClient(LlamaCppClient):
+    """Inherit the same tool and reply grammar paths as an external server."""
+    def __init__(self, server, *, gpu, threads, model_id=None, gpu_device='auto',
+                 threads_batch=None, gpu_reserve_mib=2048, reasoning_budget_tokens=1024,
+                 runtime_engine='auto', mtp_enabled=False, vision_gpu_device='cpu', **options):
+        from .qwen_reasoned_tools import validate_reasoning_budget
+        self.reasoning_budget_tokens = validate_reasoning_budget(reasoning_budget_tokens)
+        self.threads_batch, self.gpu_reserve_mib = _runtime_controls(threads, threads_batch, gpu_reserve_mib)
+        super().__init__(**dict(options, supports_images=model_id in VISION_PROJECTORS))
+        self.requested_context_size = self.sampling['context_size']
+        try:
+            path = cached_models().get(model_id) if model_id else None
+        except LocalServiceError:
+            path = None  # Availability is reported by models/connect, as before.
+        self.sampling['context_size'], self.native_context_size = capped_context(self.requested_context_size, path)
+        self.server = server
+        self.gpu = gpu
+        self.gpu_device = validate_selector(gpu_device)
+        self.threads = threads
+        self.model_id = model_id
+        self.runtime_engine = runtime_engine
+        self.mtp_enabled = bool(mtp_enabled)
+        self.vision_gpu_device = validate_selector(vision_gpu_device)
+        self._active_cancel = None
+
+    def models(self):
+        return list(cached_models())
+
+    @property
+    def options(self):
+        return dict(self.sampling, gpu=self.gpu, gpu_device=self.gpu_device,
+                    threads=self.threads, threads_batch=self.threads_batch,
+                    gpu_reserve_mib=self.gpu_reserve_mib, enable_thinking=self.enable_thinking,
+                    runtime_engine=self.runtime_engine, mtp_enabled=self.mtp_enabled,
+                    vision_gpu_device=self.vision_gpu_device,
+                    reasoning_budget_tokens=self.reasoning_budget_tokens)
+
+    def status(self):
+        # The headless session transcript asks for the exact local file identity.
+        path = cached_models().get(self.model_id)
+        if path is None:
+            return {'ready': False}
+        from .model_file_identity import model_file_identity
+        return {'ready': True, 'profile': {'model': model_file_identity(path)}}
+
+    def close(self):
+        self.unload(self.model_id)
+
+    def unload(self, model):
+        with self.server.lock:
+            if self.server.identity and self.server.identity[0] == model:
+                self.server.close()
+
+    def _connect(self, model, cancel):
+        options = dict(self.sampling, enable_thinking=self.enable_thinking, timeout=self.timeout,
+                       reasoning_budget_tokens=self.reasoning_budget_tokens)
+        return self.server.connect(model, options, self.gpu, self.threads, cancel, gpu_device=self.gpu_device,
+                                   threads_batch=self.threads_batch, gpu_reserve_mib=self.gpu_reserve_mib,
+                                   **({'runtime_engine': self.runtime_engine, 'mtp_enabled': self.mtp_enabled,
+                                       'vision_gpu_device': self.vision_gpu_device}
+                                      if model in STRATA_MODELS or self.runtime_engine == 'strata' else {}))
+
+    def cancel(self):
+        event = self._active_cancel
+        if event is not None:
+            event.set()
+
+    def warm(self, model, cancel, system_prompt=None):
+        with self._connect(model, cancel) as client:
+            self.last_metrics = client.warm(model, cancel, system_prompt) if client else {}
+            return dict(self.last_metrics)
+
+    def _semantic_stream(self, method, model, messages, cancel, *args, **kwargs):
+        """Keep typed intent until the selected runtime chooses its wire format.
+
+        Building a native grammar in this proxy would discard the tool/schema
+        identity before Strata sees it. Native clients retain their existing path.
+        """
+        from .alternative_runtime import DEFAULT_QWEN4_ENGINE
+        engine = (DEFAULT_QWEN4_ENGINE if model == QWEN4_MODEL_ID and self.runtime_engine == 'auto'
+                  else self.runtime_engine)
+        if model not in STRATA_MODELS or engine != 'strata':
+            yield from getattr(super(), method)(model, messages, cancel, *args, **kwargs)
+            return
+        self.last_metrics = {}
+        with self._connect(model, cancel) as client:
+            if client is None or cancel.is_set():
+                return
+            self._active_cancel = cancel
+            client.generation_progress_callback = getattr(self, 'generation_progress_callback', None)
+            client.generation_progress_context = getattr(self, 'generation_progress_context', None)
+            client._reasoning_budget_scope = getattr(self, '_reasoning_budget_scope', None)
+            try:
+                yield from getattr(client, method)(model, messages, cancel, *args, **kwargs)
+            finally:
+                self.last_metrics = dict(client.last_metrics)
+                self.last_generation_text = getattr(client, 'last_generation_text', '')
+                self.last_generation_id = getattr(client, 'last_generation_id', None)
+                self._active_cancel = None
+
+    def stream_route(self, model, messages, cancel, actions=None):
+        yield from self._semantic_stream('stream_route', model, messages, cancel, actions)
+
+    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+        yield from self._semantic_stream('stream_tool', model, messages, cancel, action,
+            catalog=catalog, operation=operation, allow_reconsider=allow_reconsider)
+
+    def stream_route_summary(self, model, messages, cancel, actions=None, *, allow_unavailable=False):
+        yield from self._semantic_stream('stream_route_summary', model, messages, cancel, actions,
+            allow_unavailable=allow_unavailable)
+
+    def stream_requirements(self, model, messages, cancel, actions, *, quotes_only=False):
+        yield from self._semantic_stream('stream_requirements', model, messages, cancel, actions, quotes_only=quotes_only)
+
+    def stream_reply(self, model, messages, cancel):
+        yield from self._semantic_stream('stream_reply', model, messages, cancel)
+
+    def stream_reply_fast(self, model, messages, cancel):
+        yield from self._semantic_stream('stream_reply_fast', model, messages, cancel)
+
+    def stream_plan(self, model, messages, cancel):
+        yield from self._semantic_stream('stream_plan', model, messages, cancel)
+
+    def stream_grounded_plan(self, model, messages, cancel, *, catalog, actions=None):
+        yield from self._semantic_stream('stream_grounded_plan', model, messages, cancel, catalog=catalog, actions=actions)
+
+    def stream_peer_work(self, model, messages, cancel):
+        yield from self._semantic_stream('stream_peer_work', model, messages, cancel)
+
+    def stream_draft_review(self, model, messages, cancel, criteria_count, passage_count):
+        yield from self._semantic_stream('stream_draft_review', model, messages, cancel, criteria_count, passage_count)
+
+    def stream_draft_operation(self, model, messages, cancel, group_count):
+        yield from self._semantic_stream('stream_draft_operation', model, messages, cancel, group_count)
+
+    def stream_draft_removals(self, model, messages, cancel, group_count):
+        yield from self._semantic_stream('stream_draft_removals', model, messages, cancel, group_count)
+
+    def stream_draft_edits(self, model, messages, cancel):
+        yield from self._semantic_stream('stream_draft_edits', model, messages, cancel)
+
+    def stream_goal_assessment(self, model, messages, cancel, choices, evidence_ids):
+        yield from self._semantic_stream('stream_goal_assessment', model, messages, cancel, choices, evidence_ids)
+
+    def _stream_chat(self, model, messages, cancel, **kwargs):
+        self.last_metrics = {}
+        with self._connect(model, cancel) as client:
+            if client:
+                self._active_cancel = cancel
+                client.generation_progress_callback = getattr(self, 'generation_progress_callback', None)
+                client.generation_progress_context = getattr(self, 'generation_progress_context', None)
+                client._reasoning_budget_scope = getattr(self, '_reasoning_budget_scope', None)
+                try:
+                    if cancel.is_set():
+                        return
+                    yield from client._stream_chat(model, messages, cancel, **kwargs)
+                finally:
+                    self.last_metrics = dict(client.last_metrics)
+                    self.last_generation_text = getattr(client, 'last_generation_text', '')
+                    self.last_generation_id = getattr(client, 'last_generation_id', None)
+                    self._active_cancel = None
+
+    def stream_structured_chat(self, model, messages, cancel, *, response_schema):
+        self.last_metrics = {}
+        with self._connect(model, cancel) as client:
+            if client:
+                self._active_cancel = cancel
+                client.generation_progress_callback = getattr(self, 'generation_progress_callback', None)
+                client.generation_progress_context = getattr(self, 'generation_progress_context', None)
+                client._reasoning_budget_scope = getattr(self, '_reasoning_budget_scope', None)
+                try:
+                    if cancel.is_set():
+                        return
+                    generate = getattr(client, 'stream_structured_chat', None)
+                    if not callable(generate):
+                        raise LocalServiceError('The selected cached runtime does not support structured visual decisions.')
+                    yield from generate(model, messages, cancel, response_schema=response_schema)
+                finally:
+                    self.last_metrics = dict(client.last_metrics)
+                    self.last_generation_text = getattr(client, 'last_generation_text', '')
+                    self.last_generation_id = getattr(client, 'last_generation_id', None)
+                    self._active_cancel = None
+
+    def stream_reasoned_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+        self.last_metrics = {}
+        with self._connect(model, cancel) as client:
+            if client:
+                self._active_cancel = cancel
+                client.generation_progress_callback = getattr(self, 'generation_progress_callback', None)
+                client.generation_progress_context = getattr(self, 'generation_progress_context', None)
+                try:
+                    if cancel.is_set():
+                        return
+                    generate = getattr(client, 'stream_reasoned_tool', None)
+                    if not callable(generate):
+                        raise LocalServiceError('The selected cached runtime does not support constrained full reasoning.')
+                    if allow_reconsider and getattr(client, 'supports_tool_reconsideration', False) is not True:
+                        raise LocalServiceError('The cached runtime does not support tool reconsideration.')
+                    yield from generate(model, messages, cancel, action, catalog=catalog, operation=operation,
+                                        **({'allow_reconsider': True} if allow_reconsider else {}))
+                finally:
+                    self.last_metrics = dict(client.last_metrics)
+                    self.last_generation_text = getattr(client, 'last_generation_text', '')
+                    self.last_generation_id = getattr(client, 'last_generation_id', None)
+                    self._active_cancel = None
