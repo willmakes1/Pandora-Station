@@ -1,0 +1,339 @@
+"""Durable checkpoints over ordinary, already authorized workspace operations.
+
+No model inference, agenda or privileged command interpreter lives here. The
+caller dispatches each operation through the same normal tool boundary.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import threading
+import time
+import uuid
+
+from .action_sequences import run_action_sequence
+
+_LOCKS = {}
+_LOCKS_GUARD = threading.Lock()
+_ID = re.compile(r'[0-9a-f]{32}')
+
+
+def _json(value):
+    try:
+        return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError('Sequence data must be finite JSON.') from exc
+
+
+def sequence_payload_schema():
+    return {'oneOf': [
+        {'type': 'object', 'properties': {'mode': {'const': 'start'},
+            'steps': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}},
+            'checkpoints': {'type': 'array', 'uniqueItems': True,
+                            'items': {'type': 'integer', 'minimum': 1}},
+            'label': {'type': 'string'}},
+            'required': ['mode', 'steps'], 'additionalProperties': False},
+        {'type': 'object', 'properties': {'mode': {'const': 'continue'},
+            'id': {'type': 'string', 'pattern': '^[0-9a-f]{32}$'}},
+            'required': ['mode', 'id'], 'additionalProperties': False},
+        {'type': 'object', 'properties': {'mode': {'const': 'status'},
+            'id': {'type': 'string', 'pattern': '^[0-9a-f]{32}$'},
+            'offset': {'type': 'integer', 'minimum': 0},
+            'limit': {'type': 'integer', 'minimum': 1}},
+            'required': ['mode', 'id'], 'additionalProperties': False}]}
+
+
+def validate_sequence_payload(payload):
+    """Validate every operation before any journal or workspace mutation."""
+    from .mini_task_contract import validate_mini_task
+    from jsonschema import Draft202012Validator
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, RecursionError) as exc:
+            raise ValueError('Sequence payload must be a JSON object.') from exc
+    value = _json(payload)
+    error = next(Draft202012Validator(sequence_payload_schema()).iter_errors(value), None)
+    if error is not None:
+        raise ValueError('Sequence payload needs start with steps/checkpoints, or status/continue with id.')
+    if value['mode'] == 'start':
+        steps = []
+        for step in value['steps']:
+            if step.get('operation') == 'action_sequence':
+                raise ValueError('Nested action sequences are not supported.')
+            steps.append(validate_mini_task(step))
+        points = value.get('checkpoints', [])
+        if any(type(point) is not int or point > len(steps) for point in points):
+            raise ValueError('Checkpoints are completed-step counts within this sequence.')
+        value.update(steps=steps, checkpoints=sorted(points))
+    return value
+
+
+def _safe(path):
+    path = Path(path).absolute()
+    for item in (path, *path.parents):
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise ValueError('Sequence journals refuse symlinks and reparse paths.')
+    return path
+
+
+def _write(path, value, storage):
+    path = _safe(path)
+    data = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf8')
+    prior = path.stat().st_size if path.exists() else 0
+    token = storage.reserve(max(1, len(data))) if storage is not None else None
+    temporary = _safe(path.with_name(path.name + '.tmp'))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _safe(path.parent)
+        with temporary.open('wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _safe(path)
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            _safe(temporary).unlink()
+        if token is not None:
+            storage.commit(token, max(0, (path.stat().st_size if path.exists() else 0) - prior))
+
+
+def _read(path):
+    return _json(json.loads(_safe(path).read_text('utf8')))
+
+
+@contextmanager
+def _exclusive(folder, storage):
+    key = os.path.normcase(str(folder))
+    with _LOCKS_GUARD:
+        lock = _LOCKS.setdefault(key, threading.Lock())
+    if not lock.acquire(blocking=False):
+        raise RuntimeError('This sequence is already executing; use status to inspect it.')
+    stream = None
+    locked = False
+    try:
+        path = _safe(folder/'execution.lock')
+        if not path.exists():
+            token = storage.reserve(1) if storage is not None else None
+            created = False
+            try:
+                try:
+                    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    pass
+                else:
+                    created = True
+                    with os.fdopen(descriptor, 'wb') as lock_file:
+                        lock_file.write(b'0')
+            finally:
+                if token is not None:
+                    storage.commit(token, 1 if created else 0)
+        stream = path.open('r+b')
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked = True
+        yield
+    except BlockingIOError as exc:
+        raise RuntimeError('This sequence is already executing in another process.') from exc
+    finally:
+        if stream is not None:
+            if locked:
+                stream.seek(0)
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+            stream.close()
+        lock.release()
+
+
+def _failure(receipt):
+    """Only explicit machine-readable failures, never prose-based guessing."""
+    if not isinstance(receipt, dict):
+        return 'The tool did not return an object receipt.'
+    pending = [receipt]
+    while pending:
+        row = pending.pop()
+        for key in ('ok', 'success', 'passed'):
+            if row.get(key) is False:
+                return f'The tool reported {key}=false.'
+        if type(row.get('exit_code')) is int and row['exit_code'] != 0:
+            return f"The tool returned exit code {row['exit_code']}."
+        if isinstance(row.get('status'), str) and row['status'] in {'error', 'failed', 'failure', 'blocked', 'cancelled', 'interrupted', 'unavailable'}:
+            return 'The tool reported status=' + row['status'] + '.'
+        # Check explicit execution/verification envelopes, not arbitrary user
+        # files, source dictionaries or successful diagnostic test fixtures.
+        for key in ('result', 'verification', 'execution', 'checks', 'source_geometry', 'editable_scene'):
+            if isinstance(row.get(key), dict):
+                pending.append(row[key])
+    return None
+
+
+def _snapshot(folder, plan, state, *, offset=0, limit=20, receipts=False):
+    total = len(plan['steps'])
+    rows = []
+    for index in range(offset, min(total, offset+limit)):
+        path = _safe(folder/'steps'/f'{index}.json')
+        record = _read(path) if path.exists() else {'index': index, 'status': 'planned'}
+        if state.get('phase') == 'inflight' and index == state['next_index'] and not path.exists():
+            record['status'] = 'inflight'
+        item = {'index': index, 'step': index+1, 'operation': plan['steps'][index]['operation'],
+                'status': record['status']}
+        if receipts:
+            item['parameters'] = plan['steps'][index]
+            item.update({k: v for k, v in record.items() if k in {'receipt', 'error', 'activity_id'}})
+            if (record.get('receipt') or {}).get('activity_id'):
+                item['activity_id'] = record['receipt']['activity_id']
+        rows.append(item)
+    blocked = state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain'}
+    continuation = {'mode': 'continue', 'id': folder.name}
+    read = {'mode': 'status', 'id': folder.name, 'offset': offset, 'limit': limit}
+    next_call = read if blocked or state['status'] == 'completed' else continuation
+    result = {'id': folder.name, 'label': plan.get('label', ''), 'status': state['status'],
+        'phase': state.get('phase'), 'next_index': state['next_index'],
+        'completed_steps': state['next_index'] - int(state['status'] == 'failed'), 'total_steps': total,
+        'remaining_steps': total - state['next_index'],
+        'next_checkpoint': min((p for p in plan['checkpoints'] if p > state['next_index']), default=total),
+        'checkpoints': plan['checkpoints'], 'error': state.get('error'),
+        'steps': rows, 'offset': offset, 'next_offset': offset+len(rows) if offset+len(rows) < total else None,
+        'read_receipts': read,
+        'next_call': {'action': 'mini_task', 'parameters': {'operation': 'action_sequence',
+                                                        'payload': json.dumps(next_call)}},
+        'correctness_verified': False,
+        'meaning': 'Executed operations are receipts, not proof that the overall task or design is correct.'}
+    # Deliver the chosen endpoint's actual evidence, without dumping every
+    # intermediate tool result. Existing tools already paginate their outputs.
+    if not receipts and state['next_index']:
+        index = state['next_index'] - 1
+        last_path = _safe(folder/'steps'/f'{index}.json')
+        if last_path.exists():
+            last = _read(last_path)
+            result['checkpoint_result'] = {'index': index, 'step': index+1,
+                'operation': plan['steps'][index]['operation'], 'status': last['status'],
+                'receipt': last.get('receipt'),
+                'read_saved': {'mode': 'status', 'id': folder.name, 'offset': index, 'limit': 1}}
+    return result
+
+
+def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=None, storage=None):
+    """Execute until a model-selected checkpoint; never repeat an uncertain step."""
+    request = validate_sequence_payload(payload)
+    if not isinstance(activity_id, str) or not activity_id:
+        raise ValueError('Sequence execution needs its host activity identity.')
+    if root is None:
+        from .config import DATA
+        root = DATA/'action_sequences'
+        if request['mode'] != 'status' and storage is None:
+            raise RuntimeError('Sequence journal writes require the existing workspace storage budget.')
+    root = _safe(root)
+    mode = request['mode']
+    identifier = (uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:action-sequence:'+activity_id).hex
+                  if mode == 'start' else request['id'])
+    if not _ID.fullmatch(identifier):
+        raise ValueError('Invalid sequence identity.')
+    folder = _safe(root/identifier)
+    if mode == 'status':
+        plan, state = _read(folder/'plan.json'), _read(folder/'state.json')
+        return _snapshot(folder, plan, state, offset=request.get('offset', 0),
+                         limit=request.get('limit', 20), receipts=True)
+    if cancel.is_set():
+        return {'status': 'interrupted', 'id': identifier, 'executed_steps': 0}
+    if mode == 'continue' and not (folder/'plan.json').exists():
+        raise ValueError('No saved sequence exists for this identity.')
+    folder.mkdir(parents=True, exist_ok=True)
+    with _exclusive(folder, storage):
+        plan_path, state_path = folder/'plan.json', folder/'state.json'
+        if mode == 'start':
+            digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+            if plan_path.exists():
+                plan, state = _read(plan_path), _read(state_path)
+                if plan['request_sha256'] != digest:
+                    raise ValueError('This activity identity already created a different sequence.')
+                return dict(_snapshot(folder, plan, state), deduplicated=True)
+            plan = dict(request, id=identifier, request_sha256=digest, created_at=time.time())
+            _write(plan_path, plan, storage)
+            state = {'status': 'ready', 'phase': 'ready', 'next_index': 0}
+            _write(state_path, state, storage)
+        else:
+            plan, state = _read(plan_path), _read(state_path)
+            # Changes in the tool registry cannot bypass current authority.
+            validate_sequence_payload({k: plan[k] for k in ('mode', 'steps', 'checkpoints', 'label') if k in plan})
+        if state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain'}:
+            return dict(_snapshot(folder, plan, state), continuation_blocked=True,
+                        recovery='Inspect saved receipts and actual workspace state; create a revised sequence. No step was replayed.')
+        if state['status'] == 'completed':
+            return _snapshot(folder, plan, state)
+        invocation = hashlib.sha256(activity_id.encode()).hexdigest()
+        request_path = folder/'requests'/(invocation+'.json')
+        if request_path.exists():
+            return dict(_snapshot(folder, plan, state), deduplicated=True)
+        _write(request_path, {'started_at': time.time(), 'from_index': state['next_index']}, storage)
+        start = state['next_index']
+        boundary = min((p for p in plan['checkpoints'] if p > start), default=len(plan['steps']))
+        failure = None
+
+        def execute(params, index):
+            nonlocal state
+            if cancel.is_set():
+                raise InterruptedError('Sequence interrupted before the next operation.')
+            child_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'pandora:sequence:{identifier}:{index}'))
+            # Write-ahead marker commits BEFORE any potential side effect.
+            state = {'status': 'running', 'phase': 'inflight', 'next_index': index,
+                     'updated_at': time.time(), 'activity_id': child_id}
+            _write(state_path, state, storage)
+            return dispatch(deepcopy(params), child_id)
+
+        def record(index, params, receipt):
+            nonlocal state, failure
+            receipt = _json(receipt)
+            failure = _failure(receipt)
+            record_status = 'failed' if failure else 'completed'
+            _write(folder/'steps'/f'{index}.json', {'index': index, 'status': record_status,
+                'receipt': receipt, 'error': failure, 'activity_id': state.get('activity_id')}, storage)
+            state = {'status': 'failed' if failure else 'running', 'phase': 'ready',
+                     'next_index': index+1, 'updated_at': time.time(), 'error': failure}
+            _write(state_path, state, storage)
+
+        def checkpoint():
+            if failure:
+                return failure
+            if state['next_index'] == boundary and boundary < len(plan['steps']):
+                return 'Model-selected checkpoint reached.'
+            return None
+
+        outcome = run_action_sequence(plan['steps'], execute=execute, cancel=cancel,
+            start_index=start, should_stop=checkpoint, on_result=record)
+        if outcome['status'] in {'error', 'uncertain'}:
+            state.update(status='uncertain', error=outcome.get('error'), updated_at=time.time())
+        elif failure:
+            state['status'] = 'failed'
+        elif outcome['status'] == 'completed':
+            state.update(status='completed', phase='ready')
+        elif outcome['status'] == 'interrupted':
+            state.update(status='interrupted', phase='ready')
+        else:
+            state.update(status='checkpoint', phase='ready')
+        _write(state_path, state, storage)
+        _write(request_path, {'finished_at': time.time(), 'from_index': start,
+                              'next_index': state['next_index'], 'status': state['status']}, storage)
+        return dict(_snapshot(folder, plan, state, offset=start),
+                    executed_this_call=state['next_index']-start,
+                    recovery=('Inspect receipts before creating a revised sequence.'
+                              if state['status'] in {'failed', 'uncertain'} else None))
