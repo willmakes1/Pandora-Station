@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="220" viewBox="0 0 1440 220" role="img" aria-labelledby="title desc">
+<title id="title">Pandora Station</title><desc id="desc">Local AI agent workspace. Repository preview.</desc>
+<rect width="1440" height="220" rx="12" fill="#101722"/>
+<path d="M68 68 90 104 68 140 46 104Z" fill="#e73355"/>
+<text x="120" y="109" font-family="Segoe UI,Arial,sans-serif" font-size="48" font-weight="600" fill="#edf2fa">Pandora Station</text>
+<text x="123" y="151" font-family="Consolas,monospace" font-size="20" fill="#92b5df">Local models · Tools · Memory · Evaluation</text>
+<text x="1240" y="48" font-family="Consolas,monospace" font-size="14" fill="#8898ad">RELEASE PREVIEW</text>
+</svg>

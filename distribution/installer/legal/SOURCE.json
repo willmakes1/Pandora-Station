@@ -1,0 +1,35 @@
+[
+  {
+    "file": "NVIDIA-CUDA-12.4.1-EULA.html",
+    "source": "https://docs.nvidia.com/cuda/archive/12.4.1/eula/index.html",
+    "resolved_source": "https://docs.nvidia.com/cuda/archive/12.4.1/eula/index.html",
+    "bytes": 85051,
+    "sha256": "c0e213c4c53fbc9b29dc3e8cea0fb06b0498a28eca01858d3611d975dd70f585",
+    "reviewed": "2026-12-06"
+  },
+  {
+    "file": "Microsoft-Visual-C-Runtime-2022.html",
+    "source": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+    "resolved_source": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+    "bytes": 236507,
+    "sha256": "48182510f90c12848c7be217c8155098e54611d0ab66c08f3fc7f8f20ba13081",
+    "reviewed": "2026-12-06"
+  },
+  {
+    "file": "Python-3.13.17-LICENSE.txt",
+    "source": "https://raw.githubusercontent.com/python/cpython/v3.13.17/LICENSE",
+    "resolved_source": "https://raw.githubusercontent.com/python/cpython/v3.13.17/LICENSE",
+    "bytes": 13809,
+    "sha256": "78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb",
+    "reviewed": "2026-12-06"
+  },
+  {
+    "file": "Microsoft-Visual-C-Runtime-2022.txt",
+    "source": "https://visualstudio.microsoft.com/wp-content/uploads/2021/09/Visual-C-Runtime-2015-2022-License-1.docx",
+    "source_sha256": "f1e3d56ceb2ad68aae0711b910375009e651ac5530fa0760f0dea6e81e54fae1",
+    "bytes": 6997,
+    "sha256": "9f3d22f58b9aa117a131f6dde31c08e6f98819a03cb8c314682453bdb46424f2",
+    "transformation": "Word paragraph text extracted; source document hash recorded; numbering/formatting not reproduced",
+    "reviewed": "2026-12-06"
+  }
+]

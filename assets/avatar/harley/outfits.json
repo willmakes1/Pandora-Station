@@ -1,0 +1,34 @@
+{
+  "default": "modern",
+  "avatarFamily": "storybook-v1",
+  "outfits": {
+    "storybook": {
+      "label": "Storybook",
+      "meshes": [
+        "Storybook_Bodice",
+        "Storybook_Flowing_Trousers",
+        "Storybook_Bodice_Hem",
+        "Storybook_Neckline",
+        "Storybook_Waist",
+        "Storybook_Shoulder_Trim_-1",
+        "Storybook_Bodice_Diamond_-1",
+        "Storybook_Belt_Diamond_-1",
+        "Storybook_Shoulder_Trim_1",
+        "Storybook_Bodice_Diamond_1",
+        "Storybook_Belt_Diamond_1",
+        "Storybook_Ankle_Cuff_-1",
+        "Storybook_Ankle_Cuff_1"
+      ]
+    },
+    "modern": {
+      "label": "Modern",
+      "meshes": [
+        "Modern_Asymmetric_Top",
+        "Modern_Tailored_Trousers",
+        "Modern_Hem",
+        "Modern_Neckline",
+        "Modern_Waist"
+      ]
+    }
+  }
+}

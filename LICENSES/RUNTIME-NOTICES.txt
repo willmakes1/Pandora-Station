@@ -1,0 +1,40 @@
+# Bundled inference software
+
+`runtime_manifest.json` is the complete software file allowlist and SHA-256 inventory. Model weights, personal model caches, calibration traces, credentials, Git configuration and runtime logs are not included.
+
+| Component | Pinned version | Installed purpose |
+|---|---|---|
+| llama.cpp | b12977, Windows CUDA 12.4 | Native Qwen 9B and Qwen4 reasoning/vision; CPU fallback where supported |
+| Strata engine | 0.1.74 from v0.2.26 | Qwen4 GPU inference with host-validated tool schemas |
+| Strata serving and preparation source | commit `119f81f2eff98c9a4516fe563c90cb51ff9fd9f3` | Local Python server, tokenizer/pack preparation |
+| stable-diffusion.cpp | `master-1053-5a1ba5d` | CPU and Vulkan image generation |
+
+The Strata engine metadata specifies NVIDIA driver **576.02 or newer** and CUDA architectures SM60, 61, 70, 75, 80, 86, 89 and 120. Runtime installation does not establish GPU compatibility or available VRAM. On unsupported hardware select native llama.cpp; the installer must not replace or downgrade the system's display driver automatically.
+
+Software licenses/notices are bundled beside the relevant programs and in `payloads/runtimes/notices`. Upstream licenses are [llama.cpp MIT](https://github.com/ggml-org/llama.cpp/blob/b12977/LICENSE), [Strata MIT](https://github.com/Niko1221/Strata/blob/119f81f2eff98c9a4516fe563c90cb51ff9fd9f3/LICENSE), and [stable-diffusion.cpp MIT](https://github.com/leejet/stable-diffusion.cpp/blob/5a1ba5d895bec4e07deab80d6d791721cd59d9c2/LICENSE). Bundled dependency notices include CUDA, Microsoft runtime, Zstandard, LLVM, libwebp and libwebm. These notices do not license the separate model weights; review each model's terms when approving acquisition.
+
+## Local Strata preparation
+
+The approved Qwen4 GGUF model and matching vision projector must be cached before preparation. The app asks separately before allocating **23,890,489,831 bytes** of derived data; allow at least **25 GB free** beyond the model download. This is a CPU conversion, not inference and not an additional model download.
+
+The clean app offers preparation after an approved model download and under **Models → Setup → Prepare cached Qwen4 for Strata**. Declining preparation keeps the native Qwen4 runtime usable. The agent-readable equivalent is:
+
+```powershell
+.\.venv\Scripts\python.exe tools\prepare_strata.py --app-root . --yes
+```
+
+Preparation validates the pinned source model, splits the trunk, builds the native pack/tokenizer, generates an upstream neutral expert profile, and verifies the outputs against the portable pinned receipt. It does not copy any previous user's expert statistics. A complete valid cache is reused. An interrupted build remains in its dedicated `.preparing` directory for diagnosis and repair.
+
+The portable source verifier checks a pinned public-source inventory instead of requiring a developer Git checkout. The derived receipt excludes an informational absolute-source-path report; all actual weight, pack and tokenizer bytes remain hash checked. Existing live installations were not modified to build this packet.
+
+The packaged software and conversion recipe received file-manifest, syntax and focused unit checks. They have not been described as a completed clean-machine model-inference or conversion benchmark. No models or active trial were launched, stopped or changed during packet preparation.
+
+## r3 acquisition boundary (December 6, 2026)
+
+The earlier inventory describes runtime identities, not a promise that every
+binary is inside this ZIP. `distribution_profile.json` selects upstream acquisition
+for Strata binaries. Its original CUDA12 archive is 966,723,948 bytes and all
+installed members retain the existing hashes. The public serving source and
+verification receipt are bundled. `THIRD_PARTY_NOTICES.md` and `installer/legal/`
+record software terms; original Pandora code is 0BSD and does not relicense
+NVIDIA, Microsoft or other libraries. No model weights or owner cache are shipped.

@@ -1,0 +1,59 @@
+# Artwork and viewer assets
+
+This notice covers the artwork shipped with Pandora Station. It does not replace
+the software license or third-party software notices.
+
+## Original project artwork: CC0-1.0
+
+To the extent the Pandora Station contributors own copyright or related rights
+in the original artwork included in this package, they dedicate those rights to
+the public under **CC0 1.0 Universal**. The full text is in
+[LICENSES/CC0-1.0.txt](LICENSES/CC0-1.0.txt).
+
+This applies to the project's original modifications to the storybook avatar,
+its two built-in outfits, authored animation and presentation data, the red
+diamond artwork, and authored documentation diagrams and synthetic UI previews.
+It permits reuse, modification and commercial use without an attribution
+requirement. It makes no claim that copyright exists in every AI-assisted output.
+
+The software that draws, animates or displays those assets remains software under
+the applicable project or third-party software license. A CC0 artwork dedication
+does not relicense JavaScript, Python, model weights or libraries.
+
+## MakeHuman / MPFB base assets: CC0-1.0
+
+The avatar uses MakeHuman-derived body topology and rig assets from MPFB2
+v2.0.17, commit `80919fa4682335c41847f761a4d79dcad4124732`. The upstream project
+separates graphical assets (CC0) from program logic (GPL). Its exported graphical
+output does not acquire the program's GPL solely because MPFB created it.
+
+The upstream asset notice is retained in
+`THIRD_PARTY/MakeHuman-Assets-CC0.txt` in the installed application. Sources:
+[MakeHuman licensing](https://static.makehumancommunity.org/about/license.html)
+and [the pinned MPFB license](https://github.com/makehumancommunity/mpfb2/blob/80919fa4682335c41847f761a4d79dcad4124732/LICENSE.md).
+
+## three.js viewer library: MIT
+
+The vendored three.js 0.180.0 library and its controls/loaders/utilities remain
+under the MIT License, copyright 2010–2025 three.js authors. Keep
+`assets/avatar_viewer/vendor/LICENSE` and its notices when redistributing those
+files. The adjacent `manifest.json` records the package version, upstream archive
+and file hashes. [Upstream license](https://threejs.org/license/).
+
+## Scope and exclusions
+
+- The runtime avatar is self-contained; this release does not contain reference
+  photographs, web images, external textures, voice samples, historical avatar
+  versions or the developer's editable `.blend` files.
+- The bundled avatar carries only idle, walk, wave and talk animation records.
+  Runtime geometry and rig data remain editable by importing its GLB in Blender.
+- Documentation UI captures contain synthetic fixture data. They are not a
+  claim of agent-created design work or benchmark performance. System font files
+  are not bundled with those captures.
+- Names, trademarks, character rights, likeness rights and third-party content
+  are not granted by this dedication. This package grants no license from, and
+  claims no affiliation with, any entertainment franchise or performer.
+- User-imported assets and later model-generated content need their own
+  provenance review; this notice does not automatically cover them.
+
+Asset provenance is recorded in assets/avatar/harley/provenance.json.

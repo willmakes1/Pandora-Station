@@ -1,0 +1,299 @@
+{
+  "schema_version": 1,
+  "character_id": "harley",
+  "label": "Harley · Pandora",
+  "adult": true,
+  "model": "harley.glb",
+  "editable_source": "harley.blend",
+  "parametric_source": "parametric_source.blend",
+  "default_animation": "idle",
+  "animations": [
+    {
+      "id": "idle",
+      "clip": "idle",
+      "label": "Relaxed breathing",
+      "category": "ambient",
+      "duration_seconds": 5.4,
+      "fps": 30,
+      "frames": [
+        1,
+        163
+      ],
+      "loop": true,
+      "crossfade_seconds": 0.32,
+      "root_motion": false,
+      "motion_version": 3,
+      "source": "original authored choreography",
+      "contact_solver": "analytical two-bone IK, world-space ankle targets",
+      "description": "Authored runway movement; narrow contacts, hip/chest counter-sway and eased gestures",
+      "heel_pitch_degrees": 25.0,
+      "heel_ankle_lift_m": {
+        "l": 0.06131279096007347,
+        "r": 0.06131279096007347
+      }
+    },
+    {
+      "id": "walk",
+      "clip": "walk",
+      "label": "Runway walking gait",
+      "category": "locomotion",
+      "duration_seconds": 1.2,
+      "fps": 30,
+      "frames": [
+        1,
+        37
+      ],
+      "loop": true,
+      "crossfade_seconds": 0.32,
+      "root_motion": false,
+      "motion_version": 4,
+      "source": "original authored choreography",
+      "contact_solver": "heel/forefoot pivot IK with support-leg pelvis height",
+      "description": "Heel loading, extended midstance, forefoot push-off and opposite arm swing",
+      "heel_pitch_degrees": 25.0,
+      "heel_ankle_lift_m": {
+        "l": 0.06131279096007347,
+        "r": 0.06131279096007347
+      },
+      "nominal_forward_speed_m_s": 0.5000000001619206,
+      "stride_length_m": 0.6000000001943047,
+      "stance_fraction": 0.62,
+      "locomotion": {
+        "speedMps": 0.5000000001619206,
+        "cycleSeconds": 1.2,
+        "strideLengthM": 0.6000000001943047,
+        "stanceFraction": 0.62,
+        "neutralPhase": 0.0
+      }
+    },
+    {
+      "id": "wave",
+      "clip": "wave",
+      "label": "Friendly wave",
+      "category": "gesture",
+      "duration_seconds": 4.2,
+      "fps": 30,
+      "frames": [
+        1,
+        127
+      ],
+      "loop": true,
+      "crossfade_seconds": 0.32,
+      "root_motion": false,
+      "motion_version": 3,
+      "source": "original authored choreography",
+      "contact_solver": "analytical two-bone IK, world-space ankle targets",
+      "description": "Authored runway movement; narrow contacts, hip/chest counter-sway and eased gestures",
+      "heel_pitch_degrees": 25.0,
+      "heel_ankle_lift_m": {
+        "l": 0.06131279096007347,
+        "r": 0.06131279096007347
+      }
+    },
+    {
+      "id": "talk",
+      "clip": "talk",
+      "label": "Conversational gesture",
+      "category": "conversation",
+      "duration_seconds": 5.2,
+      "fps": 30,
+      "frames": [
+        1,
+        157
+      ],
+      "loop": true,
+      "crossfade_seconds": 0.32,
+      "root_motion": false,
+      "motion_version": 3,
+      "source": "original authored choreography",
+      "contact_solver": "analytical two-bone IK, world-space ankle targets",
+      "description": "Authored runway movement; narrow contacts, hip/chest counter-sway and eased gestures",
+      "heel_pitch_degrees": 25.0,
+      "heel_ankle_lift_m": {
+        "l": 0.06131279096007347,
+        "r": 0.06131279096007347
+      }
+    }
+  ],
+  "appearance_version": 5,
+  "head_refinement": "head_refinement_v5.json",
+  "body_refinement": "body_refinement_v4.json",
+  "physics_rig": "physicsrig.json",
+  "heel_contract": "heel_contract.json",
+  "wardrobe_revision": "5.4",
+  "appearance_revision": "5.6",
+  "appearance_refinement": "appearance_refinement_v54.json",
+  "default_outfit": "signature",
+  "outfits": {
+    "signature": {
+      "label": "Signature",
+      "meshes": [
+        "Bikini back tie",
+        "Bikini center tie",
+        "Bikini halter -1",
+        "Bikini halter 1",
+        "Harley_Jacket",
+        "Harley_Leather_Trousers",
+        "Symbol edge 0",
+        "Symbol edge 1"
+      ]
+    },
+    "office": {
+      "label": "Office",
+      "meshes": [
+        "Harley_Office_Top",
+        "Harley_Office_Skirt",
+        "Harley_Office_Lining"
+      ]
+    },
+    "harlequin": {
+      "label": "Harlequin",
+      "meshes": [
+        "Harley_Harlequin_Top",
+        "Harley_Harlequin_Shorts"
+      ]
+    },
+    "beach": {
+      "label": "Beach",
+      "meshes": [
+        "Harley_Beach_Triangle_R",
+        "Harley_Beach_Triangle_L",
+        "Harley_Beach_Bikini_back_tie",
+        "Harley_Beach_Bikini_center_tie",
+        "Harley_Beach_Bikini_halter_-1",
+        "Harley_Beach_Bikini_halter_1",
+        "Harley_Beach_Bottom"
+      ]
+    }
+  },
+  "outfit_manifest": "outfits.json",
+  "rig": {
+    "name": "Harley_Rig",
+    "type": "MPFB game_engine + hair/jaw",
+    "bones": [
+      "Root",
+      "pelvis",
+      "spine_01",
+      "spine_02",
+      "spine_03",
+      "clavicle_l",
+      "upperarm_l",
+      "lowerarm_l",
+      "hand_l",
+      "index_01_l",
+      "index_02_l",
+      "index_03_l",
+      "middle_01_l",
+      "middle_02_l",
+      "middle_03_l",
+      "pinky_01_l",
+      "pinky_02_l",
+      "pinky_03_l",
+      "ring_01_l",
+      "ring_02_l",
+      "ring_03_l",
+      "thumb_01_l",
+      "thumb_02_l",
+      "thumb_03_l",
+      "clavicle_r",
+      "upperarm_r",
+      "lowerarm_r",
+      "hand_r",
+      "index_01_r",
+      "index_02_r",
+      "index_03_r",
+      "middle_01_r",
+      "middle_02_r",
+      "middle_03_r",
+      "pinky_01_r",
+      "pinky_02_r",
+      "pinky_03_r",
+      "ring_01_r",
+      "ring_02_r",
+      "ring_03_r",
+      "thumb_01_r",
+      "thumb_02_r",
+      "thumb_03_r",
+      "neck_01",
+      "head",
+      "hair_l",
+      "hair_l_mid",
+      "hair_l_tip",
+      "hair_r",
+      "hair_r_mid",
+      "hair_r_tip",
+      "jaw",
+      "chest_l",
+      "chest_r",
+      "thigh_l",
+      "calf_l",
+      "foot_l",
+      "ball_l",
+      "thigh_r",
+      "calf_r",
+      "foot_r",
+      "ball_r",
+      "glute_l",
+      "glute_r"
+    ],
+    "head": "head",
+    "jaw": "jaw",
+    "root": "Root",
+    "hair": [
+      "hair_l",
+      "hair_r"
+    ]
+  },
+  "units": "meters",
+  "up_axis": "Y in GLB; Z in Blender",
+  "source_license": "CC0-1.0 assets; MPFB source GPL-3.0",
+  "limitations": [
+    "Authored first-version character, inspired by approved references; not a photogrammetric reconstruction.",
+    "Authored motion with analytic foot-contact IK; locomotion contact assumes viewer speed matches manifest nominal gait speed."
+  ],
+  "runtime_editable_source": "harley_lod.blend",
+  "lod_report": "lod_report.json",
+  "metrics": {
+    "bone_count": 64,
+    "gltf_joint_count": 64,
+    "reference_height_m": 1.6551257473684784,
+    "mesh_count": 34,
+    "primitive_count": 42,
+    "exported_vertices_including_material_splits": 120428,
+    "triangles": 219962,
+    "weighted_vertices": 120428,
+    "max_weight_sum_error": 1.4528632164001465e-07,
+    "clip_count": 15,
+    "texture_count": 11,
+    "glb_bytes": 34139364,
+    "glb_sha256": "077417da839ce52481cf1bb2de72c60eeb86b80b31e34c892712638aa09c7b33",
+    "motion_reference_scale": 1.0000000003238412,
+    "locomotion": {
+      "walk": {
+        "speedMps": 0.5000000001619206,
+        "cycleSeconds": 1.2,
+        "strideLengthM": 0.6000000001943047,
+        "stanceFraction": 0.62,
+        "neutralPhase": 0.0
+      },
+      "playful_strut": {
+        "speedMps": 0.4000000001295365,
+        "cycleSeconds": 1.4,
+        "strideLengthM": 0.5600000001813511,
+        "stanceFraction": 0.62,
+        "neutralPhase": 0.0
+      }
+    }
+  },
+  "validation_report": "validation_report.json",
+  "texture_manifest": "texture_manifest.json",
+  "provenance": "provenance.json",
+  "secondary_region_report": "secondary_region_report.json",
+  "secondary_weight_report": "secondary_weight_report.json",
+  "face_hair_footwear_refinement": "appearance_refinement_v54.json",
+  "office_fit": "appearance_refinement_v54.json",
+  "detailed_checks": [],
+  "contact_contract": "foot-contact-contract-v54.json",
+  "flowing_hair_refinement": "final_frayed_hair_v54.json",
+  "runtime_animation_policy": "Core shipped set: idle, walk, wave, talk. Legacy demo clips are not exposed. New custom clips remain supported."
+}

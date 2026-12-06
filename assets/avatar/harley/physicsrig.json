@@ -1,0 +1,340 @@
+{
+  "version": 2,
+  "bones": [
+    {
+      "bone": "chest_l",
+      "parent": "spine_03",
+      "center_world_m": [
+        0.05446324497461319,
+        -0.1742151975631714,
+        1.1815481185913086
+      ],
+      "radius_m": [
+        0.105,
+        0.12,
+        0.105
+      ],
+      "peak_weight": 0.75,
+      "max_rotation_rad": 0.0,
+      "max_translation_m": 0.004,
+      "response": {
+        "frequency": 3.6,
+        "damping": 0.52,
+        "drive": {
+          "x": 1.2,
+          "y": 2.1,
+          "z": 1.2
+        }
+      }
+    },
+    {
+      "bone": "glute_l",
+      "parent": "pelvis",
+      "center_world_m": [
+        0.08,
+        0.101,
+        0.842
+      ],
+      "radius_m": [
+        0.09,
+        0.08,
+        0.09
+      ],
+      "peak_weight": 0.78,
+      "max_rotation_rad": 0.0,
+      "max_translation_m": 0.009
+    },
+    {
+      "bone": "chest_r",
+      "parent": "spine_03",
+      "center_world_m": [
+        -0.05446324497461319,
+        -0.1742151975631714,
+        1.1815481185913086
+      ],
+      "radius_m": [
+        0.105,
+        0.12,
+        0.105
+      ],
+      "peak_weight": 0.75,
+      "max_rotation_rad": 0.0,
+      "max_translation_m": 0.004,
+      "response": {
+        "frequency": 3.6,
+        "damping": 0.52,
+        "drive": {
+          "x": 1.2,
+          "y": 2.1,
+          "z": 1.2
+        }
+      }
+    },
+    {
+      "bone": "glute_r",
+      "parent": "pelvis",
+      "center_world_m": [
+        -0.08,
+        0.101,
+        0.842
+      ],
+      "radius_m": [
+        0.09,
+        0.08,
+        0.09
+      ],
+      "peak_weight": 0.78,
+      "max_rotation_rad": 0.0,
+      "max_translation_m": 0.009
+    }
+  ],
+  "body_spring": {
+    "frequency_hz": 2.8,
+    "damping_ratio": 0.4,
+    "force_gain_xyz": [
+      6.8,
+      8.0,
+      6.8
+    ],
+    "max_world_translation_length_m": 0.03,
+    "default_strength": 0.55
+  },
+  "purpose": "Surface-centered bounded clothed secondary movement; no rest-pose inflation.",
+  "hair_chains": [
+    {
+      "side": "l",
+      "root": "hair_l",
+      "sections": [
+        {
+          "bone": "hair_l",
+          "parent": "head",
+          "head_world_m": [
+            0.06911999732255936,
+            0.0005200020968914032,
+            1.5919499397277832
+          ],
+          "tail_world_m": [
+            0.13439999520778656,
+            -0.015800001099705696,
+            1.3867499828338623
+          ],
+          "local_axes_world": [
+            [
+              0.9011515378952026,
+              -0.30229082703590393,
+              0.31072449684143066
+            ],
+            [
+              0.30229073762893677,
+              -0.07557269185781479,
+              -0.9502152800559998
+            ],
+            [
+              0.3107234239578247,
+              0.950215220451355,
+              0.023277360945940018
+            ]
+          ],
+          "frequency_hz": 2.6,
+          "damping_ratio": 0.65,
+          "drive_gain": 5.5,
+          "max_swing_rad": 0.14,
+          "translation_allowed": false,
+          "scale_allowed": false
+        },
+        {
+          "bone": "hair_l_mid",
+          "parent": "hair_l",
+          "head_world_m": [
+            0.19250640273094177,
+            0.02524591237306595,
+            1.525018572807312
+          ],
+          "tail_world_m": [
+            0.15318065881729126,
+            -0.017235271632671356,
+            1.3872852325439453
+          ],
+          "local_axes_world": [
+            [
+              0.9371659755706787,
+              -0.3021843731403351,
+              -0.17437568306922913
+            ],
+            [
+              -0.26321715116500854,
+              -0.28433728218078613,
+              -0.9218841195106506
+            ],
+            [
+              0.22899660468101501,
+              0.9098553657531738,
+              -0.3460110127925873
+            ]
+          ],
+          "frequency_hz": 2.15,
+          "damping_ratio": 0.65,
+          "drive_gain": 7.0,
+          "max_swing_rad": 0.2,
+          "translation_allowed": false,
+          "scale_allowed": false
+        },
+        {
+          "bone": "hair_l_tip",
+          "parent": "hair_l_mid",
+          "head_world_m": [
+            0.15318065881729126,
+            -0.017235271632671356,
+            1.3872852325439453
+          ],
+          "tail_world_m": [
+            0.18917955458164215,
+            -0.08018318563699722,
+            1.2945036888122559
+          ],
+          "local_axes_world": [
+            [
+              0.8160368204116821,
+              -0.2792441248893738,
+              0.5060733556747437
+            ],
+            [
+              0.305704265832901,
+              -0.53455650806427,
+              -0.7879050970077515
+            ],
+            [
+              0.49054211378097534,
+              0.797666609287262,
+              -0.3508509397506714
+            ]
+          ],
+          "frequency_hz": 1.75,
+          "damping_ratio": 0.65,
+          "drive_gain": 8.0,
+          "max_swing_rad": 0.24,
+          "translation_allowed": false,
+          "scale_allowed": false
+        }
+      ]
+    },
+    {
+      "side": "r",
+      "root": "hair_r",
+      "sections": [
+        {
+          "bone": "hair_r",
+          "parent": "head",
+          "head_world_m": [
+            -0.06911999732255936,
+            0.0005200020968914032,
+            1.5919499397277832
+          ],
+          "tail_world_m": [
+            -0.13439999520778656,
+            -0.015800001099705696,
+            1.3867499828338623
+          ],
+          "local_axes_world": [
+            [
+              0.9011515378952026,
+              0.30229082703590393,
+              -0.31072449684143066
+            ],
+            [
+              -0.30229073762893677,
+              -0.07557269185781479,
+              -0.9502152800559998
+            ],
+            [
+              -0.3107234239578247,
+              0.950215220451355,
+              0.023277360945940018
+            ]
+          ],
+          "frequency_hz": 2.6,
+          "damping_ratio": 0.65,
+          "drive_gain": 5.5,
+          "max_swing_rad": 0.14,
+          "translation_allowed": false,
+          "scale_allowed": false
+        },
+        {
+          "bone": "hair_r_mid",
+          "parent": "hair_r",
+          "head_world_m": [
+            -0.193402498960495,
+            0.025922035798430443,
+            1.5250494480133057
+          ],
+          "tail_world_m": [
+            -0.1549272984266281,
+            -0.015964556485414505,
+            1.3868634700775146
+          ],
+          "local_axes_world": [
+            [
+              0.9379494190216064,
+              0.3025612235069275,
+              0.16944032907485962
+            ],
+            [
+              0.2574749290943146,
+              -0.28030383586883545,
+              -0.924736499786377
+            ],
+            [
+              -0.23229388892650604,
+              0.9109810590744019,
+              -0.3408123850822449
+            ]
+          ],
+          "frequency_hz": 2.15,
+          "damping_ratio": 0.65,
+          "drive_gain": 7.0,
+          "max_swing_rad": 0.2,
+          "translation_allowed": false,
+          "scale_allowed": false
+        },
+        {
+          "bone": "hair_r_tip",
+          "parent": "hair_r_mid",
+          "head_world_m": [
+            -0.1549272984266281,
+            -0.015964556485414505,
+            1.3868634700775146
+          ],
+          "tail_world_m": [
+            -0.19100657105445862,
+            -0.07887832820415497,
+            1.2940454483032227
+          ],
+          "local_axes_world": [
+            [
+              0.815864622592926,
+              0.27919504046440125,
+              -0.5063779354095459
+            ],
+            [
+              -0.3062954246997833,
+              -0.5341073274612427,
+              -0.7879796624183655
+            ],
+            [
+              -0.4904598593711853,
+              0.7979846000671387,
+              -0.35024234652519226
+            ]
+          ],
+          "frequency_hz": 1.75,
+          "damping_ratio": 0.65,
+          "drive_gain": 8.0,
+          "max_swing_rad": 0.24,
+          "translation_allowed": false,
+          "scale_allowed": false
+        }
+      ]
+    }
+  ],
+  "runtime_envelope_note": "Body springs translate only: chest10mm with3.6Hz/.52damping/1.2,2.1,1.2drive; glutes30mm retain2.8Hz/.4damping/6.8,8,6.8drive. Authored rotations remain."
+}

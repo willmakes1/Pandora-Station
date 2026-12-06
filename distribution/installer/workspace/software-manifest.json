@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "platform": "linux-x86_64-ubuntu-24.04-wsl2",
+  "source_review_date": "2026-12-05",
+  "model_downloads": false,
+  "fully_offline_install": false,
+  "payloads": [
+    {
+      "file": "ubuntu-24.04.5-wsl-amd64.wsl",
+      "bytes": 388975696,
+      "sha256": "bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e",
+      "url": "https://releases.ubuntu.com/noble/ubuntu-24.04.5-wsl-amd64.wsl",
+      "hash_source": "https://releases.ubuntu.com/noble/SHA256SUMS",
+      "license": "Ubuntu distribution; individual package licenses and copyright notices inside /usr/share/doc"
+    },
+    {
+      "file": "OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.3.AppImage",
+      "bytes": 201165304,
+      "sha256": "9f267beb0d6264d0326c888616d2a5a81461acb847de1c44a5a3178b3049b89a",
+      "url": "https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.3/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.3.AppImage",
+      "license": "AGPL-3.0; corresponding source included in orca-source-40c0512.tar.gz; dependency notices in archive"
+    },
+    {
+      "file": "orca-source-40c0512.tar.gz",
+      "bytes": 129956647,
+      "sha256": "e4e0d4701ef2cdbeca1a03140bb5b58fcc3c2b5161eb4304a6cea123f60b64c3",
+      "url": "https://codeload.github.com/OrcaSlicer/OrcaSlicer/tar.gz/40c05129f566f3aef354ef4f9a6b3761fc678365",
+      "license": "AGPL-3.0 and component-specific notices preserved in source"
+    }
+  ],
+  "install_time_packages": {
+    "blender": "4.0.2+dfsg-1ubuntu8 via signed Ubuntu package repository",
+    "cadquery": "2.8.0 via PyPI binary wheels; transitive hashes recorded by pip --report",
+    "boundary": "Ubuntu bubblewrap and libseccomp2",
+    "other_libraries": "Signed Ubuntu packages; installed versions recorded in /var/lib/pandora-install/packages.tsv"
+  },
+  "validation": "2026-12-05 isolated fresh app and Ubuntu WSL2 install: Python boundary checks, Blender save, CadQuery export, Orca CLI help and avatar save/reopen passed; no model inference or printer dispatch. Existing Windows/WSL prerequisites were reused, not a pristine OS test."
+}

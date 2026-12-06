@@ -1,0 +1,23 @@
+PyQt6==6.10.1
+PyQt6-Qt6==6.10.1
+PyQt6-sip==13.10.2
+numpy>=1.26
+sounddevice>=0.5,<1
+soundfile>=0.13,<1
+faster-whisper==1.2.1
+ctranslate2==4.8.5
+scipy>=1.14,<2
+huggingface-hub>=0.34,<3
+filelock>=3.12,<4
+jsonschema==4.25.1
+yt-dlp[default]>=2026.10.26
+imageio-ffmpeg>=0.6,<1
+Jinja2>=3.1.6,<4
+Pillow>=11,<13
+kuzu==0.11.3
+quickjs-ng==0.18.0.1
+PyQt6-WebEngine==6.10.0
+PyQt6-WebEngine-Qt6==6.10.1
+
+# Local isolated page checks reuse the installed Edge/Chrome; no browser/model pull.
+playwright>=1.65.2,<2

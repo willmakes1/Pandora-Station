@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "bundled_python": true,
+  "bundled_wheels": false,
+  "bundled_workspace": false,
+  "runtime_downloads": [
+    {
+      "component": "strata",
+      "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.26/strata-q4-lite-0.1.74-windows-x86_64-cuda-cuda12.tar.gz",
+      "bytes": 966723948,
+      "sha256": "2954fdefa51d8473efe011391f5784147ef52bafd04277edc76fc4d4c38e7d96"
+    }
+  ]
+}

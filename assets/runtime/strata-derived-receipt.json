@@ -1,0 +1,53 @@
+{
+  "source_commit": "119f81f2eff98c9a4516fe563c90cb51ff9fd9f3",
+  "source_model": "qwen4-35b-a3b-q4",
+  "source_revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+  "experts_bin_duplicated": false,
+  "small_projections_bf16_rounded": true,
+  "files": {
+    "expert-profile.bin": {
+      "size": 81944,
+      "sha256": "2d2b771dcf90d3a9d56b0ebb4180717eade94adbf4392308dfe90782040a292c"
+    },
+    "trunk40.gguf": {
+      "size": 23070448768,
+      "sha256": "5b554d635155df5b9af66edd557017b68d413b4b0ec003e0459b83d6e01eb9b4"
+    },
+    "pack/conversions.json": {
+      "size": 131873,
+      "sha256": "c330d2390b0d0a9cbcf20e9fd355ad90c922e1ab04c2e39713c01230c1950556"
+    },
+    "pack/dense.bin": {
+      "size": 809652736,
+      "sha256": "4b32dbcec8515ed55475e3e7c52069bb9df5174d4ed33e601bf1dba164ab893f"
+    },
+    "pack/index.txt": {
+      "size": 77103,
+      "sha256": "b45023b64479b0f0f6f4fe425fc2f99eb2f97ee25b96fb5f1796406f4ce728a8"
+    },
+    "pack/native_experts.txt": {
+      "size": 2689,
+      "sha256": "76977fb1abac7668588fb50e17370ced658c76a0197ff37c4a062188fa173522"
+    },
+    "pack/tokenizer/chat_template.jinja": {
+      "size": 11373,
+      "sha256": "50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78"
+    },
+    "pack/tokenizer/merges.txt": {
+      "size": 3600844,
+      "sha256": "080cf95432173729d160346b7882bd2a644b07f7a3813a3eb73f4e66787bfde9"
+    },
+    "pack/tokenizer/tokenizer.json": {
+      "size": 536,
+      "sha256": "3fb7a67360ce4d41c7092eb6411f8f4925bed65ea99cbe57ed19f2ffe4ae7ea5"
+    },
+    "pack/tokenizer/token_type.json": {
+      "size": 744960,
+      "sha256": "4b6efcb1612066847b5ad7522d44908d311484f022bd521f470daa621c29db36"
+    },
+    "pack/tokenizer/vocab.json": {
+      "size": 5737005,
+      "sha256": "4ba64f0332abcfb0b600b7df1537d1e836e68009d5fb7cdb77339738dc6365c4"
+    }
+  }
+}

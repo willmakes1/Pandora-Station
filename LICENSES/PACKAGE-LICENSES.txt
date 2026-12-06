@@ -1,0 +1,62 @@
+# Licensing
+
+## Original Pandora code: 0BSD
+
+Original Pandora Station source code, installer scripts and documentation are
+provided under the [BSD Zero Clause License](LICENSE), except where a file or
+third-party notice states different terms. You may use, modify, redistribute and
+sell this original work without a fee or an attribution requirement. There is
+no warranty. This license applies only to rights the contributors actually hold.
+
+This is an explicit permission grant, not the absence of a license. It does not
+relicense copied dependencies, model weights or other people's assets.
+
+## Combined application and third-party software
+
+The desktop application uses PyQt6 and PyQt6-WebEngine under GPL version 3.
+Redistribution of a combined application using those GPL components must satisfy
+GPLv3, including its applicable source and notice requirements. The included
+[GPLv3 text](LICENSES/GPL-3.0-only.txt) documents those terms. The project's original
+files remain independently reusable under 0BSD; this does not remove the GPL
+requirements of the combination. No commercial PyQt license is assumed.
+
+Other libraries and separate programs retain their own licenses. The installer
+ships Python and the reviewed llama.cpp and image-generation inference programs with their notices.
+It obtains pinned Strata binaries, Python wheels and workspace software directly from their
+original distributors after software-install consent. These downloads use exact
+versions, sizes and hashes. They are not present in the unmodified installer ZIP.
+This avoids redistributing incomplete binary/source bundles for Qt, FFmpeg and
+Linux workspace components. It is not permission to redistribute a populated
+installation or download cache without meeting those components' licenses.
+
+Read LICENSES/THIRD-PARTY-NOTICES.txt in the installer packet for its inventory and license
+locations. Standalone programs, proprietary redistributable libraries and model
+weights are not relicensed under the project's license. Do not represent the
+whole dependency stack as 0BSD or public domain.
+
+## Artwork
+
+Original project artwork is dedicated under CC0-1.0 to the extent contributors
+hold the relevant rights. MakeHuman-derived base assets are CC0; three.js is MIT.
+See [LICENSES/ASSET-NOTICES.txt](LICENSES/ASSET-NOTICES.txt) for scope, source attribution and excluded
+reference content. Names, trademarks, character rights and likeness rights are
+not granted. No entertainment-franchise affiliation or endorsement is claimed.
+
+## Models and user content
+
+Models are downloaded separately only after approval. Each model's license is
+independent of its runtime and the Pandora source license. Imported user content,
+voice recordings and later generated outputs are not automatically covered by
+these project licenses.
+
+## Sources for this decision
+
+- [OSI: 0BSD](https://opensource.org/license/0bsd)
+- [No-license consequences](https://choosealicense.com/no-permission/)
+- [PyQt licensing](https://www.riverbankcomputing.com/software/pyqt/intro)
+- [PyQt-WebEngine licensing](https://www.riverbankcomputing.com/software/pyqtwebengine/intro)
+- [GNU: GPL library combinations](https://www.gnu.org/licenses/gpl-faq.html#IfLibraryIsGPL)
+
+Review date: December 6, 2026. This inventory review is not a representation of
+rights in private files, unbundled dependencies, future updates or third-party
+characters. Nothing has been published as part of this build.

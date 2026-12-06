@@ -1,0 +1,28 @@
+# Third-party software and provenance
+
+Pandora's original code is available under **0BSD**; see `LICENSE` and `app/LICENSING.md` for scope. Third-party software keeps its own license. The installed application uses GPL-3.0-only PyQt bindings, so distributing a combined PyQt application must comply with GPLv3. The 0BSD grant does not remove that obligation or change anyone else's license.
+
+## What this packet supplies
+
+The packet contains editable Pandora source, reviewed assets, a Python installer and pinned llama.cpp / stable-diffusion.cpp inference software, plus public Strata serving source. Model weights, private memory, credentials, work history and voice samples are excluded. Python wheels, the Strata binary archive and the Ubuntu/Orca workspace downloads are acquired from their original distributors during installation, with hashes checked. Internet is needed for this software setup; model download approval is separate.
+
+| Software | License / terms | Evidence and handling |
+| --- | --- | --- |
+| Python 3.13.17 | PSF-2.0 plus historical/component notices | Official unchanged installer; `installer/legal/Python-3.13.17-LICENSE.txt`, [release/source](https://www.python.org/downloads/release/python-31317/). This compatibility pin is not a newest-version claim. |
+| PyQt6 6.10.1, PyQt6-WebEngine 6.10.0 | GPL-3.0-only | Downloaded from PyPI; not carried as binary wheels in this packet. [Riverbank licensing](https://www.riverbankcomputing.com/software/), [PyQt6 package](https://pypi.org/project/PyQt6/). |
+| Qt6 / Qt WebEngine 6.10.1 wheels | LGPLv3 and component-specific terms | Downloaded separately. Preserve installed license texts and replaceable libraries. Redistributing installed copies requires the relevant corresponding sources and other license conditions. [Qt obligations](https://www.qt.io/development/open-source-lgpl-obligations), [WebEngine licenses](https://doc.qt.io/qtforpython-6/overviews/qtwebengine-licensing.html). |
+| Other Python wheels | See `python_manifest.json` and each wheel's license files | Downloaded from pinned original package distributions. Wrapper metadata is not the license of every embedded binary: `imageio-ffmpeg` includes FFmpeg; SoundFile includes LGPL libsndfile. |
+| llama.cpp b12977 | MIT plus dependencies | Full MIT and LLVM notices in `payloads/runtimes/notices` and runtime directory. [Pinned source](https://github.com/ggml-org/llama.cpp/tree/b12977). |
+| Strata v0.2.26 / engine 0.1.74 | MIT plus dependencies | Public serving source and MIT/vendor licenses are bundled. The pinned original binary archive is downloaded directly from upstream; its CUDA/MSVC notices stay with it. [Pinned source](https://github.com/Niko1221/Strata/tree/119f81f2eff98c9a4516fe563c90cb51ff9fd9f3). |
+| stable-diffusion.cpp master-1053-5a1ba5d | MIT; ggml MIT; libwebp/libwebm BSD | Upstream notices retained beside programs and in `payloads/runtimes/notices`. [Pinned source](https://github.com/leejet/stable-diffusion.cpp/tree/5a1ba5d895bec4e07deab80d6d791721cd59d9c2). |
+| NVIDIA CUDA runtime / cuBLAS | NVIDIA CUDA SDK terms; not 0BSD or GPL | Unmodified redistributable runtime libraries in app-private runtime folders; no display driver. Exact CUDA 12.4 terms in `installer/legal/NVIDIA-CUDA-12.4.1-EULA.html`; Strata carries its CUDA 12.9/13.0 terms. [Redistribution conditions and Attachment A](https://docs.nvidia.com/cuda/archive/12.4.1/eula/index.html). |
+| Microsoft Visual C++ runtime | Microsoft terms; not open source | Strata's three MSVC DLLs are not supplied in the packet; they arrive in the original upstream archive on the recipient. Preserve upstream notice and recipient terms in `installer/legal/Microsoft-Visual-C-Runtime-2022.txt`. Further redistribution is governed by Visual Studio redistribution rights, not Pandora's license. [Microsoft guidance](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170). |
+| Ubuntu WSL, Blender, CadQuery, Orca and Linux packages | Per-package terms; Blender GPL, Orca AGPL-3.0 | Workspace payloads are obtained from official upstream endpoints on the recipient. Package licenses remain in the installed system. Orca's exact source archive is also acquired; that archive alone is not a claim to supply every AppImage dependency's corresponding source. |
+
+`runtime_manifest.json` identifies every native file and hash. `python_manifest.json` records the exact wheel versions, hashes and metadata. Workspace versions and origins are in `installer/workspace/software-manifest.json`. Additional legal snapshots record their origins and hashes in `installer/legal/SOURCE.json`.
+
+## Redistribution boundary
+
+Forward the original packet, not the populated installation, VM or download cache. Once installed, those locations contain separately licensed software and the recipient's private data. Anyone redistributing an installed copy must independently meet GPL/LGPL/AGPL, NVIDIA, Microsoft and other applicable requirements. Calling a packet “private” does not waive those terms.
+
+Native engines run as separate programs; their licenses are not reassigned to the GUI, and the GUI's license does not relicense proprietary runtime libraries. No noncommercial-only restriction is added to Pandora's original code. Models have separate licenses and are not bundled. Asset and trademark scope is documented separately; this packet grants no rights to third-party character identities or trademarks.
