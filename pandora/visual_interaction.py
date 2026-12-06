@@ -1,0 +1,499 @@
+"""Reusable observe/decide/act sessions and fixed offline interaction service."""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+import threading
+import time
+import uuid
+
+from .conversation import LocalServiceError
+from .inference_failures import CANCELLATION_ERRORS
+from .visual_decision import CachedVisualDecisionAdapter, VisualDecisionError, VisualInferenceError
+
+
+def _pixels(state):
+    image = state['observation']
+    return {key: image[key] for key in ('frame_png', 'width', 'height')}
+
+
+def _accepted_runs(receipts):
+    """Lossless run-length encoding; order and every accepted action survive."""
+    runs = []
+    for receipt in receipts:
+        action = receipt['action']
+        if runs and runs[-1]['action'] == action:
+            runs[-1]['count'] += 1
+        else:
+            runs.append({'action': deepcopy(action), 'count': 1})
+    return runs
+
+
+class VisualSession:
+    """The environment alone judges actions; the model sees no evaluator state.
+
+    An environment may supply a host-only ``observation_epoch`` that changes on
+    a stage/scene transition requiring a fresh decision. It stays stable during
+    ordinary actions; absent tokens preserve normal model-chosen batch lengths.
+    The token is compared only, never included in the model's observations.
+    """
+    def __init__(self, environment, planner, goal='Play the game. Your goal is to win.'):
+        self.environment, self.planner, self.goal = environment, planner, goal
+        self.state, self.notes, self.recent = None, '', []
+        self.moves = self.resets = self.total_actions = self.invalid_decisions = 0
+        self.transport_failures = self.inference_failures = 0
+        self.inference_seconds = self.environment_seconds = 0.
+        self.correction = ''
+        self.last_execution = None
+        self.last_sequence_receipts = []
+        self.last_evidence_commit = None
+        self.last_checkpoint = None
+        self.previous_session = None
+        from .visual_evidence import VisualEvidenceLedger
+        self.evidence = VisualEvidenceLedger()
+        self.recalled_evidence = None
+        self.action_callback = None
+        self.checkpoint_callback = None
+        self._closed = self._uncertain = False
+        self._operation = threading.Lock()
+
+    def start(self):
+        if self._closed or self.state is not None:
+            raise ValueError('A visual session can only start once.')
+        started = time.perf_counter()
+        try:
+            self.state = self.environment.reset()
+            self.evidence.start(_pixels(self.state))
+        finally:
+            self.environment_seconds += time.perf_counter() - started
+        return self.state
+
+    def export_learning_checkpoint(self):
+        """Carry actual session-end feedback, never an uncertain world state."""
+        if self.state is None or self._uncertain:
+            return None
+        return deepcopy({'version': 1, 'notes': self.notes,
+            'final_observation': _pixels(self.state), 'last_execution': self.last_execution,
+            'executed_action_runs': (self.last_checkpoint or {}).get('executed_action_runs', []),
+            'accepted_action_count': self.total_actions, 'session_ended': True,
+            'terminal_observed': bool(self.state.get('terminal'))})
+
+    def import_learning_checkpoint(self, checkpoint):
+        """Import experience only into a fresh, already initialized session."""
+        from .visual_decision import validate_learning_checkpoint
+        if (self._closed or self.state is None or self.total_actions or self.recent
+                or self.last_execution is not None or self.previous_session is not None):
+            raise ValueError('Learning experience can only enter a fresh initialized session.')
+        checked = validate_learning_checkpoint(checkpoint,
+            notes_chars=getattr(getattr(self.planner, 'limits', None), 'notes_chars', 4000))
+        self.notes = checked['notes']
+        self.previous_session = checked
+
+    def step(self, cancel):
+        from .action_sequences import run_action_sequence
+        from .visual_decision import _validator
+        if not self._operation.acquire(blocking=False):
+            raise RuntimeError('A visual decision is already running.')
+        try:
+            self.last_evidence_commit = None
+            if self._closed or self.state is None or self._uncertain:
+                raise RuntimeError('The visual session is unavailable; start a new session.')
+            if self.state.get('terminal'):
+                raise ValueError('This attempt has ended; close it before starting another.')
+            if cancel.is_set():
+                return None
+            self.last_sequence_receipts = []
+            inference_started = time.perf_counter()
+            try:
+                try:
+                    evidence = {}
+                    if getattr(self.planner, 'supports_evidence_recall', False):
+                        evidence.update(evidence_ledger=self.evidence, recalled_evidence=self.recalled_evidence)
+                    if self.previous_session is not None:
+                        evidence['previous_session'] = deepcopy(self.previous_session)
+                    elif self.last_checkpoint is not None:
+                        evidence['sequence_checkpoint'] = deepcopy(self.last_checkpoint)
+                    omitted = self.total_actions - len(self.recent)
+                    if omitted:
+                        evidence['history_actions_omitted'] = omitted
+                    decision = self.planner.decide(_pixels(self.state), action_schema=self.state['action_schema'],
+                        goal=self.goal, recent=self.recent, notes=self.notes, correction=self.correction, cancel=cancel,
+                        **evidence,
+                        **({'execution':deepcopy(self.last_execution)} if self.last_execution else {}),
+                        **({'observation_frames':[{key: frame[key] for key in ('frame_png','width','height')}
+                            for frame in self.state['observation_frames']]} if self.state.get('observation_frames') else {}))
+                except CANCELLATION_ERRORS:
+                    cancel.set()
+                    return None
+                except LocalServiceError as exc:
+                    if cancel.is_set():
+                        return None
+                    failure = VisualInferenceError(exc)
+                    if failure.failure.kind == 'cancelled':
+                        cancel.set()
+                        return None
+                    # Retry only inference. The environment has not received an
+                    # action; its live state, notes and execution evidence stand.
+                    self.inference_failures += 1
+                    self.transport_failures += int(failure.failure.retry_same_request)
+                    raise failure from exc
+                if not isinstance(decision, dict):
+                    raise VisualDecisionError('A decision must be a JSON object.')
+                for name, default in (('notes', 4000), ('reason', 800)):
+                    maximum = getattr(getattr(self.planner, 'limits', None), name + '_chars', default)
+                    if not isinstance(decision.get(name), str) or len(decision[name]) > maximum:
+                        raise VisualDecisionError('Decision notes and reason must be text within the stated budgets.')
+                actions = decision.get('actions') if 'actions' in decision else [decision.get('action')]
+                recall = decision.get('recall')
+                belief_updates = decision.get('belief_updates', [])
+                if 'belief_updates' in decision:
+                    from .visual_decision import BELIEF_UPDATES_SCHEMA
+                    if (not getattr(self.planner, 'supports_evidence_recall', False)
+                            or next(_validator(BELIEF_UPDATES_SCHEMA)[1].iter_errors(belief_updates), None) is not None):
+                        raise VisualDecisionError('Belief updates require the public evidence archive and valid claim fields.')
+                    try:
+                        belief_updates = self.evidence.validate_belief_updates(belief_updates)
+                    except (ValueError, KeyError, TypeError) as exc:
+                        raise VisualDecisionError(str(exc)) from exc
+                if recall is not None:
+                    from .visual_decision import RECALL_SCHEMA
+                    if (not getattr(self.planner, 'supports_evidence_recall', False)
+                            or next(_validator(RECALL_SCHEMA)[1].iter_errors(recall), None) is not None):
+                        raise VisualDecisionError('Recall requires a valid evidence request using existing archive IDs.')
+                    try:
+                        self.evidence.lookup(**recall)
+                    except (ValueError, KeyError, TypeError) as exc:
+                        raise VisualDecisionError(str(exc)) from exc
+                if not isinstance(actions, list) or not actions and recall is None and not belief_updates:
+                    raise VisualDecisionError('Select a nonempty action sequence.')
+                initial_schema, validator = _validator(self.state['action_schema'])
+                initial_epoch = deepcopy(self.state.get('observation_epoch'))
+                for action in actions:
+                    if cancel.is_set():
+                        return None
+                    if not isinstance(action, dict) or next(validator.iter_errors(action), None) is not None:
+                        raise VisualDecisionError('Each selected action must match the current action schema.')
+            except VisualDecisionError as exc:
+                if cancel.is_set():
+                    return None
+                from .visual_decision import VisualEvidenceError
+                if isinstance(exc, VisualEvidenceError):
+                    # Preparation failed before inference. Drop only the page
+                    # request so the next turn can choose a smaller one.
+                    self.recalled_evidence = None
+                self.invalid_decisions += 1
+                self.correction = str(exc)
+                raise
+            finally:
+                inference_elapsed = time.perf_counter() - inference_started
+                self.inference_seconds += inference_elapsed
+            if cancel.is_set():
+                return None
+            evidence_decision = self.evidence.begin_decision(decision['notes'], belief_updates=belief_updates)
+            saved_decision = self.evidence.lookup('decisions', ids=[evidence_decision])['items'][0]
+            revision_ids = [row['revision_id'] for row in saved_decision.get('belief_updates', [])]
+            belief_revisions = (self.evidence.lookup('belief_revisions', ids=revision_ids,
+                                limit=len(revision_ids))['items'] if revision_ids else [])
+            self.planner.last_receipt.update(evidence_decision_id=evidence_decision,
+                                            belief_revisions=deepcopy(belief_revisions))
+            committed = {'evidence_decision_id': evidence_decision, 'belief_revisions': deepcopy(belief_revisions)}
+            self.last_evidence_commit = deepcopy(committed)
+            if not actions:
+                self.recalled_evidence = deepcopy(recall)
+                self.notes, self.correction = decision['notes'], ''
+                feedback = self.evidence.last_batch_feedback()
+                self.planner.last_receipt['batch_feedback'] = deepcopy(feedback)
+                # A read-only memory turn is not a new world checkpoint. Keep
+                # the previous accepted prefix and images for later reasoning.
+                return {'state': self.state, 'decision': decision, **committed,
+                    'decision_receipt': deepcopy(self.planner.last_receipt),
+                    'inference_seconds': inference_elapsed, 'environment_seconds': 0.,
+                    'environment_unchanged': True, 'batch_feedback': deepcopy(feedback),
+                    **({'recall': deepcopy(recall)} if recall is not None else {}), 'sequence_receipts': [],
+                    'sequence': {'status': 'checkpoint', 'planned': 0, 'completed': 0,
+                        'next_index': 0, 'remaining_actions': [],
+                        'reason': 'Updated or retrieved public memory; no environment action executed.'}}
+            environment_before = self.environment_seconds
+            before_observation = deepcopy(_pixels(self.state))
+            failure = []
+
+            def execute(action, index):
+                # The whole batch was checked against this schema before any
+                # action. Reuse its validator, but inspect the live controls
+                # before each execution as well as at the post-action boundary.
+                if self.state.get('observation_epoch') != initial_epoch:
+                    exc = VisualDecisionError('The environment changed; inspect the new observation before continuing.')
+                    failure.append(exc)
+                    raise exc
+                if (self.state['action_schema'] != initial_schema
+                        or next(validator.iter_errors(action), None) is not None):
+                    exc = VisualDecisionError('The next action is no longer available; inspect the new observation.')
+                    self.invalid_decisions += 1
+                    failure.append(exc)
+                    raise exc
+                previous = _pixels(self.state)
+                environment_started = time.perf_counter()
+                try:
+                    state = self.environment.step(action, request_id=uuid.uuid4().hex)
+                except ValueError as exc:
+                    self.invalid_decisions += 1
+                    failure.append(VisualDecisionError('The environment rejected this action; the remaining sequence did not run.'))
+                    raise failure[-1] from exc
+                except BaseException as exc:
+                    # An uncertain effect cannot be replayed from a stale frame.
+                    self._uncertain = True
+                    failure.append(exc)
+                    raise
+                finally:
+                    elapsed = time.perf_counter() - environment_started
+                    self.environment_seconds += elapsed
+                self.state = state
+                self.notes = decision['notes']
+                self.correction = ''
+                self.recent.append({'action':deepcopy(action), 'observation':previous})
+                limit = getattr(getattr(self.planner, 'limits', None), 'recent_actions', 8)
+                self.recent = self.recent[-limit:]
+                self.total_actions += 1
+                if action.get('id') == 'RESET':
+                    self.resets += 1
+                else:
+                    self.moves += 1
+                return {'state':deepcopy(state), 'moves':self.moves, 'resets':self.resets,
+                        'total_actions':self.total_actions, 'environment_seconds':elapsed}
+
+            def record(index, action, result):
+                receipt = {'index':index, 'action':deepcopy(action), **result}
+                self.last_sequence_receipts.append(receipt)
+                before = (before_observation if index == 0 else
+                          _pixels(self.last_sequence_receipts[-2]['state']))
+                self.evidence.record_transition(before, action, _pixels(result['state']),
+                                                decision_id=evidence_decision)
+                self.planner.last_receipt['batch_feedback'] = self.evidence.last_batch_feedback(evidence_decision)
+                # Caller-owned audit persistence completes before another action.
+                # A failure here leaves this action committed and blocks replay.
+                if self.action_callback is not None:
+                    self.action_callback(deepcopy(receipt))
+
+            def checkpoint():
+                if self.state.get('terminal'):
+                    return 'The environment reached a terminal state.'
+                if self.state['action_schema'] != initial_schema:
+                    return 'Available controls changed; observe before selecting more actions.'
+                if self.state.get('observation_epoch') != initial_epoch:
+                    return 'The environment changed; observe before selecting more actions.'
+                if self.checkpoint_callback is not None:
+                    return self.checkpoint_callback()
+                return None
+
+            execution = run_action_sequence(actions, execute=execute, cancel=cancel,
+                                            should_stop=checkpoint, on_result=record)
+            completed = len(self.last_sequence_receipts)
+            self.last_execution = {'status':execution['status'], 'planned':len(actions),
+                'completed':completed, 'next_index':completed,
+                'remaining_actions':deepcopy(actions[completed:])}
+            reason = execution.get('reason') or execution.get('error')
+            if reason:
+                self.last_execution['reason'] = str(reason)
+            if execution['status'] == 'uncertain':
+                self._uncertain = True
+            if not self._uncertain:
+                self.last_checkpoint = {'before_observation': before_observation,
+                    'after_observation': deepcopy(_pixels(self.state)),
+                    'executed_action_runs': _accepted_runs(self.last_sequence_receipts)}
+                if completed:
+                    self.previous_session = None
+                    self.recalled_evidence = deepcopy(recall)
+            if self._uncertain:
+                if failure:
+                    raise failure[-1]
+                raise RuntimeError('An executed action could not be recorded; do not replay the sequence.')
+            if failure and not completed:
+                self.correction = str(failure[-1])
+                raise failure[-1]
+            if not completed and cancel.is_set():
+                return None
+            return {'state':self.state, 'decision':decision, **committed,
+                    'decision_receipt':deepcopy(self.planner.last_receipt),
+                    'batch_feedback': self.evidence.last_batch_feedback(evidence_decision),
+                    'inference_seconds':inference_elapsed,
+                    'environment_seconds':self.environment_seconds-environment_before,
+                    'sequence':deepcopy(self.last_execution),
+                    **({'recall_after_execution': deepcopy(recall)} if recall is not None and completed else {}),
+                    'sequence_receipts':self.last_sequence_receipts}
+        finally:
+            self._operation.release()
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            try:
+                self.environment.close()
+            except Exception as exc:
+                self.close_error = str(exc)
+
+
+class _Cancellation:
+    def __init__(self, external, local):
+        self.external, self.local = external, local
+
+    def is_set(self):
+        return self.local.is_set() or self.external.is_set()
+
+    def set(self):
+        self.local.set()
+
+    def wait(self, timeout=None):
+        end = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            if end is not None and time.monotonic() >= end:
+                return False
+            self.local.wait(.05 if end is None else min(.05, max(0., end-time.monotonic())))
+        return True
+
+
+class VisualInteractionService:
+    """One app-lifetime session; cannot coexist with operator benchmark runs."""
+    def __init__(self, controller, *, environment_factory=None, catalog_provider=None, planner_factory=None):
+        from .arc_environment import ArcEnvironment, catalog
+        self.controller = controller
+        self.environment_factory = environment_factory or ArcEnvironment
+        self.catalog_provider = catalog_provider or catalog
+        self.planner_factory = planner_factory or (lambda settings: CachedVisualDecisionAdapter(
+            controller.reasoning_client(settings), settings['agent_model']))
+        self._lock = threading.RLock()
+        self._cancel = threading.Event()
+        self._closing = threading.Event()
+        self._shutdown_lock = threading.Lock()
+        self.cleanup_thread = None
+        self.cleanup_complete = threading.Event()
+        self._benchmark = False
+        self._session = None
+        self._identifier = self._environment = None
+        self._receipts = {}
+
+    @property
+    def active(self):
+        return self._session is not None
+
+    def has_session(self):
+        return self.active
+
+    def reserve_benchmark(self):
+        if self._closing.is_set():
+            raise RuntimeError('Visual interaction service is closing.')
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError('A visual interaction is still running; close it before starting a benchmark.')
+        try:
+            if self._closing.is_set():
+                raise RuntimeError('Visual interaction service is closing.')
+            if self.active or self._benchmark:
+                raise RuntimeError('Close the current visual interaction before starting a benchmark.')
+            self._benchmark = True
+        finally:
+            self._lock.release()
+
+    def release_benchmark(self):
+        with self._lock:
+            self._benchmark = False
+
+    def _summary(self):
+        session = self._session
+        if session is None:
+            return {'active':False}
+        state = session.state or {}
+        return {'active':True, 'interaction_id':self._identifier, 'environment':self._environment,
+                'terminal':bool(state.get('terminal')), 'outcome':state.get('outcome', 'unknown'),
+                'moves':session.moves, 'resets':session.resets, 'total_actions':session.total_actions,
+                'invalid_decisions':session.invalid_decisions, 'inference_seconds':session.inference_seconds,
+                'environment_seconds':session.environment_seconds,
+                'model':getattr(session.planner, 'model_id', None), 'notes':session.notes,
+                'execution':deepcopy(session.last_execution),
+                'scope':'Only fixed offline environment actions; no desktop/browser/system control.'}
+
+    def interact(self, params, cancel, request_id=None):
+        # The normal mini_task validator is shared with direct service calls.
+        if self._closing.is_set():
+            raise RuntimeError('Visual interaction service is closing.')
+        from .mini_task_contract import validate_mini_task
+        params = validate_mini_task(params)
+        if params['operation'] != 'visual_interact':
+            raise ValueError('Expected a visual_interact operation.')
+        digest = json.dumps(params, sort_keys=True, separators=(',', ':'))
+        with self._lock:
+            if self._closing.is_set() or cancel.is_set() or getattr(self.controller, '_closed', False):
+                raise RuntimeError('Visual interaction interrupted.')
+            if self._benchmark or getattr(self.controller, '_visual_trial_token', None):
+                raise RuntimeError('The benchmark owns visual interactions until it finishes.')
+            if request_id and request_id in self._receipts:
+                previous, result = self._receipts[request_id]
+                if previous != digest:
+                    raise ValueError('This request identity already belongs to a different visual operation.')
+                return deepcopy(result)
+            command = params['command']
+            if command == 'catalog':
+                result = {'environments':self.catalog_provider(), 'offline_only':True}
+            elif command == 'start':
+                if self.active:
+                    raise RuntimeError('Close the current visual interaction before starting another.')
+                catalog = self.catalog_provider()
+                if params['environment'] not in {row['game_id'] for row in catalog}:
+                    raise ValueError('Choose an exact environment ID from the fixed offline catalog.')
+                # Clear only before starting work. Shutdown during environment
+                # creation must never be undone by a late startup completion.
+                self._cancel.clear()
+                settings = dict(self.controller.settings)
+                planner = self.planner_factory(settings)
+                environment = self.environment_factory(params['environment'], seed=0)
+                session = VisualSession(environment, planner, params.get('goal', 'Play the game. Your goal is to win.'))
+                try:
+                    session.start()
+                except BaseException:
+                    session.close()
+                    raise
+                self._session, self._identifier, self._environment = session, uuid.uuid4().hex, params['environment']
+                result = self._summary()
+            else:
+                if not self.active or params['interaction_id'] != self._identifier:
+                    raise ValueError('Use the current interaction_id returned by start.')
+                if command == 'step':
+                    detail = self._session.step(_Cancellation(cancel, self._cancel))
+                    if detail is None:
+                        raise RuntimeError('Visual interaction cancelled before applying an action.')
+                    result = dict(self._summary(), decision=detail['decision'],
+                                  decision_receipt=detail['decision_receipt'])
+                elif command == 'status':
+                    result = self._summary()
+                else:  # close
+                    result = self._summary()
+                    self._session.close()
+                    self._session = None
+                    result.update(active=False, closed=True)
+            if self._closing.is_set():
+                raise RuntimeError('Visual interaction service is closing.')
+            if request_id:
+                self._receipts[request_id] = (digest, deepcopy(result))
+            return result
+
+    def close(self):
+        """Latch cancellation immediately; one owned cleanup thread drains work.
+
+        Never wait on the operation lock or a guest transport from the GUI.
+        The tracked thread acquires ownership only after the active action
+        worker exits, and cannot race environment.close against environment.step.
+        """
+        self._closing.set()
+        self._cancel.set()
+        with self._shutdown_lock:
+            if self.cleanup_thread is not None:
+                return
+            def cleanup():
+                try:
+                    with self._lock:
+                        session, self._session = self._session, None
+                        if session is not None:
+                            session.close()
+                finally:
+                    self.cleanup_complete.set()
+            self.cleanup_thread = threading.Thread(target=cleanup, daemon=True,
+                                                   name='Pandora visual interaction cleanup')
+            self.cleanup_thread.start()

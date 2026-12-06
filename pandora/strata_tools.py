@@ -1,0 +1,563 @@
+"""Local Strata chat adapter with explicit, host-owned JSON contracts.
+
+Strata accepts JSON schemas, but does not implement llama.cpp's GBNF request
+field. Never pass that field through or treat a prompt as constrained decoding.
+Completed structured replies are checked locally before any executable envelope
+is yielded; the dispatcher still owns permissions, live state and execution.
+"""
+from copy import deepcopy
+import ast
+import json
+import re
+
+from .conversation import (LlamaCppClient, OllamaClient, LocalServiceError, LocalGenerationError,
+                           _object_schema, bounded_messages, conversation_budget)
+from .qwen_reasoned_tools import QwenReasonedToolClient
+from .structured_json import StructuredJSONError, parse_structured_json
+
+
+def _only_object_schema(schema):
+    """Preserve the pinned server's object-only response-schema boundary."""
+    if not isinstance(schema, dict):
+        return False
+    if schema.get('type') == 'object':
+        return True
+    for key in ('anyOf', 'oneOf'):
+        branches = schema.get(key)
+        if isinstance(branches, list) and branches and all(_only_object_schema(branch) for branch in branches):
+            return True
+    branches = schema.get('allOf')
+    return isinstance(branches, list) and any(_only_object_schema(branch) for branch in branches)
+
+
+def _schema_copy(schema):
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import SchemaError
+    try:
+        schema = json.loads(json.dumps(schema, allow_nan=False))
+        if not isinstance(schema, dict):
+            raise ValueError('Expected an object schema.')
+        pending = [schema]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                if {'$ref', '$dynamicRef'} & item.keys():
+                    raise ValueError('Only self-contained schemas are supported.')
+                pending.extend(item.values())
+            elif isinstance(item, list):
+                pending.extend(item)
+        Draft202012Validator.check_schema(schema)
+        if not _only_object_schema(schema):
+            raise ValueError('Response schemas must accept only JSON objects at their root.')
+    except (TypeError, ValueError, RecursionError, SchemaError) as exc:
+        raise LocalServiceError('Invalid self-contained Strata response schema.',
+                                failure_kind='configuration') from exc
+    return schema
+
+
+def _schema_prompt_messages(messages, schema):
+    """Keep Strata 0.2.26's exact model-facing contract, validate on the host.
+
+    Upstream structured_chunks drops invalid PUBLIC replies before sending
+    them, leaving repair blind. Moving only that final gate here preserves the
+    prompt while the ordinary SSE transport separates reasoning from content.
+    Never yield executable output before _structured_json validates it.
+    """
+    directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching the JSON Schema below. "
+                 "No Markdown, headings, code fences, commentary, or text outside the JSON. "
+                 "Use every required field, correct types, and only allowed fields. "
+                 "Put all requested writing inside the appropriate JSON string fields.\nJSON Schema:\n" +
+                 json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+    messages = deepcopy(messages)
+    if not messages:
+        raise LocalServiceError('Structured Strata requests require messages.', failure_kind='configuration')
+    if messages[0].get('role') in ('system', 'developer'):
+        content = messages[0].get('content') or ''
+        if isinstance(content, list):
+            # The pinned frontend converts initial system text parts to one
+            # string before adding its directive, without separators.
+            if any(not isinstance(part, dict) or part.get('type') not in ('text', 'input_text', None)
+                   or not isinstance(part.get('text', ''), str) for part in content):
+                raise LocalServiceError('Structured system messages must contain text.', failure_kind='configuration')
+            content = ''.join(part.get('text', '') for part in content)
+        if not isinstance(content, str):
+            raise LocalServiceError('Structured system messages must contain text.', failure_kind='configuration')
+        messages[0]['content'] = content + '\n\n' + directive
+    else:
+        messages.insert(0, {'role': 'system', 'content': directive})
+    return messages
+
+
+def _diagnostic_nodes(nodes):
+    """Expand only host-owned combinators; provider strings are never schemas."""
+    result = []
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, dict):
+            continue
+        result.append(node)
+        for key in ('allOf', 'anyOf', 'oneOf'):
+            pending.extend(node.get(key, []))
+    return result
+
+
+def _diagnostic_path(raw, schema):
+    # Strata 0.2.26 joins path components without JSON Pointer escaping. Only
+    # accept unambiguous, declared field names and actual array positions.
+    nodes, path = _diagnostic_nodes([schema]), []
+    if raw == '/':
+        return path, nodes
+    parts = raw[1:].split('/') if raw.startswith('/') else []
+    if not parts or len(parts) > 12:
+        return [], []
+    for part in parts:
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}|0|[1-9][0-9]{0,8}', part):
+            return [], []
+        children = []
+        key = int(part) if part.isdigit() else part
+        for node in nodes:
+            if isinstance(key, str) and key in node.get('properties', {}):
+                children.append(node['properties'][key])
+            elif isinstance(key, int):
+                prefix = node.get('prefixItems', [])
+                if key < len(prefix):
+                    children.append(prefix[key])
+                elif isinstance(node.get('items'), dict):
+                    children.append(node['items'])
+        if not children:
+            return [], []
+        path.append(key)
+        nodes = _diagnostic_nodes(children)
+    return path, nodes
+
+
+def _diagnostic_keyword(message, nodes):
+    """Recognize pinned jsonschema wording, cross-checked with the actual schema.
+
+    Instance values remain opaque. Shared messages (e.g. anyOf/oneOf and
+    minItems/minLength) are deliberately unknown if more than one fits.
+    """
+    found = set()
+    for node in nodes:
+        if any(message == f'{key!r} is a required property' for key in node.get('required', [])):
+            found.add('required')
+        if node.get('additionalProperties') is False and re.fullmatch(
+                r'Additional properties are not allowed \(.* (?:was|were) unexpected\)', message, re.DOTALL):
+            found.add('additionalProperties')
+        suffixes = {
+            'enum': f" is not one of {node.get('enum')!r}",
+            'minimum': f" is less than the minimum of {node.get('minimum')!r}",
+            'maximum': f" is greater than the maximum of {node.get('maximum')!r}",
+            'exclusiveMinimum': f" is less than or equal to the minimum of {node.get('exclusiveMinimum')!r}",
+            'exclusiveMaximum': f" is greater than or equal to the maximum of {node.get('exclusiveMaximum')!r}",
+            'anyOf': ' is not valid under any of the given schemas',
+            'oneOf': ' is not valid under any of the given schemas',
+            'uniqueItems': ' has non-unique elements',
+            'pattern': f" does not match {node.get('pattern')!r}",
+        }
+        if 'type' in node:
+            types = node['type'] if isinstance(node['type'], list) else [node['type']]
+            suffixes['type'] = ' is not of type ' + ', '.join(repr(t) for t in types)
+        for key in ('minItems', 'minLength'):
+            suffixes[key] = ' should be non-empty' if node.get(key) == 1 else ' is too short'
+        for key in ('maxItems', 'maxLength'):
+            suffixes[key] = ' is expected to be empty' if node.get(key) == 0 else ' is too long'
+        for key, suffix in suffixes.items():
+            if key in node and message.endswith(suffix):
+                found.add(key)
+        if 'const' in node and message == f"{node['const']!r} was expected":
+            found.add('const')
+    return next(iter(found)) if len(found) == 1 else 'provider_schema'
+
+
+def _provider_validation(message, schema):
+    """Return only compact categories/schema locations, never server output."""
+    detail = {'validator': 'provider_schema', 'path': [], 'category': 'unknown'}
+    if not isinstance(message, str):
+        return detail
+    if message.startswith('model did not return valid JSON: '):
+        detail.update(category='invalid_json', validator='json')
+    elif message.startswith('structured output was incomplete (finish_reason='):
+        match = re.fullmatch(r'structured output was incomplete \(finish_reason=([^)]*)\); increase the output budget', message)
+        if match:
+            detail['category'] = 'incomplete'
+            if match[1] in {'length', 'stop', 'cancel', 'error', 'disconnect', 'timeout'}:
+                detail['finish_reason'] = match[1]
+    elif message.startswith('model output failed the JSON Schema at '):
+        raw_path, delimiter, reason = message[len('model output failed the JSON Schema at '):].partition(': ')
+        if delimiter:
+            detail['category'] = 'schema_violation'
+            detail['path'], nodes = _diagnostic_path(raw_path, schema)
+            detail['validator'] = _diagnostic_keyword(reason, nodes)
+    return detail
+
+
+def _grounded_parameters(action, catalog=None, operation=None, *, idle=False):
+    """Use registry fields plus observed identifiers, never parse generated GBNF."""
+    from .capability_registry import parameter_schema
+    from .tool_grounding import validate_catalog
+    schema = parameter_schema(action, operation=operation, catalog=catalog, idle=idle)
+    if catalog is None:
+        return schema
+    catalog = validate_catalog(catalog)
+
+    def bind(fields, source=schema):
+        result = deepcopy(source)
+        if 'anyOf' in result:
+            result['anyOf'] = [bind(fields, branch) for branch in result['anyOf']]
+        else:
+            for key, value in fields.items():
+                if key in result.get('properties', {}):
+                    result['properties'][key] = dict(result['properties'][key], enum=value)
+        return result
+
+    if action == 'mini_task' and catalog.get('local_website_edit'):
+        from .local_website import SITE_PATH
+        if operation not in (None, 'write'):
+            raise ValueError('The pinned website write cannot select another workspace operation.')
+        return bind({'path': [SITE_PATH]}, parameter_schema(action, operation='write'))
+    if action in {'show_image', 'remove_artifact'} and 'image_ids' in catalog:
+        ids = catalog['image_ids']
+        if action == 'show_image' and ids and not catalog.get('explicit_image_target'):
+            ids = ['latest', *ids]
+        if not ids:
+            raise ValueError('No saved images are available.')
+        return bind({'id': ids})
+    if action == 'remove_knowledge' and 'knowledge_targets' in catalog:
+        rows = catalog['knowledge_targets']
+        if not rows:
+            raise ValueError('No active knowledge targets are available.')
+        return {'anyOf': [bind({key: [value] for key, value in row.items()}) for row in rows]}
+    if action == 'export_draft':
+        ids = [row['id'] for row in catalog.get('drafts', [])]
+        if not ids:
+            raise ValueError('No observed draft is available for export.')
+        return bind({'id': ids})
+    if action in {'read_skill', 'run_skill', 'test_skill'}:
+        rows = [r for r in catalog['skills'] if action == 'read_skill' or r['enabled']]
+        if not rows:
+            raise ValueError('No available saved skill; discover one before using this tool.')
+        schema = bind({'id': [r['id'] for r in rows]})
+        # Pair-specific revisions/test provenance are checked by the same host
+        # grounding validator used by all other backends before emission.
+    if action == 'write_draft':
+        ids = catalog.get('revisable_draft_ids', [r['id'] for r in catalog.get('drafts', [])])
+        branches = []
+        for branch in schema['anyOf']:
+            if 'from_skill_result' in branch['properties']:
+                sources = catalog.get('skill_outputs', [])
+                variants = [bind({'from_skill_result': [r['id']], 'source_sha256': [r['sha256']]}, branch)
+                            for r in sources]
+            else:
+                variants = [deepcopy(branch)]
+            for variant in variants:
+                if 'required_draft_parent' in catalog:
+                    variant['properties']['revises'] = {'type': 'string', 'enum': [catalog['required_draft_parent']]}
+                    variant['required'].append('revises')
+                elif ids:
+                    variant['properties']['revises']['enum'] = ids
+                else:
+                    variant['properties'].pop('revises', None)
+                branches.append(variant)
+        schema = {'anyOf': branches}
+    return schema
+
+
+class StrataToolClient(QwenReasonedToolClient):
+    service_name = 'Strata'
+
+    def __init__(self, *args, reasoning_effort='xhigh', **kwargs):
+        if reasoning_effort not in ('low', 'high', 'xhigh'):
+            raise ValueError('Unsupported Qwen4 thinking effort.')
+        kwargs.setdefault('temperature', 1.0)
+        kwargs.setdefault('top_p', .95)
+        kwargs.setdefault('top_k', 20)
+        kwargs.setdefault('min_p', 0.)
+        super().__init__(*args, **kwargs)
+        self.reasoning_effort = reasoning_effort
+
+    def _completion_request(self, payload, cancel):
+        if 'grammar' in payload:
+            raise LocalServiceError('Strata requires a typed JSON schema; raw GBNF is unsupported.',
+                                    failure_kind='configuration')
+        payload = dict(payload)
+        template = dict(payload.get('chat_template_kwargs') or {})
+        thinking = bool(template.get('enable_thinking'))
+        effort = self.reasoning_effort if thinking else 'none'
+        template.update(enable_thinking=thinking, reasoning_effort=effort)
+        payload['chat_template_kwargs'] = template
+        payload['reasoning_effort'] = effort
+        cap = payload.pop('thinking_budget_tokens', None)
+        if thinking:
+            budget = self._reasoning_budget(payload.get('max_tokens'))
+            payload['reasoning_budget_tokens'] = min(cap, budget) if cap is not None else budget
+        else:
+            payload.pop('reasoning_budget_tokens', None)
+            self.last_metrics['agent_reasoning_budget_tokens'] = 0
+            self.last_metrics['agent_reasoning_budget_scope'] = getattr(self, '_routine_reasoning_scope', None) or 'disabled'
+        response = payload.pop('response_format', None)
+        if response is not None:
+            if response.get('type') != 'json_schema' or 'schema' not in response:
+                raise LocalServiceError('Unsupported Strata structured-output contract.', failure_kind='configuration')
+            schema = _schema_copy(response['schema'])
+            payload['messages'] = _schema_prompt_messages(payload['messages'], schema)
+            self.last_metrics['agent_structured_reasoning_protocol'] = 'strata_host_json_schema'
+            self.last_metrics['agent_schema_validation_location'] = 'host'
+        payload['cache_prompt'] = True
+        return LlamaCppClient._completion_request(self, payload, cancel)
+
+    # Qwen's raw-completion parser is deliberately bypassed. The shared native
+    # SSE parser observes reasoning_content separately from public answer text.
+    def _completion_event(self, event, path):
+        event = LlamaCppClient._completion_event(self, event, path)
+        for choice in event.get('choices', []):
+            if choice.get('index', 0) == 0 and choice.get('finish_reason'):
+                self.last_metrics['agent_provider_finish_reason'] = choice['finish_reason']
+        return event
+
+    def _llama_request(self, *args, **kwargs):
+        try:
+            yield from LlamaCppClient._llama_request(self, *args, **kwargs)
+        except LocalServiceError as exc:
+            # Strata can reject its own buffered answer before sending public
+            # deltas. Translate only its exact structured-output error code;
+            # transport failures and invalid request schemas remain failures.
+            provider_error = exc
+            if (isinstance(exc, LocalGenerationError) and exc.finish_reason == 'service_error'
+                    and isinstance(exc.__cause__, LocalServiceError)):
+                # The shared generation tracker wraps service exceptions. Its
+                # wrapper does not retain HTTP status or configuration kinds.
+                provider_error = exc.__cause__
+                if provider_error.failure_kind:
+                    raise provider_error from None
+            if kwargs.get('response_schema') is not None and not provider_error.failure_kind:
+                raw = str(provider_error)
+                if provider_error.status_code is not None:
+                    raw = raw[raw.find('{'):] if '{' in raw else ''
+                try:
+                    try:
+                        error = json.loads(raw)
+                    except ValueError:
+                        error = ast.literal_eval(raw)
+                except (ValueError, SyntaxError, RecursionError):
+                    error = None
+                if isinstance(error, dict):
+                    error = error.get('error', error)
+                if (isinstance(error, dict) and error.get('code') == 'structured_output_failed'
+                        and error.get('type') == 'structured_output_failed'):
+                    failure = LocalServiceError('Strata could not validate its structured answer; no action was emitted.',
+                                                failure_kind='response_format', status_code=provider_error.status_code)
+                    failure.public_response = ''  # Rejected output was not sent by the server.
+                    failure.response_validation = _provider_validation(error.get('message'), kwargs['response_schema'])
+                    self.last_metrics['agent_response_validation'] = deepcopy(failure.response_validation)
+                    self.last_metrics['agent_structured_validation'] = 'rejected'
+                    # The chained provider exception can contain the entire
+                    # rejected answer. Keep it out of persisted tracebacks.
+                    raise failure from None
+            raise
+
+    def _effective_thinking(self, thinking=None):
+        from .agent_runtime import current_planning_reasoning
+        planning = current_planning_reasoning()
+        return ((self.enable_thinking if planning is None else planning)
+                if thinking is None else thinking)
+
+    def _stream_chat(self, model, messages, cancel, *, idle_plan=False, grammar=None,
+                     allow_reply_images=False, thinking=None):
+        if grammar is not None:
+            raise LocalServiceError('Strata requires a typed JSON schema; raw GBNF is unsupported.',
+                                    failure_kind='configuration')
+        if idle_plan:
+            yield from self.stream_plan(model, messages, cancel)
+            return
+        self._active_cancel = cancel
+        try:
+            yield from self._llama_request(model, messages, cancel,
+                                          thinking=self._effective_thinking(thinking))
+        finally:
+            self._active_cancel = None
+
+    def _structured_json(self, model, messages, cancel, schema, *, visual=False, thinking=None):
+        """Buffer one complete public object; no invalid prefix reaches a tool."""
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import ValidationError
+        if cancel.is_set():
+            return None
+        if visual and not self.supports_images:
+            raise LocalServiceError('Structured visual decisions require an explicit local vision capability.',
+                                    failure_kind='configuration')
+        schema = _schema_copy(schema)
+        visible = [{'role': row.get('role'), 'content': row.get('content', '')} for row in messages]
+        if bounded_messages(messages, **conversation_budget(self.sampling), allow_images=visual) != visible:
+            raise LocalServiceError('The complete task and evidence must fit in the configured context.',
+                                    failure_kind='context')
+        effective = self._effective_thinking(thinking)
+        routine = self._routine_structure() if thinking is None and not visual else None
+        previous = getattr(self, '_routine_reasoning_scope', None)
+        self._routine_reasoning_scope = routine if effective and routine else None
+        self._active_cancel = cancel
+        try:
+            raw = ''.join(self._llama_request(model, messages, cancel,
+                thinking=False if routine else effective, response_schema=schema))
+            if cancel.is_set():
+                return None
+            # The shared tracker supplies a default "stop" for [DONE]-only
+            # streams. Require the provider's actual marker at this boundary.
+            if self.last_metrics.get('agent_provider_finish_reason') not in {'stop', 'eos', 'eos_token'}:
+                raise LocalGenerationError('Strata structured output has no successful completion marker.',
+                    finish_reason='incomplete_stream', partial_text=raw, metrics=dict(self.last_metrics))
+            try:
+                parsed = parse_structured_json(raw)
+                self.last_metrics['agent_structured_json'] = deepcopy(parsed.audit)
+                value = parsed.value
+                Draft202012Validator(schema).validate(value)
+            except (ValueError, RecursionError, ValidationError) as exc:
+                if isinstance(exc, StructuredJSONError):
+                    self.last_metrics['agent_structured_json'] = deepcopy(exc.audit)
+                self.last_metrics['agent_structured_validation'] = 'rejected'
+                failure = LocalServiceError('Strata returned invalid structured data; no action was emitted.',
+                                            failure_kind='response_format')
+                failure.public_response = raw
+                path, _ = _diagnostic_path('/' + '/'.join(str(p) for p in getattr(exc, 'absolute_path', [])), schema)
+                failure.response_validation = {'validator': getattr(exc, 'validator', 'json'), 'path': path,
+                    'category': 'schema_violation' if isinstance(exc, ValidationError) else 'invalid_json'}
+                self.last_metrics['agent_response_validation'] = deepcopy(failure.response_validation)
+                raise failure from None
+            self.last_metrics['agent_structured_validation'] = 'accepted'
+            return value
+        finally:
+            self._active_cancel = None
+            self._routine_reasoning_scope = previous
+
+    def _structured_evidence(self, model, messages, cancel, schema):
+        value = self._structured_json(model, messages, cancel, schema)
+        if value is not None and not cancel.is_set():
+            yield json.dumps(value, ensure_ascii=False)
+
+    def stream_structured_chat(self, model, messages, cancel, *, response_schema):
+        value = self._structured_json(model, messages, cancel, response_schema, visual=True)
+        if value is not None and not cancel.is_set():
+            yield json.dumps(value, ensure_ascii=False)
+
+    def stream_route(self, model, messages, cancel, actions=None):
+        previous = getattr(self, '_reasoning_budget_scope', None)
+        self._reasoning_budget_scope = 'route'
+        try:
+            yield from OllamaClient.stream_route(self, model, messages, cancel, actions)
+        finally:
+            self._reasoning_budget_scope = previous
+
+    def stream_route_summary(self, model, messages, cancel, actions=None, *, allow_unavailable=False):
+        previous = getattr(self, '_reasoning_budget_scope', None)
+        self._reasoning_budget_scope = 'route_summary'
+        try:
+            yield from OllamaClient.stream_route_summary(self, model, messages, cancel, actions,
+                                                         allow_unavailable=allow_unavailable)
+        finally:
+            self._reasoning_budget_scope = previous
+
+    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+        from .conversation_tools import CONVERSATION_ACTIONS, validate_tool_call
+        from .operation_routes import validate_selected_operation, validate_operation_binding
+        from .tool_grounding import validate_grounded_call
+        if action not in CONVERSATION_ACTIONS:
+            raise ValueError('Unknown selected conversation action.')
+        if type(allow_reconsider) is not bool:
+            raise ValueError('allow_reconsider must be a boolean.')
+        validate_selected_operation(action, operation)
+        schema = _object_schema(action={'type': 'string', 'enum': [action]},
+            parameters=_grounded_parameters(action, catalog, operation))
+        if allow_reconsider:
+            from .tool_reconsideration import SCHEMA
+            schema = {'type': 'object', 'anyOf': [schema, _object_schema(reconsider=SCHEMA)]}
+        value = self._structured_json(model, messages, cancel, schema)
+        if value is None or cancel.is_set():
+            return
+        if allow_reconsider and set(value) == {'reconsider'}:
+            from .tool_reconsideration import validate
+            yield '[reconsider]' + json.dumps(validate(value['reconsider']), ensure_ascii=False)
+            return
+        value = validate_tool_call(json.dumps(value, ensure_ascii=False), [action])
+        validate_operation_binding(value, operation)
+        validate_grounded_call(value, catalog)
+        if not cancel.is_set():
+            yield '[tool]' + json.dumps(value, ensure_ascii=False)
+
+    stream_reasoned_tool = stream_tool
+    stream_reply = OllamaClient.stream_reply
+    stream_reply_fast = OllamaClient.stream_reply_fast
+    stream_plan = OllamaClient.stream_plan
+    stream_goal_assessment = OllamaClient.stream_goal_assessment
+    stream_draft_review = OllamaClient.stream_draft_review
+    stream_draft_operation = OllamaClient.stream_draft_operation
+    stream_draft_removals = OllamaClient.stream_draft_removals
+    stream_draft_edits = OllamaClient.stream_draft_edits
+    stream_peer_work = OllamaClient.stream_peer_work
+
+    def stream_grounded_plan(self, model, messages, cancel, *, catalog, actions=None):
+        from .reflection_grammar import IDLE_PLAN_ACTIONS, IDLE_APPRAISAL_FIELDS, is_pinned_draft_correction
+        from .reflection import validate_plan
+        from .tool_grounding import validate_catalog, available_route_actions, validate_grounded_call
+        catalog = validate_catalog(catalog)
+        catalog.setdefault('test_suites', [])
+        names = IDLE_PLAN_ACTIONS if actions is None else actions
+        if (not isinstance(names, (list, tuple)) or not names
+                or any(not isinstance(name, str) or name not in IDLE_PLAN_ACTIONS for name in names)):
+            raise ValueError('Idle planning requires known idle actions.')
+        names = available_route_actions(sorted(set(names)), catalog)
+        if not names:
+            raise ValueError('No available idle action.')
+        pinned = is_pinned_draft_correction(catalog, actions)
+        appraisal = {'type': 'object', 'properties': {} if pinned else {
+            key: {'type': 'number', 'minimum': -.08, 'maximum': .08} for key in IDLE_APPRAISAL_FIELDS},
+            'additionalProperties': False}
+        schema = {'type': 'object', 'anyOf': [_object_schema(
+            intent={'type': 'string', 'minLength': 1, 'maxLength': 96 if pinned else 400},
+            action={'type': 'string', 'enum': [name]},
+            parameters=_grounded_parameters(name, catalog, idle=True), appraisal=appraisal,
+            summary={'type': 'string', 'minLength': 1, 'maxLength': 160 if pinned else 1200}) for name in names]}
+        value = self._structured_json(model, messages, cancel, schema)
+        if value is not None and not cancel.is_set():
+            value = validate_plan(value)
+            validate_grounded_call({'action': value['action'], 'parameters': value['parameters']}, catalog)
+            yield json.dumps(value, ensure_ascii=False)
+
+    def stream_requirements(self, model, messages, cancel, actions, *, quotes_only=False):
+        from .conversation_tools import _enabled
+        if type(quotes_only) is not bool:
+            raise ValueError('quotes_only must be a boolean.')
+        quote = {'type': 'string', 'minLength': 1, 'maxLength': 300}
+        if quotes_only:
+            schema = _object_schema(goals={'type': 'array', 'items': quote, 'maxItems': 8, 'uniqueItems': True})
+        else:
+            from .capability_registry import parameter_schema
+            names = sorted(_enabled(actions))
+            if not names:
+                raise ValueError('A requirement proposal needs available actions.')
+            branches = []
+            for name in names:
+                if name in {'read_skill', 'run_skill'}:
+                    match = parameter_schema(name)
+                elif name == 'read_self':
+                    match = parameter_schema(name)
+                    for key in ('limit', 'offset'):
+                        match['properties'].pop(key)
+                elif name == 'write_draft':
+                    match = {'type': 'object', 'properties': {'title': {'type': 'string'},
+                        'text': {'type': 'string'}, 'revises': {'type': 'string'}},
+                        'required': ['title'], 'additionalProperties': False}
+                elif name == 'export_draft':
+                    match = {'anyOf': [_object_schema(), parameter_schema(name)]}
+                else:
+                    match = _object_schema()
+                branches.append(_object_schema(action={'type': 'string', 'enum': [name]}, quote=quote,
+                    match=match, source_step={'type': 'integer', 'minimum': -1, 'maximum': 5}))
+            schema = _object_schema(steps={'type': 'array', 'maxItems': 6, 'items': {'anyOf': branches}},
+                                    unhandled={'type': 'array', 'items': quote, 'maxItems': 4})
+        yield from self._structured_evidence(model, messages, cancel, schema)
+
+    def _complete_evidence(self, model, messages, cancel, grammar):
+        raise LocalServiceError('Strata requires a typed JSON schema; raw GBNF is unsupported.',
+                                failure_kind='configuration')
+
