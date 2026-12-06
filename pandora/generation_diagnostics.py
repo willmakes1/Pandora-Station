@@ -1,0 +1,394 @@
+"""Observed progress metrics, with a separate ephemeral local text display feed.
+
+Progress events and persisted diagnostics still contain no reasoning text.
+"""
+from contextlib import contextmanager
+from functools import wraps
+import json
+import math
+import re
+import threading
+import time
+import uuid
+
+FAILURE_DIRECTORY = None  # Tests may isolate diagnostics; production uses user_data.
+FAILURE_HISTORY_LIMIT = 32
+FAILURE_HISTORY_BYTES = 64 * 1024
+_FAILURE_LOCK = threading.Lock()
+_LABEL_FIELDS = ('generation_id', 'model', 'provider', 'phase', 'generation_pass', 'action',
+                 'operation', 'state', 'finish_reason', 'exception_type', 'failure_category',
+                 'agent_reasoning_budget_scope', 'agent_argument_field', 'agent_argument_operation')
+_NUMBER_FIELDS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_characters',
+                  'context_capacity', 'prompt_tokens', 'output_tokens', 'tokens_per_second', 'context_remaining',
+                  'agent_generation_seconds', 'agent_prompt_eval_seconds', 'agent_first_token_seconds',
+                  'agent_reasoning_budget_tokens', 'agent_requested_context', 'agent_native_context',
+                  'agent_argument_max_characters', 'agent_argument_characters')
+
+
+def _safe_failure(value):
+    """An explicit scalar allowlist excludes prompts, output, error bodies and paths."""
+    if not isinstance(value, dict):
+        return {}
+    result = {'version': 1}
+    if value.get('agent_failure_stage') in ('template_transport', 'thinking_prefix_mismatch'):
+        result['agent_failure_stage'] = value['agent_failure_stage']
+    for key in _LABEL_FIELDS:
+        item = value.get(key)
+        if (isinstance(item, str) and re.fullmatch(r'[A-Za-z0-9_.:/@+\-]{1,160}', item)
+                and not item.startswith('/') and re.match(r'^[A-Za-z]:', item) is None):
+            result[key] = item
+    for key in _NUMBER_FIELDS:
+        item = value.get(key)
+        if type(item) in (int, float) and math.isfinite(item) and item >= 0:
+            result[key] = item
+    for key in ('recoverable', 'agent_context_truncated'):
+        if type(value.get(key)) is bool:
+            result[key] = value[key]
+    return result
+
+
+def persist_failure(snapshot, metrics=None, *, provider=None, recoverable=None, exception_type=None):
+    """Keep small operational failure receipts, independent of modification logging.
+
+    This is not a conversation journal: only measured counts, model/phase labels
+    and termination codes are retained. No recording occurs while tokens stream.
+    """
+    from pathlib import Path
+    from .config import DATA, atomic_json
+    try:
+        record = _safe_failure(dict(metrics or {}, **snapshot, provider=provider,
+            recoverable=recoverable, exception_type=exception_type, captured_at=time.time()))
+        identifier = record.get('generation_id', '')
+        if re.fullmatch('[0-9a-f]{32}', identifier) is None:
+            return False
+        folder = Path(FAILURE_DIRECTORY) if FAILURE_DIRECTORY is not None else DATA
+        latest, journal = folder / 'last_generation_failure.json', folder / 'generation_failures.json'
+        with _FAILURE_LOCK:
+            for path in (latest, journal):
+                if path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction()):
+                    return False
+                if path.exists() and path.stat().st_size > FAILURE_HISTORY_BYTES:
+                    return False
+            prior = []
+            if journal.exists():
+                try:
+                    document = json.loads(journal.read_text(encoding='utf8'))
+                    prior = document.get('failures', []) if isinstance(document, dict) else []
+                except (ValueError, UnicodeError):
+                    prior = []
+            if not isinstance(prior, list):
+                prior = []
+            records = [_safe_failure(row) for row in prior[-FAILURE_HISTORY_LIMIT:]
+                       if isinstance(row, dict) and row.get('generation_id') != identifier]
+            records = [row for row in records if re.fullmatch('[0-9a-f]{32}', row.get('generation_id', ''))]
+            records = (records + [record])[-FAILURE_HISTORY_LIMIT:]
+            while len(json.dumps({'version': 1, 'failures': records}, indent=2).encode('utf8')) > FAILURE_HISTORY_BYTES:
+                records.pop(0)
+            atomic_json(latest, record)
+            atomic_json(journal, {'version': 1, 'failures': records})
+        return True
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError):
+        # Unavailable disk must never mask the original model failure or retry it.
+        return False
+
+
+@contextmanager
+def bind_progress(client, callback, phase, action=None, operation=None):
+    """Scope a worker-thread callback to one route, argument, or reply stage."""
+    previous_callback = getattr(client, 'generation_progress_callback', None)
+    previous_context = getattr(client, 'generation_progress_context', None)
+    client.generation_progress_callback = callback
+    client.generation_progress_context = {'phase': phase, 'action': action, 'operation': operation}
+    prior_identifier = getattr(client, 'last_generation_id', None)
+    prior_metrics = dict(getattr(client, 'last_metrics', {}) or {})
+    started = time.monotonic()
+    options = getattr(client, 'sampling', None) or getattr(client, 'options', {})
+    initial = {'generation_id': uuid.uuid4().hex, 'phase': phase, 'action': action,
+               'operation': operation, 'state': 'running', 'elapsed_seconds': 0,
+               'context_capacity': options.get('context_size') if isinstance(options, dict) else None}
+    def publish(value):
+        if callable(callback):
+            try:
+                callback(value)
+            except Exception:
+                pass
+    publish(initial)
+    error = None
+    try:
+        yield
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        # Native/older clients still show elapsed stage progress even without
+        # per-token telemetry. Do not overwrite a tracked provider's result.
+        if getattr(client, 'last_generation_id', None) == prior_identifier:
+            final = dict(initial, elapsed_seconds=time.monotonic() - started,
+                         state='failed' if error else 'complete',
+                         finish_reason=getattr(error, 'finish_reason', type(error).__name__ if error else 'stage complete'))
+            metrics = getattr(client, 'last_metrics', {})
+            if metrics == prior_metrics:
+                metrics = {}  # A pre-inference failure must not inherit earlier counts.
+            for source, target in (('agent_output_tokens', 'output_tokens'), ('agent_prompt_tokens', 'prompt_tokens')):
+                if type(metrics.get(source)) is int:
+                    final[target] = metrics[source]
+            publish(final)
+            if isinstance(error, Exception):
+                final['model'] = getattr(client, 'model_id', None)
+                persist_failure(final, metrics, provider=type(client).__name__,
+                    recoverable=getattr(error, 'recoverable', None), exception_type=type(error).__name__)
+        client.generation_progress_callback = previous_callback
+        client.generation_progress_context = previous_context
+
+
+class GenerationTracker:
+    """Keep outward output separate from metrics; counts are never guessed tokens."""
+    def __init__(self, client, model, cancel=None):
+        self.client = client
+        self.model = model
+        self.started = time.monotonic()
+        self.identifier = uuid.uuid4().hex
+        self.parts = []
+        self.characters = 0
+        self.reasoning_characters = 0
+        self.activity = 'waiting'
+        self._progress_lock = threading.RLock()
+        self._heartbeat_stop = threading.Event()
+        self._heartbeat_thread = None
+        self.state = 'running'
+        self.reason = None
+        self._failure_persisted = False
+        self.last_notification = -math.inf
+        self.context = dict(getattr(client, 'generation_progress_context', None) or {})
+        from .generation_repetition import SourceRepetitionGuard
+        self.repetition = SourceRepetitionGuard(self.context)
+        self.cancel = cancel
+        self.callback = getattr(client, 'generation_progress_callback', None)
+        self.publish(force=True)
+
+    @property
+    def text(self):
+        return ''.join(self.parts)
+
+    def accept(self, text):
+        if not isinstance(text, str) or not text:
+            return
+        from .generation_stream import live_stream
+        live_stream.append(self.identifier, 'output', text)
+        self.parts.append(text)
+        self.characters += len(text)
+        self.activity = 'output'
+        repetition = self.repetition.feed(text, self.cancel)
+        if repetition:
+            self.client.last_metrics.update(repetition)
+            raise self.failure(
+                'Source generation repeated the same executable statements without progress '
+                f"({repetition['agent_repetition_cycles']} exact cycles, "
+                f"{repetition['agent_repetition_repeated_lines']} lines). "
+                'The partial draft is incomplete; select a smaller complete step.',
+                'repetitive_output', recoverable=True)
+        self.publish()
+
+    def observe_reasoning(self, characters, *, text=None):
+        """Count reasoning; optional local text goes only to the bounded visual feed."""
+        if type(characters) is not int or characters < 0:
+            raise ValueError('Reasoning progress requires a nonnegative character count.')
+        with self._progress_lock:
+            if self.state != 'running':
+                return
+            if text:
+                from .generation_stream import live_stream
+                live_stream.append(self.identifier, 'reasoning', text)
+            self.reasoning_characters += characters
+            self.activity = 'reasoning'
+            self.publish()
+
+    def heartbeat(self):
+        with self._progress_lock:
+            if self.state == 'running' and not (self.cancel is not None and self.cancel.is_set()):
+                self.publish()
+
+    def start_heartbeat(self):
+        """Report elapsed waiting time even while HTTP/prefill has no deltas."""
+        if not callable(self.callback) or self._heartbeat_thread is not None:
+            return
+        def pulse():
+            while not self._heartbeat_stop.wait(1.0):
+                if self.cancel is not None and self.cancel.is_set():
+                    return
+                self.heartbeat()
+        self._heartbeat_thread = threading.Thread(target=pulse, name='generation-progress', daemon=True)
+        try:
+            self._heartbeat_thread.start()
+        except RuntimeError:
+            self.client.last_metrics['agent_progress_notification_failed'] = True
+
+    def metrics(self):
+        metrics = self.client.last_metrics
+        metrics.update(getattr(self.client, 'generation_runtime_metrics', {}))
+        sampling = getattr(self.client, 'sampling', None) or getattr(self.client, 'options', {})
+        metrics.update(agent_output_characters=self.characters,
+                       agent_reasoning_characters=self.reasoning_characters,
+                       agent_context_capacity=sampling.get('context_size'),
+                       agent_generation_state=self.state)
+        if self.reason is not None:
+            metrics['agent_finish_reason'] = self.reason
+        return metrics
+
+    def snapshot(self):
+        metrics = self.metrics()
+        snapshot = {'generation_id': self.identifier, 'model': self.model,
+                    'phase': self.context.get('phase', 'generation'),
+                    'generation_pass': self.context.get('generation_pass'),
+                    'action': self.context.get('action'), 'operation': self.context.get('operation'),
+                    'state': self.state, 'elapsed_seconds': time.monotonic() - self.started,
+                    'output_characters': self.characters,
+                    'reasoning_characters': self.reasoning_characters, 'activity': self.activity,
+                    'context_capacity': metrics.get('agent_context_capacity'),
+                    'finish_reason': self.reason}
+        for source, target in (('agent_prompt_tokens', 'prompt_tokens'),
+                               ('agent_output_tokens', 'output_tokens'),
+                               ('agent_tokens_per_second', 'tokens_per_second')):
+            value = metrics.get(source)
+            if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+                snapshot[target] = value
+        if all(type(snapshot.get(key)) is int for key in ('context_capacity', 'prompt_tokens', 'output_tokens')):
+            snapshot['context_remaining'] = max(0, snapshot['context_capacity'] - snapshot['prompt_tokens'] - snapshot['output_tokens'])
+        return snapshot
+
+    def publish(self, *, force=False):
+        with self._progress_lock:
+            self.metrics()
+            from .generation_stream import live_stream
+            live_stream.status(self.identifier, model=self.model, phase=self.context.get('phase', 'generation'),
+                               state=self.state, activity=self.activity)
+            now = time.monotonic()
+            if not callable(self.callback) or (not force and now - self.last_notification < .25):
+                return
+            self.last_notification = now
+            try:
+                self.callback(self.snapshot())
+            except Exception:
+                # A display callback cannot fail or retry inference/tool work.
+                self.client.last_metrics['agent_progress_notification_failed'] = True
+
+    def failure(self, message, reason, *, recoverable=False):
+        from .conversation import LocalGenerationError
+        self.state, self.reason = 'failed', reason
+        self.client.last_metrics['agent_total_seconds'] = time.monotonic() - self.started
+        self.publish(force=True)
+        self.record_failure(recoverable=recoverable, exception_type='LocalGenerationError')
+        return LocalGenerationError(message, finish_reason=reason, partial_text=self.text,
+                                    metrics=dict(self.metrics()), recoverable=recoverable)
+
+    def record_failure(self, *, reason=None, recoverable=None, exception_type=None):
+        if self._failure_persisted:
+            return
+        self.state = 'failed'
+        self.reason = reason or self.reason or self.client.last_metrics.get('agent_finish_reason') or 'unknown'
+        self._failure_persisted = persist_failure(self.snapshot(), self.metrics(),
+            provider=type(self.client).__name__, recoverable=recoverable, exception_type=exception_type)
+        if not self._failure_persisted:
+            self.client.last_metrics['agent_failure_diagnostic_unavailable'] = True
+
+    def finish(self, state, reason=None):
+        self._heartbeat_stop.set()
+        with self._progress_lock:
+            self.state = state
+            self.reason = reason or self.reason or self.client.last_metrics.get('agent_finish_reason') or ('stop' if state == 'complete' else state)
+            self.client.last_generation_text = self.text
+            self.client.last_generation_id = self.identifier
+            self.publish(force=True)
+
+            if getattr(self.client, 'generation_metrics_enabled', False):
+                from .generation_metrics import persist_generation
+                if not persist_generation(self.snapshot(), self.metrics(), provider=type(self.client).__name__):
+                    self.client.last_metrics['agent_metrics_record_unavailable'] = True
+
+
+def tracked_generation(method):
+    """Wrap the local providers' common (model, messages, cancel) stream shape."""
+    @wraps(method)
+    def observed(client, model, messages, cancel, *args, **kwargs):
+        from .conversation import LocalGenerationError, LocalServiceError
+        client.last_metrics = {}
+        client.last_generation_text = ''
+        if cancel.is_set():
+            return
+        previous = getattr(client, '_generation_tracker', None)
+        tracker = GenerationTracker(client, model, cancel)
+        client._generation_tracker = tracker
+        tracker.start_heartbeat()
+        state = 'complete'
+        upstream = None
+        try:
+            upstream = method(client, model, messages, cancel, *args, **kwargs)
+            for chunk in upstream:
+                if cancel.is_set():
+                    return
+                tracker.accept(chunk)
+                if cancel.is_set():
+                    return
+                yield chunk
+        except LocalGenerationError as exc:
+            state = 'failed'
+            tracker.record_failure(reason=exc.finish_reason, recoverable=exc.recoverable,
+                                   exception_type=type(exc).__name__)
+            raise
+        except LocalServiceError as exc:
+            state = 'failed'
+            raise tracker.failure(str(exc), 'service_error') from exc
+        except GeneratorExit:
+            state = 'closed'
+            raise
+        except Exception as exc:
+            state = 'failed'
+            tracker.record_failure(reason='provider_error', exception_type=type(exc).__name__)
+            raise
+        finally:
+            # A guard failure happens outside the provider's yield. Close it
+            # explicitly now so HTTP contexts/native request cancellation run
+            # immediately, rather than waiting for generator collection.
+            close = getattr(upstream, 'close', None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    client.last_metrics['agent_upstream_close_failed'] = True
+            if cancel.is_set():
+                state = 'cancelled'
+            tracker.finish(state)
+            client._generation_tracker = previous
+    return observed
+
+
+def progress_text(progress, elapsed_seconds=None):
+    """A compact user-facing status with explicit unknown token counts."""
+    phase = {'route': 'Choosing a tool', 'arguments': 'Preparing tool', 'reply': 'Replying',
+             'idle_planning': 'Self-assessment', 'idle_goal_assessment': 'Reviewing goals',
+             'idle_agenda_arguments': 'Preparing agenda step', 'idle_capability_planning': 'Planning a capability',
+             'generation': 'Generating', 'execution': 'Running tool'}.get(progress.get('phase'), 'Working')
+    if progress.get('generation_pass') == 'advisory':
+        phase += ' advice'
+    activity = progress.get('activity')
+    if progress.get('state') == 'running' and activity in {'waiting', 'reasoning'}:
+        phase = ('Waiting for model' if activity == 'waiting' else 'Thinking') + ' · ' + phase.lower()
+    operation = progress.get('operation') or progress.get('action')
+    if isinstance(operation, str) and operation:
+        phase += ' · ' + operation.replace('_', ' ')[:80]
+    elapsed = progress.get('elapsed_seconds', 0) if elapsed_seconds is None else elapsed_seconds
+    parts = [phase, f'{max(0, float(elapsed)):.0f}s']
+    model = progress.get('model')
+    if isinstance(model, str) and model:
+        parts.append(model[:80])
+    if type(progress.get('reasoning_characters')) is int and progress['reasoning_characters'] > 0:
+        parts.append(f"{progress['reasoning_characters']:,} reasoning chars")
+    if type(progress.get('output_tokens')) is int:
+        parts.append(f"{progress['output_tokens']:,} tokens")
+    elif type(progress.get('output_characters')) is int:
+        parts.append(f"{progress['output_characters']:,} chars · tokens pending")
+    if type(progress.get('context_capacity')) is int:
+        parts.append(f"context capacity {progress['context_capacity']:,} tokens")
+    if progress.get('state') != 'running':
+        parts.append(str(progress.get('finish_reason') or progress.get('state') or 'Stopped')[:80])
+    return ' · '.join(parts)

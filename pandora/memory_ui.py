@@ -1,0 +1,409 @@
+"""Local memory and character-state controls; no storage or inference imports."""
+from __future__ import annotations
+
+from PyQt6.QtCore import Qt, QSignalBlocker, pyqtSignal
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
+    QComboBox, QLineEdit, QTextEdit, QTableWidget, QTableWidgetItem,
+    QHeaderView, QAbstractItemView, QSlider, QScrollArea, QSpinBox,
+)
+from .reflection_ui import ReflectionPanel
+from .speaker_ui import SpeakerPanel
+
+
+class MemoryPanel(QWidget):
+    action_requested = pyqtSignal(str, dict)
+    save_requested = pyqtSignal()
+
+    def __init__(self, defaults, parent=None):
+        super().__init__(parent)
+        self._records = []
+        self._state = {}
+        self._busy = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(27, 24, 27, 7)
+        header = QHBoxLayout()
+        title = QLabel("Memory")
+        title.setObjectName("title")
+        header.addWidget(title, 1)
+        save = QPushButton("Save memory settings")
+        save.setToolTip('Save memory and idle-activity settings, including their editable instructions. RAM budget and checkpoint interval take effect after restart.')
+        save.setObjectName("primary")
+        save.clicked.connect(self.save_requested.emit)
+        header.addWidget(save)
+        self.delete_memories = self._button('Delete conversation memories', 'purge_conversations')
+        self.delete_memories.setToolTip(
+            'Permanently delete active chats, prompts, notes, learned facts and speaker history in one click. '
+            'Keeps startup prompts, configuration, persona and skills. Stops work and pauses idle/mic. '
+            'Existing recovery archives and diagnostic logs remain; no new archive is created.')
+        header.addWidget(self.delete_memories)
+        self.wipe_memory_button = QPushButton('Wipe Memory')
+        self.wipe_memory_button.setToolTip('Choose project files and work memories to delete. Keeps Harley’s identity and initialization; requires CONFIRM WIPE.')
+        self.wipe_memory_button.clicked.connect(self._wipe_project_dialog)
+        header.addWidget(self.wipe_memory_button)
+        layout.addLayout(header)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        content = QVBoxLayout(body)
+        content.setSpacing(12)
+        self.history_enabled = QCheckBox("Save conversation history locally")
+        self.history_enabled.setToolTip("Save new conversations in Pandora's local graph. Existing history remains available until you forget it.")
+        self.history_enabled.setChecked(bool(defaults.get("memory_history_enabled", True)))
+        self.context_enabled = QCheckBox("Use memory and character state in replies")
+        self.context_enabled.setToolTip("Include relevant saved notes, older conversations and simulated character state. Notes are user assertions; past assistant replies may be wrong.")
+        self.context_enabled.setChecked(bool(defaults.get("memory_context_enabled", True)))
+        content.addWidget(self.history_enabled)
+        content.addWidget(self.context_enabled)
+        persistence = QHBoxLayout()
+        self.buffer_pool_mib = QSpinBox()
+        self.buffer_pool_mib.setRange(64, 65536)
+        self.buffer_pool_mib.setSingleStep(256)
+        self.buffer_pool_mib.setValue(int(defaults.get('memory_buffer_pool_mib', 16384)))
+        self.buffer_pool_mib.setToolTip('RAM budget for the local knowledge graph; not an eager allocation. Save and restart to apply. GPU memory and the workspace disk quota are separate.')
+        self.checkpoint_seconds = QSpinBox()
+        self.checkpoint_seconds.setRange(5, 86400)
+        self.checkpoint_seconds.setSuffix(' s')
+        self.checkpoint_seconds.setValue(int(defaults.get('memory_ram_checkpoint_seconds', 60)))
+        self.checkpoint_seconds.setToolTip('Periodic atomic disk checkpoint of changed RAM memories. Also saved before external work and on shutdown. Save and restart to apply.')
+        persistence.addWidget(QLabel('Memory RAM · MiB'))
+        persistence.addWidget(self.buffer_pool_mib)
+        persistence.addWidget(QLabel('Save interval'))
+        persistence.addWidget(self.checkpoint_seconds)
+        persistence.addStretch()
+        content.addLayout(persistence)
+        self.persistence_status = QLabel('RAM memory · waiting to open')
+        self.persistence_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.persistence_status.setWordWrap(True)
+        self.persistence_status.setToolTip('RAM is the working graph; local disk checkpoints preserve it across restarts. The original disk graph is a migration backup. Switching back requires an explicit conversion, so no off switch is offered.')
+        content.addWidget(self.persistence_status)
+        self.status = QLabel("")
+        self.status.setObjectName("muted")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        content.addWidget(self.status)
+        self.speakers = SpeakerPanel()
+        self.speakers.action_requested.connect(self.action_requested.emit)
+        content.addWidget(self.speakers)
+        self.reflection = ReflectionPanel(defaults)
+        self.reflection.action_requested.connect(self.action_requested.emit)
+        content.addWidget(self.reflection)
+
+        sessions = QHBoxLayout()
+        self.sessions = QComboBox()
+        self.sessions.setToolTip('Choose a saved conversation to view, resume or forget. Selecting it alone does not replace the current conversation.')
+        self.sessions.setMinimumWidth(0)
+        sessions.addWidget(self.sessions, 1)
+        self.view_session = self._button("View", "view_session", lambda: {"session_id": self.sessions.currentData()})
+        self.resume_session = self._button("Resume", "resume_session", lambda: {"session_id": self.sessions.currentData()})
+        self.new_session = self._button("New conversation", "new_session")
+        for button in (self.view_session, self.resume_session, self.new_session):
+            sessions.addWidget(button)
+        content.addLayout(sessions)
+        search = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search notes and conversation history")
+        self.search.setToolTip('Search saved local notes and conversation history. Press Enter or Search; this does not send a chat prompt.')
+        search.addWidget(self.search, 1)
+        self.search_button = self._button("Search", "search", lambda: {"query": self.search.text()})
+        self.search.returnPressed.connect(self.search_button.click)
+        search.addWidget(self.search_button)
+        self.notes_button = self._button("Show notes", "list_notes")
+        search.addWidget(self.notes_button)
+        search.addWidget(self._button("Knowledge", "list_knowledge"))
+        libraries = self._button('Libraries', 'libraries')
+        libraries.setToolTip('Reusable expertise, sources and learned procedures. Retained during project cleanup by default.')
+        search.addWidget(libraries)
+        search.addWidget(self._button("Types", "list_knowledge_types"))
+        content.addLayout(search)
+        self.records = QTableWidget(0, 3)
+        self.records.setToolTip('Select a saved record to inspect its full text and provenance below. Selecting a row does not change the active conversation.')
+        self.records.setHorizontalHeaderLabels(["Kind / speaker", "Title or excerpt", "Recorded"])
+        self.records.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.records.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.records.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.records.verticalHeader().hide()
+        self.records.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.records.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.records.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.records.setMinimumHeight(180)
+        self.records.setMaximumHeight(260)
+        self.records.itemSelectionChanged.connect(self._selection_changed)
+        content.addWidget(self.records)
+        self.provenance = QLabel("Select a record to inspect its text and source.")
+        self.provenance.setWordWrap(True)
+        self.provenance.setTextFormat(Qt.TextFormat.PlainText)
+        content.addWidget(self.provenance)
+        self.note_title = QLineEdit()
+        self.note_title.setPlaceholderText("Note title (optional)")
+        self.note_title.setToolTip('Optional title for a saved note. Use Add note for a new record or Save selected note to update an existing note.')
+        self.note_content = QTextEdit()
+        self.note_content.setAcceptRichText(False)
+        self.note_content.setPlaceholderText("Write a note, or inspect the selected record…")
+        self.note_content.setToolTip('Read the selected record or compose a note. Editing this field alone does not save changes or rewrite a conversation.')
+        self.note_content.setMinimumHeight(100)
+        self.note_content.setMaximumHeight(180)
+        content.addWidget(self.note_title)
+        content.addWidget(self.note_content)
+        notes = QHBoxLayout()
+        self.add_note = self._button("Add note", "add_note", self._note_values)
+        self.update_note = self._button("Save selected note", "update_note", self._selected_values)
+        self.delete_record = self._button("Delete selected", "delete_record", self._selected_values)
+        for button in (self.add_note, self.update_note, self.delete_record):
+            notes.addWidget(button)
+        notes.addStretch()
+        content.addLayout(notes)
+        forget = QHBoxLayout()
+        self.forget_session = self._button("Forget selected conversation", "forget_session", lambda: {"session_id": self.sessions.currentData()})
+        self.forget_all = self._button("Forget all conversations", "forget_all")
+        self.clear_notes = self._button("Clear saved notes", "clear_notes")
+        for button in (self.forget_session, self.forget_all, self.clear_notes):
+            forget.addWidget(button)
+        forget.addStretch()
+        content.addLayout(forget)
+
+        recovery = QHBoxLayout()
+        self.restore_behavior = self._button('Restore behavior', 'recovery_behavior')
+        self.restore_behavior.setToolTip(
+            'Restore baseline prompts, persona and simulated state; clear the working agenda and disable learned skills. '
+            'Keep conversations, notes and learned knowledge. You will review a confirmation before anything changes.')
+        self.reset_memories = self._button('Reset memories', 'recovery_memory')
+        self.reset_memories.setToolTip(
+            'Archive the current memory database and start a fresh one. Keep cached models, reference files, '
+            'generated images, settings, and original/current initialization records and raw startup prompts in Kuzu. '
+            'You will review a confirmation before anything changes.')
+        recovery.addWidget(self.restore_behavior); recovery.addWidget(self.reset_memories); recovery.addStretch()
+        content.addLayout(recovery)
+
+        content.addWidget(QLabel("Character state · simulated presentation"))
+        state_head = QHBoxLayout()
+        self.mood = QComboBox()
+        self.mood.setToolTip('Select the simulated presentation mood, then Apply state. This affects character expression, not the truth of her answers.')
+        for mood in ("calm", "bright", "playful", "focused", "concerned", "subdued"):
+            self.mood.addItem(mood.capitalize(), mood)
+        state_head.addWidget(self.mood)
+        self.frozen = QCheckBox("Freeze automatic changes")
+        self.frozen.setToolTip('Prevent automatic character-state updates. This switch applies immediately; manual state controls remain available.')
+        self.frozen.toggled.connect(lambda checked: self.action_requested.emit("state_freeze", {"frozen": checked}))
+        state_head.addWidget(self.frozen)
+        state_head.addStretch()
+        content.addLayout(state_head)
+        self.state_sliders = {}
+        for key, title, minimum, default in (("energy", "Energy", 0, 65), ("engagement", "Engagement", 0, 60),
+                                              ("arousal", "Animation intensity", 0, 35), ("valence", "Mood tone", -100, 20),
+                                              ("curiosity", "Curiosity", 0, 60), ("confidence", "Expressive confidence", 0, 55),
+                                              ("frustration", "Frustration", 0, 10), ("affinity", "Affinity", 0, 50),
+                                              ("patience", "Patience", 0, 70)):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(title))
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(minimum, 100)
+            slider.setValue(default)
+            slider.setAccessibleName(title)
+            descriptions = {
+                'energy': 'Low to high expressive energy.',
+                'engagement': 'Low to high conversational engagement.',
+                'arousal': 'Calm to animated presentation intensity.',
+                'valence': 'Negative to positive mood tone; zero is neutral.',
+                'curiosity': 'Low to high expressed curiosity.',
+                'confidence': 'Reserved to confident expression; this is not factual certainty.',
+                'frustration': 'Low to high simulated frustration.',
+                'affinity': 'Low to high interpersonal warmth.',
+                'patience': 'Low to high expressed patience.',
+            }
+            slider.setToolTip(descriptions[key] + ' Select Apply state to save. This is simulated character state, not a reasoning-model accuracy setting.')
+            row.addWidget(slider, 1)
+            value = QLabel(str(default))
+            value.setMinimumWidth(35)
+            slider.valueChanged.connect(lambda number, field=value: field.setText(str(number)))
+            row.addWidget(value)
+            self.state_sliders[key] = slider
+            content.addLayout(row)
+        state_actions = QHBoxLayout()
+        self.apply_state = self._button("Apply state", "state_values", self._state_values)
+        self.reset_state = self._button("Reset state", "state_reset")
+        state_actions.addWidget(self.apply_state)
+        state_actions.addWidget(self.reset_state)
+        state_actions.addStretch()
+        content.addLayout(state_actions)
+        self.state_note = QLabel("")
+        self.state_note.setWordWrap(True)
+        self.state_note.setTextFormat(Qt.TextFormat.PlainText)
+        content.addWidget(self.state_note)
+
+        content.addWidget(QLabel("Full memory instruction"))
+        self.instruction = QTextEdit()
+        self.instruction.setAcceptRichText(False)
+        self.instruction.setPlainText(defaults.get("memory_instruction", ""))
+        self.instruction.setMinimumHeight(150)
+        self.instruction.setMaximumHeight(230)
+        self.instruction.setToolTip("Exact instruction appended with local context when enabled. Your main initialization prompt remains unchanged.")
+        content.addWidget(self.instruction)
+        context_header = QHBoxLayout()
+        context_header.addWidget(QLabel("Composed context · next reply"), 1)
+        self.preview_context = self._button("Refresh preview", "preview_context")
+        context_header.addWidget(self.preview_context)
+        content.addLayout(context_header)
+        self.context_preview = QTextEdit()
+        self.context_preview.setReadOnly(True)
+        self.context_preview.setToolTip('Exact composed messages, including relevant app-managed architecture cards and their source citations when retrieved.')
+        self.context_preview.setMinimumHeight(180)
+        self.context_preview.setMaximumHeight(320)
+        content.addWidget(self.context_preview)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
+        for widget in self.findChildren(QWidget):
+            if widget.toolTip():
+                widget.setToolTipDuration(15000)
+        self.set_busy(False)
+
+    def _wipe_project_dialog(self):
+        from .project_cleanup_ui import ProjectCleanupDialog
+        dialog = ProjectCleanupDialog(self.window())
+        if dialog.exec() == dialog.DialogCode.Accepted:
+            self.action_requested.emit('purge_projects', {
+                'options': dialog.options(), 'confirmation': dialog.confirmation.text()})
+
+    def _button(self, text, action, values=None):
+        button = QPushButton(text)
+        tips = {
+            'view_session': 'Show the selected conversation in the records below.',
+            'resume_session': 'Make the selected saved conversation the current chat.',
+            'new_session': 'Start a new conversation while retaining saved conversations and knowledge.',
+            'search': 'Find matching saved notes and conversation records.',
+            'list_notes': 'List saved notes for reading, editing or deletion.',
+            'list_knowledge': 'Browse saved knowledge and its recorded sources.',
+            'list_knowledge_types': 'Inspect the types used to organize Harley’s knowledge graph.',
+            'add_note': 'Save the current title and text as a new local note.',
+            'update_note': 'Update the selected note with the current title and text.',
+            'delete_record': 'Delete the selected saved record. Inspect its source and text before proceeding.',
+            'forget_session': 'Remove the selected conversation from saved memory.',
+            'forget_all': 'Remove saved conversations. Use the separate note controls to manage notes.',
+            'clear_notes': 'Remove saved notes from local memory.',
+            'state_values': 'Save the selected mood and state slider values.',
+            'state_reset': 'Restore the simulated character-state defaults.',
+            'preview_context': 'Refresh the composed memory context preview without asking the model for a reply.',
+        }
+        if action in tips:
+            button.setToolTip(tips[action])
+        button.clicked.connect(lambda: self.action_requested.emit(action, values() if values else {}))
+        return button
+
+    def _note_values(self):
+        return {"title": self.note_title.text(), "content": self.note_content.toPlainText()}
+
+    def _selected_values(self):
+        row = self.records.currentRow()
+        selected = self._records[row] if 0 <= row < len(self._records) else {}
+        return {**self._note_values(), "id": selected.get("id"), "kind": selected.get("kind")}
+
+    def _state_values(self):
+        return {"mood": self.mood.currentData(), **{key: slider.value() / 100 for key, slider in self.state_sliders.items()}}
+
+    def settings(self):
+        return {"memory_history_enabled": self.history_enabled.isChecked(),
+                "memory_context_enabled": self.context_enabled.isChecked(),
+                "memory_buffer_pool_mib": self.buffer_pool_mib.value(),
+                "memory_ram_checkpoint_seconds": self.checkpoint_seconds.value(),
+                "memory_instruction": self.instruction.toPlainText(), **self.reflection.settings()}
+
+    def apply_settings(self, settings):
+        self.reflection.apply_settings(settings)
+        for key, field in (('memory_buffer_pool_mib', self.buffer_pool_mib),
+                           ('memory_ram_checkpoint_seconds', self.checkpoint_seconds)):
+            if key in settings:
+                field.setValue(int(settings[key]))
+        for key, control in (("memory_history_enabled", self.history_enabled), ("memory_context_enabled", self.context_enabled)):
+            if key in settings:
+                control.setChecked(bool(settings[key]))
+        if "memory_instruction" in settings:
+            self.instruction.setPlainText(str(settings["memory_instruction"]))
+
+    def set_persistence_status(self, status):
+        mode = 'RAM memory' if status.get('mode') == 'ram' else 'Disk memory'
+        if status.get('error'):
+            summary = 'Save failed: ' + str(status['error'])
+        elif not status.get('open'):
+            summary = 'waiting to open'
+        elif status.get('dirty'):
+            summary = 'changes awaiting checkpoint'
+        else:
+            summary = 'saved'
+        saved = status.get('checkpoint_at')
+        if saved:
+            from datetime import datetime
+            try:
+                saved = datetime.fromtimestamp(float(saved)).strftime('%H:%M:%S')
+            except (TypeError, ValueError, OverflowError, OSError):
+                saved = str(saved)
+            summary += ' · last save ' + saved
+        if status.get('used_previous_checkpoint'):
+            summary += ' · recovered previous valid checkpoint'
+        self.persistence_status.setText(mode + ' · ' + summary)
+
+    def set_sessions(self, rows, active_session):
+        selected = self.sessions.currentData() or active_session
+        blocker = QSignalBlocker(self.sessions)
+        self.sessions.clear()
+        for row in rows:
+            suffix = " · current" if row["id"] == active_session else ""
+            recorded = str(row.get("created_at") or "")[:19].replace("T", " ")
+            title = row.get("title") or "Conversation"
+            self.sessions.addItem(title + (" · " + recorded if recorded else "") + suffix, row["id"])
+        index = self.sessions.findData(selected)
+        self.sessions.setCurrentIndex(index if index >= 0 else self.sessions.findData(active_session))
+        del blocker
+
+    def set_speakers(self, rows, selected_id=None):
+        self.speakers.set_speakers(rows, selected_id)
+
+    def set_records(self, records):
+        self._records = [dict(row) for row in records]
+        self.records.setRowCount(len(records))
+        for index, row in enumerate(records):
+            kind = row.get("role") if row.get("kind") == "message" else {
+                "knowledge_claim": "Graph claim", "knowledge_type": "Graph type"}.get(row.get("kind"), "Saved note")
+            if row.get('kind') == 'message' and row.get('role') == 'user':
+                speaker = row.get('speaker_label') or row.get('label')
+                if speaker: kind = 'user · ' + str(speaker)
+            excerpt = row.get("title") or str(row.get("content", "")).replace("\n", " ")[:180]
+            for column, value in enumerate((kind, excerpt, (row.get("created_at") or row.get("timestamp") or "")[:19])):
+                self.records.setItem(index, column, QTableWidgetItem(str(value or "")))
+        self.records.clearSelection()
+        self.records.setCurrentCell(-1, -1)
+        self._selection_changed()
+
+    def _selection_changed(self):
+        row = self.records.currentRow()
+        selected = self._records[row] if 0 <= row < len(self._records) else None
+        if selected:
+            self.note_title.setText(str(selected.get("title", "")))
+            self.note_content.setPlainText(str(selected.get("content", "")))
+            self.provenance.setText(str(selected.get("provenance") or selected.get("assertion_kind")
+                                        or selected.get("source") or selected.get("role") or "Local record"))
+        self.update_note.setEnabled(not self._busy and bool(selected and selected.get("kind") == "note"))
+        self.delete_record.setEnabled(not self._busy and bool(selected and selected.get("id") and selected.get("kind") in {"note", "message"}))
+
+    def set_character_state(self, snapshot):
+        self._state = dict(snapshot)
+        for key, slider in self.state_sliders.items():
+            if isinstance(snapshot.get(key), (float, int)):
+                slider.setValue(round(snapshot[key] * 100))
+        blocker = QSignalBlocker(self.frozen)
+        self.frozen.setChecked(bool(snapshot.get("frozen")))
+        del blocker
+        index = self.mood.findData(snapshot.get("mood"))
+        if index >= 0:
+            self.mood.setCurrentIndex(index)
+        self.state_note.setText("Simulated style only · last event: " + str(snapshot.get("last_event", "initial")))
+
+    def set_busy(self, busy):
+        self._busy = bool(busy)
+        self.speakers.set_busy(busy)
+        for control in (self.resume_session, self.new_session, self.add_note, self.forget_session,
+                        self.forget_all, self.clear_notes, self.apply_state, self.reset_state, self.frozen,
+                        self.restore_behavior, self.reset_memories):
+            control.setEnabled(not busy)
+        self._selection_changed()

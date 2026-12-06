@@ -1,0 +1,205 @@
+"""Review local hardware and explicit model acquisition before installation.
+
+This is an application setup screen, not a VM provisioner or installer. Merely
+opening it cannot alter configuration, contact model hubs, or launch a model.
+"""
+from __future__ import annotations
+
+import threading
+
+from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtWidgets import (
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox,
+    QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+)
+
+from .portable_setup import (
+    DEFAULT_VM_DISK_GIB, DEFAULT_WORKSPACE_QUOTA_BYTES, GIB,
+    build_setup_plan, detect_hardware, model_download_approval,
+)
+
+
+class _Scan(QObject):
+    finished = pyqtSignal(dict, dict)
+    failed = pyqtSignal(str)
+
+
+class InstallationSetupDialog(QDialog):
+    def __init__(self, settings, parent=None, *, first_run=False, snapshot=None):
+        super().__init__(parent)
+        self.setWindowTitle('Pandora setup')
+        self.resize(780, 660)
+        self.settings_patch, self.download_ids = {}, []
+        self.download_approval = {}
+        self.plan, self.readiness, self.model_checks = None, {}, {}
+        self._settings = dict(settings)
+        self._scan = _Scan(self)
+        self._scan.finished.connect(self._show_plan)
+        self._scan.failed.connect(self._scan_failed)
+        layout = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        self.content = QVBoxLayout(content)
+        self.summary = QLabel('Checking local hardware and cached files…')
+        self.summary.setWordWrap(True)
+        self.content.addWidget(self.summary)
+        self.models_box = QVBoxLayout()
+        self.content.addLayout(self.models_box)
+        self.total = QLabel()
+        self.total.setWordWrap(True)
+        self.content.addWidget(self.total)
+        self.apply_profile = QCheckBox('Apply recommended model and GPU settings')
+        self.apply_profile.setChecked(first_run)
+        self.apply_profile.setToolTip(
+            'Explicitly replace model/GPU choices and CPU/memory allocations with the detected profile. '
+            'Keeps 64k context; disables speech, automatic activity and specialist switching. '
+            'Existing identity, prompts and memories are preserved. Restart to apply memory allocation changes.')
+        self.content.addWidget(self.apply_profile)
+        form = QFormLayout()
+        self.vm_disk = QSpinBox()
+        self.vm_disk.setRange(1, DEFAULT_WORKSPACE_QUOTA_BYTES // GIB)
+        self.vm_disk.setSuffix(' GiB')
+        prefs = settings.get('installation_setup', {})
+        if not isinstance(prefs, dict):
+            prefs = {}
+        requested = prefs.get('vm_disk_gib', DEFAULT_VM_DISK_GIB)
+        self.vm_disk.setValue(requested if type(requested) is int else DEFAULT_VM_DISK_GIB)
+        self.vm_disk.setToolTip(
+            'Capacity requested for the private VM work/artifact disk at installation. '
+            '6 GiB matches the current installation. Saving this preference does not resize an existing VM. '
+            'The 400 GB Pandora allowance and host WSL disk are separate.')
+        form.addRow('VM work disk for installation', self.vm_disk)
+        self.content.addLayout(form)
+        notice = QLabel('VM size is an installation preference; existing disks are not resized. '
+                        'Pandora storage allowance: 400 GB. Speech models are optional in Models.')
+        notice.setWordWrap(True)
+        self.content.addWidget(notice)
+        self.download_check = QCheckBox('Download selected missing models after saving')
+        self.download_check.setToolTip('Shows exact listed model bytes for approval first. '
+                                       'Cached models are reused. Inference stays offline.')
+        self.content.addWidget(self.download_check)
+        self.prepare_cached = QCheckBox('Prepare cached Qwen4 for Strata · additional 23.891 GB')
+        self.prepare_cached.setEnabled(False)
+        self.prepare_cached.setToolTip('Available once both Qwen4 model and vision files are cached. A separate approval confirms local conversion and disk space; no model download is implied.')
+        self.content.addWidget(self.prepare_cached)
+        self.components = QLabel()
+        self.components.setWordWrap(True)
+        self.content.addWidget(self.components)
+        self.content.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.save_button = QPushButton('Save setup')
+        self.save_button.setEnabled(False)
+        buttons.addButton(self.save_button, QDialogButtonBox.ButtonRole.AcceptRole)
+        self.save_button.clicked.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        if snapshot is not None:
+            self._show_plan(*snapshot)
+        else:
+            # Avoid a blocking nvidia-smi/cache probe on the GUI thread.
+            signal = self._scan
+            def scan():
+                try:
+                    from .portable_setup import installation_readiness
+                    plan = build_setup_plan(detect_hardware())
+                    readiness = installation_readiness(plan)
+                    signal.finished.emit(plan, readiness)
+                except Exception as exc:
+                    try:
+                        signal.failed.emit(str(exc))
+                    except RuntimeError:  # Dialog closed while inventory ran.
+                        pass
+            threading.Thread(target=scan, daemon=True, name='pandora-setup-inventory').start()
+
+    def _scan_failed(self, message):
+        self.summary.setText('Setup inventory unavailable: ' + message)
+
+    def _show_plan(self, plan, readiness):
+        self.plan, self.readiness = plan, readiness
+        hardware = plan['hardware']
+        ram = hardware.get('ram_bytes')
+        ram_label = f'{ram / GIB:.1f} GiB RAM' if ram else 'RAM unknown'
+        gpus = ', '.join(f"{g.get('name', 'GPU')} ({g['total_mib'] / 1024:.1f} GiB)"
+                         for g in hardware.get('gpus', []) if g.get('total_mib')) or 'No NVIDIA GPU'
+        self.summary.setText(f"{ram_label} · {hardware.get('cpu_logical_threads', '?')} CPU threads\n{gpus}\n"
+                             f"Recommended reasoner: {plan['recommended_reasoner']} · 64k context")
+        states = {row['id']: row for row in readiness.get('models', [])}
+        self.prepare_cached.setEnabled(all(states.get(key, {}).get('cached') for key in ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')))
+        for row in plan['models']:
+            cached = bool(states.get(row['id'], {}).get('cached'))
+            size = f"{row['bytes'] / 1e9:.3f} GB" if row['bytes'] else 'size unknown'
+            label = row['name'] + ' · ' + ('cached' if cached else size)
+            if not row['bytes_complete']:
+                label += ' · supporting files not yet sized'
+            check = QCheckBox(label)
+            # Do not offer approval of an incomplete download estimate.
+            check.setChecked(bool(row['selected'] and (cached or row['bytes_complete'])))
+            check.setEnabled(cached or row['bytes_complete'])
+            check.setToolTip(f"{row['repo']}\n{row['bytes'] or 'Unknown'} bytes · {row['byte_scope']}\n"
+                             'Select files to cache here; choose the active reasoner on the AI Agent tab. '
+                             'Software, conversion caches and temporary space are additional. '
+                             'Mesh downloads need a complete supporting-file size review first.')
+            check.toggled.connect(self._update_total)
+            self.model_checks[row['id']] = check
+            self.models_box.addWidget(check)
+        lines = [f"{r['name']}: {r['status']} — {r.get('detail', '')}"
+                 for r in readiness.get('components', [])]
+        lines.extend(plan['warnings'])
+        self.components.setText('\n'.join(lines))
+        self.save_button.setEnabled(True)
+        self._update_total()
+
+    def selected_downloads(self):
+        selected = set(self.selected_model_ids())
+        cached = {row['id'] for row in self.readiness.get('models', []) if row.get('cached')}
+        return [row for row in self.plan['models'] if row['id'] in selected - cached]
+
+    def _update_total(self, *_):
+        rows = self.selected_downloads()
+        total = sum(row['bytes'] or 0 for row in rows)
+        self.total.setText(f'Selected missing model files: {total:,} bytes ({total / 1e9:.3f} GB). '
+                           'Matching vision files included; libraries and conversion caches are additional.')
+
+    def _save(self):
+        rows = self.selected_downloads() if self.download_check.isChecked() else []
+        if rows:
+            if any(not row['bytes_complete'] for row in rows):
+                QMessageBox.information(self, 'Download size', 'Complete file sizes must be reviewed before acquisition.')
+                return
+            total = sum(row['bytes'] for row in rows)
+            free = self.plan['hardware'].get('disk_free_bytes')
+            if free is not None and free < total:
+                QMessageBox.warning(self, 'Disk space', 'Not enough free space for the selected model files.')
+                return
+            detail = '\n'.join(f"{row['name']}: {row['bytes']:,} bytes" for row in rows)
+            answer = QMessageBox.question(self, 'Approve local model cache',
+                detail + f'\n\nTotal: {total:,} bytes ({total / 1e9:.3f} GB).\n'
+                'Runtime software, derived caches and temporary space are additional. Download these files?',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        patch = dict(self.plan['settings']) if self.apply_profile.isChecked() else {}
+        patch['installation_setup'] = {
+            'version': 1, 'reviewed': True, 'vm_disk_gib': self.vm_disk.value(),
+            'workspace_quota_bytes': DEFAULT_WORKSPACE_QUOTA_BYTES,
+            'selected_models': self.selected_model_ids(),
+        }
+        self.settings_patch = patch
+        self.download_ids = [row['id'] for row in rows]
+        self.download_approval = model_download_approval(rows)
+        if self.prepare_cached.isChecked():
+            self.download_ids = list(dict.fromkeys(self.download_ids + ['qwen4-35b-a3b-q4', 'qwen4-projector-f16']))
+        self.accept()
+
+    def selected_model_ids(self):
+        """Persist the same dependency-complete selection that was reviewed."""
+        selected = {key for key, field in self.model_checks.items() if field.isChecked()}
+        for model, projector in (('qwen35-9b-q4', 'qwen35-9b-projector-f16'),
+                                 ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')):
+            if model in selected:
+                selected.add(projector)
+        return [row['id'] for row in self.plan['models'] if row['id'] in selected]
