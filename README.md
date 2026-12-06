@@ -6,7 +6,8 @@ A local AI agent workbench built with Python and Qt. **Pandora Station is the
 platform; HarleyQwen is the starter agent.** Choose your own agent name, persona
 and supported local models. The workspace combines conversation, persistent
 memory, an avatar, visible activity and tools for code, Blender/CAD, images and
-documents. It does not import arbitrary third-party agent frameworks.
+documents. It does not import arbitrary third-party agent frameworks. Keep in
+mind this is a vibe coded master piece :)
 
 ## Install on Windows
 
