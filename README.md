@@ -98,7 +98,7 @@ This preview uses synthetic data, not benchmark results.
 ## Notes for your coding agent
 
 - Start with `main.py`; application code is in `pandora/`. Use this installation's
-  `.venv`, settings and model cache. Do not point it at another person's data.
+  `.venv`, settings and model cache.
 - Runtime tool guides in `pandora/` and `docs/DOCUMENT_WORKSHOP.md` are functional
   agent resources, not development history. Preserve them and internal installer
   scripts when reorganizing the code.
@@ -109,16 +109,7 @@ This preview uses synthetic data, not benchmark results.
 - Download models only after displaying sizes and receiving approval. Reuse cached
   files; inference must not silently download replacements. Strata conversions can
   require additional disk space and their own preparation approval.
-- **KairoGraph is not required.** The agent has its own local Kuzu knowledge graph.
-  External KairoGraph knowledge and email are optional, disabled by default, and
-  unavailable in the UI/tool list unless their local bridge is installed. No email
-  recipient, account, password or API key is supplied by this release.
-- User data, memories, credentials, reference images, trial histories and model
-  weights are excluded. Keep your own `.env`, `user_data`, caches and credentials
-  out of commits and shared archives. Back up your files before using destructive
-  memory/project cleanup.
-- Repair uses the same launcher; do not delete memories, cached models or the work
-  disk as a routine troubleshooting step. Inspect errors before changing settings.
+
 
 ## Licenses
 
