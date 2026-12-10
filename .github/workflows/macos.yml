@@ -1,7 +1,7 @@
 name: macOS compatibility
 on:
   push:
-    branches: [main, 'codex/macos-support']
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -44,6 +44,19 @@ jobs:
         env:
           QT_QPA_PLATFORM: cocoa
         run: python main.py --screenshot user_data/ci-cocoa.png
+      - name: Capture native crash diagnostics if startup fails
+        if: failure()
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import time
+          time.sleep(5)
+          folder = Path.home() / 'Library/Logs/DiagnosticReports'
+          reports = [p for p in folder.glob('*.ips') if 'python' in p.name.lower() or 'qtwebengine' in p.name.lower()]
+          for path in sorted(reports, key=lambda p: p.stat().st_mtime)[-3:]:
+              print(path.name, flush=True)
+              print(path.read_text(errors='replace')[-40000:], flush=True)
+          PY
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.publish_macos && github.ref == 'refs/heads/main'
     needs: desktop

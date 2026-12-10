@@ -53,6 +53,19 @@ def configure_avatar_renderer() -> None:
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
 
 
+def retire_webengine_view(view, page, profile):
+    """Keep a custom profile alive until its page has actually been destroyed.
+
+    A parent's child-destruction order is independent of deleteLater ordering.
+    In particular, deleting AvatarWidget can otherwise destroy its profile
+    before the view/page, even after both have been scheduled for retirement.
+    """
+    if profile is not None and page is not None:
+        profile.setParent(None)
+        page.destroyed.connect(profile.deleteLater)
+    view.deleteLater()
+
+
 class AssetServer:
     """Token-scoped, read-only loopback server exposing approved visual assets only."""
     def __init__(self, web_root: Path = WEB_ROOT, model_root: Path | None = None):
@@ -898,9 +911,7 @@ class AvatarWidget(QWidget):
             # shutdown hook tears down the transparent native compositor.
             profile = getattr(self, 'profile', None)
             page = getattr(self, 'page', None)
-            if profile is not None and page is not None:
-                page.destroyed.connect(profile.deleteLater)
-            self.view.deleteLater()
+            retire_webengine_view(self.view, page, profile)
         if self.server:
             self.server.close()
             self.server = None

@@ -3764,7 +3764,10 @@ def main():
             if not window.grab().save(str(target)):
                 raise RuntimeError(f'Could not save startup screenshot: {target}')
             startup_stage('screenshot saved; closing')
-            app.quit()
+            # Exercise the same guarded drain/save path as closing the window.
+            # Direct quit can begin native WebEngine teardown before the
+            # asynchronous controller shutdown has finished.
+            window.close()
         QTimer.singleShot(1800, capture)
     result = app.exec()
     startup_stage('application event loop closed')

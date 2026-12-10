@@ -43,6 +43,25 @@ class MacRuntimeTests(unittest.TestCase):
         self.assertNotIn('QT_QUICK_BACKEND', env)
         self.assertNotIn('QTWEBENGINE_CHROMIUM_FLAGS', env)
 
+    def test_web_profile_outlives_page_when_parent_is_deleted_first(self):
+        # Reproduce competing parent destruction without starting Chromium.
+        from PyQt6 import sip
+        from PyQt6.QtCore import QObject, QEvent, QCoreApplication
+        from PyQt6.QtWidgets import QApplication
+        from pandora.avatar_view import retire_webengine_view
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        application = QApplication.instance() or QApplication([])
+        parent = QObject()
+        profile = QObject(parent)  # Created before the view, like AvatarWidget.
+        view = QObject(parent)
+        page = QObject(view)
+        retire_webengine_view(view, page, profile)
+        sip.delete(parent)  # Parent disappears before queued view retirement.
+        self.assertTrue(sip.isdeleted(page))
+        self.assertFalse(sip.isdeleted(profile))
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertTrue(sip.isdeleted(profile))
+
     def test_platform_runtime_options(self):
         with patch('sys.platform', 'darwin'):
             self.assertEqual(model_runtimes.runtime_choices('qwen35-9b-q4')[0][0], 'auto')
