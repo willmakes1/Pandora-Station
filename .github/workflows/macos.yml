@@ -36,6 +36,9 @@ jobs:
           python -m unittest discover -s tests -p 'test_macos*.py'
       - name: Exercise Qt, graph storage and script runtime
         run: python scripts/macos_smoke.py
+      - name: Start and close the complete application (no model activation)
+        timeout-minutes: 3
+        run: python main.py --screenshot user_data/ci-startup.png
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.publish_macos && github.ref == 'refs/heads/main'
     needs: desktop
