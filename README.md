@@ -22,6 +22,18 @@ Pandora Station brings local models, persistent knowledge, sandboxed tools and a
 
 **Pandora Station is the platform. HarleyQwen is the starter agent**, shown as **Harley** in the interface. Customize her name, persona and supported models to build your own setup. Optional independent activity and self-assessment support experiments in recursive self-improvement; they are not a claim of reliable autonomous improvement.
 
+## Why Pandora Station
+
+Its strength is the combination of **local execution, visible agent behavior and editable workflows** in one desktop workspace:
+
+- **Inspect and tune the Harness.** A node graph connects the core stages with supported settings, prompt/schema editors and revision history. See which controls are editable and which behavior belongs to installed code.
+- **Build memory that lasts beyond a chat.** Local Kuzu knowledge-graph memory and searchable skills support ongoing projects. Retrieve relevant knowledge without copying the entire library into each request.
+- **Share how the agent works.** Harness packages transfer eligible workflows, skills and settings while keeping the recipient's persona, projects, memories and models separate.
+- **Check actions against evidence.** Tool contracts, execution receipts, checkpoints and prediction/outcome review help surface failures and revisit assumptions. Kanban makes the work inspectable.
+- **Experiment with the complete system.** Supported Strata, llama.cpp and Ollama setups, visual trials and recorded runtime/hardware settings let you study model and Harness changes together. Architecture and vision support vary by backend.
+
+These are features you can inspect and use today. Performance depends on the model, hardware and task; no head-to-head superiority is claimed.
+
 ## What you can build
 
 | Work | Tools and visibility |
