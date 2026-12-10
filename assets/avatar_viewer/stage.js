@@ -191,6 +191,8 @@ function beginActionTurn(target,duration=.65){
 }
 function command(command,internal=false) {
   if(!model) return;
+  // Saved presentation requests from older installs must settle safely.
+  if(command?.clip==='twerk')command={...command,clip:'idle'};
   if(command?.expression)expressions?.set(command.expression,command.duration??4,command.blend??.4);
   else if(command?.clip==='idle')expressions?.set(null);
   if(command?.expression&&!command.clip)return;

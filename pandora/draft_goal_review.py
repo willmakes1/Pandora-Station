@@ -254,7 +254,7 @@ def review_saved_draft(controller, settings, activity, params, result, cancel):
                         'uncertainty resolves the local factual defect; supplying that value requires the owner. '
                         'Read section_lines and list_lines as one-based positions in the saved file. '
                         'Preserve satisfied order. Assess publication only with external evidence.')
-    options = dict(settings, agent_max_tokens=0 if settings.get('agent_max_tokens') == 0 else 650, enable_thinking=False)
+    options = dict(settings, agent_max_tokens=0 if settings.get('agent_max_tokens') == 0 else 3250, enable_thinking=False)
     budget = conversation_budget(options)
     messages = [{"role": "system", "content": instruction},
                 {"role": "user", "content": review_payload(data, draft["text"], budget["max_chars"] - len(instruction))}]

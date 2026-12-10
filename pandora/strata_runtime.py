@@ -35,6 +35,9 @@ PROMPT_CACHE_EVERY_ENV = 'PANDORA_STRATA_PROMPT_CACHE_EVERY'
 # 512-token experiment demonstrated reuse; 1,024 is the requested next trial,
 # not a measured improvement. A process-local override previously got lost.
 DEFAULT_PROMPT_CACHE_EVERY = 1024
+# RAM budget for parked conversations when prompt reuse is enabled. Reuse is an
+# owner opt-in (AI Agent tab); when off, the engine's own off switches are passed.
+CONVERSATION_CACHE_MIB = 8192
 VISION_MIN_TOKENS = 256
 VISION_MAX_TOKENS = 300
 
@@ -52,6 +55,21 @@ def prompt_cache_every(env=None):
             or len(raw) > 5 or not 0 <= int(raw) <= 65536):
         raise ValueError(f'{PROMPT_CACHE_EVERY_ENV} must be an integer from 0 to 65536.')
     return int(raw)
+
+
+def prompt_cache_args(enabled, checkpoint_every):
+    """Strata prompt-reuse flags for one launch.
+
+    Enabled keeps the 8,192 MiB conversation cache and periodic checkpoints.
+    Disabled passes the engine's documented off switches: nothing is parked,
+    no checkpoint is kept and every request's prompt is read in full. The
+    wrapper's RAM-based cache sizing leaves either explicit choice unchanged.
+    """
+    if type(enabled) is not bool:
+        raise ValueError('Strata prompt reuse must be explicitly enabled or disabled.')
+    if enabled:
+        return ['--conversation-cache-mib', str(CONVERSATION_CACHE_MIB), '--prompt-cache-every', str(checkpoint_every)]
+    return ['--conversation-cache-mib', '0', '--prompt-cache', '0', '--prompt-cache-every', '0']
 
 
 def cleanup_directory(directory, *, timeout=3.):
@@ -224,7 +242,7 @@ def derived_files(*, folder=None):
 def build_launch(executable, model_path, *, port, context, run_directory, secret,
                  gpu=True, threads=8, threads_batch=12, projector=None, alias=MODEL_ID,
                  gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None,
-                 vision_gpu_device='cpu'):
+                 vision_gpu_device='cpu', prompt_cache=True):
     """Prepare an authenticated offline server; caller cleans run_directory."""
     from .alternative_runtime import RuntimeLaunch, RuntimeUnsupported, _local_file
     if not gpu:
@@ -232,7 +250,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     if mtp_enabled or mtp is not None:
         raise RuntimeUnsupported('Strata MTP sidecar support is not verified; disable MTP or select llama.cpp.')
     checkpoint_every = prompt_cache_every(env)
-    for name, value, lower, upper in [('port', port, 1, 65535), ('context', context, 512, 65536),
+    for name, value, lower, upper in [('port', port, 1, 65535), ('context', context, 512, 131072),
             ('threads', threads, 1, 256), ('threads_batch', threads_batch, 1, 256),
             ('gpu_reserve_mib', gpu_reserve_mib, 1024, 1048576)]:
         if type(value) is not int or not lower <= value <= upper:
@@ -274,7 +292,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         '--expert-profile', str(derived / 'expert-profile.bin'), '--expert-cache', 'auto',
         '--prefill', '256', '--max-context', str(context), '--kv', 'int8', '--spec', '2',
         '--ple-io', 'ram', '--pool-workers', str(threads), '--vram-reserve-mib', str(gpu_reserve_mib),
-        '--conversation-cache-mib', '8192', '--prompt-cache-every', str(checkpoint_every)]
+        *prompt_cache_args(prompt_cache, checkpoint_every)]
     from .strata_vision import build_vision_config
     vision = build_vision_config(executable, derived / 'trunk40.gguf', expected_projector,
         threads_batch=threads_batch, vision_gpu_device=vision_gpu_device,

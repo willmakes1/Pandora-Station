@@ -11,7 +11,8 @@ import re
 
 SECTIONS = frozenset({'capabilities', 'schema', 'entities', 'claims', 'skills', 'workflows',
                       'configuration', 'architecture', 'state', 'persona', 'approved_facts',
-                      'history', 'agenda', 'artifacts', 'tasks', 'tools', 'skill_tests', 'code_jobs', 'repairs', 'activities', 'drafts', 'references', 'libraries'})
+                      'history', 'agenda', 'artifacts', 'tasks', 'tools', 'skill_tests', 'code_jobs', 'repairs', 'activities', 'drafts', 'references', 'libraries',
+                      'work_items', 'harness_workflows', 'harness_runs'})
 MAX_RESULT_CHARS = 5500
 SOURCE_PAGE_CHARS = 3000
 
@@ -49,7 +50,7 @@ def validate_self_read(params):
             raise ValueError(f'{key} must be an integer from {low} to {high}.')
     if 'pointer' in params:
         pointer = params['pointer']
-        if section not in {'configuration', 'activities'} or not result['id']:
+        if section not in {'configuration', 'activities', 'work_items', 'harness_workflows', 'harness_runs'} or not result['id']:
             raise ValueError('A JSON pointer requires configuration or activities and an exact record id.')
         if (not isinstance(pointer, str) or len(pointer) > 300
                 or (pointer and not pointer.startswith('/')) or pointer.count('/') > 16
@@ -65,7 +66,7 @@ def validate_self_read(params):
             raise ValueError('Configuration comparison needs two distinct exact ids, offset0 and no query; pointer optionally selects the same field in both.')
         result['compare_to'] = other
     if 'view' in params:
-        if (params['view'] != 'fields' or section not in {'configuration', 'activities'} or not result['id']
+        if (params['view'] != 'fields' or section not in {'configuration', 'activities', 'work_items', 'harness_workflows', 'harness_runs'} or not result['id']
                 or 'pointer' in params or 'compare_to' in params):
             raise ValueError('view=fields needs one exact configuration or activity id, without pointer or compare_to.')
         result['view'] = 'fields'
@@ -442,6 +443,29 @@ def inspect_repairs(memory, params):
 def inspect_self(memory, params, *, settings, state, controls, policy, session_id, speaker_id, tasks=None, foreground=False, code_runtime=None):
     params = validate_self_read(params)
     section = params['section']; base = _base(params)
+    if section in {'work_items', 'harness_workflows', 'harness_runs'}:
+        kind = {'work_items': 'tasks', 'harness_workflows': 'workflows', 'harness_runs': 'runs'}[section]
+        if params['id']:
+            rows = memory.harness_records(kind, ident=params['id'])
+            if rows and ('pointer' in params or params.get('view') == 'fields'):
+                captured = {'format': 'json', 'content': _json(rows[0])}
+                metadata = {'id': params['id'], 'format': 'json', 'record_provenance': 'versioned_harness_record'}
+                if params.get('view') == 'fields':
+                    return _configuration_fields(base, captured, metadata, params)
+                return _configuration_selection(base, captured, metadata, params)
+            return _record_page(base, rows, params)
+        # Search source pages rather than building a giant prompt/JSON string.
+        page = memory.harness_records(kind, offset=params['offset'], limit=params['limit'] + 1)
+        rows = [row for row in page[:params['limit']] if _matches(row, params)]
+        result = _page(base, rows, dict(params, offset=0))
+        if len(result['rows']) < len(rows):
+            next_id = rows[len(result['rows'])]['id']
+            consumed = next(i for i, item in enumerate(page) if item['id'] == next_id)
+        else:
+            consumed = min(params['limit'], len(page))
+        more = consumed < len(page)
+        return dict(result, offset=params['offset'], offset_unit='candidate_record_rows',
+                    next_offset=params['offset'] + consumed if more else None, truncated=more)
     if section == 'libraries':
         from .expert_library import search_library, read_library
         if params['id']:
@@ -672,7 +696,7 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
                           'configuration': 'Original/current configuration mirrors are readable by exact IDs; baseline and application architecture are protected.',
                           'self': 'Exposed persona/voice/appearance controls plus sandbox Blender avatar/wardrobe source, stage/install and activation operations when mini_task is enabled. Revisions preserve originals; modeled state is not evidence of consciousness.',
                           'deletion': 'Only supported owned records and registered generated artifacts through recoverable Trash; never external knowledge, models or arbitrary files.',
-                          'external': 'KairoGraph read_knowledge is a separate optional read-only source; read_self never calls it.',
+                          'external': 'external knowledge read_knowledge is a separate optional read-only source; read_self never calls it.',
                           'outbound': 'Only enabled email_owner sends to the configured owner. No general publishing, creator-account or cryptocurrency-transfer tool. Local images/drafts do not perform those actions.',
                           'choices': 'Use state, evidence and user goals; no injected random actions. Waiting is valid.'})
     elif section == 'configuration':

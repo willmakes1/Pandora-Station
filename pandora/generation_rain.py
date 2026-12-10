@@ -7,7 +7,8 @@ import time
 from collections import deque
 
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen
+from PyQt6.QtGui import (QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen,
+                        QTextCharFormat, QTextLayout, QTextOption)
 from PyQt6.QtWidgets import QMenu, QSizePolicy, QToolButton, QWidget
 
 from .generation_stream import live_stream
@@ -26,6 +27,8 @@ class GenerationRain(QWidget):
     HEADER = 30
     LINE = 17
     MAX_ROWS = 96
+    MAX_CHARACTERS = 32768
+    MAX_SOURCE_LINES = 1024
 
     def __init__(self, parent=None, *, stream=None, floating=True):
         super().__init__(parent)
@@ -33,22 +36,26 @@ class GenerationRain(QWidget):
         self.stream = stream if stream is not None else live_stream
         self._viewer = id(self)
         self._rows = deque(maxlen=self.MAX_ROWS)
+        # Retain logical lines independently of their current screen wrapping.
+        # Narrowing the panel must not destroy text that fits after widening it.
+        self._source = deque()
+        self._source_characters = 0
         self._status = {}
         self._last_key = None
         self._hover = self._paused = self._collapsed = False
-        self._last_tick = time.monotonic()
         self._observed_window = None
         self.setObjectName('generationRain')
         self.setAccessibleName('Live local model generation waterfall')
         self.setToolTip('Live local-model reasoning and generated text. Hover to freeze; right-click for controls. '
-                        'Display only: never saved to chat or memory. Older display lines are discarded. '
+                        'Display only: never saved to chat or memory. The latest 32K characters are retained. '
                         'A hidden or minimized view stops collecting text.')
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.font_ = QFont('Consolas', 9)
         self.font_.setStyleHint(QFont.StyleHint.Monospace)
         self.font_.setFixedPitch(True)
-        self._font_metrics = QFontMetricsF(self.font_)
-        self._glyph = self._font_metrics.horizontalAdvance('M')
+        self._header_font = QFont(self.font_)
+        self.setFont(self.font_)
+        self._font_metrics = QFontMetricsF(self.font_, self)
         self._timer = QTimer(self)
         self._timer.setInterval(33)  # 30 fps; one bounded GUI poll, no per-token Qt queue.
         self._timer.timeout.connect(self._tick)
@@ -83,6 +90,14 @@ class GenerationRain(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.collapse_button.move(self.width() - 29, 3)
+        self._reflow()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.ApplicationFontChange):
+            self.font_ = self.font()
+            if hasattr(self, '_font_metrics'):
+                self._reflow()
 
     def eventFilter(self, watched, event):
         if watched is self.parentWidget() and event.type() == QEvent.Type.Resize:
@@ -108,7 +123,6 @@ class GenerationRain(QWidget):
         visible = self.isVisible() and not self.window().isMinimized() and not self._collapsed
         self.stream.watch(self._viewer, visible)
         if visible and not (self._hover or self._paused):
-            self._last_tick = time.monotonic()
             self._timer.start()
         else:
             self._timer.stop()
@@ -146,64 +160,113 @@ class GenerationRain(QWidget):
                 self.collapse_button.setText('▶' if self._paused else 'Ⅱ')
         elif chosen is clear:
             self._rows.clear()
+            self._source.clear()
+            self._source_characters = 0
             self._last_key = None
             self.stream.take()
         self._sync_activity()
 
-    def _append(self, identifier, channel, text):
-        # Never interpret markup or execute generated text. Bound work after a
-        # paused view resumes, and strip controls that cannot be painted safely.
-        text = ''.join(c for c in text[-8192:] if c in '\n\t' or c.isprintable()).replace('\r', '').replace('\t', '  ')
-        columns = max(16, int((self.width() - 43) / self._glyph))
+    def _append(self, identifier, channel, text, *, reflow=True):
+        # This is a display copy only. Never interpret markup or modify the
+        # generator's text. Keep the full bounded tail, not hard-wrapped rows.
+        text = ''.join(c for c in text[-self.MAX_CHARACTERS:] if c in '\n\t' or c.isprintable())
+        if not text:
+            return
         key = (identifier, channel)
-        if key != self._last_key:
-            self._new_row(channel)
+        if key != self._last_key or not self._source:
+            self._new_source_line(channel)
             self._last_key = key
         for piece_index, piece in enumerate(text.split('\n')):
             if piece_index:
-                self._new_row(channel)
-            while piece:
-                if not self._rows or len(self._rows[0]['text']) >= columns:
-                    self._new_row(channel)
-                row = self._rows[0]
-                room = max(1, columns - len(row['text']))
-                row['text'] += piece[:room]
-                piece = piece[room:]
-                row['tokens'] = [(token, self._font_metrics.horizontalAdvance(token))
-                                 for token in _TOKENS.findall(row['text'])]
+                self._new_source_line(channel)
+            self._source[-1]['text'] += piece
+            self._source[-1]['layout'] = None
+            self._source_characters += len(piece)
+        while (self._source_characters > self.MAX_CHARACTERS or
+               len(self._source) > self.MAX_SOURCE_LINES):
+            first = self._source[0]
+            excess = self._source_characters - self.MAX_CHARACTERS
+            if len(self._source) <= self.MAX_SOURCE_LINES and 0 < excess <= len(first['text']):
+                first['text'] = first['text'][excess:]
+                first['layout'] = None
+                self._source_characters -= excess
+            else:
+                self._source_characters -= len(self._source.popleft()['text']) + bool(self._source)
+        if reflow:
+            self._reflow()
 
-    def _new_row(self, channel):
-        self._rows.appendleft(dict(text='', tokens=[], channel=channel, y=-float(self.LINE)))
+    def _new_source_line(self, channel):
+        # Count separators even at channel boundaries, keeping empty lines bounded.
+        self._source_characters += bool(self._source)
+        self._source.append(dict(text='', channel=channel, layout=None))
+
+    def _reflow(self):
+        self._font_metrics = QFontMetricsF(self.font_, self)
+        self.LINE = max(type(self).LINE, math.ceil(self._font_metrics.height() + 3))
+        width = max(1., self.width() - 43.)
+        layout_key = (width, self.font_.toString(), self.logicalDpiX(), self.logicalDpiY())
+        rows = deque(maxlen=self.MAX_ROWS)
+        for source in reversed(self._source):
+            layout = source['layout']
+            if layout is None or source['layout_key'] != layout_key:
+                layout = QTextLayout(source['text'], self.font_, self)
+                option = QTextOption()
+                # A single giant token has no word boundary to prefer. Avoid
+                # Qt repeatedly scanning its remaining suffix for one per row.
+                option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
+                                   if re.search(r'\s', source['text']) else QTextOption.WrapMode.WrapAnywhere)
+                option.setTabStopDistance(self._font_metrics.horizontalAdvance('  '))
+                layout.setTextOption(option)
+                formats, offset = [], 0
+                for token in _TOKENS.findall(source['text']):
+                    item = QTextLayout.FormatRange()
+                    item.start = offset
+                    # QTextLayout uses UTF-16 positions, including for emoji.
+                    item.length = len(token.encode('utf-16-le')) // 2
+                    item.format = QTextCharFormat()
+                    item.format.setForeground(self._color(token))
+                    formats.append(item)
+                    offset += item.length
+                layout.setFormats(formats)
+                layout.setCacheEnabled(True)
+                layout.beginLayout()
+                while True:
+                    line = layout.createLine()
+                    if not line.isValid():
+                        break
+                    line.setLineWidth(width)
+                layout.endLayout()
+                source['layout'], source['layout_key'] = layout, layout_key
+            text_utf16 = source['text'].encode('utf-16-le')
+            for index in reversed(range(layout.lineCount())):
+                line = layout.lineAt(index)
+                start, end = line.textStart(), line.textStart() + line.textLength()
+                rows.append(dict(text=text_utf16[start * 2:end * 2].decode('utf-16-le'),
+                                 layout=layout, line=line, channel=source['channel']))
+                if len(rows) == self.MAX_ROWS:
+                    break
+            if len(rows) == self.MAX_ROWS:
+                break
+        self._rows = rows
+        self.LINE = max(self.LINE, math.ceil(max((row['line'].height() + 3 for row in rows), default=0)))
+        self.update()
 
     def _tick(self):
         if not self.isVisible() or self.window().isMinimized():
             self._sync_activity()
             return
-        now = time.monotonic()
-        elapsed = min(.1, now - self._last_tick)
-        self._last_tick = now
         chunks, status = self.stream.take()
-        # Latest 8K is ample for a 430px panel even after a long hover/pause.
-        selected, remaining = [], 8192
-        for identifier, channel, text in reversed(chunks):
-            selected.append((identifier, channel, text[-remaining:]))
-            remaining -= len(selected[-1][2])
-            if remaining <= 0:
-                break
-        for identifier, channel, text in reversed(selected):
-            self._append(identifier, channel, text)
+        # The mailbox already bounds this batch. Reflow once per poll, and reuse
+        # unchanged logical-line layouts between tokens and animation frames.
+        for identifier, channel, text in chunks:
+            self._append(identifier, channel, text, reflow=False)
+        if chunks:
+            self._reflow()
         changed = bool(chunks) or status != self._status
         self._status = status
         interval = 33 if status.get('state') == 'running' or chunks else 120
         if self._timer.interval() != interval:
             self._timer.setInterval(interval)
-        for index, row in enumerate(self._rows):
-            target = float(index * self.LINE)
-            if abs(target - row['y']) > .15:
-                row['y'] += (target - row['y']) * (1 - math.exp(-elapsed * 13))
-                changed = True
-            else:
-                row['y'] = target
         if changed or status.get('state') == 'running':
             self.update()
 
@@ -224,7 +287,7 @@ class GenerationRain(QWidget):
         painter.setPen(QPen(QColor('#344358'), 1))
         painter.setBrush(QColor(7, 10, 17, 244))
         painter.drawRoundedRect(bounds, 9, 9)
-        painter.setFont(self.font_)
+        painter.setFont(self._header_font)
         painter.setPen(_RED)
         painter.drawText(QPointF(12, 20), '♦')
         painter.setPen(_WHITE)
@@ -240,6 +303,7 @@ class GenerationRain(QWidget):
         painter.drawText(QRectF(95, 5, max(0, self.width() - 129), 21), Qt.AlignmentFlag.AlignRight, state)
         if self._collapsed:
             return
+        painter.setFont(self.font_)
         gradient = QLinearGradient(0, 0, self.width(), 0)
         gradient.setColorAt(0, QColor('#d93d59'))
         gradient.setColorAt(1, QColor('#2365ad'))
@@ -249,17 +313,16 @@ class GenerationRain(QWidget):
             painter.setPen(_DIM)
             painter.drawText(QPointF(16, self.HEADER + 26), 'Awaiting local generation…')
         for index, row in enumerate(self._rows):
-            y = self.HEADER + 20 + row['y']
+            # Anchor the newest line inside the clip. Sliding fresh rows in from
+            # above it used to hide their tail during a fast stream.
+            top = self.HEADER + 7 + index * self.LINE
+            y = top + row['line'].ascent()
             if y < self.HEADER or y > self.height() + self.LINE:
                 continue
             painter.setOpacity(max(.16, 1 - max(0, y - 55) / max(1, self.height() - 30)))
             painter.setPen(_RED if row['channel'] == 'reasoning' else _BLUE)
             painter.drawText(QPointF(13, y), '›')
-            x = 27.
-            for token, advance in row['tokens']:
-                painter.setPen(self._color(token))
-                painter.drawText(QPointF(x, y), token)
-                x += advance
+            row['line'].draw(painter, QPointF(27., top))
         painter.setOpacity(1)
         if running and not frozen:
             # A subtle scan line; the text itself always comes from the model.

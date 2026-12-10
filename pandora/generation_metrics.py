@@ -17,13 +17,14 @@ _NUMBERS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_ch
             'context_capacity', 'prompt_tokens', 'output_tokens', 'tokens_per_second',
             'agent_metadata_seconds', 'agent_first_token_seconds', 'agent_total_seconds',
             'agent_first_server_event_seconds', 'agent_template_seconds', 'agent_submitted_text_characters',
+            'agent_schema_text_characters', 'agent_context_capacity', 'agent_requested_reasoning_budget_tokens',
             'agent_generation_seconds', 'agent_prompt_eval_seconds', 'agent_prompt_tokens_per_second',
             'agent_reused_prefix_tokens', 'agent_processed_prompt_tokens', 'agent_draft_tokens',
             'agent_accepted_draft_tokens', 'agent_worker_pid', 'agent_worker_load_seconds',
             'agent_server_lease_wait_seconds', 'agent_decode_threads', 'agent_batch_threads',
             'agent_prompt_cache_every_tokens', 'agent_conversation_cache_mib',
             'agent_argument_max_characters', 'agent_argument_characters')
-_CACHE_SOURCES = {'startup_environment', 'pinned_runtime_default', 'pandora_default'}
+_CACHE_SOURCES = {'startup_environment', 'pinned_runtime_default', 'pandora_default', 'prompt_cache_off'}
 
 
 def cache_runtime_metrics(metadata):
@@ -45,6 +46,8 @@ def cache_runtime_metrics(metadata):
 
 def _record(value):
     row = {'version': 1}
+    if value.get('agent_context_preflight_method') == 'complete_text_estimate_server_tokenizes':
+        row['agent_context_preflight_method'] = value['agent_context_preflight_method']
     source = value.get('agent_prompt_cache_policy_source')
     if isinstance(source, str) and source in _CACHE_SOURCES:
         row['agent_prompt_cache_policy_source'] = source

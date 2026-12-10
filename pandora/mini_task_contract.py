@@ -123,6 +123,18 @@ def _validate_mini_task(params, *, recorded=False):
         except ImportError:
             from document_contract import validate_document_request
         return validate_document_request(operation, params)
+    if operation == 'benchmark_report':
+        import json
+        if not isinstance(params['payload'], str) or not isinstance(json.loads(params['payload']), dict):
+            raise ValueError('Benchmark report payload must be a JSON object encoded as text.')
+        return params
+    if operation == 'harness':
+        import json
+        from .harness_workflows import validate_request
+        if not isinstance(params['payload'], str):
+            raise ValueError('Harness payload must be a JSON object encoded as text.')
+        validate_request(json.loads(params['payload']))
+        return params
     if operation == 'action_sequence':
         import json
         from .workspace_sequences import validate_sequence_payload

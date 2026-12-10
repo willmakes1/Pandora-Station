@@ -326,7 +326,7 @@ def referenced_handoff_context(memory, agenda, *, speaker_id=''):
         if len(rows) == 3:
             break
     return ({'source': SOURCE, 'scope': 'local_activity_handoff_navigation', 'records': rows,
-        'note': 'Saved local requirements: use these read_self pointers. read_knowledge searches external KairoGraph. '
+        'note': 'Saved local requirements: use these read_self pointers. read_knowledge searches the external knowledge bridge. '
                 'Pointers neither change the agenda nor establish current completion or permission.'} if rows else None)
 
 

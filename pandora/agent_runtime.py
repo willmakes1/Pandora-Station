@@ -202,7 +202,7 @@ def _estimate_gpu_allocation(profile: dict, options: dict) -> int:
     Add 512 MiB for CUDA/context/compute overhead and a context-scaled cache
     allowance. Actual dedicated memory is checked again after allocation.
     """
-    from reference.persona_steering_lab.steering_lab.gguf import inspect_gguf
+    from .gguf_metadata import inspect_gguf
     if not options['gpu_layers']:
         return 0
     info = inspect_gguf(Path(profile["model"]["path"]), tensors=True)
@@ -939,19 +939,19 @@ def _worker(base_path: Path, runtime_path: Path) -> None:
                     unlimited_output = options['max_tokens'] == 0
                     options = dict(options, enable_thinking=think_before_action)
                     if output_format in {'conversation_route', 'conversation_route_label', 'draft_edit_operation'}:
-                        options = dict(options, max_tokens=32, temperature=0.)
-                    elif output_format == 'draft_remove_groups':
-                        options = dict(options, max_tokens=192, temperature=0.)
-                    elif output_format == 'goal_assessment':
-                        options = dict(options, max_tokens=512, temperature=0.)
-                    elif output_format == 'conversation_route_summary':
                         options = dict(options, max_tokens=160, temperature=0.)
+                    elif output_format == 'draft_remove_groups':
+                        options = dict(options, max_tokens=960, temperature=0.)
+                    elif output_format == 'goal_assessment':
+                        options = dict(options, max_tokens=2560, temperature=0.)
+                    elif output_format == 'conversation_route_summary':
+                        options = dict(options, max_tokens=800, temperature=0.)
                     elif output_format == 'conversation_route_function':
-                        options = dict(options, max_tokens=64, temperature=0.)
+                        options = dict(options, max_tokens=320, temperature=0.)
                     elif output_format == 'conversation_requirements':
-                        options = dict(options, max_tokens=768, temperature=0.)
+                        options = dict(options, max_tokens=3840, temperature=0.)
                     elif output_format == 'conversation_goal_quotes':
-                        options = dict(options, max_tokens=512, temperature=0.)
+                        options = dict(options, max_tokens=2560, temperature=0.)
                     elif output_format in {'draft_goal_review', 'draft_target_edits'}:
                         options = dict(options, temperature=0.)
                     if unlimited_output:

@@ -19,7 +19,7 @@ CONTROL_TIPS = {
     "pause": "Pause Harley's activity and keep saved progress. Owner policy stays unchanged.",
     "sleep": "Stop inference and microphone activity. Keep already loaded models in memory.",
     "wake": "Wake the controls. Resume configured PC idle work only when owner policy permits; no new tools are granted.",
-    "stop": "Deactivate Harley, stop her owned services and close Pandora. Saved work is retained.",
+    "stop": "Deactivate Harley, stop her owned services and close Pandora Station. Saved work is retained.",
 }
 CONTROL_LABELS = {"pause": "Pause", "sleep": "Sleep", "wake": "Wake", "stop": "Stop"}
 MODES = {"awake": "Awake", "sleep": "Sleeping", "sleeping": "Sleeping", "paused": "Paused",
@@ -172,7 +172,7 @@ class HarleyStatusPanel(QWidget):
     def __init__(self, menu, actions, parent=None):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setObjectName("HarleyTrayPanel")
-        self.setWindowTitle("Harley status")
+        self.setWindowTitle("Harley status · Pandora Station")
         self.setFont(QFont("Segoe UI", 10))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
@@ -208,7 +208,7 @@ class HarleyStatusPanel(QWidget):
         options = QToolButton()
         options.setText("•••")
         options.setAccessibleName("Harley controls menu")
-        options.setToolTip("Open Pandora and Harley's activity controls")
+        options.setToolTip("Open Pandora Station and Harley's activity controls")
         options.setMenu(menu)
         options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         header.addWidget(options)
@@ -311,7 +311,7 @@ class HarleyTray:
                                "QMenu::item:selected { background:#304754; }"
                                "QMenu::item:disabled { color:#78899A; }")
         self.actions = {}
-        self._action("open", "Open Pandora", "Return to Pandora Station.")
+        self._action("open", "Open Pandora Station", "Return to Pandora Station.")
         self._action("avatar", "Show character", "Show or hide Harley on the desktop.", checkable=True)
         self.menu.addSeparator()
         for name in ("pause", "sleep", "wake"):
@@ -322,7 +322,7 @@ class HarleyTray:
         self.shortcut = QShortcut(QKeySequence("Ctrl+Shift+H"), window)
         self.shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
         self.shortcut.activated.connect(self.toggle_panel)
-        self.actions["open"].setToolTip("Return to Pandora Station. Ctrl+Shift+H toggles this status panel while Pandora is focused.")
+        self.actions["open"].setToolTip("Return to Pandora Station. Ctrl+Shift+H toggles this status panel while Pandora Station is focused.")
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._activated)
         self.timer = QTimer(window)
@@ -394,7 +394,7 @@ class HarleyTray:
         if phase != self._last_phase:
             self.history.append({"time": datetime.now().strftime("%H:%M"), "text": state["phase"]})
             self._last_phase = phase
-        self.tray.setToolTip("Harley · " + state["phase"][:65] + "\nCtrl+Shift+H: status (in Pandora)")
+        self.tray.setToolTip("Harley · Pandora Station\n" + state["phase"][:65] + "\nCtrl+Shift+H: status")
         for name, action in self.actions.items():
             action.setEnabled(name in self.callbacks and (not state["busy"] or name in {"open", "review", "avatar", "stop"}))
         self.actions["avatar"].setChecked(state["avatar_visible"])

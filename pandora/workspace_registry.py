@@ -141,6 +141,10 @@ WORKSPACE_REGISTRY = {'list': {'required': (),
 
 
 WORKSPACE_REGISTRY.update({
+ 'benchmark_report': {'required': ('payload',), 'optional': (), 'host_only': True,
+                      'purpose': 'read or compare saved benchmark metrics and configuration for optional self-improvement evaluation; list/read/compare, no game images, notes, hints, model execution or agenda changes'},
+ 'harness': {'required': ('payload',), 'optional': (), 'host_only': True,
+             'purpose': 'inspect/edit versioned Kanban tasks and executable workflow graphs; list, save_task, save_workflow, focus_task, run and continue use saved IDs/revisions; execution uses ordinary sandbox tools and durable checkpoints'},
  'action_sequence': {'required': ('payload',), 'optional': (), 'host_only': True,
                      'purpose': 'execute chosen existing workspace operations in order without model calls between them; durable checkpoints, status and continuation preserve completed steps; no fixed operation-count limit'},
  'visual_interact': {'required': ('command',), 'optional': ('environment','goal','interaction_id'), 'host_only': True,
@@ -163,6 +167,14 @@ RUN_OPERATIONS = ('execute_code', 'replace_lines_and_run', 'run_blender', 'run_p
 
 
 def operation_schema(operation):
+    if operation == 'benchmark_report':
+        return {'type': 'object', 'properties': {'operation': {'const': 'benchmark_report'},
+                'payload': {'type': 'string', 'description': 'JSON: {mode:list,offset?:0,limit?:20}, {mode:read,id:observed-run-id}, or {mode:compare,baseline:observed-run-id,candidate:observed-run-id}.'}},
+                'required': ['operation', 'payload'], 'additionalProperties': False}
+    if operation == 'harness':
+        return {'type': 'object', 'properties': {'operation': {'const': 'harness'},
+                'payload': {'type': 'string', 'description': 'JSON with mode=list|save_task|save_workflow|run|continue. List takes kind=tasks|workflows|runs and optional id/offset/limit. Save takes fields and expected_revision. Run/continue takes id and revision. Read tool_help harness for graph fields.'}},
+                'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation in DOCUMENT_OPERATIONS:
         return document_schema(operation)
     if operation == 'action_sequence':

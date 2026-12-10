@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$InstallRoot,
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_-]{0,63}$')][string]$DistroName = '',
-    [ValidateRange(1,372)][int]$WorkDiskGiB = 6,
+    [ValidateRange(1,372)][int]$WorkDiskGiB = 32,
     [string]$PayloadRoot = '',
     [switch]$Resume
 )
@@ -26,7 +26,12 @@ if (Test-Path -LiteralPath $receiptPath) {
     if (!$Resume) { throw 'A workspace installation already exists. Use Repair / Resume to continue it; no existing VM was changed.' }
     if ($receipt.install_root -ne $root) { throw 'Workspace receipt belongs to another installation.' }
     if ($DistroName -and $DistroName -ne $receipt.distro) { throw 'Cannot change distro identity during resume.' }
-    if ($WorkDiskGiB -ne $receipt.work_disk_gib) { throw 'Cannot resize an existing work disk during repair.' }
+    $storedDiskGiB = 0
+    if (-not [int]::TryParse([string]$receipt.work_disk_gib, [ref]$storedDiskGiB) -or $storedDiskGiB -lt 1 -or $storedDiskGiB -gt 372) {
+        throw 'Workspace receipt has an invalid work disk size.'
+    }
+    if ($PSBoundParameters.ContainsKey('WorkDiskGiB') -and $WorkDiskGiB -ne $storedDiskGiB) { throw 'Cannot resize an existing work disk during repair.' }
+    $WorkDiskGiB = $storedDiskGiB
     $DistroName = $receipt.distro
     if (Test-Path -LiteralPath $configPath) {
         $previousConfig = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json

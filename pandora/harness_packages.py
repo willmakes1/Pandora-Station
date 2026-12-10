@@ -1,0 +1,396 @@
+"""Portable, reviewed harness definitions; never a memory/project backup.
+
+Packages contain data and sandbox JavaScript source, not host implementations.
+Compatibility checks do not prove arbitrary code or prose is private or correct.
+New imported skills are disabled; settings/templates are returned as proposals
+for the existing operator-controlled, next-boundary application path.
+"""
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import re
+
+FORMAT = 'pandora-harness'
+VERSION = 1
+MAX_PACKAGE_BYTES = 32 * 1024**2
+PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_enabled',
+    'autonomous_decisions', 'reflection_allow_skills', 'reflection_allow_learning',
+    'reflection_allow_images', 'reflection_allow_knowledge', 'enable_thinking',
+    'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_temperature',
+    'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_qwen4_engine', 'agent_strata_prompt_cache',
+    'agent_qwen4_mtp', 'agent_reasoning_effort'})
+TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_evidence', 'structured_response',
+    'blender_scene_contract', 'design_contract', 'document_contract', 'fabrication_contract',
+    'action_sequences', 'workspace_sequences', 'planning_reasoning', 'idle_evidence', 'prompt_layout'})
+_HASH = re.compile(r'[a-f0-9]{64}')
+_BLOCKED_KEYS = frozenset({'agenda_id', 'project_id', 'session_id', 'speaker_id', 'activity_id',
+    'activity_ids', 'evidence_ids', 'reference_id', 'reference_ids', 'image_id', 'image_ids',
+    'input_ref', 'from_test', 'from_tests', 'proposal_id', 'api_key', 'password', 'token',
+    'access_token', 'private_key', 'wallet', 'wallet_address', 'ssh', 'credentials'})
+_PATH_KEYS = frozenset({'path', 'source_path', 'output_path', 'scene_input', 'reference_path',
+    'scene_path', 'file', 'filename', 'required_files'})
+_PERSONAL_ACTIONS = frozenset({'update_agenda', 'update_knowledge', 'remove_knowledge', 'remove_artifact',
+    'email_owner', 'adjust_self', 'recolor_outfit', 'change_outfit', 'export_draft'})
+_PATTERNS = {
+    'absolute_path': re.compile(r'(?i)(?:\b[A-Z]:[\\/]|\\\\[A-Za-z0-9]|(?:^|[\s\"\x27=])/(?:Users|home|root|mnt|media|tmp|var|etc|work|data)/)'),
+    'email_address': re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b'),
+    'credential': re.compile(r'(?i)(?:\bsk-[A-Za-z0-9_-]{16,}|\b(?:ghp_|github_pat_|hf_)[A-Za-z0-9_]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[A-Z0-9]{16}\b|(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*[\"\x27][^\"\x27]{6,})'),
+    'signed_token': re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'),
+    'wallet_address': re.compile(r'\b(?:bc1[a-z0-9]{25,90}|0x[a-fA-F0-9]{40})\b'),
+    'personal_reference': re.compile(r'(?i)\b(?:(?:Mr|Mrs|Ms|Mx|Dr)\.?\s+[A-Z][A-Za-z\x27-]*|personal relationship|personal relationship)\b'),
+    'embedded_image_or_binary': re.compile(r'data:(?:image|audio|video|application)/[^;]+;base64,', re.I),
+    'url_credentials': re.compile(r'https?://[^\s/:]+:[^\s/@]+@', re.I),
+}
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
+
+
+def _hash(value):
+    return hashlib.sha256(_json(value).encode('utf8')).hexdigest()
+
+
+def _scan(value, path=''):
+    issues = []
+    def visit(item, pointer, key=''):
+        if key.casefold() in _BLOCKED_KEYS and item not in (None, '', [], {}):
+            issues.append({'code': 'bound_identity_or_secret_field', 'path': pointer})
+        if key in _PATH_KEYS and item not in (None, '', '.', [], {}):
+            issues.append({'code': 'fixed_project_file_reference', 'path': pointer})
+        if isinstance(item, str):
+            for name, pattern in _PATTERNS.items():
+                if pattern.search(item):
+                    issues.append({'code': name, 'path': pointer})
+            if item.lstrip().startswith(('{', '[')):
+                try:
+                    embedded = json.loads(item)
+                except (ValueError, RecursionError):
+                    pass
+                else:
+                    if isinstance(embedded, (dict, list)):
+                        visit(embedded, pointer + '/encoded_json')
+        elif isinstance(item, dict):
+            if item.get('action') in _PERSONAL_ACTIONS:
+                issues.append({'code': 'personal_or_project_action', 'path': pointer + '/action'})
+            for name, child in item.items():
+                visit(child, pointer + '/' + name.replace('~', '~0').replace('/', '~1'), name)
+        elif isinstance(item, list):
+            for index, child in enumerate(item):
+                visit(child, pointer + '/' + str(index))
+    visit(value, path)
+    return issues
+
+
+def _templates():
+    from .harness_templates import inventory as templates
+    return {row['id']: row for row in templates() if row['editable'] and row['kind'] in {'prompt', 'schema'}
+            and row['id'].split(':', 1)[0] in TEMPLATE_MODULES and not row['id'].startswith('runtime:')}
+
+
+def _skill_def(row):
+    return {key: deepcopy(row[key]) for key in ('id', 'name', 'description', 'steps', 'code') if key in row}
+
+
+def _all_skills(memory):
+    # The public UI list has a page cap; package inventory must not silently lose
+    # definitions beyond that cap. Source still uses the ordinary skill reader.
+    from .memory import _rows
+    if memory._graph is None and not memory.path.exists() and not memory._closed:
+        return []
+    with memory._operation() as conn:
+        identifiers = [row['id'] for row in _rows(conn, 'MATCH(s:LocalSkill) RETURN s.id AS id ORDER BY s.id')]
+    return [row for identifier in identifiers if (row := memory.get_skill(identifier)) is not None]
+
+
+def inventory(memory, settings):
+    """Read-only inventory. Ineligible content is visible for review, not export."""
+    rows = []
+    def add(kind, ident, value, revision, name=None):
+        issues = _scan(value)
+        rows.append({'id': kind + ':' + ident, 'kind': kind, 'name': name or ident,
+            'source_revision': revision, 'content_sha256': _hash(value), 'value': value,
+            'eligible': not issues, 'default_selected': not issues, 'issues': issues})
+    for row in _all_skills(memory):
+        add('skill', row['id'], _skill_def(row), row['revision'], row['name'])
+    if memory._graph is not None or memory.path.exists():
+        for row in memory.harness_all_records('workflows'):
+            add('workflow', row['id'], {key: deepcopy(row[key]) for key in ('id', 'title', 'description', 'graph') if key in row}, row['revision'], row['title'])
+    for key, row in _templates().items():
+        if row.get('override_revision', 0) > 0:
+            add('template', key, {'id': key, 'value': deepcopy(row['value']), 'source_hash': row['source_hash']}, row['override_revision'], row['title'])
+            if not row.get('override_active'):
+                rows[-1].update(eligible=False, default_selected=False,
+                    issues=rows[-1]['issues'] + [{'code': 'template_source_changed', 'path': '/source_hash'}])
+    for key in sorted(PORTABLE_SETTINGS & settings.keys()):
+        add('setting', key, settings[key], 0)
+    rows.sort(key=lambda row: row['id'])
+    return {'snapshot': _hash({'definitions': [{key: row[key] for key in ('id', 'source_revision', 'content_sha256')} for row in rows],
+                              'local_settings_sha256': _hash(settings)}),
+        'items': rows, 'default_selection': [row['id'] for row in rows if row['default_selected']],
+        'warnings': ['Review all selected code and prompt text. Pattern scanning cannot guarantee anonymization or detect every secret.',
+                     'Packages exclude agent persona, projects, memory, trial data, models and machine-specific device settings.',
+                     'Imported skills start disabled. Settings and template recommendations require the normal explicit application step.']}
+
+
+def _requirements(items):
+    from .workspace_registry import operation_schema
+    from .capability_registry import parameter_schema
+    operations, actions, javascript = set(), set(), False
+    for item in items:
+        value = item['value']
+        if item['kind'] == 'workflow':
+            operations.update(n['parameters']['operation'] for n in value['graph']['nodes'] if n['kind'] == 'operation')
+        elif item['kind'] == 'skill':
+            javascript |= 'code' in value
+            for step in value.get('steps', []):
+                if step['action'] == 'mini_task':
+                    operations.add(step['parameters']['operation'])
+                else:
+                    actions.add(step['action'])
+            # Literal operations are discoverable; dynamic JS is deliberately
+            # declared unknown, never advertised as statically proven compatible.
+            if 'code' in value:
+                operations.update(re.findall(r'[\"\x27]?operation[\"\x27]?\s*:\s*[\"\x27]([a-z_]+)[\"\x27]', value['code']))
+    return {'workspace_operations': {name: _hash(operation_schema(name)) for name in sorted(operations)},
+            'primitive_actions': {name: _hash(parameter_schema(name)) for name in sorted(actions)},
+            'sandbox_javascript': javascript, 'dynamic_javascript_actions_need_runtime_validation': javascript}
+
+
+def _selected(items, selection):
+    if not isinstance(selection, (list, tuple)) or any(not isinstance(v, str) for v in selection) or len(set(selection)) != len(selection):
+        raise ValueError('Select unique inventory item IDs.')
+    by_id = {row['id']: row for row in items}
+    if set(selection) - by_id.keys():
+        raise ValueError('The selected inventory changed; refresh before exporting/importing.')
+    return [by_id[key] for key in selection]
+
+
+def export_package(memory, settings, selection, destination, *, expected_snapshot, reviewed=False, minimum_context=None):
+    from . import __version__
+    current = inventory(memory, settings)
+    if current['snapshot'] != expected_snapshot:
+        raise ValueError('The harness changed since preview; refresh and review the selected definitions.')
+    if reviewed is not True:
+        raise ValueError('Review the selected source and privacy warnings before exporting.')
+    chosen = _selected(current['items'], selection)
+    if not chosen or any(not row['eligible'] for row in chosen):
+        raise ValueError('Select eligible reusable definitions/settings; remove fixed project references and sensitive text first.')
+    if minimum_context is not None and (type(minimum_context) is not int or not 1024 <= minimum_context <= 262144):
+        raise ValueError('An explicit minimum context requirement must be 1024–262144 tokens.')
+    entries = [{key: row[key] for key in ('id', 'kind', 'name', 'source_revision', 'content_sha256', 'value')} for row in chosen]
+    required = _requirements(entries)
+    if minimum_context is not None:
+        required['minimum_context'] = minimum_context
+    from .harness_runtime_manifest import runtime_tuning_manifest
+    package = {'format': FORMAT, 'format_version': VERSION, 'host_version': __version__,
+        'requirements': required, 'items': entries,
+        'runtime_tuning': runtime_tuning_manifest(settings),
+        'notice': 'Untrusted reusable definitions. No host implementations are installed. Review before use; imported skills are disabled.'}
+    package['content_sha256'] = _hash(package)
+    data = (json.dumps(package, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode('utf8')
+    if len(data) > MAX_PACKAGE_BYTES:
+        raise ValueError('Portable package exceeds 32 MiB; export smaller reusable groups.')
+    from .workspace_sequences import _safe
+    path = _safe(Path(destination).absolute())
+    if not path.name.endswith('.pandora-harness.json'):
+        raise ValueError('Use the .pandora-harness.json extension.')
+    # Exclusive create: a review operation never silently overwrites a package.
+    with path.open('xb') as stream:
+        stream.write(data)
+    return {'path': str(path), 'bytes': len(data), 'package_sha256': hashlib.sha256(data).hexdigest(),
+            'item_count': len(entries), 'status': 'exported', 'executed': False}
+
+
+def _load_package(path):
+    from .workspace_sequences import _safe
+    path = _safe(Path(path).absolute())
+    if path.stat().st_size > MAX_PACKAGE_BYTES:
+        raise ValueError('Package exceeds the 32 MiB portable definition limit.')
+    data = path.read_bytes()
+    value = json.loads(data.decode('utf8'))
+    expected = {'format', 'format_version', 'host_version', 'requirements', 'items', 'notice', 'runtime_tuning', 'content_sha256'}
+    if not isinstance(value, dict) or set(value) != expected or value['format'] != FORMAT or type(value['format_version']) is not int or value['format_version'] != VERSION:
+        raise ValueError('Unsupported or malformed Pandora harness package.')
+    if not isinstance(value['items'], list) or not isinstance(value['requirements'], dict):
+        raise ValueError('Package needs definition items and host requirements.')
+    if not isinstance(value['host_version'], str) or not isinstance(value['runtime_tuning'], dict) or not isinstance(value['notice'], str):
+        raise ValueError('Package metadata types are invalid.')
+    if value['content_sha256'] != _hash({k: v for k, v in value.items() if k != 'content_sha256'}):
+        raise ValueError('Package content hash does not match; obtain or review a new export.')
+    return value, hashlib.sha256(data).hexdigest()
+
+
+def _validate_entry(item, settings, templates):
+    if not isinstance(item, dict) or set(item) != {'id', 'kind', 'name', 'source_revision', 'content_sha256', 'value'}:
+        raise ValueError('Unexpected fields in a portable definition.')
+    if (not isinstance(item['id'], str) or not isinstance(item['name'], str) or type(item['source_revision']) is not int
+            or item['source_revision'] < 0 or item['content_sha256'] != _hash(item['value'])):
+        raise ValueError('Invalid definition identity/revision/content hash.')
+    kind, _, ident = item['id'].partition(':')
+    if kind != item['kind'] or not ident:
+        raise ValueError('Definition identity does not match its kind.')
+    value = item['value']
+    issues = _scan(value)
+    if issues:
+        raise ValueError('Nonportable content: ' + ', '.join(sorted({r['code'] for r in issues})))
+    if kind == 'skill':
+        from .local_skills import validate_skill_definition
+        if not isinstance(value, dict) or value.get('id') != ident:
+            raise ValueError('Skill identity mismatch.')
+        validate_skill_definition(value | {'expected_revision': 0})
+    elif kind == 'workflow':
+        from .harness_store import validate_workflow, identifier
+        identifier(ident)
+        if not isinstance(value, dict) or set(value) - {'id', 'title', 'description', 'graph'} or value.get('id') != ident:
+            raise ValueError('Workflow identity or fields are invalid.')
+        if not isinstance(value.get('title'), str) or not value['title'].strip() or not isinstance(value.get('description', ''), str):
+            raise ValueError('Workflow title/description must be text.')
+        validate_workflow(value.get('graph'))
+    elif kind == 'setting':
+        from .harness_profiles import validate_profile_changes
+        if ident not in PORTABLE_SETTINGS:
+            raise ValueError('This setting is personal, machine-specific, or unsupported.')
+        validate_profile_changes(settings, {ident: value})
+    elif kind == 'template':
+        from .harness_templates import _validate
+        if not isinstance(value, dict) or set(value) != {'id', 'value', 'source_hash'} or value['id'] != ident:
+            raise ValueError('Malformed portable template.')
+        current = templates.get(ident)
+        if current is None or current['source_hash'] != value['source_hash']:
+            raise ValueError('The required generic source template is missing or has changed.')
+        _validate(current, value['value'])
+    else:
+        raise ValueError('Only reusable skills, workflows, generic templates and curated settings are portable.')
+
+
+def _context_check(settings, policy, minimum):
+    from .harness_profiles import validate_import_context
+    result = validate_import_context(settings, policy)
+    result.update(explicit_minimum=minimum, recommended=policy.get('agent_context'))
+    context = result.get('requested_context')
+    if minimum and (type(context) is not int or context < minimum):
+        result['errors'].append('Selected context does not meet the author-declared minimum context requirement.')
+    if minimum and result.get('native_context') and minimum > result['native_context']:
+        result['errors'].append('Selected model native context does not meet the author-declared minimum context requirement.')
+    result['valid'] = not result['errors']
+    return result
+
+
+def preview_import(memory, settings, path):
+    package, digest = _load_package(path)
+    local = inventory(memory, settings); by_id = {r['id']: r for r in local['items']}
+    templates = _templates()
+    items, seen, incompatible, conflicts, policy, overrides = [], set(), [], [], {}, []
+    required = package['requirements']
+    allowed_requirements = {'workspace_operations', 'primitive_actions', 'sandbox_javascript', 'dynamic_javascript_actions_need_runtime_validation', 'minimum_context'}
+    if set(required) - allowed_requirements:
+        raise ValueError('Unsupported package requirement fields.')
+    for key in ('sandbox_javascript', 'dynamic_javascript_actions_need_runtime_validation'):
+        if type(required.get(key)) is not bool:
+            raise ValueError('JavaScript requirements must be explicit booleans.')
+    minimum = required.get('minimum_context')
+    if minimum is not None and (type(minimum) is not int or not 1024 <= minimum <= 262144):
+        raise ValueError('Invalid explicit minimum context requirement.')
+    from .workspace_registry import operation_schema
+    from .capability_registry import parameter_schema
+    for section, schema in [('workspace_operations', operation_schema), ('primitive_actions', parameter_schema)]:
+        expected = required.get(section, {})
+        if not isinstance(expected, dict):
+            raise ValueError('Tool requirements must map names to contract hashes.')
+        for name, fingerprint in expected.items():
+            if not isinstance(fingerprint, str) or not _HASH.fullmatch(fingerprint):
+                raise ValueError('Tool requirements need SHA-256 contract fingerprints.')
+            try:
+                actual = _hash(schema(name))
+                if actual != fingerprint:
+                    incompatible.append({'id': section + ':' + name, 'reason': 'Host tool contract changed; review against this app version.'})
+            except (KeyError, ValueError):
+                incompatible.append({'id': section + ':' + name, 'reason': 'Required tool implementation is unavailable; nothing will be installed.'})
+    for entry in package['items']:
+        try:
+            _validate_entry(entry, settings, templates)
+            if entry['id'] in seen:
+                raise ValueError('Duplicate portable item identifier.')
+            seen.add(entry['id'])
+            prior = by_id.get(entry['id'])
+            status = 'new' if prior is None else 'identical' if prior['content_sha256'] == entry['content_sha256'] else 'conflict'
+            if entry['kind'] == 'setting' and status != 'identical':
+                status = 'recommended'
+                policy[entry['id'].partition(':')[2]] = entry['value']
+            if entry['kind'] == 'template' and prior is None:
+                local_template = templates[entry['value']['id']]
+                overrides.append(dict(entry['value'], expected_revision=local_template.get('override_revision', 0)))
+            result = dict(entry, status=status, current_value=prior['value'] if prior else None,
+                          reason='Existing definitions are never replaced.' if status == 'conflict' else '')
+            if status == 'conflict': conflicts.append(entry['id'])
+        except (ValueError, KeyError, TypeError) as exc:
+            result = {'id': entry.get('id', 'invalid') if isinstance(entry, dict) else 'invalid',
+                      'kind': entry.get('kind', 'unknown') if isinstance(entry, dict) else 'unknown',
+                      'status': 'incompatible', 'reason': str(exc)}
+            incompatible.append({'id': result['id'], 'reason': str(exc)})
+        items.append(result)
+    try:
+        actual_requirements = _requirements([r for r in package['items'] if isinstance(r, dict)])
+        if any(actual_requirements.get(key) != required.get(key) for key in actual_requirements):
+            incompatible.append({'id': 'manifest', 'reason': 'Declared requirements do not match the included definitions.'})
+    except (KeyError, ValueError, TypeError):
+        incompatible.append({'id': 'manifest', 'reason': 'Unable to validate required host contracts.'})
+    context = _context_check(settings, policy, minimum)
+    for error in context['errors']:
+        incompatible.append({'id': 'runtime', 'reason': str(error)})
+    from .harness_runtime_manifest import runtime_tuning_manifest
+    tuning = runtime_tuning_manifest(settings)
+    tuning_difference = {'imported': package['runtime_tuning'], 'current': tuning} if package['runtime_tuning'] != tuning else None
+    return {'snapshot': local['snapshot'], 'package_sha256': digest, 'items': items,
+        'conflicts': conflicts, 'incompatible': incompatible, 'policy_changes': policy, 'template_changes': overrides,
+        'requirements': deepcopy(required), 'host_version': package['host_version'],
+        'context': context, 'runtime_tuning_difference': tuning_difference,
+        'warnings': local['warnings'] + context['warnings'] + (['Runtime metadata differs; fixed/derived engine options are documentation only and are never imported as controls.'] if tuning_difference else []),
+        'can_import': not incompatible, 'executed': False, 'default_selection': [r['id'] for r in items if r['status'] in {'new', 'recommended'}]}
+
+
+def import_package(memory, settings, path, *, expected_snapshot, expected_package_sha256, reviewed=False, selected_ids=None):
+    if reviewed is not True:
+        raise ValueError('Review the package definitions, compatibility and recommendations before importing.')
+    # Shared graph lock covers the preview-to-save interval. Existing write
+    # methods own their transactions and conflict checks; no effects are run.
+    with memory._operation():
+        preview = preview_import(memory, settings, path)
+        if preview['snapshot'] != expected_snapshot or preview['package_sha256'] != expected_package_sha256:
+            raise ValueError('The package or local harness changed since preview; review it again.')
+        if not preview['can_import']:
+            raise ValueError('Package compatibility checks failed; no definitions were imported.')
+        selected = _selected(preview['items'], preview['default_selection'] if selected_ids is None else selected_ids)
+        chosen_policy = {item['id'].partition(':')[2]: item['value'] for item in selected
+                         if item['kind'] == 'setting' and item['status'] == 'recommended'}
+        chosen_context = _context_check(settings, chosen_policy, preview['requirements'].get('minimum_context'))
+        if not chosen_context['valid']:
+            raise ValueError('Selected recommendations are incompatible: ' + '; '.join(chosen_context['errors']))
+        imported, skipped, errors, policy, overrides = [], [], [], {}, []
+        for item in selected:
+            if item['status'] in {'identical', 'conflict'}:
+                skipped.append({'id': item['id'], 'reason': item['status']}); continue
+            try:
+                if item['kind'] == 'skill':
+                    from .local_skills import validate_skill_definition
+                    value = validate_skill_definition(item['value'] | {'expected_revision': 0})
+                    saved = memory._skill_write(value, source='user', activity_id=None, operation='update', initial_enabled=False)
+                    imported.append({'id': item['id'], 'enabled': False, 'local_revision': saved['revision'],
+                                     'source_revision': item['source_revision'], 'content_sha256': item['content_sha256']})
+                elif item['kind'] == 'workflow':
+                    saved = memory.save_harness_workflow(item['value'], expected_revision=0, source='user')
+                    imported.append({'id': item['id'], 'executed': False, 'local_revision': saved['revision'],
+                                     'source_revision': item['source_revision'], 'content_sha256': item['content_sha256']})
+                elif item['kind'] == 'setting':
+                    policy[item['id'].partition(':')[2]] = item['value']
+                else:
+                    overrides.extend(r for r in preview['template_changes'] if r['id'] == item['value']['id'])
+            except Exception as exc:
+                errors.append({'id': item['id'], 'reason': str(exc)})
+                break  # Return the exact partial result, never pretend atomic cross-store installation.
+    return {'status': 'partial' if errors else 'imported', 'imported': imported, 'skipped': skipped,
+            'errors': errors, 'policy_changes': policy, 'template_changes': overrides, 'settings_applied': False,
+            'templates_applied': False, 'executed': False, 'package_sha256': preview['package_sha256'],
+            'context': chosen_context, 'warnings': chosen_context['warnings']}

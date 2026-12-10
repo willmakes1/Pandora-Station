@@ -14,7 +14,7 @@ import struct
 import numpy as np
 
 from .config import DATA, atomic_json
-from reference.persona_steering_lab.steering_lab.gguf import _Reader, inspect_gguf, sha256_file
+from .gguf_metadata import _Reader, inspect_gguf, sha256_file
 
 PROFILE_ID = "qwen35-4b-neurons-v1"
 ASSET_ROOT = DATA / "models/agent-steering/qwen35-4b-851bf6e"

@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from .generation_diagnostics import tracked_generation
+from .harness_templates import compile_provider_request
 
 
 MODEL_TIMEOUT = 48 * 60 * 60
@@ -551,6 +552,7 @@ class OllamaClient:
         finally:
             self._active_cancel = None
 
+    @compile_provider_request("schema")
     @tracked_generation
     def _ollama_request(self, model, messages, cancel, *, schema=None, thinking=None):
         from .agent_runtime import current_planning_reasoning
@@ -867,6 +869,7 @@ class LlamaCppClient(OllamaClient):
         finally:
             self._active_cancel = None
 
+    @compile_provider_request("response_schema")
     @tracked_generation
     def _llama_request(self, model, messages, cancel, *, idle_plan=False, grammar=None, allow_reply_images=False, thinking=None, response_schema=None):
         self.last_metrics = {}

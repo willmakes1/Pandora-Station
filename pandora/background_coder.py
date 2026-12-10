@@ -13,13 +13,14 @@ import subprocess
 import threading
 import time
 
-from .config import ROOT
+from .config import ROOT, DATA
+from .optional_integrations import external_cache_path
 from .conversation import LlamaCppClient, bounded_messages, conversation_budget
 from .coding_proposals import proposal_prompt
 from .owned_process import OwnedProcessJob
 
-CACHE = ROOT.parent / 'KairoGraph'
-SERVER = CACHE / 'tools/llama.cpp/llama-server.exe'
+CACHE = external_cache_path('', DATA)
+SERVER = external_cache_path('tools/llama.cpp/llama-server.exe', DATA / 'runtime/llama.cpp/llama-server.exe')
 MODEL = CACHE / 'models/llama-cpp/Nemotron-3-Super-120B-GGUF/Nemotron-3-Super-120B-Q4_K.gguf'
 MODEL_BYTES = 69_910_021_216
 MODEL_ID = 'pandora-background-code-super'

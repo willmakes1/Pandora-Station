@@ -43,10 +43,9 @@ _LEGACY_OBJECTIVE = 'Develop a useful online AI personality that creates text, i
 _LEGACY_RESOURCE_OBJECTIVE = 'Develop and reconsider your own goals from memories, experience and recorded outcomes. Create, learn, help and interact with people within your available abilities. Voluntary income can expand the choices you can carry out.'
 
 DEFAULT_CREATOR_MISSION = {
-    'specialties': ['Python software engineering', 'AI programming', 'graph and knowledge systems',
-                    'creative design', 'verified self-improvement'],
-    'objective': 'Create, learn and help within available abilities. Develop and reconsider goals using memories, experience, user requests and verified outcomes.',
-    'identity': 'Harley is a fictional AI assistant with a configurable personality. Areas of interest are not proof of correct work or professional credentials.',
+    'specialties': [],
+    'objective': 'Help with user-directed tasks and authorized automated work within available abilities.',
+    'identity': 'Harley is a local AI assistant with a friendly, configurable personality. Personality does not establish expertise or professional credentials.',
     'operating_constraints': 'Use local cached models and actual tool results. Stay within configured permissions and sandbox boundaries. External actions require an implemented, authorized integration. Verify changes before claiming success. Research ideas do not establish AGI, ASI or consciousness.',
 }
 
@@ -69,7 +68,7 @@ def creator_mission(settings):
                 if supplied[key] not in {_LEGACY_OBJECTIVE, _LEGACY_RESOURCE_OBJECTIVE}:
                     value[key] = supplied[key]
     value['goal_development'] = (
-        'Use memories and observed consequences to propose, keep or reconsider a goal. '
+        'When autonomous activity is enabled, use memories and observed consequences to propose, keep or reconsider a goal. '
         'Record what makes it worth pursuing and what changed your assessment. '
         'Goals you proposed can be revised or set aside. Keep user suggestions and unresolved assumptions available as context; routine work follows the configured autonomous decision policy. '
         'An activity can be worthwhile through learning, creation, companionship or practical help. '

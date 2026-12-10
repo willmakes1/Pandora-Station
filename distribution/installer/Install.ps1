@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'PandoraStation'),
-    [ValidateRange(1,372)][int]$WorkDiskGiB = 6,
+    [ValidateRange(1,372)][int]$WorkDiskGiB = 32,
     [string]$DistroName = '',
     [switch]$SkipWorkspace,
     [switch]$NoLaunch,
@@ -73,6 +73,15 @@ function Write-InstallReceipt([hashtable]$Receipt, [string]$Path) {
     [IO.File]::WriteAllText($Path, ($Receipt | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
 }
 
+function Resolve-RepairWorkDiskGiB([int]$Requested, $Existing, [bool]$Explicit) {
+    $stored = 0
+    if (-not [int]::TryParse([string]$Existing, [ref]$stored) -or $stored -lt 1 -or $stored -gt 372) {
+        throw 'Installation receipt has an invalid work disk size.'
+    }
+    if ($Explicit -and $Requested -ne $stored) { throw 'Cannot resize an existing work disk during repair.' }
+    return $stored
+}
+
 function Select-ShortcutPath([string]$Desktop, [string]$Target, [string]$Identity, $Shell) {
     $standard = Join-Path $Desktop 'Pandora Station.lnk'
     if (-not (Test-Path -LiteralPath $standard)) { return $standard }
@@ -133,14 +142,14 @@ if (Test-Path -LiteralPath $markerPath) {
     if ($marker.product -ne 'PandoraStation' -or $marker.install_root -ne $InstallRoot) { throw 'Installation marker does not match this directory.' }
     if (-not $Repair) { throw 'An installation exists. Close it and choose Repair in Pandora.cmd, or choose another -InstallRoot.' }
     if (-not $DistroName) { $DistroName = $marker.distro }
-    if (-not $PSBoundParameters.ContainsKey('WorkDiskGiB')) { $WorkDiskGiB = [int]$marker.work_disk_gib }
+    $WorkDiskGiB = Resolve-RepairWorkDiskGiB $WorkDiskGiB $marker.work_disk_gib ($PSBoundParameters.ContainsKey('WorkDiskGiB'))
 } elseif ((Test-Path -LiteralPath $InstallRoot) -and (Get-ChildItem -LiteralPath $InstallRoot -Force | Select-Object -First 1)) {
-    throw 'The target is not an empty Pandora installation directory. Your existing files were not changed.'
+    throw 'The target is not an empty Pandora Station installation directory. Your existing files were not changed.'
 }
 if (-not $DistroName) { $DistroName = 'PandoraStation-' + [Guid]::NewGuid().ToString('N').Substring(0,8) }
 if ($DistroName -notmatch '^PandoraStation-[A-Za-z0-9-]+$') { throw 'Use a unique distro name beginning PandoraStation-.' }
 if (-not $Repair -and -not $AcceptSoftwareInstall -and -not $PSBoundParameters.ContainsKey('WorkDiskGiB') -and -not $SkipWorkspace) {
-    $diskAnswer = Read-Host 'Private VM work disk in GiB [6 recommended; Enter keeps 6]'
+    $diskAnswer = Read-Host 'Private VM work disk in GiB [32 recommended; Enter keeps 32]'
     if ($diskAnswer) {
         $parsedSize = 0
         if (-not [int]::TryParse($diskAnswer, [ref]$parsedSize) -or $parsedSize -lt 1 -or $parsedSize -gt 372) {
@@ -163,7 +172,7 @@ if (-not $AcceptSoftwareInstall -and (Read-Host 'Continue and accept applicable 
 # Refuse to update a running recipient app; never kill or modify another instance.
 $running = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($AppRoot + '\', [StringComparison]::OrdinalIgnoreCase) }
-if ($running) { throw 'Close this Pandora installation before repair.' }
+if ($running) { throw 'Close this Pandora Station installation before repair.' }
 New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
 # Persist an installation marker before resumable work; no user settings are overwritten.
 $receipt = @{product='PandoraStation'; version=1; install_root=$InstallRoot; distro=$DistroName; work_disk_gib=$WorkDiskGiB; status='installing'}
@@ -242,7 +251,7 @@ if (-not $NoShortcut) {
     if (Test-Path -LiteralPath $icon) { $link.IconLocation = $icon }
     $link.Save()
 }
-Write-Host "`nInstalled. The red diamond tray controls remain available when Pandora is open."
+Write-Host "`nInstalled. The red diamond tray controls remain available when Pandora Station is open."
 Write-Host 'Open Models > Setup to review detected hardware, model sizes and approve downloads.'
 if (-not $NoLaunch) {
     Start-Process -FilePath $launchPython -ArgumentList $launchArguments -WorkingDirectory $AppRoot -WindowStyle Hidden

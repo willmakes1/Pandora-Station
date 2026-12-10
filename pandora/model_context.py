@@ -32,7 +32,7 @@ def _identity(stat):
 def _read_header(path, identity):
     # Existing bounded reader skips tokenizer arrays and stops before tensors.
     # No runtime/model object, network access or full-file checksum is involved.
-    from reference.persona_steering_lab.steering_lab.gguf import inspect_gguf
+    from .gguf_metadata import inspect_gguf
     info = inspect_gguf(Path(path), tensors=False)
     architecture = info.get('architecture')
     key = f'{architecture}.context_length'

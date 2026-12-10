@@ -22,6 +22,25 @@ class StructuredJSONError(ValueError):
     def __init__(self, audit):
         super().__init__('Expected one complete strict JSON document.')
         self.audit = audit
+        self.diagnostic = dict(audit.get('diagnostic', {}))
+
+
+def _syntax_diagnostic(error):
+    """Keep positions and parser explanations, never copy rejected content."""
+    detail = {'category': 'invalid_json', 'validator': 'json', 'path': [],
+              'pointer': '', 'phase': 'parse'}
+    if isinstance(error, json.JSONDecodeError):
+        detail.update(line=error.lineno, column=error.colno, offset=error.pos,
+                      message=error.msg)
+    elif isinstance(error, RecursionError):
+        detail['message'] = 'JSON nesting exceeds the parser capacity.'
+    elif 'Duplicate JSON' in str(error):
+        detail['message'] = 'Duplicate JSON fields are not permitted.'
+    elif 'Nonfinite' in str(error):
+        detail['message'] = 'Nonfinite JSON numbers are not permitted.'
+    else:
+        detail['message'] = 'Expected one complete strict JSON document.'
+    return detail
 
 
 def _sha256(text):
@@ -100,9 +119,10 @@ def parse_structured_json(raw):
     audit = {'original_sha256': _sha256(raw), 'repair_kinds': [], 'syntax_status': 'rejected'}
     try:
         value = _strict_loads(raw)
-    except json.JSONDecodeError:
-        pass
-    except (ValueError, RecursionError):
+    except json.JSONDecodeError as exc:
+        audit['diagnostic'] = _syntax_diagnostic(exc)
+    except (ValueError, RecursionError) as exc:
+        audit['diagnostic'] = _syntax_diagnostic(exc)
         raise StructuredJSONError(audit) from None
     else:
         audit.update(normalized_sha256=audit['original_sha256'], syntax_status='strict')
@@ -126,7 +146,9 @@ def parse_structured_json(raw):
         if not audit['repair_kinds']:
             raise ValueError('No permitted repair.')
         value = _strict_loads(candidate)
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError) as exc:
+        if audit['repair_kinds']:
+            audit['candidate_diagnostic'] = _syntax_diagnostic(exc)
         raise StructuredJSONError(audit) from None
     audit.update(normalized_sha256=_sha256(candidate), syntax_status='repaired')
     return StructuredJSONResult(value, audit)

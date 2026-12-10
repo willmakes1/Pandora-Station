@@ -357,7 +357,7 @@ def architecture_cards(settings):
          'avatar clothing garment design rig weights Blender wardrobe outfit wear',
          [('pandora/wardrobe_design.py','def execute'),('pandora/creative_workflows.py','blender.avatar_clothing'),('assets/avatar_viewer/stage.js','const garment=')]),
         ('owner-email', 'Discretionary owner-only email and durable delivery receipts',
-         'The owner authorizes Harley to choose relevant progress updates, creative work and personal messages through email_owner in conversation or idle self-assessment. This is optional, not an instruction to email each output or cycle. The separate Email owner checkbox enables/disables future sends, independently of read-only KairoGraph knowledge. Fixed local KairoGraph bridge supplies one configured owner recipient and credentials; neither is model-selectable. No arbitrary recipients, CC/BCC or host paths. Attachments resolve owned generated-image IDs, completed public draft IDs, or fixed-VM area/relative path with an observed SHA256. Up to8 files and10MB combined; supported text, images, PDF and nonmacro Office documents only. No archives, renamed ZIPs or executables. Host stages immutable files and derives durable idempotency from execution identity; identical content across retries reuses its first key. Status without receipt_id checks setup; status with receipt_id checks delivery. Actual send receipts are saved in Activities and local outbox metadata. sent confirms SMTP acceptance only, not inbox arrival or reading. queued, failed and unknown never prove sending. Never automatically retry unknown delivery; inspect its receipt. Sending does not publish content or grant other network permissions.',
+         'Use email_owner only when the user has enabled Email owner. The user configures one fixed recipient and account outside the agent; neither credentials nor recipient are model-selectable. Email is optional, not required after each output or cycle. status without receipt_id checks readiness; status with an observed receipt_id checks delivery. Attach owned image/draft IDs or workspace files with observed SHA256. At most eight supported image/text/PDF/macro-free Office files and 10 MB combined; no executables or disguised archives. Inspect current results before summarizing work. sent confirms SMTP acceptance, not inbox delivery or reading. Unknown delivery must not be retried automatically; inspect the receipt. Settings and secrets never enter prompts or Harness exports. A private delivery adapter may be installed separately.',
          'email owner mail delivery attachments inline images receipts idempotency communication',
          [('pandora/owner_email.py','def execute_email'),('pandora/reflection_ui.py','Email owner'),('pandora/tool_manual.py',"'email_owner'")]),
         ('llamampere-runtime', 'llamAmpere AI3 reasoning and RAM-backed context',
@@ -1414,9 +1414,9 @@ def architecture_cards(settings):
          'wipe cleanup delete projects memory preserve identity startup persona skills housekeeping',
          [('pandora/project_cleanup.py','def execute_project_cleanup'),('pandora/vm_workspace_cleanup.py','def execute_vm_cleanup'),('pandora/data_cleanup_controller.py','def _purge_project_work')]),
         ('storage-recovery', 'Storage, recovery and external knowledge',
-         f"The whole Project Pandora folder has an application budget of {DEFAULT_QUOTA_BYTES:,} bytes (400 decimal GB), including model caches and backups. Background accounting and reservations enforce app-mediated writes; this is not an OS disk quota. Remaining space is supplied as current self-state, not inferred. Restore behavior retains memories while restoring behavior and disabling learned skills; Reset memories is a separate user-confirmed archive/reset. KairoGraph is a narrow read-only local knowledge source, not Harley's writable brain.",
-         'disk storage quota capacity space 400 recover recovery restore reset backup kairograph external read only',
-         [('pandora/storage_budget.py','DEFAULT_QUOTA_BYTES'),('pandora/recovery.py','class'),('pandora/knowledge_reader.py','class KairoGraphReader')]),
+         f"The whole Project Pandora folder has an application budget of {DEFAULT_QUOTA_BYTES:,} bytes (400 decimal GB), including model caches and backups. Background accounting and reservations enforce app-mediated writes; this is not an OS disk quota. Remaining space is supplied as current self-state, not inferred. Restore behavior retains memories while restoring behavior and disabling learned skills; Reset memories is a separate user-confirmed archive/reset. external integration is a narrow read-only local knowledge source, not Harley's writable brain.",
+         'disk storage quota capacity space 400 recover recovery restore reset backup external integration external read only',
+         [('pandora/storage_budget.py','DEFAULT_QUOTA_BYTES'),('pandora/recovery.py','class'),('pandora/knowledge_reader.py','class external integrationReader')]),
         ('wardrobe', 'Provided clothing and appearance controls',
          'The local avatar provides '+', '.join(OUTFIT_IDS)+'. Mix approved pieces with <avatar>{"wardrobe":{"top":"storybook","bottom":"modern"}}</avatar>; changes use the offscreen change/return sequence. Recolor exposed slots with <avatar>{"palette":{"outfit":"modern","piece":"top","primary":"#4169e1","secondary":"#ff3366"}}</avatar>; any #RRGGBB value is allowed. Use {"outfit":"modern","piece":"top","reset":true} inside palette to restore originals. Colors change only approved clothing material copies. Keep current appearance when appropriate; no forced variety. Major meshes require separately provided assets.',
          'wardrobe outfit outfits clothing clothes top bottom skirt shorts color colors colour palette appearance dress wear',
@@ -1566,6 +1566,25 @@ def architecture_cards(settings):
          'improvement verified benchmark evaluation performance latency results progress remaining gaps',
          [('docs/HARLEY_IMPROVEMENT_LOG.md', 'Iteration 2'), ('scripts/benchmark_grammar_sampling.py', 'def main')]),
     ])
+    entries.append(('harness-workbench', 'Work queue, editable workflows and template library',
+        'Kanban displays WorkItem tasks, their dependencies and verification criteria, reusable HarnessWorkflow graphs and HarnessRun receipts. '
+        'mini_task operation=harness discovers and maintains these same versioned records; use tool_help for its exact payload schema. '
+        'focus_task schedules a ready item through normal agenda provenance; run pins a saved graph revision and continue resumes an explicit checkpoint. '
+        'Operation nodes use existing sandbox tools; branches inspect real receipt fields; every loop must yield at a checkpoint. '
+        'Completion uses current verified evidence, not a label change or the mere existence of a saved plan. '
+        'Read full records with read_self sections work_items, harness_workflows or harness_runs, observed IDs, pointers and next_offset pages. '
+        'The visual Harness editor exposes typed installed settings and editable user workflows; it is not arbitrary modification of host execution policy. '
+        'The Prompts & schemas library retains original source hashes, validated local revisions and history. Only registered instruction blocks and compatible schema narrowing apply; generated observations and storage migrations remain inspection-only. '
+        'Trials freeze template snapshots, and pending core changes wait for a safe boundary; runtime/memory changes use their declared reload or restart boundary. '
+        'benchmark_report optionally reads/compares recorded metrics and configuration without images, game notes, hints, automatic adoption or a new agenda. '
+        'Project cleanup removes project tasks/run journals but preserves reusable workflow definitions and template settings. '
+        'The operator Share Harness interface exports reviewed reusable definitions and runtime recommendations as a .pandora-harness.json package. '
+        'Import checks tool/schema/source compatibility and preserves conflicting local definitions. New imported skills start disabled; settings/templates are proposals until the normal safe boundary. '
+        'Context and sampling can be recommended; an explicit minimum context is a separate requirement. Fixed/derived backend recipes are recorded as metadata, not invented controls. '
+        'Packages exclude persona records, project memories, artifacts, model files, credentials and device identities; they do not install host implementations or automatically execute work.',
+        'harness workflow kanban task queue dependencies checkpoint prompts schema templates benchmark self improvement skills',
+        [('pandora/harness_store.py', 'class HarnessStoreMixin'), ('pandora/harness_workflows.py', 'def execute_harness'),
+         ('pandora/harness_templates.py', 'def inventory'), ('pandora/harness_reports.py', 'def execute_report')]))
     for tool in tool_manual(foreground=True):
         tool.pop('enabled')  # Persisted docs describe capability; runtime flags decide permission.
         entries.append(('tool-' + tool['id'], 'Tool manual: ' + tool['id'],
@@ -1707,7 +1726,7 @@ def relevant_card_ids(query, purpose='chat'):
         'reflection': r'reflect|assess|self.improv|recurrent|recurr|agency|autonom|decid|choos|\bidle\b|self.aware|free.will',
         'own-memory': r'knowledge|schema|\bgraph\b|\bkuzu\b|\bmemor|\blearn|adapt|augment|unsupported|modify|remov|delete',
         'skill-boundary': r'sandbox|quickjs|javascript|executable|\bcode\b|\bskill|permission|filesystem|network|\btools?\b',
-        'storage-recovery': r'\bdisk\b|storage|quota|capacity|400|recover|restore|reset|backup|kairograph|read.only',
+        'storage-recovery': r'\bdisk\b|storage|quota|capacity|400|recover|restore|reset|backup|external integration|read.only',
         'wardrobe': r'wardrobe|outfit|clothing|clothes|\btop\b|\bbottom\b|skirt|shorts|colo[u]?r|palette|appearance|\bdress|\bwear\b',
         'speaker-status': r'diariz|diaris|speaker|diart|sherpa|whisperx|\bmic\b|microphone',
         'reasoner-options': r'gemma|qwen|vision|attach.*image|alternative.*model|reasoner.*default|model.*accuracy',

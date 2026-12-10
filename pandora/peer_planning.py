@@ -284,7 +284,7 @@ class JSONCommandRemote:
         return response['result']
 
 
-def make_pc_client(settings, *, max_tokens=320):
+def make_pc_client(settings, *, max_tokens=1600):
     from .agent_runtime import NativeAgentClient
     from .compute_policy import native_gpu_policy
     if settings.get('agent_max_tokens') == 0:

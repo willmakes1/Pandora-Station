@@ -304,6 +304,7 @@ class ConversationActions:
                 self._authorize('mini_task', cancel)
                 self._active(cancel)
             return execute_mini_task(params, activity_id=step_activity_id(self.activity['id'], workflow_step),
+                                     parent_activity_id=self.activity['id'],
                                      cancel=cancel, controller=c, authorize=authorize_workspace_step,
                                      on_sequence_step=lambda step, receipt:
                                          self.workspace_effects.observe('mini_task', step, receipt))
@@ -336,7 +337,7 @@ class ConversationActions:
             if configuration is not None:
                 result['configuration_evidence'] = configuration
             try:
-                result['references'] = self.reader.search(params['query'], limit=params['limit'])
+                result['references'] = self.reader.search(params['query'], limit=params['limit'], cancel=cancel)
             except (OSError, RuntimeError, ValueError) as exc:
                 if configuration is None:
                     raise

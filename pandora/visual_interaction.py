@@ -43,6 +43,8 @@ class VisualSession:
         self.moves = self.resets = self.total_actions = self.invalid_decisions = 0
         self.transport_failures = self.inference_failures = 0
         self.inference_seconds = self.environment_seconds = 0.
+        self.format_repair_attempts = self.format_repair_successes = self.routine_continuations = 0
+        self.format_repair_seconds = 0.
         self.correction = ''
         self.last_execution = None
         self.last_sequence_receipts = []
@@ -141,8 +143,8 @@ class VisualSession:
                     raise VisualDecisionError('A decision must be a JSON object.')
                 for name, default in (('notes', 4000), ('reason', 800)):
                     maximum = getattr(getattr(self.planner, 'limits', None), name + '_chars', default)
-                    if not isinstance(decision.get(name), str) or len(decision[name]) > maximum:
-                        raise VisualDecisionError('Decision notes and reason must be text within the stated budgets.')
+                    if not isinstance(decision.get(name), str):
+                        raise VisualDecisionError('Decision notes and reason must be text.')
                 actions = decision.get('actions') if 'actions' in decision else [decision.get('action')]
                 recall = decision.get('recall')
                 belief_updates = decision.get('belief_updates', [])
@@ -152,7 +154,7 @@ class VisualSession:
                             or next(_validator(BELIEF_UPDATES_SCHEMA)[1].iter_errors(belief_updates), None) is not None):
                         raise VisualDecisionError('Belief updates require the public evidence archive and valid claim fields.')
                     try:
-                        belief_updates = self.evidence.validate_belief_updates(belief_updates)
+                        self.evidence.validate_belief_updates(belief_updates)
                     except (ValueError, KeyError, TypeError) as exc:
                         raise VisualDecisionError(str(exc)) from exc
                 if recall is not None:
@@ -164,7 +166,10 @@ class VisualSession:
                         self.evidence.lookup(**recall)
                     except (ValueError, KeyError, TypeError) as exc:
                         raise VisualDecisionError(str(exc)) from exc
-                if not isinstance(actions, list) or not actions and recall is None and not belief_updates:
+                if decision.get('next_reasoning', 'auto') not in ('auto', 'deep', 'routine'):
+                    raise VisualDecisionError('next_reasoning must be auto, deep or routine.')
+                if (not isinstance(actions, list) or not actions and recall is None and not belief_updates
+                        and not decision.get('outcome_review') and decision.get('next_reasoning') != 'deep'):
                     raise VisualDecisionError('Select a nonempty action sequence.')
                 initial_schema, validator = _validator(self.state['action_schema'])
                 initial_epoch = deepcopy(self.state.get('observation_epoch'))
@@ -173,6 +178,16 @@ class VisualSession:
                         return None
                     if not isinstance(action, dict) or next(validator.iter_errors(action), None) is not None:
                         raise VisualDecisionError('Each selected action must match the current action schema.')
+                if any(key in decision for key in ('prediction', 'outcome_review')):
+                    from .visual_predictions import validate_prediction_fields
+                    if not getattr(self.planner, 'supports_evidence_recall', False):
+                        raise VisualDecisionError('Prediction/review requires the public evidence archive.')
+                    try:
+                        validate_prediction_fields(decision, self.evidence, planned_actions=len(actions))
+                    except (ValueError, KeyError, TypeError) as exc:
+                        if isinstance(getattr(exc, 'diagnostic', None), dict):
+                            self.planner.last_receipt['response_validation'] = deepcopy(exc.diagnostic)
+                        raise VisualDecisionError(str(exc)) from exc
             except VisualDecisionError as exc:
                 if cancel.is_set():
                     return None
@@ -187,9 +202,19 @@ class VisualSession:
             finally:
                 inference_elapsed = time.perf_counter() - inference_started
                 self.inference_seconds += inference_elapsed
+                receipt = getattr(self.planner, 'last_receipt', {}) or {}
+                metrics = receipt.get('metrics', {})
+                repair = metrics.get('agent_format_repair', {})
+                if repair.get('attempted'):
+                    self.format_repair_attempts += 1
+                    self.format_repair_successes += int(repair.get('accepted') is True)
+                    self.format_repair_seconds += float(repair.get('elapsed_seconds', 0.))
+                self.routine_continuations += int(receipt.get('reasoning_mode') == 'routine_continuation')
             if cancel.is_set():
                 return None
-            evidence_decision = self.evidence.begin_decision(decision['notes'], belief_updates=belief_updates)
+            evidence_decision = self.evidence.begin_decision(decision['notes'], belief_updates=belief_updates,
+                prediction=decision.get('prediction'), outcome_review=decision.get('outcome_review'),
+                planned_actions=len(actions))
             saved_decision = self.evidence.lookup('decisions', ids=[evidence_decision])['items'][0]
             revision_ids = [row['revision_id'] for row in saved_decision.get('belief_updates', [])]
             belief_revisions = (self.evidence.lookup('belief_revisions', ids=revision_ids,
@@ -197,6 +222,10 @@ class VisualSession:
             self.planner.last_receipt.update(evidence_decision_id=evidence_decision,
                                             belief_revisions=deepcopy(belief_revisions))
             committed = {'evidence_decision_id': evidence_decision, 'belief_revisions': deepcopy(belief_revisions)}
+            for key in ('prediction', 'outcome_review'):
+                if key in saved_decision:
+                    committed[key] = deepcopy(saved_decision[key])
+                    self.planner.last_receipt[key] = deepcopy(saved_decision[key])
             self.last_evidence_commit = deepcopy(committed)
             if not actions:
                 self.recalled_evidence = deepcopy(recall)
@@ -296,6 +325,17 @@ class VisualSession:
                 self.last_execution['reason'] = str(reason)
             if execution['status'] == 'uncertain':
                 self._uncertain = True
+            # A failed evidence write can leave accepted effects without a
+            # reliable recorded prefix. Never let review bookkeeping certify
+            # those effects or mask the original execution failure.
+            if not self._uncertain:
+                self.evidence.finish_prediction(evidence_decision, self.last_execution)
+            if 'prediction' in committed and not self._uncertain:
+                saved = self.evidence.lookup('decisions', ids=[evidence_decision])['items'][0]
+                if 'prediction_execution' in saved:
+                    committed['prediction_execution'] = deepcopy(saved['prediction_execution'])
+                    self.last_evidence_commit['prediction_execution'] = deepcopy(saved['prediction_execution'])
+                    self.planner.last_receipt['prediction_execution'] = deepcopy(saved['prediction_execution'])
             if not self._uncertain:
                 self.last_checkpoint = {'before_observation': before_observation,
                     'after_observation': deepcopy(_pixels(self.state)),
@@ -330,6 +370,12 @@ class VisualSession:
                 self.environment.close()
             except Exception as exc:
                 self.close_error = str(exc)
+            try:
+                close = getattr(self.planner, 'close', None)
+                if callable(close):
+                    close()
+            except Exception as exc:
+                self.close_error = '; '.join(filter(None, (getattr(self, 'close_error', ''), str(exc))))
 
 
 class _Cancellation:
@@ -358,8 +404,9 @@ class VisualInteractionService:
         self.controller = controller
         self.environment_factory = environment_factory or ArcEnvironment
         self.catalog_provider = catalog_provider or catalog
-        self.planner_factory = planner_factory or (lambda settings: CachedVisualDecisionAdapter(
-            controller.reasoning_client(settings), settings['agent_model']))
+        from .trial_models import build_visual_planner
+        self.planner_factory = planner_factory or (lambda settings: build_visual_planner(
+            settings, reasoning_client=controller.reasoning_client))
         self._lock = threading.RLock()
         self._cancel = threading.Event()
         self._closing = threading.Event()

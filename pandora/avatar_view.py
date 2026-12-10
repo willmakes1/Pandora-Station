@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox, QDialog, QSlider, QSpinBox, QColorDialog, QSizePolicy,
 )
 
-from .avatar_commands import OUTFITS, available_clips, validate_command
+from .avatar_commands import OUTFITS, RETIRED_BUILTIN_CLIPS, available_clips, validate_command
 from .avatar_overlay import DesktopOverlay, DesktopPreferences
 from .wardrobe import (DEFAULT_OUTFIT, BUILTIN_OUTFIT_IDS, GUI_OUTFIT_IDS, selection_parts, selection_token, validate_palette, load_wardrobe,
                        record_selection, record_palette, record_defaults)
@@ -363,12 +363,12 @@ class AvatarWidget(QWidget):
             self.layout_.removeWidget(self.controls_widget)
             self.controls_widget.setParent(None)
             self._arrange_controls(compact=True)
-            self.setMinimumHeight(240)
+            self.setMinimumHeight(190)
             if self.view is not None:
                 if self.desktop_active:
-                    self._stage_minimum_size.setHeight(210)
+                    self._stage_minimum_size.setHeight(160)
                 else:
-                    self.view.setMinimumHeight(210)
+                    self.view.setMinimumHeight(160)
         return self.controls_widget
 
     def _insert_stage_view(self):
@@ -525,7 +525,7 @@ class AvatarWidget(QWidget):
             return
         if self.popout is None:
             self.popout = QDialog(self)
-            self.popout.setWindowTitle("Harley · Pandora")
+            self.popout.setWindowTitle("Harley · Pandora Station")
             self.popout.resize(650, 800)
             layout = QVBoxLayout(self.popout)
             layout.setContentsMargins(0, 0, 0, 0)
@@ -616,7 +616,7 @@ class AvatarWidget(QWidget):
         self.channel.registerObject("bridge", self.bridge)
         self.page.setWebChannel(self.channel)
         self._insert_stage_view()
-        self.view.setMinimumHeight(210 if self._controls_detached else 330)
+        self.view.setMinimumHeight(160 if self._controls_detached else 330)
         self.view.load(self._stage_url())
 
     def _report(self, text):
@@ -707,6 +707,8 @@ class AvatarWidget(QWidget):
         return asset_catalog()['clips'].get(self.clips.currentData(),4)/self.speed.value()
 
     def apply_command(self, command: dict):
+        if isinstance(command, dict) and isinstance(command.get('clip'), str) and command['clip'] in RETIRED_BUILTIN_CLIPS:
+            command = {**command, 'clip': 'idle'}
         clean = validate_command(command)
         if clean:
             if 'palette' in clean:

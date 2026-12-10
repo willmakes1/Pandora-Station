@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QPixmap
-from PyQt6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QMessageBox, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
     QScrollArea, QSizePolicy, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -50,11 +50,82 @@ def arc_score_display(row):
     return value, '\n'.join(details)
 
 
+def prediction_details(event):
+    """Render only bounded public records already attached to this event."""
+    def text(value, limit=600):
+        return value[:limit] + ('…' if len(value) > limit else '') if isinstance(value, str) else ''
+
+    def premises(record):
+        refs = record.get('depends_on')
+        revisions = record.get('dependency_revision_ids') or {}
+        if not isinstance(refs, list):
+            return ''
+        values = []
+        for ref in refs[:8]:
+            if not isinstance(ref, str):
+                continue
+            revision = text(revisions.get(ref), 80) if isinstance(revisions, dict) else ''
+            values.append(text(ref, 80) + (f' ({revision})' if revision else ''))
+        return 'Premises: ' + ', '.join(values) if values else ''
+
+    def expectation(record):
+        return [value for value in (
+            'Expected: ' + text(record.get('expected')) if record.get('expected') else '', premises(record)) if value]
+
+    def review_lines(record):
+        return [label + ': ' + text(record[key]) for key, label in (
+            ('observed', 'Observed'), ('alternative', 'Alternative'), ('next_check', 'Next check'))
+            if isinstance(record.get(key), str) and record[key]]
+
+    packet = event.get('prediction_review')
+    packet = packet if isinstance(packet, dict) else {}
+    items = packet.get('items')
+    items = items if isinstance(items, list) else []
+    records = [item for item in items if isinstance(item, dict)]
+    sections = []
+    prediction = event.get('prediction')
+    if isinstance(prediction, dict) and isinstance(prediction.get('expected'), str):
+        heading = 'Prediction'
+        if prediction.get('decision_id'):
+            heading += ' · ' + text(prediction['decision_id'], 80)
+        sections.append('\n'.join([heading, *expectation(prediction)]))
+    review = event.get('outcome_review')
+    reviewed_id = review.get('decision_id') if isinstance(review, dict) else None
+    if isinstance(review, dict):
+        prior = next((item for item in records if item.get('decision_id') == reviewed_id), {})
+        heading = 'Outcome review · ' + text(review.get('decision_id'), 80)
+        if review.get('outcome') in ('matched', 'mismatched', 'uncertain'):
+            heading += ' · ' + review['outcome']
+        sections.append('\n'.join([heading, *expectation(prior), *review_lines(review)]))
+    remaining = [item for item in records if item.get('decision_id') != reviewed_id]
+    for item in remaining[:3]:
+        state = 'Unresolved check' if item.get('review_state') == 'unresolved' else 'Pending check'
+        lines = [state + ' · ' + text(item.get('decision_id'), 80), *expectation(item)]
+        accepted, planned = item.get('accepted_actions'), item.get('planned_actions')
+        if type(accepted) is int and type(planned) is int:
+            lines.append(f'Execution: {accepted}/{planned} actions · ' + text(item.get('execution_status'), 80))
+        outcome = item.get('outcome_review')
+        if isinstance(outcome, dict):
+            if outcome.get('outcome') in ('matched', 'mismatched', 'uncertain'):
+                lines.append('Reported outcome: ' + outcome['outcome'])
+            lines.extend(review_lines(outcome))
+        sections.append('\n'.join(lines))
+    omitted = packet.get('omitted', 0)
+    omitted = omitted if type(omitted) is int and omitted > 0 else 0
+    extra = max(0, len(remaining) - 3) + omitted
+    if extra:
+        sections.append(f'{extra} more prediction records available through session recall.')
+    return 'Prediction records · model reports, unverified\n\n' + '\n\n'.join(sections) if sections else ''
+
+
 class TrialFrame(QLabel):
     def __init__(self, parent=None):
         super().__init__('Current observation appears here', parent)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumSize(280, 280)
+        self.setMinimumSize(160, 160)
+        # A scaled pixmap must not become the next layout's minimum size.
+        # Otherwise a large observation makes the dialog resist shrinking.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.setStyleSheet('background: #090D15; border: 1px solid #354057; border-radius: 8px;')
         self._source = QPixmap()
 
@@ -169,9 +240,12 @@ class VisualTrialsView(QDialog):
 
     def __init__(self, parent=None, *, current_model=MODEL_27B):
         super().__init__(parent)
-        self.setWindowTitle('Pandora · Visual trials')
-        self.resize(1120, 800)
-        self.setMinimumSize(800, 620)
+        self.setWindowTitle('Pandora Station · Visual trials')
+        self.resize(940, 640)
+        self.setMinimumSize(640, 460)
+        self.setSizeGripEnabled(True)
+        self.setWindowState(Qt.WindowState.WindowNoState)
+        self._initial_size_pending = True
         previous_results = DATA / 'visual_trials' / 'runs'
         self.output_dir = str(previous_results.resolve()) if previous_results.is_dir() else ''
         self.results = []
@@ -180,6 +254,8 @@ class VisualTrialsView(QDialog):
         self._preferred_model = current_model
         self._model_user_changed = False
         self._available_models = None
+        self._catalog_rows = {}
+        self._engine_selection = None
         self._running = False
         self._practice_options = None
         self.setObjectName('visualTrials')
@@ -192,14 +268,14 @@ class VisualTrialsView(QDialog):
             }
             QDialog#visualTrials QTabWidget::pane { border: 0; }
             QDialog#visualTrials QTabBar::tab {
-                background: transparent; color: #9aa8be; padding: 11px 22px;
+                background: transparent; color: #9aa8be; padding: 7px 16px;
                 border-bottom: 2px solid transparent;
             }
             QDialog#visualTrials QTabBar::tab:selected { color: #edf2fa; border-bottom-color: #ee4259; }
             QDialog#visualTrials QComboBox, QDialog#visualTrials QSpinBox,
             QDialog#visualTrials QPushButton, QDialog#visualTrials QToolButton {
                 color: #edf2fa; background: #192436; border: 1px solid #35445c;
-                border-radius: 6px; padding: 7px 10px; min-height: 20px;
+                border-radius: 6px; padding: 4px 8px; min-height: 18px;
             }
             QDialog#visualTrials QPushButton:hover, QDialog#visualTrials QToolButton:hover {
                 border-color: #74afff; background: #20314a;
@@ -215,15 +291,12 @@ class VisualTrialsView(QDialog):
                 selection-background-color: #2b4265;
             }
             QDialog#visualTrials QHeaderView::section {
-                background: #1a2638; color: #bdcbe0; border: 0; padding: 8px;
+                background: #1a2638; color: #bdcbe0; border: 0; padding: 5px;
             }
         ''')
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 14)
-        layout.setSpacing(12)
-        title = self._label('Visual trials')
-        title.setStyleSheet('font-size: 22px; font-weight: 600;')
-        layout.addWidget(title)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
         self.mode = QComboBox()
         self.mode.addItem('Local practice', False)
         self.mode.addItem('Offline rehearsal', 'rehearsal')
@@ -242,6 +315,23 @@ class VisualTrialsView(QDialog):
         self.model.activated.connect(self._model_selected)
         if current_model == MODEL_9B:
             self.model.setCurrentIndex(1)
+        self.model_engine = QComboBox()
+        self.model_engine.addItem('Use app settings', None)
+        self.model_engine.setToolTip('Override the engine for this trial only. Only registered compatible engines are offered; no model or runtime is downloaded.')
+        self.observer_enabled = QCheckBox('Separate vision observer')
+        self.observer_enabled.setToolTip('Use a second local vision model to describe the images for the selected reasoner. '
+            'Descriptions may lose information or be wrong. Both models and observer costs are recorded as one composed benchmark system.')
+        self.observer_model = QComboBox()
+        self.observer_model.setToolTip('Native-vision model used only to report visible evidence, without game rules or suggested actions. Repeated identical images reuse its cached observation.')
+        self.observer_device = QComboBox()
+        self.observer_device.addItem('App image GPU', 'auto')
+        self.observer_device.addItem('CPU', 'cpu')
+        self.observer_device.setToolTip('Placement of the separate observer. App image GPU follows the existing image-device setting; it does not move the primary reasoner.')
+        self.observer_context = QSpinBox()
+        self.observer_context.setRange(2048, 131072)
+        self.observer_context.setSingleStep(1024)
+        self.observer_context.setValue(8192)
+        self.observer_context.setToolTip('Context available to the separate perception model. This does not change the primary reasoner context. The complete observer request must fit; images are never silently dropped.')
         self.environment = QComboBox()
         self.environment.addItem('LS20', 'ls20')
         self.environment.setToolTip('Local interactive environment. The agent sees frames and available actions only.')
@@ -276,7 +366,7 @@ class VisualTrialsView(QDialog):
         self.stop_button.clicked.connect(self.stop_requested.emit)
         self.status = self._label('Ready · no trials start automatically')
         self.status.setWordWrap(True)
-        self.status.setStyleSheet('font-size: 14px; font-weight: 600;')
+        self.status.setStyleSheet('font-size: 12px; font-weight: 600;')
         self.counters = self._label('')
         self.counters.setWordWrap(True)
         self.counters.setProperty('muted', True)
@@ -311,7 +401,7 @@ class VisualTrialsView(QDialog):
         layout.addWidget(self.tabs, 1)
 
         setup_layout = QVBoxLayout(self.setup_page)
-        setup_layout.setContentsMargins(0, 10, 0, 0)
+        setup_layout.setContentsMargins(0, 4, 0, 0)
         setup_scroll = QScrollArea()
         setup_scroll.setWidgetResizable(True)
         setup_content = QWidget()
@@ -320,7 +410,7 @@ class VisualTrialsView(QDialog):
         setup_layout.addWidget(setup_scroll)
         setup_columns = QHBoxLayout(setup_content)
         setup_columns.setContentsMargins(0, 0, 0, 0)
-        setup_columns.setSpacing(16)
+        setup_columns.setSpacing(10)
         form_panel, form = self._panel()
         self.protocol_note = self._label('')
         self.protocol_note.setWordWrap(True)
@@ -328,12 +418,16 @@ class VisualTrialsView(QDialog):
         form.addWidget(self._field('Protocol', self.mode))
         form.addWidget(self.protocol_note)
         grid = QGridLayout()
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(14)
-        grid.addWidget(self._field('Vision-capable model', self.model), 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        grid.addWidget(self._field('Reasoning model', self.model), 0, 0)
         grid.addWidget(self._field('Game catalog', self.environment), 0, 1)
         grid.addWidget(self._field('Full attempts', self.episodes), 1, 0)
         grid.addWidget(self._field('Memory between attempts', self.learning), 1, 1)
+        grid.addWidget(self._field('Trial engine', self.model_engine), 2, 0)
+        grid.addWidget(self.observer_enabled, 2, 1)
+        grid.addWidget(self._field('Vision observer', self.observer_model), 3, 0)
+        grid.addWidget(self._field('Observer device', self.observer_device), 3, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         form.addLayout(grid)
@@ -353,6 +447,7 @@ class VisualTrialsView(QDialog):
         advanced.setContentsMargins(0, 0, 0, 0)
         advanced.addWidget(self._field('Optional move cutoff', self.max_actions), 1)
         advanced.addWidget(self._field('Local seed', self.seed), 1)
+        advanced.addWidget(self._field('Observer context', self.observer_context), 1)
         self.advanced_panel.hide()
         self.advanced_toggle.toggled.connect(self._toggle_advanced)
         form.addWidget(self.advanced_panel)
@@ -360,7 +455,7 @@ class VisualTrialsView(QDialog):
         setup_columns.addWidget(form_panel, 3)
         summary_panel, summary = self._panel()
         summary_title = self._label('At a glance')
-        summary_title.setStyleSheet('font-weight: 600; font-size: 15px;')
+        summary_title.setStyleSheet('font-weight: 600; font-size: 12px;')
         summary.addWidget(summary_title)
         self.setup_summary = self._label('')
         self.setup_summary.setWordWrap(True)
@@ -370,21 +465,28 @@ class VisualTrialsView(QDialog):
         reproducibility.setProperty('muted', True)
         reproducibility.setToolTip('Saved benchmark metadata records the actual configuration used by the runner. Changing display tabs does not change a run or its protocol.')
         summary.addWidget(reproducibility)
+        self.local_models_button = QPushButton('Local model folder')
+        self.local_models_button.setToolTip('Drop a GGUF in user_data/models/custom/<name> and reopen this dialog to refresh. '
+            'An optional model.json may contain model, name and projector filenames. Pair a native projector explicitly; '
+            'otherwise enable a separate vision observer. Unknown architectures stay unavailable; no download is started.')
+        self.local_models_button.clicked.connect(self._open_local_models)
+        summary.addWidget(self.local_models_button)
         summary.addStretch()
         setup_columns.addWidget(summary_panel, 1)
 
         watch = QVBoxLayout(self.watch_page)
-        watch.setContentsMargins(0, 10, 0, 0)
+        watch.setContentsMargins(0, 4, 0, 0)
+        watch.setSpacing(6)
         watch.addWidget(self.counters)
         metrics = QHBoxLayout()
         self.level_metrics = {}
-        for key, caption in (('level', 'Level'), ('total_actions', 'Inputs this level'),
-                             ('inference_seconds', 'Inference this level'), ('elapsed_seconds', 'Elapsed this level')):
+        for key, caption in (('level', 'Level'), ('total_actions', 'Inputs'),
+                             ('inference_seconds', 'Inference'), ('elapsed_seconds', 'Elapsed')):
             card, column = self._panel()
             label = self._label(caption)
             label.setProperty('muted', True)
             value = self._label('—')
-            value.setStyleSheet('font-size: 19px; font-weight: 600;')
+            value.setStyleSheet('font-size: 16px; font-weight: 600;')
             value.setToolTip('Measured for the current level attempt. Inputs include resets. Inference is charged to the level where planning began; elapsed time includes pauses and recovery.')
             column.addWidget(label)
             column.addWidget(value)
@@ -398,31 +500,32 @@ class VisualTrialsView(QDialog):
         right = QWidget()
         side = QVBoxLayout(right)
         side.setContentsMargins(8, 0, 0, 0)
-        side.addWidget(self.level_progress)
-        activity_title = self._label('Current decision')
-        activity_title.setProperty('muted', True)
-        side.addWidget(activity_title)
         decision_scroll = QScrollArea()
         decision_scroll.setWidgetResizable(True)
         decision_content = QWidget()
         decision_content.setStyleSheet('background: transparent;')
         decision_layout = QVBoxLayout(decision_content)
         decision_layout.setContentsMargins(0, 0, 8, 0)
+        decision_layout.addWidget(self.level_progress)
+        activity_title = self._label('Current decision')
+        activity_title.setProperty('muted', True)
+        decision_layout.addWidget(activity_title)
         self.action = self._label('')
         self.action.setWordWrap(True)
         self.action.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.action.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.action.setToolTip('The selected action or checkpoint and the agent’s public explanation. This display does not modify the agent request or its memory.')
+        self.action.setToolTip('The selected action or checkpoint, public explanation, and available prediction/outcome records. Model reports remain unverified. This display does not modify the agent request or its memory.')
         decision_layout.addWidget(self.action)
         decision_layout.addStretch()
         decision_scroll.setWidget(decision_content)
         side.addWidget(decision_scroll, 1)
         split.addWidget(right)
-        split.setSizes([640, 360])
+        split.setChildrenCollapsible(False)
+        split.setSizes([520, 300])
         watch.addWidget(split, 1)
 
         results_layout = QVBoxLayout(self.results_page)
-        results_layout.setContentsMargins(0, 10, 0, 0)
+        results_layout.setContentsMargins(0, 4, 0, 0)
         self.totals = self._label('')
         self.totals.setWordWrap(True)
         self.totals.setToolTip(ARC_SCORE_NOTE)
@@ -483,31 +586,51 @@ class VisualTrialsView(QDialog):
         self.mode.currentIndexChanged.connect(self._mode_changed)
         for widget in (self.model, self.environment, self.learning):
             widget.currentIndexChanged.connect(self._update_setup_summary)
+        self.model.currentIndexChanged.connect(self._update_engine_choices)
+        self.observer_enabled.toggled.connect(self._refresh_control_modes)
+        self.observer_model.currentIndexChanged.connect(self._refresh_control_modes)
         self.episodes.valueChanged.connect(self._update_setup_summary)
+        for label in (self.status, self.counters, self.level_progress, self.totals, self.hold):
+            label.setMinimumWidth(0)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         for widget in self.findChildren(QWidget):
             if widget.toolTip():
                 widget.setToolTipDuration(15000)
         self.set_running(False)
+
+    def showEvent(self, event):
+        if self._initial_size_pending:
+            self._initial_size_pending = False
+            screen = self.screen()
+            if screen is not None:
+                available = screen.availableGeometry()
+                self.resize(max(self.minimumWidth(), min(940, int(available.width() * .85))),
+                            max(self.minimumHeight(), min(640, int(available.height() * .85))))
+        super().showEvent(event)
 
     @staticmethod
     def _panel():
         panel = QFrame()
         panel.setProperty('panel', True)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(12)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
         return panel, layout
 
     def _field(self, caption, widget):
         field = QWidget()
         layout = QVBoxLayout(field)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(4)
         label = self._label(caption)
         label.setProperty('muted', True)
         label.setBuddy(widget)
         label.setToolTip(widget.toolTip())
         widget.setAccessibleName(caption)
+        if isinstance(widget, QComboBox):
+            widget.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            widget.setMinimumContentsLength(12)
+            widget.setMinimumWidth(0)
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(label)
         layout.addWidget(widget)
@@ -532,6 +655,7 @@ class VisualTrialsView(QDialog):
             f'{1 if mode else self.episodes.value()} full attempts / model\n'
             f'{"Carry notes + feedback" if carry else "Fresh attempts"}\n\n'
             'Model inference: local\n'
+            f'{"Vision: separate observer + reasoner" if self.observer_enabled.isChecked() else "Vision: native model"}\n'
             f'Environment: {"online service" if mode is True else "local cache"}\n\n'
             'Project work pauses during trials.\nRun trials starts a new batch.')
 
@@ -603,6 +727,15 @@ class VisualTrialsView(QDialog):
         competition = bool(self.mode.currentData())
         self.mode.setEnabled(not self._running)
         self.model.setEnabled(not self._running)
+        self.model_engine.setEnabled(not self._running and len(self.model.currentData() or ()) == 1)
+        self.observer_enabled.setEnabled(not self._running)
+        self.observer_model.setEnabled(not self._running and self.observer_enabled.isChecked())
+        self.observer_device.setEnabled(not self._running and self.observer_enabled.isChecked())
+        self.observer_context.setEnabled(not self._running and self.observer_enabled.isChecked())
+        ollama_observer = str(self.observer_model.currentData() or '').startswith('ollama:')
+        self.observer_device.setItemText(0, 'Ollama service default' if ollama_observer else 'App image GPU')
+        for index in range(2, self.observer_device.count()):
+            self.observer_device.model().item(index).setEnabled(not ollama_observer)
         for widget in (self.environment, self.episodes, self.max_actions, self.learning):
             widget.setEnabled(not self._running and not competition)
         online = self.mode.currentData() is True
@@ -612,12 +745,16 @@ class VisualTrialsView(QDialog):
             cached = bool(identifiers) and (self._available_models is None
                      or all(identifier in self._available_models for identifier in identifiers))
             single = not competition or len(identifiers) == 1
-            self.model.model().item(index).setEnabled(cached and single)
+            perception = self.observer_enabled.isChecked() or all(
+                self._catalog_rows.get(identifier, {}).get('native_vision', True) for identifier in identifiers)
+            self.model.model().item(index).setEnabled(cached and single and perception)
             self.model.setItemData(index, 'Competition and rehearsal modes require one model.' if not single else
-                '' if cached else 'Cached model and matching vision projector required.', Qt.ItemDataRole.ToolTipRole)
+                'Enable a separate vision observer for this text model.' if not perception else
+                '' if cached else 'Local model/runtime is unavailable.', Qt.ItemDataRole.ToolTipRole)
         selected = self.model.currentIndex()
         available = selected >= 0 and self.model.model().item(selected).isEnabled()
-        self.run_button.setEnabled(not self._running and available)
+        observer_ready = not self.observer_enabled.isChecked() or bool(self.observer_model.currentData())
+        self.run_button.setEnabled(not self._running and available and observer_ready)
         self.seed.setToolTip('The online server controls the seed.' if online else 'Local environment seed.')
         self._update_setup_summary()
 
@@ -625,7 +762,7 @@ class VisualTrialsView(QDialog):
         competition = self.mode.currentData() is True
         rehearsal = self.mode.currentData() == 'rehearsal'
         constrained = competition or rehearsal
-        return dict(model_ids=tuple(self.model.currentData()), competition_mode=competition,
+        values = dict(model_ids=tuple(self.model.currentData()), competition_mode=competition,
                     competition_rehearsal=rehearsal,
                     environment_ids=(OFFICIAL_ENVIRONMENTS if competition else
                                      REHEARSAL_ENVIRONMENTS if rehearsal else self.environment.currentData(),),
@@ -633,6 +770,41 @@ class VisualTrialsView(QDialog):
                     max_actions=0 if constrained else self.max_actions.value(),
                     seed=0 if competition else self.seed.value(),
                     carry_notes=False if constrained else self.learning.currentData())
+        if self.observer_enabled.isChecked():
+            values.update(visual_observer_model=self.observer_model.currentData() or '',
+                          visual_observer_device=self.observer_device.currentData(),
+                          visual_observer_context=self.observer_context.value())
+        if len(values['model_ids']) == 1 and self.model_engine.currentData() is not None:
+            values['model_engines'] = {values['model_ids'][0]: self.model_engine.currentData()}
+        return values
+
+    def _update_engine_choices(self, *_args):
+        identifiers = tuple(self.model.currentData() or ())
+        if identifiers == self._engine_selection:
+            return
+        self._engine_selection = identifiers
+        self.model_engine.clear()
+        self.model_engine.addItem('Use app settings', None)
+        if len(identifiers) == 1:
+            from .model_runtimes import runtime_choices
+            choices = self._catalog_rows.get(identifiers[0], {}).get('engines', runtime_choices(identifiers[0]))
+            for value, label in choices:
+                self.model_engine.addItem(label, value)
+        self._refresh_control_modes()
+
+    def set_observer_devices(self, rows):
+        selected = self.observer_device.currentData()
+        while self.observer_device.count() > 2:
+            self.observer_device.removeItem(2)
+        for row in rows:
+            self.observer_device.addItem(row['name'], row['uuid'])
+        index = self.observer_device.findData(selected)
+        self.observer_device.setCurrentIndex(max(0, index))
+
+    def _open_local_models(self):
+        from .local_model_registry import CUSTOM_ROOT
+        CUSTOM_ROOT.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(CUSTOM_ROOT.resolve())))
 
     def set_running(self, running, *, draining=False):
         if running and not self._running:
@@ -692,19 +864,31 @@ class VisualTrialsView(QDialog):
 
     def set_model_catalog(self, rows):
         selected = tuple(self.model.currentData() or ())
+        self._catalog_rows = {row['id']: row for row in rows if isinstance(row, dict) and isinstance(row.get('id'), str)}
         available = {row['id']: row.get('name') or row['id'] for row in rows
-                     if isinstance(row, dict) and isinstance(row.get('id'), str)}
+                     if isinstance(row, dict) and isinstance(row.get('id'), str) and row.get('available', True)}
         self._available_models = set(available)
+        observer = self.observer_model.currentData()
+        self.observer_model.blockSignals(True)
+        self.observer_model.clear()
+        for identifier, name in available.items():
+            if self._catalog_rows[identifier].get('native_vision', True):
+                self.observer_model.addItem(name, identifier)
+        preferred_observer = observer or 'gemma4-e2b-huihui-qat'
+        self.observer_model.setCurrentIndex(max(0, self.observer_model.findData(preferred_observer)))
+        self.observer_model.blockSignals(False)
         while self.model.count() > 3:
             self.model.removeItem(3)
-        for identifier, name in sorted(available.items()):
+        visible = {identifier: row.get('name') or identifier for identifier, row in self._catalog_rows.items()}
+        for identifier, name in sorted(visible.items()):
             if identifier not in {MODEL_27B, MODEL_9B}:
                 self.model.addItem(name, (identifier,))
         for index in range(self.model.count()):
             identifiers = tuple(self.model.itemData(index) or ())
             enabled = bool(identifiers) and all(identifier in available for identifier in identifiers)
             self.model.model().item(index).setEnabled(enabled)
-            self.model.setItemData(index, '' if enabled else 'Cached model and matching vision projector required.',
+            details = [self._catalog_rows.get(identifier, {}).get('reason', '') for identifier in identifiers]
+            self.model.setItemData(index, '' if enabled else '\n'.join(filter(None, details)) or 'Local model/runtime unavailable.',
                                    Qt.ItemDataRole.ToolTipRole)
         preferred = ((self._preferred_model,) if not self._model_user_changed and not self._running
                      and self._preferred_model in available else selected)
@@ -714,6 +898,8 @@ class VisualTrialsView(QDialog):
         if index < 0:
             index = next((i for i in range(self.model.count()) if self.model.model().item(i).isEnabled()), 0)
         self.model.setCurrentIndex(index)
+        self._engine_selection = None
+        self._update_engine_choices()
         self._refresh_control_modes()
 
     def observe(self, event):
@@ -774,7 +960,7 @@ class VisualTrialsView(QDialog):
             self.counters.setText(' · '.join(value for value in fields if value))
         if kind == 'decision':
             action = json.dumps(event.get('action', {}), ensure_ascii=False)
-            self.action.setText(action + '\n' + str(event.get('reason', '')))
+            self.action.setText('\n\n'.join(filter(None, [action + '\n' + str(event.get('reason', '')), prediction_details(event)])))
             self.status.setText('Acting · waiting for the next observation')
         elif kind == 'observation':
             self.status.setText('Observation recorded')
@@ -788,7 +974,7 @@ class VisualTrialsView(QDialog):
             summary = f'Checkpoint · {completed}/{planned} actions executed · {state}'
             self.status.setText(summary)
             self.status.setToolTip(str(execution.get('reason', '')))
-            self.action.setText(summary + '\n' + str(event.get('reason', '')))
+            self.action.setText('\n\n'.join(filter(None, [summary + '\n' + str(event.get('reason', '')), prediction_details(event)])))
         elif kind == 'paused':
             self.status.setText('Paused by user · game preserved · models remain available')
         elif kind == 'recovery_paused':

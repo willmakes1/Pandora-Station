@@ -51,7 +51,7 @@ def available():
 
 
 def execute_mini_task(params, *, activity_id, cancel, controller=None, client=None, store=None, config_path=None,
-                      authorize=None, on_sequence_step=None):
+                      authorize=None, on_sequence_step=None, parent_activity_id=None):
     """Called from an existing action worker; remote identity is host-injected."""
     params = validate_mini_task(params)
     if not isinstance(activity_id, str) or not 1 <= len(activity_id) <= 140:
@@ -62,6 +62,46 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         authorize()
     if on_sequence_step is not None and not callable(on_sequence_step):
         raise ValueError('The sequence observation callback must be callable.')
+    if params['operation'] == 'benchmark_report':
+        from .harness_reports import execute_report
+        if cancel.is_set():
+            raise RuntimeError('Benchmark report interrupted.')
+        return {'ok': True, 'operation': 'benchmark_report', 'result': execute_report(json.loads(params['payload'])),
+                'execution_scope': 'read_only_benchmark_metadata', 'correctness_verified': False,
+                'actor': 'harley-pc', 'request_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
+                'session_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:benchmark-reports'))}
+    if params['operation'] == 'harness':
+        from .harness_workflows import execute_harness
+        memory = getattr(controller, 'memory', None)
+        if memory is None or cancel.is_set() or getattr(controller, '_closed', False):
+            raise RuntimeError('Harness access needs an active local controller and memory.')
+        request = json.loads(params['payload'])
+        if request['mode'] != 'list':
+            if store is None:
+                from .group_control import GroupControlStore, default_path
+                store = GroupControlStore(default_path())
+            state = store.status()
+            if (getattr(controller, '_group_mode', 'awake') != 'awake' or not state.get('valid')
+                    or state.get('mode') != 'awake' or state.get('review_required') is not False):
+                raise PermissionError('Harness changes are paused or require owner review.')
+            if (state.get('headless') or {}).get('running') is True:
+                raise RuntimeError('The joint-work runner currently owns the workspace.')
+            policy = getattr(getattr(getattr(controller, 'idle', None), 'engine', None), 'policy', None)
+            if policy is not None and not getattr(policy, 'allow_skills', False):
+                raise PermissionError('Workflow execution and editing are disabled by the activity policy.')
+            if policy is not None and not getattr(policy, 'allow_learning', False):
+                raise PermissionError('Learning and task changes are disabled by the activity policy.')
+        def harness_dispatch(step, child_id):
+            result = execute_mini_task(step, activity_id=child_id, cancel=cancel, controller=controller,
+                client=client, store=store, config_path=config_path, authorize=authorize)
+            from .sequence_activity import record_sequence_step
+            return record_sequence_step(memory, child_id, step, result, parent_request_activity_id=activity_id)
+        result = execute_harness(memory, request, dispatch=harness_dispatch,
+            cancel=cancel, invocation_id=activity_id, activity_id=parent_activity_id, source='agent')
+        return {'ok': result.get('status') not in {'failed', 'uncertain'}, 'operation': 'harness',
+                'result': result, 'correctness_verified': False, 'execution_scope': 'existing_workspace_operations',
+                'actor': 'harley-pc', 'request_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
+                'session_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:harness-workflows'))}
     if params['operation'] == 'action_sequence':
         from .workspace_sequences import execute_workspace_sequence
         if cancel.is_set() or controller is not None and getattr(controller, '_closed', False):

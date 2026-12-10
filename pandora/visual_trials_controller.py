@@ -18,7 +18,8 @@ HOLD = 'visual_trials'
 
 def trial_settings(settings, model_id):
     """Trial model choice is scoped to the run; never persist the chosen model."""
-    return dict(settings, agent_provider='llama_cached', agent_model=model_id)
+    from .trial_models import selected_profile
+    return selected_profile(settings, model_id)
 
 
 def cached_visual_models():
@@ -70,7 +71,9 @@ class VisualTrialsControllerMixin:
                     pass  # The Qt window may have closed during inventory reading.
             def read_catalog():
                 try:
-                    notice(model_catalog=cached_visual_models())
+                    from .trial_models import trial_model_catalog
+                    from .gpu_devices import gpu_inventory
+                    notice(model_catalog=trial_model_catalog(self.settings), observer_devices=gpu_inventory())
                 except (OSError, ValueError, RuntimeError) as exc:
                     notice(model_catalog_error=str(exc))
                 try:
@@ -158,21 +161,12 @@ class VisualTrialsControllerMixin:
         def work(cancel):
             try:
                 from .arc_environment import ArcEnvironment, catalog
-                from .visual_decision import CachedVisualDecisionAdapter
                 from .visual_trials import TrialRunner
                 from .visual_experience import publish_experiences
-                from .cached_llama import cached_models, cached_projector, cached_runtime_options
-                models = cached_models()
-                for model in config.model_ids:
-                    if model not in models or cached_projector(model) is None:
-                        raise ValueError(f'{model}: cached model and matching vision projector are required. No download was started.')
-                def planner(model_id):
-                    return CachedVisualDecisionAdapter(self.reasoning_client(trial_settings(settings, model_id)), model_id)
-                def profile(model_id):
-                    selected = trial_settings(settings, model_id)
-                    return {**{key: selected.get(key) for key in PROFILE_KEYS},
-                            'cached_runtime_options': cached_runtime_options(selected)}
+                from .trial_models import TrialPlannerFactory
                 with ExitStack() as resources:
+                    factory = TrialPlannerFactory(settings, config, resources,
+                        reasoning_client=lambda selected: self.reasoning_client(selected))
                     run_config, arena = config, None
                     environment_factory = lambda game_id, seed: ArcEnvironment(game_id, seed)
                     if config.competition_mode:
@@ -188,7 +182,7 @@ class VisualTrialsControllerMixin:
                             game_id, seed, competition_rehearsal=True)
                     runner = TrialRunner(run_config, DATA / 'visual_trials' / 'runs',
                         environment_factory=environment_factory,
-                        planner_factory=planner, profile_factory=profile, storage=getattr(self.idle, 'storage', None),
+                        planner_factory=factory, profile_factory=factory.profile, storage=getattr(self.idle, 'storage', None),
                         manifest_factory=lambda profiles: capture_benchmark_manifest(profiles, settings=settings),
                         experience_sink=lambda packets: publish_experiences(packets, memory=self.memory,
                             budget=getattr(self.idle, 'storage', None)))
@@ -242,6 +236,7 @@ class VisualTrialsControllerMixin:
         if 'model_catalog' in event:
             if self.visual_trials_view is not None:
                 self.visual_trials_view.set_model_catalog(event['model_catalog'])
+                self.visual_trials_view.set_observer_devices(event.get('observer_devices', []))
             return
         if 'model_catalog_error' in event:
             if self.visual_trials_view is not None:

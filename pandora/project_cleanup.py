@@ -21,13 +21,14 @@ DEFAULT_OPTIONS = dict(projects=True, generated_images=True, project_knowledge=T
                        vm_files=True, owned_temps=True, conversations=False,
                        learned_memories=False, agent_skills=False)
 WORK_TABLES = ('ActivityCheckpoint', 'Reflection', 'Activity', 'AgendaRevision',
-               'PendingQuestion', 'CodeProposal', 'SkillRepair')
+               'PendingQuestion', 'CodeProposal', 'SkillRepair', 'WorkItem', 'HarnessRun')
 PROTECTED_TABLES = ('Character', 'CharacterTrait', 'Speaker', 'SpeakerEmbedding',
                     'ConfigArtifact', 'AppKnowledgeCard', 'AppKnowledgeRevision',
                     'Memory', 'Message', 'Session', 'StateEvent', 'KnowledgeType',
-                    'ExpertLibrary', 'ExpertRecord', 'ExpertRevision')
+                    'ExpertLibrary', 'ExpertRecord', 'ExpertRevision', 'HarnessWorkflow', 'HarnessRevision')
 HOST_TARGETS = {
     'projects': ('design_history', 'draft_exports', 'local_site_previews',
+                 'harness_runs',
                  'project_verification.sqlite', 'project_verification.sqlite-wal',
                  'project_verification.sqlite-shm'),
     'generated_images': ('generated_images', 'image_jobs.json', 'last_generated_image.json'),
@@ -39,6 +40,7 @@ PROTECTED_PATHS = ('settings.json', 'self_style.json', 'configuration_mirror', '
                    'reference_documents', 'userreference_documents', 'voice_samples',
                    'designed_wardrobe', 'avatar', 'avatars', 'animations', 'maintenance',
                    'memory', 'owner_email_outbox', 'improvement', 'expert_libraries')
+PROTECTED_PATHS += ('harness_templates', 'harness_pending.json', 'harness_layout.json')
 
 
 def _options(options):
@@ -174,6 +176,14 @@ def _graph_plan(conn, options, projects, diagnostics, mentions_image=lambda valu
     from .memory import _rows
     all_tables = list(WORK_TABLES) if options['projects'] else []
     ids = {}
+    harness_revisions = _rows(conn, 'MATCH(n:HarnessRevision) RETURN n.id AS id,n.kind AS kind,n.owner_id AS owner,n.payload AS payload')
+    selected_harness_revisions = {r['id'] for r in harness_revisions if options['projects'] and r['kind'] == 'WorkItem'}
+    if options['agent_skills']:
+        learned = {r['owner'] for r in harness_revisions if r['kind'] == 'HarnessWorkflow'
+                   and (payload := json.loads(r['payload'])).get('revision') == 1 and payload.get('source') == 'agent'}
+        ids['HarnessWorkflow'] = sorted(learned)
+        selected_harness_revisions.update(r['id'] for r in harness_revisions if r['kind'] == 'HarnessWorkflow' and r['owner'] in learned)
+    ids['HarnessRevision'] = sorted(selected_harness_revisions)
     if options['project_knowledge'] or options['generated_images']:
         entities = _rows(conn, 'MATCH (n:KnowledgeEntity) RETURN n.id AS id,n.type_name AS kind,n.name AS name,n.description AS description')
         claims = _rows(conn, 'MATCH (n:KnowledgeClaim) RETURN n.id AS id,n.subject AS subject,'
@@ -335,6 +345,8 @@ def _plan(memory, options, root, conn):
     return dict(snapshot, plan_id=_fingerprint(snapshot), ready=not blockers, blockers=blockers,
                 diagnostics=diagnostics, file_count=len(files), bytes=sum(r['bytes'] for r in files.values()),
                 preserved_tables=list(PROTECTED_TABLES), preserved_paths=list(PROTECTED_PATHS),
+                preserved_record_scopes={'HarnessRevision': 'Workflow definition revisions; task history is project work.',
+                    'HarnessWorkflow': 'Retained by default; agent-created definitions are removed only when agent_skills is selected.'},
                 vm_delegated=options['vm_files'], retained_skills=not options['agent_skills'],
                 retained_tool_experiments=retained_experiments,
                 note='Only active owned project data is removed. Personal conversations may still mention earlier work. '

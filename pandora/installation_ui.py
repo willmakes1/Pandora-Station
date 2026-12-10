@@ -27,7 +27,7 @@ class _Scan(QObject):
 class InstallationSetupDialog(QDialog):
     def __init__(self, settings, parent=None, *, first_run=False, snapshot=None):
         super().__init__(parent)
-        self.setWindowTitle('Pandora setup')
+        self.setWindowTitle('Pandora Station setup')
         self.resize(780, 660)
         self.settings_patch, self.download_ids = {}, []
         self.download_approval = {}
@@ -67,12 +67,12 @@ class InstallationSetupDialog(QDialog):
         self.vm_disk.setValue(requested if type(requested) is int else DEFAULT_VM_DISK_GIB)
         self.vm_disk.setToolTip(
             'Capacity requested for the private VM work/artifact disk at installation. '
-            '6 GiB matches the current installation. Saving this preference does not resize an existing VM. '
-            'The 400 GB Pandora allowance and host WSL disk are separate.')
+            '32 GiB is recommended for a fresh installation. Saved sizes are retained; this preference does not resize an existing VM. '
+            'The 400 GB Pandora Station allowance and host WSL disk are separate.')
         form.addRow('VM work disk for installation', self.vm_disk)
         self.content.addLayout(form)
         notice = QLabel('VM size is an installation preference; existing disks are not resized. '
-                        'Pandora storage allowance: 400 GB. Speech models are optional in Models.')
+                        'Pandora Station storage allowance: 400 GB. Speech models are optional in Models.')
         notice.setWordWrap(True)
         self.content.addWidget(notice)
         self.download_check = QCheckBox('Download selected missing models after saving')
