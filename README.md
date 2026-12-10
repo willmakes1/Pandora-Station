@@ -7,10 +7,10 @@
 Run tasks. Inspect the work. Shape the agent's tools, memory and workflows.
 
 [![Release](https://img.shields.io/github/v/release/willmakes1/Pandora-Station?color=b32f49&label=release)](https://github.com/willmakes1/Pandora-Station/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20WSL2-3574b9)](docs/guide/Installation.md)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-3574b9)](docs/guide/Installation.md)
 [![Original code license](https://img.shields.io/badge/original%20code-0BSD-66717e)](LICENSE)
 
-[**Download v0.2.0**](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0) · [**Install**](docs/guide/Installation.md) · [**Wiki**](https://github.com/willmakes1/Pandora-Station/wiki) · [**Harness guide**](docs/guide/Harness.md) · [**ARC trials**](docs/guide/ARC-Benchmarks.md)
+[**Downloads**](https://github.com/willmakes1/Pandora-Station/releases/latest) · [**Install**](docs/guide/Installation.md) · [**Wiki**](https://github.com/willmakes1/Pandora-Station/wiki) · [**Harness guide**](docs/guide/Harness.md) · [**ARC trials**](docs/guide/ARC-Benchmarks.md)
 
 </div>
 
@@ -48,6 +48,10 @@ Capabilities depend on the installed tools and model. A completed task label is 
 
 ## Get started
 
+Choose your platform: [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0) · [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.2.1/Pandora-Station-macOS-v0.2.1.zip) · [Mac installation guide](docs/guide/macOS.md).
+
+### Windows
+
 **Windows x64 · WSL2 · internet for initial setup.** Model size and runtime determine RAM, GPU and storage requirements. Model inference is local; optional online services are configured separately.
 
 1. [Download the Windows installer ZIP](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0) and extract it fully. GitHub's automatic source ZIP is **not** the installer.
@@ -56,6 +60,20 @@ Capabilities depend on the installed tools and model. A completed task label is 
 4. Select a cached model in **Agent Config**, then choose **Harley → Activate**.
 
 The private workspace disk defaults to **32 GiB**; model storage is separate. No model weights are bundled. Speech and independent activity start disabled. [Installation, disk sizing and troubleshooting →](docs/guide/Installation.md)
+
+### macOS
+
+**macOS 13+ · Apple Silicon or Intel · native Python 3.12.** Extract the [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.2.1/Pandora-Station-macOS-v0.2.1.zip), then run these commands from its folder:
+
+```bash
+bash Pandora.command setup
+bash Pandora.command runtime
+bash Pandora.command launch
+```
+
+Setup asks before installing software; model approval remains in **Models → Setup**. The runtime command uses an existing Homebrew installation for llama.cpp. For isolated Python, Blender and document tools, install Lima and run `bash Pandora.command workspace`. [Prerequisites, disk sizing and troubleshooting →](docs/guide/macOS.md)
+
+Mac support is not full Windows feature parity: Windows Strata/CUDA packages, native image/mesh-generation runtimes, speech installers, host desktop control and the Windows email credential backend are not supported on Mac in this release. The native desktop, local reasoning and Linux creative-workspace paths are provided; consult release notes for actual validation coverage.
 
 ### Try one complete task
 
@@ -68,7 +86,7 @@ Follow the work in **Kanban**, then open **VM Files** to inspect the saved files
 <details>
 <summary><strong>Developers: run from source</strong></summary>
 
-Install **Python 3.13 x64**, clone this repository, then run **Pandora.cmd → Set up core Python dependencies**. Approve the downloads and choose **Open Pandora Station**.
+On **Windows**, install **Python 3.13 x64**, clone this repository, then run **Pandora.cmd → Set up core Python dependencies**. Approve the downloads and choose **Open Pandora Station**.
 
 ```powershell
 git clone https://github.com/willmakes1/Pandora-Station.git
@@ -76,7 +94,9 @@ cd Pandora-Station
 .\Pandora.cmd
 ```
 
-This creates `.venv` from `requirements.txt` for the desktop application. The complete WSL workspace and native inference programs require the installer packet; source setup alone does not provision them. Optional components use their supported setup flows. [Source layout and development guide →](docs/guide/Agent-Guide.md)
+On **Mac**, clone the repository and follow the [Mac guide](docs/guide/macOS.md) using `Pandora.command`; do not use the Windows launcher or copied Windows environments.
+
+The Windows source setup creates `.venv` from `requirements.txt` for the desktop application. The complete WSL workspace and native inference programs require the installer packet; source setup alone does not provision them. Optional components use their supported setup flows. [Source layout and development guide →](docs/guide/Agent-Guide.md)
 
 </details>
 
@@ -105,7 +125,16 @@ Local practice, offline rehearsal and the online competition protocol are distin
 
 </details>
 
-## What's new in v0.2.0
+## What's new in v0.2.1
+
+- Native Mac setup, launch and diagnostics with explicit download approval.
+- Apple Silicon/Intel runtime discovery and hardware-aware starting settings.
+- Isolated Lima workspace setup for Python, Blender and document tools.
+- Platform-specific capability checks and Mac installation documentation.
+
+Existing Windows v0.2.0 downloads remain available. [v0.2.1 release notes →](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.1)
+
+### v0.2.0 foundations
 
 - Integrated Kanban, visual Harness editing, and prompt/schema revision controls.
 - Shareable Harness configurations and clearer task and trial views.
@@ -126,6 +155,6 @@ Local practice, offline rehearsal and the online competition protocol are distin
 
 Public packages start clean: no developer projects, memories, trial histories, credentials, recordings or model weights. Agent data is stored locally by default; configured email and online services can send data. Email uses your own account, and the knowledge bridge reads a local export you choose.
 
-**v0.2.0 is under active development.** Model/runtime compatibility and output quality vary. Review generated code, designs and machine instructions before using them. [Report a reproducible issue](https://github.com/willmakes1/Pandora-Station/issues) with versions and relevant errors, after removing private data.
+**Pandora Station is under active development.** Model/runtime compatibility and output quality vary. Review generated code, designs and machine instructions before using them. [Report a reproducible issue](https://github.com/willmakes1/Pandora-Station/issues) with versions and relevant errors, after removing private data.
 
 Original code and documentation use [0BSD](LICENSE). Original artwork is CC0 where contributors hold the rights. Third-party components, models and character rights retain their own terms; PyQt's GPLv3 obligations apply to redistribution of the combined application. See [LICENSES](LICENSES/) and the included upstream notices.

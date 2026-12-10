@@ -20,6 +20,7 @@ import socket
 import subprocess
 import threading
 import time
+import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 import uuid
@@ -346,6 +347,8 @@ class ImageRuntime:
             raise ImageCancelled(str(exc)) from exc
 
     def _read_profile(self, *, verify=False) -> dict:
+        if sys.platform == 'darwin':
+            raise LocalServiceError('Image generation is not yet packaged for macOS. Imported images, vision and Blender renders remain available; the bundled image server currently requires Windows.')
         try:
             if self.model_id in CHECKPOINTS and not self._explicit_profile:
                 spec = SPECS[self.model_id]

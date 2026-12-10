@@ -69,7 +69,8 @@ class MeshRuntime:
         self._log.flush()
         self.process = subprocess.Popen([str(VENV_PYTHON), '-u', str(WORKER), config], cwd=str(ROOT),
             env=self._environment(plan, gpu_uuid), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=self._log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            stderr=self._log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            start_new_session=os.name != 'nt')
         try:
             from .owned_process import OwnedProcessJob
             self.job = OwnedProcessJob(self.process)

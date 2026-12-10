@@ -1,9 +1,46 @@
-"""Small read-only Windows resource snapshot, without optional packages."""
+"""Small read-only host resource snapshot, without model or GPU imports."""
 from __future__ import annotations
 
 import ctypes
 import os
 import struct
+import subprocess
+import sys
+import re
+
+
+def _command(command):
+    result = subprocess.run(command, capture_output=True, text=True, timeout=3, check=False)
+    if result.returncode:
+        raise OSError('Host resource query failed.')
+    return result.stdout
+
+
+def system_resources():
+    """Physical memory/cores where available; unknown fields remain None."""
+    if os.name == 'nt':
+        return windows_resources()
+    result = {'physical_cores': None, 'total_bytes': None,
+              'available_bytes_at_capture': None, 'host_process_cpu_affinity': None}
+    try:
+        if sys.platform == 'darwin':
+            result['physical_cores'] = int(_command(['/usr/sbin/sysctl', '-n', 'hw.physicalcpu']).strip())
+            result['total_bytes'] = int(_command(['/usr/sbin/sysctl', '-n', 'hw.memsize']).strip())
+            stats = _command(['/usr/bin/vm_stat'])
+            page = re.search(r'page size of (\d+) bytes', stats)
+            rows = dict(re.findall(r'^(Pages [^:]+):\s+(\d+)\.', stats, re.MULTILINE))
+            if page and 'Pages free' in rows:
+                result['available_bytes_at_capture'] = int(page[1]) * sum(
+                    int(rows.get(key, 0)) for key in ('Pages free', 'Pages inactive', 'Pages speculative'))
+        elif sys.platform.startswith('linux'):
+            from pathlib import Path
+            rows = dict(re.findall(r'^(\w+):\s+(\d+) kB', Path('/proc/meminfo').read_text(), re.MULTILINE))
+            result['total_bytes'] = int(rows['MemTotal']) * 1024
+            result['available_bytes_at_capture'] = int(rows['MemAvailable']) * 1024
+            result['host_process_cpu_affinity'] = sorted(os.sched_getaffinity(0))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+    return result
 
 
 def _physical_cores(data):

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import sys
 from pathlib import Path
 
 from .background_coder import CACHE, MODEL, MODEL_BYTES, SERVER, available_memory
@@ -21,6 +22,7 @@ from .gpu_devices import resolve_gpu, validate_selector, worker_gpu_environment
 from .llamampere_runtime import (MODEL_ID as AMPERE_MODEL_ID, runtime_files as ampere_runtime_files,
                                 CUDA_STACK_LIMIT_BYTES as AMPERE_CUDA_STACK_LIMIT_BYTES)
 from .native_runtime_diagnostics import launch_metadata, persist_failure, diagnostic_tail
+from .platform_runtime import native_llama_server
 
 
 SHARED_MODELS = {
@@ -39,7 +41,7 @@ VISION_PROJECTORS = {QWEN4_MODEL_ID: 'qwen4-projector-f16', "kimi-vl-thinking-q4
                      "qwen38-27b-q4": "qwen38-27b-projector-f16",
                      AMPERE_MODEL_ID: "qwen38-27b-projector-f16"}
 
-LOCAL_SERVER = DATA / 'runtime/llama.cpp/llama-server.exe'
+LOCAL_SERVER = native_llama_server(DATA)
 
 
 def legacy_runtime_executable():
@@ -49,6 +51,8 @@ def legacy_runtime_executable():
     (including DLLs) here. No PATH lookup, acquisition, or execution happens in
     discovery; a present but broken local install is not silently substituted.
     """
+    if sys.platform == 'darwin':
+        return native_llama_server(DATA)
     return LOCAL_SERVER if LOCAL_SERVER.is_file() else SERVER
 
 
@@ -146,6 +150,10 @@ def cached_models():
     result = {}
     cache = ModelCache()
     for name in PANDORA_MODELS:
+        if sys.platform == 'darwin' and not legacy_runtime:
+            continue
+        if sys.platform == 'darwin' and name == AMPERE_MODEL_ID:
+            continue  # This artifact requires a CUDA-only patched runtime.
         if not legacy_runtime and name not in {QWEN4_MODEL_ID, AMPERE_MODEL_ID}:
             continue
         try:
@@ -359,7 +367,7 @@ class CachedLlamaServer:
             self.keyfile = Path(key.name)
             key.write(self.secret)
         # Bound reusable prefixes in RAM; q8 KV reduces long-context GPU pressure.
-        qwen_long_context = gpu and name in {"qwen35-9b-q4", "qwen36-35b-a3b-q4", "qwen38-27b-q4"} and context >= 65536
+        qwen_long_context = sys.platform != 'darwin' and gpu and name in {"qwen35-9b-q4", "qwen36-35b-a3b-q4", "qwen38-27b-q4"} and context >= 65536
         prefix_cache_mib = 8192 if (qwen_long_context or ampere) and available_memory() >= 32 * 1024**3 else 128
         command = [str(executable), "-m", str(model_path), "--alias", name, "--offline",
                    "--host", "127.0.0.1", "--port", str(port), "--api-key-file", str(self.keyfile),
@@ -386,7 +394,11 @@ class CachedLlamaServer:
             # Keep AI3's 12 GB weight/cache budget intact. Only image encoding
             # runs on CPU; multimodal reasoning still uses the selected GPU.
             command += ["--no-mmproj-offload"]
-        if gpu:
+        if gpu and sys.platform == 'darwin':
+            # Let the native Metal backend discover its device and fit available
+            # unified memory; CUDA device names are invalid on Apple GPUs.
+            command += ['--fit', 'on', '--fit-target', str(gpu_reserve_mib)]
+        elif gpu:
             if qwen_long_context:
                 command += ["--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
             command += ["--device", "CUDA0", "--split-mode", "none", "--main-gpu", "0",
@@ -397,7 +409,8 @@ class CachedLlamaServer:
             command += ["--cpu-moe", "--no-repack"]
         env = {k: v for k, v in os.environ.items() if not k.startswith("LLAMA_ARG_")}
         env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-        env = worker_gpu_environment(gpu_device if gpu else 'cpu', role='reasoning', env=env)
+        if sys.platform != 'darwin':
+            env = worker_gpu_environment(gpu_device if gpu else 'cpu', role='reasoning', env=env)
         if ampere:
             # The pinned runtime otherwise sets the CUDA thread stack to zero.
             # Restore the driver default for the observed local-memory failure.
@@ -460,7 +473,8 @@ class CachedLlamaServer:
         self.log = tempfile.TemporaryFile()
         self.process = subprocess.Popen(command, cwd=launch.cwd if qwen4 or strata36 else executable.parent, env=env, stdin=subprocess.DEVNULL,
                                         stdout=self.log, stderr=subprocess.STDOUT,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                        start_new_session=os.name != 'nt')
         self._worker_diagnostic = {'process': self.process, 'metadata': metadata,
                                    'intentional_stop': False, 'cancel': None}
         self.job = OwnedProcessJob(self.process)
@@ -472,6 +486,13 @@ class CachedLlamaServer:
     def connect(self, model, options, gpu, threads, cancel, *, gpu_device='auto',
                 threads_batch=None, gpu_reserve_mib=2048, runtime_engine='auto', mtp_enabled=False,
                 vision_gpu_device='cpu', prompt_cache=False):
+        if sys.platform == 'darwin':
+            if runtime_engine in {'strata', 'rustingstrata'} or model == AMPERE_MODEL_ID:
+                raise LocalServiceError('This engine is available only in the Windows/CUDA build. Select native llama.cpp on macOS.',
+                                        failure_kind='configuration')
+            if gpu and gpu_device != 'auto':
+                raise LocalServiceError('For Metal acceleration choose the automatic reasoning device; use CPU to disable offload.',
+                                        failure_kind='configuration')
         if runtime_engine == 'strata' and model not in STRATA_MODELS:
             raise LocalServiceError('Strata does not support this registered model architecture. Select its native runtime.',
                                     failure_kind='configuration')
@@ -496,7 +517,9 @@ class CachedLlamaServer:
             context, native = capped_context(options['context_size'], path)
             options = dict(options, context_size=context)
             identity = (model, context, gpu, threads)
-            if gpu:
+            if gpu and sys.platform == 'darwin':
+                identity += ('auto',)
+            elif gpu:
                 selected = resolve_gpu(gpu_device, role='reasoning')
                 if selected is None:
                     raise LocalServiceError('GPU reasoning requires a GPU selection, not CPU.')

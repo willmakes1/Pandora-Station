@@ -611,6 +611,31 @@ class MainWindow(QMainWindow):
         self.set_busy(False)
         from .gui_help import apply_main_window_help
         apply_main_window_help(self)
+        if sys.platform == 'darwin':
+            self._apply_macos_capabilities()
+
+    def _apply_macos_capabilities(self):
+        self.desktop_control_button.setEnabled(False)
+        self.desktop_control_button.setToolTip('Native browser keyboard/mouse control and its global stop hotkey currently require Windows. ARC trials use a separate supported sandbox workflow.')
+        self.browser_shortcut.setEnabled(False)
+        # Preserve the controls for supported CPU speech; do not offer CUDA on Macs.
+        for box in self.findChildren(QComboBox):
+            for index in range(box.count() - 1, -1, -1):
+                if box.itemData(index) == 'cuda':
+                    box.removeItem(index)
+        for provider in ('native_steering', 'gemma_local', 'qwen3_omni'):
+            index = self.agent_provider.findData(provider)
+            if index >= 0:
+                self.agent_provider.removeItem(index)
+        self.reasoning_gpu_device.setItemText(self.reasoning_gpu_device.findData('auto'), 'Auto · native Metal')
+        self.reasoning_gpu_device.setToolTip('Use automatic device selection for native llama.cpp Metal acceleration. CPU disables GPU offload. External servers manage their own placement.')
+        for role in ('speech', 'image', 'studio'):
+            box = getattr(self, role + '_gpu_device', None)
+            if box is not None:
+                box.clear()
+                box.addItem('CPU', 'cpu')
+                box.setEnabled(False)
+                box.setToolTip('This Mac package does not include the Windows CUDA/Vulkan worker for this feature.')
 
     def _build(self):
         root = QWidget()

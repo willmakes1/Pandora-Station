@@ -18,8 +18,19 @@ def main():
     report = {'passed': False, 'session': session, 'checks': [], 'inference_calls': 0}
     try:
         status = worker.handle({'op': 'status'})
-        for key in ('execution_available', 'blender_available', 'cad_available', 'slicer_available'):
+        capabilities_path = Path('/var/lib/pandora-install/capabilities.json')
+        capabilities = json.loads(capabilities_path.read_text()) if capabilities_path.exists() else {}
+        required = capabilities.get('required', ('execution_available', 'blender_available', 'cad_available', 'slicer_available'))
+        for key in required:
             assert status.get(key) is True, key
+        report['capabilities'] = {key: bool(status.get(key)) for key in
+            ('execution_available', 'blender_available', 'cad_available', 'slicer_available', 'documents_available')}
+        if capabilities.get('backend') == 'lima':
+            # Lima plain mode must not expose host home directories even to the
+            # guest controller (the agent additionally receives a closed namespace).
+            import subprocess
+            mounts = subprocess.check_output(['findmnt', '-rn', '-o', 'FSTYPE'], text=True).splitlines()
+            assert not {'virtiofs', '9p', 'fuse.sshfs'} & set(mounts), 'Host directory sharing is enabled'
         worker.handle({'op': 'work_open', 'session_id': session})
         sources = [
             ('python_boundary.py', '''from pathlib import Path
@@ -46,6 +57,9 @@ print('cad export passed')
 '''),
         ]
         for name, source in sources:
+            if name == 'cad_smoke.py' and not status.get('cad_available'):
+                report.setdefault('unavailable', []).append('cadquery')
+                continue
             result = worker.handle({'op': 'task_execute', 'actor': 'harley-pc', 'request': {
                 'session_id': session, 'request_id': str(uuid.uuid4()),
                 'operation': 'execute_code', 'path': name, 'content': source,

@@ -19,7 +19,7 @@ import threading
 # Side-by-side launcher: an already-running app retains the old worker/protocol
 # throughout its cohort. Installation is an operator setup step, never a game
 # request or an automatic mutation of an active trial.
-COMMAND = ['wsl.exe','-d','PandoraWorkspace','-u','root','--exec','/usr/bin/python3','/opt/pandora-arc/launch_scored.py']
+COMMAND = None  # Optional operator/test override; normal use resolves the owned local VM.
 
 
 def _decode(value):
@@ -48,7 +48,9 @@ def _with_observation_epoch(state):
 
 class _Transport:
     def __init__(self):
-        self.process = subprocess.Popen(COMMAND,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+        from .workspace_backend import configured_local_operator_argv
+        command = COMMAND or configured_local_operator_argv(['/usr/bin/python3', '/opt/pandora-arc/launch_scored.py'])
+        self.process = subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
             text=True,encoding='utf8',creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         self.replies = queue.Queue();self.stderr = deque(maxlen=32);self.lock = threading.Lock()
         def reader():

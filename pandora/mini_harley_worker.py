@@ -411,6 +411,7 @@ class MiniHarleyWorker:
                     "blender_available": capabilities.get('blender_available', False),
                     'cad_available': capabilities.get('cad_available', False),
                     'slicer_available': capabilities.get('slicer_available', False),
+                    'documents_available': capabilities.get('documents_available', False),
                     "sandbox_scope": 'isolated_text_workspace' if capabilities.get('execution_available') else None,
                     "execution_limits": capabilities.get("limits", {}),
                     "execution_scope": "isolated VM Python, text workspace and private data files" if self.work_enabled else None,

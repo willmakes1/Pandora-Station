@@ -1,8 +1,15 @@
 # Installation
 
-The packaged installer is the simplest way to set up Pandora Station's desktop app, native runtimes and private execution workspace. This guide covers **v0.2.0**, which remains under active development.
+Choose the installation path for your platform. Pandora Station remains under active development.
 
-You need **Windows x64 with WSL2 support** and internet access for initial setup. GPU support, memory use and speed depend on the selected model, runtime and drivers. Model weights are downloaded separately after you review their sizes.
+| Platform | Package and setup |
+| --- | --- |
+| Windows x64 | The [v0.2.0 Windows installer](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0), with WSL2 workspace setup. These existing links remain supported. |
+| macOS 13+, Apple Silicon or Intel | The [v0.2.1 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.2.1/Pandora-Station-macOS-v0.2.1.zip), native Python 3.12, and `Pandora.command`. Follow the [Mac guide](macOS.md), including runtime and Lima workspace steps. |
+
+The sections below describe Windows installation. Mac users should use the linked Mac guide; Windows CUDA/Strata and optional feature installers do not run on macOS.
+
+For the Windows installer, you need **Windows x64 with WSL2 support** and internet access for initial setup. GPU support, memory use and speed depend on the selected model, runtime and drivers. Model weights are downloaded separately after you review their sizes.
 
 ## Install the packaged application
 

@@ -45,7 +45,7 @@ def restrict_syscalls(*, blender=False):
             seccomp.seccomp_rule_add_array.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int,
                                                         ctypes.c_uint, ctypes.POINTER(Comparison)]
             clone = seccomp.seccomp_syscall_resolve_name(b"clone")
-            flags = Comparison(0, 7, 0x10000, 0)  # x86_64: reject clone without CLONE_THREAD.
+            flags = Comparison(0, 7, 0x10000, 0)  # x86_64/aarch64: reject clone without CLONE_THREAD.
             if clone < 0 or seccomp.seccomp_rule_add_array(context, 0x00050001, clone, 1, ctypes.byref(flags)):
                 raise RuntimeError("Cannot restrict Blender to threads")
             clone3 = seccomp.seccomp_syscall_resolve_name(b"clone3")

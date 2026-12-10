@@ -6,6 +6,7 @@ import time
 
 from .conversation import OllamaClient, LocalServiceError
 from .owned_process import OwnedProcessJob
+from .platform_runtime import ollama_executable
 
 
 class OllamaService:
@@ -23,13 +24,14 @@ class OllamaService:
         except LocalServiceError:
             pass
         self.close()
-        exe = Path(os.environ["LOCALAPPDATA"]) / "Programs/Ollama/ollama.exe"
-        if not exe.is_file():
-            raise LocalServiceError("Ollama was not found in its local Windows installation folder.")
+        exe = ollama_executable()
+        if exe is None:
+            raise LocalServiceError("Ollama was not found. Install Ollama, or configure an already-running local server.")
         env = dict(os.environ, OLLAMA_HOST="127.0.0.1:11434", OLLAMA_NO_CLOUD="1", OLLAMA_LOAD_TIMEOUT="48h")
         self.process = subprocess.Popen([str(exe), "serve"], env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                        start_new_session=os.name != 'nt')
         try:
             self.job = OwnedProcessJob(self.process)
             deadline = time.monotonic() + 30

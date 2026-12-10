@@ -55,6 +55,22 @@ def windows_adapters():
 def configure_environment(env=None, adapters=None):
     env = os.environ if env is None else env
     mode = env.get('PANDORA_AVATAR_RENDERER', 'auto').casefold()
+    if sys.platform != 'win32':
+        # Let Qt/Chromium select Metal on macOS (or the native Linux backend).
+        # Direct3D and Windows ANGLE flags prevent the avatar from rendering.
+        # Headless QPA plugins cannot provide a native Metal window surface.
+        # Configure BOTH compositors before QApplication/WebEngine starts;
+        # Chromium's automatic GPU fallback can crash on offscreen Apple Silicon.
+        headless = env.get('QT_QPA_PLATFORM', '').split(':', 1)[0].casefold() in {'offscreen', 'minimal'}
+        software = mode == 'software' or headless
+        if software:
+            env.setdefault('QSG_RHI_PREFER_SOFTWARE_RENDERER', '1')
+            env['QT_QUICK_BACKEND'] = 'software'
+            flags = env.get('QTWEBENGINE_CHROMIUM_FLAGS', '').split()
+            if '--disable-gpu' not in flags:
+                flags.append('--disable-gpu')
+            env['QTWEBENGINE_CHROMIUM_FLAGS'] = ' '.join(flags)
+        return dict(mode='software' if software else 'native', adapter=None, name=None)
     rows = []
     if mode != 'software':
         try:

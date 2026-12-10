@@ -20,6 +20,7 @@ import stat
 import struct
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import uuid
@@ -407,10 +408,13 @@ class MiniTaskExecutor:
 
     def _available(self):
         return (sys.platform == "linux" and Path("/usr/bin/bwrap").is_file() and self.runner.is_file()
-                and Path("/usr/lib/x86_64-linux-gnu/libseccomp.so.2").exists())
+                and any(Path('/usr/lib', arch, 'libseccomp.so.2').exists()
+                        for arch in ('x86_64-linux-gnu', 'aarch64-linux-gnu')))
 
     def _cad_available(self):
-        return ((self.cad_runtime / 'bin/python').is_file() and self.cad_skills.is_file() and self.fabrication_skills.is_file()
+        return ((self.cad_runtime / 'bin/python').is_file()
+                and not (self.cad_runtime / '.install-incomplete').exists()
+                and self.cad_skills.is_file() and self.fabrication_skills.is_file()
                 and self.cad_guide.is_file() and self.data_mount is not None and os.path.ismount(self.data_mount))
 
     def _documents_available(self):
@@ -426,6 +430,7 @@ class MiniTaskExecutor:
         cad = available and self._cad_available()
         documents = available and self._documents_available()
         slicer = (available and self.data_mount is not None and os.path.ismount(self.data_mount)
+                  and not (self.slicer_runtime / '.install-incomplete').exists()
                   and (self.slicer_runtime / 'manifest.json').is_file()
                   and (self.slicer_runtime / 'squashfs-root/bin/orca-slicer').is_file()
                   and (self.slicer_runtime / 'profiles').is_dir()
@@ -1616,7 +1621,9 @@ class MiniTaskExecutor:
                 *(['--setenv', 'PANDORA_DOCUMENT_OFFICE_SANDBOX', '1'] if documents else []),
                 *(['--setenv', 'PANDORA_SCENE_OUTPUT', scene_output] if scene_output else []),
                 *(['--setenv', 'PANDORA_SCENE_INPUT', scene_input, '--setenv', 'PANDORA_SCENE_INPUT_SHA256', scene_input_sha256] if scene_input else []),
-                *(["--setenv","LD_LIBRARY_PATH","/usr/lib/x86_64-linux-gnu/openblas-pthread"] if blender else []),
+                *(["--setenv", "LD_LIBRARY_PATH", '/usr/lib/' +
+                   (sysconfig.get_config_var('MULTIARCH') or 'x86_64-linux-gnu') +
+                   '/openblas-pthread'] if blender else []),
                 "--setenv","OPENBLAS_NUM_THREADS","1","--setenv","OMP_NUM_THREADS","1",
                 '--setenv', 'NUMBA_NUM_THREADS', '1', "--",
                 *(["/usr/bin/blender","--background","--factory-startup","--disable-autoexec","-t","2",

@@ -18,9 +18,11 @@ from .optional_integrations import external_cache_path
 from .conversation import LlamaCppClient, bounded_messages, conversation_budget
 from .coding_proposals import proposal_prompt
 from .owned_process import OwnedProcessJob
+from .platform_runtime import native_llama_server
 
 CACHE = external_cache_path('', DATA)
-SERVER = external_cache_path('tools/llama.cpp/llama-server.exe', DATA / 'runtime/llama.cpp/llama-server.exe')
+SERVER = (external_cache_path('tools/llama.cpp/llama-server.exe', DATA / 'runtime/llama.cpp/llama-server.exe')
+          if os.name == 'nt' else native_llama_server(DATA))
 MODEL = CACHE / 'models/llama-cpp/Nemotron-3-Super-120B-GGUF/Nemotron-3-Super-120B-Q4_K.gguf'
 MODEL_BYTES = 69_910_021_216
 MODEL_ID = 'pandora-background-code-super'
@@ -32,6 +34,12 @@ REQUEST_SECONDS = 48 * 60 * 60
 
 
 def available_memory():
+    if os.name != 'nt':
+        from .system_resources import system_resources
+        available = system_resources().get('available_bytes_at_capture')
+        if available is None:
+            raise OSError('Available host memory could not be measured.')
+        return available
     class MemoryStatus(ctypes.Structure):
         _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
             (name, ctypes.c_ulonglong) for name in ('total','available','page_total','page_available',
@@ -160,7 +168,8 @@ class BackgroundCoder:
             self._check(cancel)
             process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0),
+                start_new_session=os.name != 'nt',
                 env=dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', CUDA_VISIBLE_DEVICES=''))
             self._process = process
             try:

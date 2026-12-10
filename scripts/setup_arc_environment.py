@@ -1,6 +1,6 @@
 """Install/cache the official ARC runtime separately from Harley and its models.
 
-Run on Windows with Pandora's Python. Subsequent runs reuse verified caches.
+Run with Pandora's Python after local workspace setup. Reuses verified caches.
 The acquisition stage has network access; the installed runtime never does.
 """
 from __future__ import annotations
@@ -19,6 +19,14 @@ ROOT = Path('/opt/pandora-arc')
 PACKAGES = ('arc-agi==0.9.10','arcengine==0.9.3')
 GAMES = ('ls20','ft09','vc33')
 BASE = 'https://three.arcprize.org'
+
+
+def operator_command(*command):
+    project = Path(__file__).resolve().parents[1]
+    if str(project) not in sys.path:
+        sys.path.insert(0, str(project))
+    from pandora.workspace_backend import configured_local_operator_argv
+    return configured_local_operator_argv(list(command))
 
 LAUNCH = '''import os,resource
 resource.setrlimit(resource.RLIMIT_AS,(2*1024**3,2*1024**3))
@@ -67,8 +75,7 @@ after={n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in before}
 if before!=after: raise RuntimeError('Legacy runtime changed unexpectedly.')
 print(json.dumps({'installed':installed,'legacy_runtime_unchanged':True,'network_used':False}))
 '''
-    raw = subprocess.check_output(['wsl.exe','-d','PandoraWorkspace','-u','root','--exec',
-                                  '/usr/bin/python3','-c',bootstrap],
+    raw = subprocess.check_output(operator_command('/usr/bin/python3','-c',bootstrap),
                                   input=json.dumps(payload),text=True,encoding='utf8')
     report = json.loads(raw)
     out = project/'user_data/arc_environment';out.mkdir(parents=True,exist_ok=True)
@@ -88,7 +95,7 @@ def fetch(url,headers=None):
 
 def guest():
     if os.getuid()!=0:
-        raise RuntimeError('Run the fixed installer as the local WSL operator.')
+        raise RuntimeError('Run the fixed installer as the local VM operator.')
     ROOT.mkdir(parents=True,exist_ok=True)
     wheels=ROOT/'wheels';wheels.mkdir(exist_ok=True)
     python=ROOT/'venv/bin/python'
@@ -167,11 +174,10 @@ payload=json.load(sys.stdin)
 (root/'worker_scored.py').write_text(payload['worker'],encoding='utf8')
 subprocess.run(['/usr/bin/python3',str(root/'setup.py'),'--guest'],check=True)
 '''
-    subprocess.run(['wsl.exe','-d','PandoraWorkspace','-u','root','--exec','/usr/bin/python3','-c',bootstrap],
+    subprocess.run(operator_command('/usr/bin/python3','-c',bootstrap),
                    input=json.dumps(payload),text=True,encoding='utf8',check=True)
     # User-visible local manifest copy, without private game metadata/content.
-    raw=subprocess.check_output(['wsl.exe','-d','PandoraWorkspace','-u','root','--exec',
-                                  '/usr/bin/cat','/opt/pandora-arc/manifest.json'])
+    raw=subprocess.check_output(operator_command('/usr/bin/cat','/opt/pandora-arc/manifest.json'))
     out=project/'user_data/arc_environment';out.mkdir(parents=True,exist_ok=True)
     (out/'manifest.json').write_bytes(raw)
 

@@ -1,5 +1,6 @@
 """Explicit model approval and local Strata preparation for clean installs."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -48,7 +49,7 @@ def acquire(controller, model_ids, *, approved=False):
         if answer != QMessageBox.StandardButton.Yes:
             return False
     prepare = False
-    if any(key in identifiers for key in PAIR) and all(key in identifiers or cached(key) for key in PAIR):
+    if sys.platform != 'darwin' and any(key in identifiers for key in PAIR) and all(key in identifiers or cached(key) for key in PAIR):
         # GUI readiness uses only a small pinned receipt and file sizes. Full
         # model hashing belongs to the worker/runtime, never the GUI thread.
         try:
@@ -84,7 +85,7 @@ def acquire(controller, model_ids, *, approved=False):
             controller._download_model(row['id'], cancel)
         if prepare and not cancel.is_set():
             prepare_local(controller, cancel)
-        elif any(key in identifiers for key in PAIR):
+        elif sys.platform != 'darwin' and any(key in identifiers for key in PAIR):
             controller.emit('status', text='Qwen4 cache updated. If Strata is unprepared, choose native llama.cpp '
                 'or click Download again to approve local Strata preparation.')
         controller.emit('refresh')
@@ -92,11 +93,13 @@ def acquire(controller, model_ids, *, approved=False):
 
 
 def prepare_local(controller, cancel):
+    if sys.platform == 'darwin':
+        raise RuntimeError('Strata preparation is not supported by the macOS package. Use native llama.cpp.')
     controller.emit('status', text='Preparing local Strata cache · CPU conversion · no inference')
     process = subprocess.Popen([sys.executable, '-u', str(ROOT / 'tools/prepare_strata.py'),
                                 '--app-root', str(ROOT), '--yes'], cwd=ROOT,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace',
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), start_new_session=os.name != 'nt')
     job = OwnedProcessJob(process)
     finished = threading.Event()
     def watch():

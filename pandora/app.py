@@ -36,6 +36,7 @@ from .code_assist_controller import CodeAssistControllerMixin
 from .omni_controller import OmniControllerMixin
 from .visual_trials_controller import VisualTrialsControllerMixin
 from .installation_controller import InstallationControllerMixin
+from .platform_runtime import venv_python
 
 IMAGE_COMPUTE_MODES = {"auto", "cpu", "gpu_shared", "gpu_image_priority"}
 # Auto renders on the image GPU only when this much is already free there
@@ -1146,12 +1147,12 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             if all((candidate / name).is_file() for name in ("cublas64_12.dll", "cublasLt64_12.dll", "cudart64_12.dll")):
                 self.settings["asr_cuda_library_path"] = str(candidate)
         if not self.settings.get("kokoro_python"):
-            candidate = ROOT / ".venv-kokoro/Scripts/python.exe"
+            candidate = venv_python(ROOT, '.venv-kokoro')
             if candidate.is_file():
                 self.settings["kokoro_python"] = str(candidate)
         if not self.settings.get("tts_python"):
             for folder in (".venv-voice", ".venv-voxcpm"):
-                candidate = ROOT / folder / "Scripts/python.exe"
+                candidate = venv_python(ROOT, folder)
                 if candidate.is_file() and (ROOT / folder / "Lib/site-packages/voxcpm").is_dir():
                     self.settings["tts_python"] = str(candidate)
                     break
@@ -1823,7 +1824,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     result["_studio_live_steps_override"] = live_steps
             return self._execution_voice_settings(result)
         result = dict(settings, tts_model="kokoro", device=settings.get('kokoro_device', 'cpu'),
-                      tts_python=settings.get("kokoro_python") or str(ROOT / ".venv-kokoro/Scripts/python.exe"),
+                      tts_python=settings.get("kokoro_python") or str(venv_python(ROOT, '.venv-kokoro')),
                       tts_threads=settings.get("kokoro_threads", 8),
                       reference_path="", reference_text="", voxcpm_adapter_path="", voxcpm_adapter_sha256="")
         result.pop("_studio_live_steps_override", None)
@@ -3647,13 +3648,25 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
 
 
 def main():
+    arguments = list(sys.argv)
+    diagnostics = '--screenshot' in arguments
+    if diagnostics:
+        import faulthandler
+        faulthandler.enable()
+
+    def startup_stage(message):
+        if diagnostics:
+            print(f'Pandora startup: {message}', flush=True)
+
     from .avatar_view import configure_avatar_renderer
     configure_avatar_renderer()
-    arguments = list(sys.argv)
+    startup_stage('renderer configured')
     first_run = not (DATA / 'settings.json').exists() or load_settings().get('installation_setup', {}).get('reviewed') is False
     app = QApplication(sys.argv)
     window = MainWindow()
+    startup_stage('initializing controller')
     controller = Controller(window)
+    startup_stage('controller ready')
     from .harley_tray import install_controller_tray
     install_controller_tray(controller)
     app.aboutToQuit.connect(controller.close)
@@ -3668,6 +3681,7 @@ def main():
         window._navigate(0)
         window._ensure_avatar()
     window.showMaximized()
+    startup_stage('window shown')
     def open_desktop_character():
         window._navigate(0)
         window._ensure_avatar()
@@ -3745,8 +3759,13 @@ def main():
     if "--screenshot" in arguments:
         target = Path(arguments[arguments.index("--screenshot") + 1]).resolve()
         def capture():
+            startup_stage('capturing window')
             target.parent.mkdir(parents=True, exist_ok=True)
-            window.grab().save(str(target))
+            if not window.grab().save(str(target)):
+                raise RuntimeError(f'Could not save startup screenshot: {target}')
+            startup_stage('screenshot saved; closing')
             app.quit()
         QTimer.singleShot(1800, capture)
-    return app.exec()
+    result = app.exec()
+    startup_stage('application event loop closed')
+    return result

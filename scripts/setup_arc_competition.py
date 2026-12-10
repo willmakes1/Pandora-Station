@@ -8,6 +8,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import subprocess
+import sys
+
+
+def operator_command(*command):
+    project = Path(__file__).resolve().parents[1]
+    if str(project) not in sys.path:
+        sys.path.insert(0, str(project))
+    from pandora.workspace_backend import configured_local_operator_argv
+    return configured_local_operator_argv(list(command))
 
 LAUNCH = '''import os,resource
 resource.setrlimit(resource.RLIMIT_AS,(2*1024**3,2*1024**3))
@@ -54,8 +63,8 @@ if before!={n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in before}
     raise RuntimeError('Offline runtime changed unexpectedly.')
 print(json.dumps({'installed':installed,'offline_runtime_unchanged':True,'network_used':False}))
 '''
-    result = subprocess.check_output(['wsl.exe', '-d', 'PandoraWorkspace', '-u', 'root', '--exec',
-        '/usr/bin/python3', '-c', bootstrap], input=json.dumps(payload), text=True, encoding='utf8')
+    result = subprocess.check_output(operator_command('/usr/bin/python3', '-c', bootstrap),
+        input=json.dumps(payload), text=True, encoding='utf8')
     report = json.loads(result)
     folder = project / 'user_data/arc_environment'
     folder.mkdir(parents=True, exist_ok=True)
