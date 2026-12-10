@@ -54,8 +54,8 @@ def strata_supported(hardware, gpu):
 def detect_hardware(project_root=None):
     """Small inventory only; no model imports, disk scans, or VM startup."""
     from .gpu_devices import gpu_inventory
-    from .system_resources import windows_resources
-    native = windows_resources()
+    from .system_resources import system_resources
+    native = system_resources()
     root = Path(project_root or Path(__file__).resolve().parents[1]).resolve()
     while not root.exists() and root != root.parent:
         root = root.parent
@@ -66,6 +66,7 @@ def detect_hardware(project_root=None):
     return {
         'nvidia_driver': _nvidia_driver(),
         'platform': platform.system(),
+        'machine': platform.machine(),
         'cpu_logical_threads': os.cpu_count() or 1,
         'cpu_physical_cores': native.get('physical_cores'),
         'ram_bytes': native.get('total_bytes'),
@@ -122,10 +123,17 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     primary = gpus[0] if gpus else None
     secondary = gpus[1] if len(gpus) > 1 and gpus[1]['total_mib'] >= 4096 else None
     ram = _positive_integer(hardware.get('ram_bytes'), 0)
+    mac = hardware.get('platform') == 'Darwin'
+    apple_silicon = mac and hardware.get('machine', '').lower() in {'arm64', 'aarch64'}
     large = bool(primary and primary['total_mib'] >= 12288 and ram >= 64 * GIB)
     reasoner = 'qwen4-35b-a3b-q4' if large else 'qwen35-9b-q4'
     projector = 'qwen4-projector-f16' if large else 'qwen35-9b-projector-f16'
     selected = {reasoner, projector, 'dreamshaper-8'}
+    if mac:
+        # macOS starts with the small, native GGUF path. Do not propose CUDA
+        # image/mesh packages as installed Mac capabilities.
+        reasoner, projector = 'qwen35-9b-q4', 'qwen35-9b-projector-f16'
+        selected = {reasoner, projector}
     mesh_supported = bool(primary and primary['total_mib'] >= 12288 and ram >= 16 * GIB)
     if include_mesh and mesh_supported:
         selected.add('hunyuan3d-2mv')
@@ -165,6 +173,13 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         'agent_steering_l14': 0.0, 'agent_steering_l13': 0.0,
         'coding_specialist_enabled': False, 'reflection_enabled': False,
     }
+    if mac:
+        context = 65536 if ram >= 64 * GIB else 32768 if ram >= 32 * GIB else 8192
+        settings.update(agent_cpu=not apple_silicon,
+                        reasoning_gpu_device='auto' if apple_silicon else 'cpu',
+                        agent_qwen4_engine='llama_cpp_qwen4',
+                        agent_context=context, agent_reasoning_budget=min(context // 2, 16384),
+                        image_gpu_device='cpu', image_compute_mode='cpu')
     warnings = [
         'Recommendations are estimates, not a guarantee of speed or 64k context fit. Runtime memory checks still apply.',
         'Model byte totals exclude runtimes, Python libraries, Blender/CAD/slicer, temporary downloads, and derived Strata caches.',
@@ -172,7 +187,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     ]
     if large and not strata_supported(hardware, primary):
         warnings.append('Strata needs a supported NVIDIA architecture and driver 576.02 or newer; native llama.cpp is selected. Check driver compatibility before enabling GPU inference.')
-    if not primary:
+    if not primary and not mac:
         warnings.append('No NVIDIA GPU detected. The 9B model uses CPU/RAM and may be slow; GPU mesh generation is not selected.')
     if not ram or ram < 16 * GIB:
         warnings.append('RAM is unknown or below 16 GiB; check capacity before approving the 9B model and 64k context.')
@@ -180,6 +195,14 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         warnings.append('One suitable GPU: reasoning and image generation must share/offload; Strata vision defaults to CPU.')
     if include_mesh and not mesh_supported:
         warnings.append('Mesh generation remains an optional download; this conservative profile expects 12 GiB VRAM and 16 GiB RAM.')
+    if mac:
+        warnings.extend([
+            'Native llama.cpp uses Metal on Apple Silicon; Intel starts with CPU inference. Install a model-compatible llama-server before activation.',
+            'Strata, RustingStrata, AI3 and CUDA-only image/mesh runtimes are not supported by this Mac setup. Ollama is an optional local alternative.',
+            'Mac workspace provisioning uses Lima: the requested artifact capacity plus 16 GiB of sparse OS space. No host home-directory mounts are created.',
+        ])
+        if ram < 16 * GIB:
+            warnings.append('Below 16 GiB RAM: the suggested 9B may not fit comfortably. Use a smaller compatible local model; do not approve downloads solely from this recommendation.')
     total = sum(row['bytes'] or 0 for row in models if row['selected'])
     free = hardware.get('disk_free_bytes')
     if type(free) is int and free < total + vm_disk_gib * GIB:
@@ -192,6 +215,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         'download_approval_required': True, 'speech_optional': True,
         'storage': {'vm_disk_gib': vm_disk_gib, 'vm_disk_bytes': vm_disk_gib * GIB,
                     'vm_disk_kind': 'private artifact ext4 volume',
+                    'backend': 'lima' if mac else 'wsl2',
                     'workspace_quota_bytes': workspace_quota_bytes,
                     'host_wsl_vhd_capacity_bytes': None},
         'settings': settings, 'warnings': warnings,
@@ -258,12 +282,39 @@ def installation_readiness(plan, *, project_root=None, cache=None):
                        else 'Files present; verified again by the runtime before use.' if present
                        else 'Required local files are not installed.')})
 
-    files_status('python', 'Pandora Python environment', [root / '.venv/Scripts/python.exe'])
+    mac = plan['hardware'].get('platform') == 'Darwin'
+    files_status('python', 'Pandora Python environment', [root / ('.venv/bin/python' if mac else '.venv/Scripts/python.exe')])
     settings = plan['settings']
     try:
         engine = runtime_engine_for(settings)
     except ValueError:
         engine = 'unsupported'
+    if mac:
+        candidates = [os.environ.get('PANDORA_LLAMA_SERVER', ''),
+                      str(data / 'runtime/llama.cpp/llama-server'), shutil.which('llama-server'),
+                      '/opt/homebrew/bin/llama-server', '/usr/local/bin/llama-server']
+        server = next((Path(p) for p in candidates if p and Path(p).is_file()),
+                      data / 'runtime/llama.cpp/llama-server')
+        files_status('reasoning', 'Native llama.cpp (Metal/CPU)', [server],
+                     external=not server.is_relative_to(data))
+        lima = shutil.which('limactl') or next((p for p in (
+            '/opt/homebrew/bin/limactl', '/usr/local/bin/limactl') if Path(p).is_file()), '')
+        components.append({'id': 'lima', 'name': 'Lima VM launcher',
+                           'status': 'present' if lima else 'missing',
+                           'detail': 'Run Pandora.command workspace to provision the isolated tool environment.'})
+        config = _small_mapping(data / 'local_vm/config.json')
+        local = bool(config and config.get('backend') == 'lima' and config.get('location') == 'this_pc')
+        components.append({'id': 'vm', 'name': 'Local Lima workspace',
+                           'status': 'configured' if local else 'not configured',
+                           'detail': 'Configuration only; no VM was started by this check.'})
+        components.append({'id': 'optional', 'name': 'Optional image/mesh/speech runtimes',
+                           'status': 'not installed by Mac setup',
+                           'detail': 'The Windows CUDA/Strata runtime packages are not Mac binaries. See the macOS guide for supported capabilities.'})
+        missing = {row['id'] for row in models if not row['cached']}
+        return {'models': models, 'components': components,
+                'missing_model_bytes': sum(row.get('bytes') or 0 for row in selected if row['id'] in missing),
+                'missing_bytes_complete': all(row.get('bytes_complete', False) for row in selected if row['id'] in missing),
+                'runtime_verified': False, 'vm_probed': False}
     if engine == 'strata':
         from .strata_runtime import VERSION
         folder = data / 'runtime/alternative/strata' / VERSION

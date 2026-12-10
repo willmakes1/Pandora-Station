@@ -1,0 +1,62 @@
+name: macOS compatibility
+on:
+  push:
+    branches: [main, 'codex/macos-support']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_macos:
+        description: Publish v0.2.1 Mac package after checks (main only)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install core dependencies (no model downloads)
+        run: python -m pip install -r requirements.txt
+      - name: Check launcher and Python modules
+        run: |
+          bash -n Pandora.command
+          python -m compileall -q pandora distribution/installer
+          python -m unittest discover -s tests -p 'test_macos*.py'
+      - name: Exercise Qt, graph storage and script runtime
+        run: python scripts/macos_smoke.py
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_macos && github.ref == 'refs/heads/main'
+    needs: desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package only reviewed tracked files
+        run: python scripts/package_macos.py --output dist
+      - name: Publish new release without replacing older tags or assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v0.2.1 >/dev/null 2>&1; then
+            echo 'v0.2.1 already exists; refusing to replace it.' >&2
+            exit 1
+          fi
+          gh release create v0.2.1 dist/Pandora-Station-macOS-v0.2.1.zip dist/Pandora-Station-macOS-v0.2.1.zip.sha256 \
+            --target "$GITHUB_SHA" --title 'Pandora Station v0.2.1' --latest \
+            --notes-file docs/guide/Release-v0.2.1.md

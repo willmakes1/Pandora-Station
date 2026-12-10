@@ -4,8 +4,9 @@ PyQt6-sip==13.10.2
 numpy>=1.26
 sounddevice>=0.5,<1
 soundfile>=0.13,<1
-faster-whisper==1.2.1
-ctranslate2==4.8.5
+# Optional speech is not installed by the Mac desktop setup.
+faster-whisper==1.2.1; sys_platform != 'darwin'
+ctranslate2==4.8.5; sys_platform != 'darwin'
 scipy>=1.14,<2
 huggingface-hub>=0.34,<3
 filelock>=3.12,<4

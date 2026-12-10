@@ -53,7 +53,7 @@ class InstallationSetupDialog(QDialog):
         self.apply_profile.setChecked(first_run)
         self.apply_profile.setToolTip(
             'Explicitly replace model/GPU choices and CPU/memory allocations with the detected profile. '
-            'Keeps 64k context; disables speech, automatic activity and specialist switching. '
+            'Uses the displayed hardware-aware context; disables speech, automatic activity and specialist switching. '
             'Existing identity, prompts and memories are preserved. Restart to apply memory allocation changes.')
         self.content.addWidget(self.apply_profile)
         form = QFormLayout()
@@ -68,7 +68,7 @@ class InstallationSetupDialog(QDialog):
         self.vm_disk.setToolTip(
             'Capacity requested for the private VM work/artifact disk at installation. '
             '32 GiB is recommended for a fresh installation. Saved sizes are retained; this preference does not resize an existing VM. '
-            'The 400 GB Pandora Station allowance and host WSL disk are separate.')
+            'The 400 GB Pandora Station allowance and host VM operating-system space are separate.')
         form.addRow('VM work disk for installation', self.vm_disk)
         self.content.addLayout(form)
         notice = QLabel('VM size is an installation preference; existing disks are not resized. '
@@ -122,12 +122,16 @@ class InstallationSetupDialog(QDialog):
         hardware = plan['hardware']
         ram = hardware.get('ram_bytes')
         ram_label = f'{ram / GIB:.1f} GiB RAM' if ram else 'RAM unknown'
+        mac = hardware.get('platform') == 'Darwin'
         gpus = ', '.join(f"{g.get('name', 'GPU')} ({g['total_mib'] / 1024:.1f} GiB)"
                          for g in hardware.get('gpus', []) if g.get('total_mib')) or 'No NVIDIA GPU'
+        if mac:
+            gpus = 'Apple Silicon · shared memory / Metal' if hardware.get('machine') in {'arm64', 'aarch64'} else 'Intel Mac · CPU profile'
         self.summary.setText(f"{ram_label} · {hardware.get('cpu_logical_threads', '?')} CPU threads\n{gpus}\n"
-                             f"Recommended reasoner: {plan['recommended_reasoner']} · 64k context")
+                             f"Recommended reasoner: {plan['recommended_reasoner']} · {plan['settings']['agent_context']:,} context")
         states = {row['id']: row for row in readiness.get('models', [])}
-        self.prepare_cached.setEnabled(all(states.get(key, {}).get('cached') for key in ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')))
+        self.prepare_cached.setVisible(not mac)
+        self.prepare_cached.setEnabled(not mac and all(states.get(key, {}).get('cached') for key in ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')))
         for row in plan['models']:
             cached = bool(states.get(row['id'], {}).get('cached'))
             size = f"{row['bytes'] / 1e9:.3f} GB" if row['bytes'] else 'size unknown'

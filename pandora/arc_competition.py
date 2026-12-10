@@ -14,8 +14,7 @@ import threading
 
 from .arc_environment import _decode, _with_observation_epoch
 
-COMMAND = ['wsl.exe', '-d', 'PandoraWorkspace', '-u', 'root', '--exec',
-           '/usr/bin/python3', '/opt/pandora-arc/launch_competition.py']
+COMMAND = None  # Optional operator/test override; the normal transport is fixed below.
 
 
 class _Transport:
@@ -23,7 +22,9 @@ class _Transport:
         # Never retain SDK stderr: exception bodies may contain credentials.
         child_env = dict(os.environ)
         child_env.pop('ARC_API_KEY', None)
-        self.process = subprocess.Popen(COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        from .workspace_backend import configured_local_operator_argv
+        command = COMMAND or configured_local_operator_argv(['/usr/bin/python3', '/opt/pandora-arc/launch_competition.py'])
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding='utf8',
             env=child_env,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)

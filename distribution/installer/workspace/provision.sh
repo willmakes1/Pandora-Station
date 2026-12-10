@@ -4,10 +4,13 @@ set -euo pipefail
 umask 022
 disk_gib=${1:?work disk GiB required}
 instance=${2:?installer instance UUID required}
+backend=${3:-wsl2}
+[[ "$backend" = wsl2 || "$backend" = lima ]]
 [[ "$disk_gib" =~ ^[0-9]+$ ]] && (( disk_gib >= 1 && disk_gib <= 372 ))
 [[ "$instance" =~ ^[0-9a-fA-F-]{36}$ ]]
 test "$(id -u)" = 0
-test "$(uname -m)" = x86_64
+arch=$(uname -m)
+[[ "$arch" = x86_64 || ( "$backend" = lima && "$arch" = aarch64 ) ]]
 source /etc/os-release
 test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
 install -d -m 0755 /var/lib/pandora-install
@@ -22,10 +25,12 @@ else
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
+blender_package=blender=4.0.2+dfsg-1ubuntu8
+if [ "$backend" = lima ]; then blender_package=blender; fi
 apt-get install -y --no-install-recommends \
     ca-certificates python3 python3-venv python3-numpy python3-pil python3-scipy \
     bubblewrap libseccomp2 apparmor apparmor-profiles e2fsprogs util-linux passwd \
-    blender=4.0.2+dfsg-1ubuntu8 libopenblas0-pthread \
+    "$blender_package" libopenblas0-pthread \
     libopengl0 libwebkit2gtk-4.1-0 libsm6 fonts-dejavu-core xz-utils
 # Use only distribution-supplied bubblewrap profiles when AppArmor is active;
 # never globally disable user-namespace restrictions or AppArmor to pass setup.
@@ -98,10 +103,34 @@ chmod 0440 /opt/mini-harley/config.json
 if [ ! -x /opt/mini-harley-cad/bin/python ]; then
     python3 -m venv /opt/mini-harley-cad
 fi
-/opt/mini-harley-cad/bin/python -m pip install --only-binary=:all: \
-    --report /var/lib/pandora-install/cad-install.json cadquery==2.8.0
-/opt/mini-harley-cad/bin/python -m pip check
-python3 "$source_root/workspace/install_slicer.py" --payloads "$source_root/payloads"
+touch /opt/mini-harley-cad/.install-incomplete
+if /opt/mini-harley-cad/bin/python -m pip install --only-binary=:all: \
+    --report /var/lib/pandora-install/cad-install.json cadquery==2.8.0 \
+    && /opt/mini-harley-cad/bin/python -m pip check \
+    && /opt/mini-harley-cad/bin/python -c 'import cadquery; assert cadquery.Workplane("XY").box(1,1,1).val().isValid()'; then
+    rm /opt/mini-harley-cad/.install-incomplete
+elif [ "$backend" != lima ]; then
+    exit 1
+else
+    printf '%s\n' 'CadQuery native wheels unavailable; Python, Blender and document tools remain enabled.'
+fi
+if [ "$arch" = x86_64 ]; then
+    install -d -m 0755 /opt/pandora-slicer
+    touch /opt/pandora-slicer/.install-incomplete
+    if python3 "$source_root/workspace/install_slicer.py" --payloads "$source_root/payloads"; then
+        rm /opt/pandora-slicer/.install-incomplete
+    elif [ "$backend" != lima ]; then
+        exit 1
+    else
+        printf '%s\n' 'OrcaSlicer setup failed; slicing stays disabled. Other verified tools remain usable.'
+    fi
+else
+    printf '%s\n' 'OrcaSlicer Linux ARM64 binary is not bundled; slicing remains unavailable.'
+fi
+if [ "$backend" = lima ]; then
+    printf '%s\n' '{"backend":"lima","required":["execution_available","blender_available","documents_available"],"host_mounts":false}' \
+        > /var/lib/pandora-install/capabilities.json
+fi
 if [ -f "$source_root/assets/harley.glb" ]; then
     # This uses only public packet data and the installed Blender version.
     # Never transfer the owner's original .blend or profile into the VM.
@@ -111,6 +140,7 @@ fi
 dpkg-query -W -f='${Package}\t${Version}\n' > /var/lib/pandora-install/packages.tsv
 # WSL kernel/VM is shared by the platform; agent code additionally runs in
 # unprivileged namespaces without network, host disks or configuration access.
+if [ "$backend" = wsl2 ]; then
 cat > /etc/wsl.conf <<'EOF'
 [automount]
 enabled=false
@@ -121,4 +151,5 @@ appendWindowsPath=false
 [user]
 default=miniharley
 EOF
+fi
 printf '%s\n' 'Provisioning complete. Restart this distro only, then run the fixed installation smoke check.'

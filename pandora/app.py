@@ -36,6 +36,7 @@ from .code_assist_controller import CodeAssistControllerMixin
 from .omni_controller import OmniControllerMixin
 from .visual_trials_controller import VisualTrialsControllerMixin
 from .installation_controller import InstallationControllerMixin
+from .platform_runtime import venv_python
 
 IMAGE_COMPUTE_MODES = {"auto", "cpu", "gpu_shared", "gpu_image_priority"}
 # Auto renders on the image GPU only when this much is already free there
@@ -1146,12 +1147,12 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             if all((candidate / name).is_file() for name in ("cublas64_12.dll", "cublasLt64_12.dll", "cudart64_12.dll")):
                 self.settings["asr_cuda_library_path"] = str(candidate)
         if not self.settings.get("kokoro_python"):
-            candidate = ROOT / ".venv-kokoro/Scripts/python.exe"
+            candidate = venv_python(ROOT, '.venv-kokoro')
             if candidate.is_file():
                 self.settings["kokoro_python"] = str(candidate)
         if not self.settings.get("tts_python"):
             for folder in (".venv-voice", ".venv-voxcpm"):
-                candidate = ROOT / folder / "Scripts/python.exe"
+                candidate = venv_python(ROOT, folder)
                 if candidate.is_file() and (ROOT / folder / "Lib/site-packages/voxcpm").is_dir():
                     self.settings["tts_python"] = str(candidate)
                     break
@@ -1823,7 +1824,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     result["_studio_live_steps_override"] = live_steps
             return self._execution_voice_settings(result)
         result = dict(settings, tts_model="kokoro", device=settings.get('kokoro_device', 'cpu'),
-                      tts_python=settings.get("kokoro_python") or str(ROOT / ".venv-kokoro/Scripts/python.exe"),
+                      tts_python=settings.get("kokoro_python") or str(venv_python(ROOT, '.venv-kokoro')),
                       tts_threads=settings.get("kokoro_threads", 8),
                       reference_path="", reference_text="", voxcpm_adapter_path="", voxcpm_adapter_sha256="")
         result.pop("_studio_live_steps_override", None)

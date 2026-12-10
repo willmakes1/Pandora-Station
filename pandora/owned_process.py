@@ -1,18 +1,34 @@
-"""Windows child lifetime containment, not an OS permissions sandbox."""
+"""Owned child lifetime containment, not an OS permissions sandbox.
+
+POSIX callers must launch with start_new_session=True. Process groups provide
+explicit shutdown, not Windows job-handle cleanup on an abrupt parent crash.
+"""
 import ctypes
 from ctypes import wintypes
 import os
 import time
+import signal
 
 
 class OwnedProcessJob:
     """Closing this non-inherited handle kills only the assigned child tree."""
     def __init__(self, process, *, memory_bytes=None):
         self.handle = None
+        self.process_group = None
+        self.process = process
         if memory_bytes is not None and (type(memory_bytes) is not int or memory_bytes <= 0):
             raise ValueError('memory_bytes must be a positive integer or None.')
         if os.name != 'nt':
-            raise RuntimeError('Owned background model lifetime currently requires Windows.')
+            if memory_bytes is not None:
+                raise RuntimeError('A POSIX process group cannot enforce a job-wide memory limit.')
+            try:
+                group = os.getpgid(process.pid)
+            except ProcessLookupError:
+                return  # Child already exited; never target a reused or unrelated group.
+            if group != process.pid or group == os.getpgrp():
+                raise RuntimeError('Owned POSIX workers must be launched in a new session.')
+            self.process_group = group
+            return
         class Basic(ctypes.Structure):
             _fields_ = [('process_time', ctypes.c_longlong), ('job_time', ctypes.c_longlong),
                 ('flags', wintypes.DWORD), ('min_working', ctypes.c_size_t), ('max_working', ctypes.c_size_t),
@@ -56,6 +72,15 @@ class OwnedProcessJob:
         """
         if wait_timeout is not None and (isinstance(wait_timeout, bool) or not isinstance(wait_timeout, (int, float)) or wait_timeout <= 0):
             raise ValueError('wait_timeout must be a positive number or None.')
+        group, self.process_group = self.process_group, None
+        if group is not None:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if wait_timeout is not None:
+                self.process.wait(timeout=wait_timeout)
+            return
         handle, self.handle = self.handle, None
         if handle is not None:
             try:

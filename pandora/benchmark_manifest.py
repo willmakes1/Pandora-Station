@@ -125,6 +125,15 @@ def _hardware(_context):
             pass
     except (ImportError, OSError, RuntimeError):
         pass
+    if os.name != 'nt':
+        from .system_resources import system_resources
+        native = system_resources()
+        cpu['physical_cores'] = cpu['physical_cores'] or native['physical_cores']
+        for key in memory:
+            if memory[key] is None:
+                memory[key] = native[key]
+        if process_affinity is None:
+            process_affinity = native['host_process_cpu_affinity']
     if os.name == 'nt':
         # psutil is optional in the GUI environment; native APIs keep resource
         # evidence available without installing a dependency or importing Torch.

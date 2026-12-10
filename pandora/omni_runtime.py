@@ -162,7 +162,8 @@ class OmniClient(OllamaClient):
             proc = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     encoding='utf-8', errors='replace', bufsize=1,
-                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                                    start_new_session=os.name != 'nt')
             self._process = proc
             try:
                 self._job = OwnedProcessJob(proc)

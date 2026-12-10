@@ -55,6 +55,12 @@ def windows_adapters():
 def configure_environment(env=None, adapters=None):
     env = os.environ if env is None else env
     mode = env.get('PANDORA_AVATAR_RENDERER', 'auto').casefold()
+    if sys.platform != 'win32':
+        # Let Qt/Chromium select Metal on macOS (or the native Linux backend).
+        # Direct3D and Windows ANGLE flags prevent the avatar from rendering.
+        if mode == 'software':
+            env.setdefault('QSG_RHI_PREFER_SOFTWARE_RENDERER', '1')
+        return dict(mode='software' if mode == 'software' else 'native', adapter=None, name=None)
     rows = []
     if mode != 'software':
         try:

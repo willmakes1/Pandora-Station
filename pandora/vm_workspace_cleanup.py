@@ -35,13 +35,13 @@ def _config(config_path):
     if not path.is_file():
         raise ValueError('Local VM configuration is unavailable; Mini/Mac is never a cleanup fallback.')
     value = json.loads(path.read_text('utf8'))
-    if (value.get('backend') != 'wsl2' or value.get('location') != 'this_pc'
+    if (value.get('backend') not in {'wsl2', 'lima'} or value.get('location') != 'this_pc'
             or not isinstance(value.get('distro'), str)
             or re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', value['distro']) is None
             or value.get('executor_available') is not True):
-        raise PermissionError('Workspace cleanup requires a verified local WSL workspace.')
+        raise PermissionError('Workspace cleanup requires a verified local WSL2 or Lima workspace.')
     receipt_path = path.parent.parent / 'install/workspace.json'
-    if receipt_path.exists() or value['distro'] != 'PandoraWorkspace':
+    if value.get('backend') == 'lima' or receipt_path.exists() or value['distro'] != 'PandoraWorkspace':
         # New installers choose a unique distro. Its name alone is not proof
         # of ownership: require the matching application installation receipt.
         if path.name != 'config.json' or path.parent.name != 'local_vm':
@@ -51,6 +51,7 @@ def _config(config_path):
             raise PermissionError('Workspace cleanup requires its installation receipt.')
         receipt = json.loads(receipt_path.read_text('utf8'))
         if (receipt.get('state') != 'verified' or receipt.get('distro') != value['distro']
+                or (value.get('backend') == 'lima' and receipt.get('backend') != 'lima')
                 or not isinstance(receipt.get('install_root'), str)
                 or Path(receipt['install_root']).resolve() != path.parent.parent.parent.resolve()):
             raise PermissionError('Workspace receipt does not belong to this application.')
@@ -124,10 +125,8 @@ def _request(request, config_path=None):
     request.pop('install_instance_id', None)
     if config.get('_cleanup_install_instance'):
         request['install_instance_id'] = config['_cleanup_install_instance']
-    import os
-    executable = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'wsl.exe'
-    argv = [str(executable), '-d', config['distro'], '-u', 'root', '--exec',
-            '/usr/bin/python3', '-I', '-c', _BOOTSTRAP]
+    from .workspace_backend import local_operator_argv
+    argv = local_operator_argv(config, ['/usr/bin/python3', '-I', '-c', _BOOTSTRAP])
     helper = Path(__file__).with_name('vm_cleanup_helper.py')
     if helper.is_symlink() or not helper.is_file(): raise ValueError('Fixed cleanup helper is unavailable.')
     payload = json.dumps({'helper': helper.read_text('utf8'), 'request': request}, ensure_ascii=True).encode('ascii')

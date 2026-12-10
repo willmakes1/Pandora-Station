@@ -12,6 +12,7 @@ from functools import lru_cache
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 from .cache import CacheMissing
@@ -19,7 +20,7 @@ from .config import DATA
 
 
 ROOT = DATA / 'runtime' / 'alternative'
-DEFAULT_QWEN4_ENGINE = 'strata'
+DEFAULT_QWEN4_ENGINE = 'llama_cpp_qwen4' if sys.platform == 'darwin' else 'strata'
 
 
 class RuntimeUnsupported(ValueError):
@@ -115,6 +116,14 @@ def _installed_sha(path, identity):
 
 def runtime_files(engine, *, root=None):
     """Resolve only the verified isolated install. No PATH/hub/automatic fallback."""
+    if sys.platform == 'darwin':
+        if engine != 'llama_cpp_qwen4':
+            raise RuntimeUnsupported('This runtime package is Windows-only; use native llama.cpp on macOS.')
+        from .platform_runtime import native_llama_server
+        executable = native_llama_server(DATA)
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise CacheMissing('Install native llama.cpp (brew install llama.cpp), or set PANDORA_LLAMA_SERVER.')
+        return executable
     if engine == 'strata':
         from .strata_runtime import runtime_files as strata_runtime_files
         return strata_runtime_files(root=root)
@@ -230,7 +239,7 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
             prompt_cache=prompt_cache)
     spec = require_capabilities(engine, model_family=model_family, vision=projector is not None)
     executable, model_path = _local_file(executable, 'Executable'), _local_file(model_path, 'Model')
-    if executable.name != spec.executable:
+    if executable.name != spec.executable and not (sys.platform == 'darwin' and engine == 'llama_cpp_qwen4'):
         raise ValueError('Executable does not match the selected runtime.')
     for name, value, lower, upper in [('port', port, 1, 65535), ('context', context, 512, 1048576),
             ('threads', threads, 1, 256), ('threads_batch', threads_batch, 1, 256),
@@ -273,7 +282,9 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
         command += ['--mmproj', str(projector), '--no-mmproj-offload'] if projector else ['--no-mmproj']
         if ple:
             command += ['--ple', str(ple)]
-        if gpu:
+        if gpu and sys.platform == 'darwin':
+            command += ['--fit', 'on', '--fit-target', str(gpu_reserve_mib)]
+        elif gpu:
             command += ['--device', 'CUDA0', '--split-mode', 'none', '--main-gpu', '0',
                         '--fit', 'on', '--fit-target', str(gpu_reserve_mib)]
         else:

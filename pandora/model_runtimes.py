@@ -1,4 +1,5 @@
 """Model-specific runtime choices; no discovery, downloads or inference."""
+import sys
 
 QWEN4_MODEL_ID = 'qwen4-35b-a3b-q4'
 QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
@@ -8,6 +9,11 @@ def runtime_choices(model):
     """Return (stored value, display label) pairs for supported combinations."""
     if isinstance(model, str) and model.startswith('ollama:'):
         return (('ollama', 'Ollama · installed local model'),)
+    if sys.platform == 'darwin':
+        if model in {'qwen38-27b-ai3', 'gemma4-e2b-huihui-qat'}:
+            return ()  # Their packaged custom runtimes are Windows-specific.
+        return ((('llama_cpp_qwen4' if model == QWEN4_MODEL_ID else 'auto'),
+                 'llama.cpp · native Metal / CPU'),)
     if model == 'gemma4-e2b-huihui-qat':
         return (('auto', 'llama.cpp · Gemma profile'),)
     if model == QWEN4_MODEL_ID:
@@ -46,6 +52,10 @@ def runtime_engine_for(settings, model=None):
 
 
 def runtime_tooltip(model):
+    if sys.platform == 'darwin':
+        return ('macOS uses a locally installed native llama.cpp server with Metal or CPU. '
+                'Strata, RustingStrata and llamAmpere are not supported by this Mac package. '
+                'The selected GGUF architecture must be supported by your llama.cpp version.')
     if model == QWEN4_MODEL_ID:
         detail = ('Qwen4 supports Strata schema tools and vision or the native llama.cpp runtime. '
                   'Strata image understanding has its own GPU/CPU selection. '
