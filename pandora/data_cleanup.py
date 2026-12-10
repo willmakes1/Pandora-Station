@@ -235,13 +235,16 @@ def purge_conversations(memory, *, source='user'):
     tables = ('KnowledgeClaim', 'KnowledgeEntity', 'Memory', 'Message', 'StateEvent',
               'SessionSpeakerSeed', 'SpeakerEmbedding', 'SpeakerAttribution',
               'SpeakerCluster', 'SpeakerRecording', 'Speaker', 'Session',
-              'ActivityCheckpoint', 'Reflection', 'Activity', 'AgendaRevision', 'CodeProposal', 'SkillRepair')
+              'ActivityCheckpoint', 'Reflection', 'Activity', 'AgendaRevision', 'CodeProposal', 'SkillRepair', 'WorkItem', 'HarnessRun')
     counts = {}
+    from .harness_store import purge_run_journals
+    purge_run_journals(memory)
     with memory._operation(write=True) as conn:
         from .expert_library import preserve_skill_evidence
         preserve_skill_evidence(memory, connection=conn)
         from .drafts import purge_draft_exports
         counts['draft_export_files'] = purge_draft_exports(memory)
+        _rows(conn, "MATCH(n:HarnessRevision) WHERE n.kind='WorkItem' DETACH DELETE n")
         return _purge_conversation_records(conn, tables, counts)
 
 

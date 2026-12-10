@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory=$true)][string]$EntryRoot,
     [ValidateSet('menu','launch','install','repair','setup','speech','enable-wsl')][string]$Action = 'menu',
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'PandoraStation'),
-    [ValidateRange(1,372)][int]$WorkDiskGiB = 6,
+    [ValidateRange(1,372)][int]$WorkDiskGiB = 32,
     [string]$DistroName = '',
     [switch]$SkipWorkspace,
     [switch]$NoLaunch,
@@ -23,8 +23,8 @@ function Invoke-Python([string]$Program, [string[]]$Arguments) {
 
 if ($Action -eq 'menu') {
     Write-Host 'Pandora Station'
-    Write-Host '1  Open Pandora'
-    Write-Host $(if ($isApp) {'2  Set up core Python dependencies'} else {'2  Install Pandora and its workspace'})
+    Write-Host '1  Open Pandora Station'
+    Write-Host $(if ($isApp) {'2  Set up core Python dependencies'} else {'2  Install Pandora Station and its workspace'})
     if (-not $isApp) { Write-Host '3  Repair an installation' }
     Write-Host '4  Enable WSL (may require a reboot)'
     Write-Host '5  Set up optional stock speech software'
@@ -46,15 +46,17 @@ switch ($Action) {
     'launch' {
         $pythonw = Join-Path $app '.venv/Scripts/pythonw.exe'
         if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
-            throw 'Set up Pandora first: use Install in the installer packet, or Setup in the source folder.'
+            throw 'Set up Pandora Station first: use Install in the installer packet, or Setup in the source folder.'
         }
         Start-Process -FilePath $pythonw -ArgumentList ('"' + (Join-Path $app 'main.py') + '"') -WorkingDirectory $app -WindowStyle Hidden
     }
     {$_ -in 'install','repair'} {
         if ($isApp) { throw 'Full installation/repair requires the installer ZIP. For core source dependencies, choose Setup.' }
-        $options = @{InstallRoot=$InstallRoot; WorkDiskGiB=$WorkDiskGiB; DistroName=$DistroName;
+        $options = @{InstallRoot=$InstallRoot; DistroName=$DistroName;
                      SkipWorkspace=$SkipWorkspace; NoLaunch=$NoLaunch; NoShortcut=$NoShortcut;
                      AcceptSoftwareInstall=$AcceptSoftwareInstall; Repair=($Action -eq 'repair')}
+        # Preserve omission so Repair reads the existing receipt, not the new-install default.
+        if ($PSBoundParameters.ContainsKey('WorkDiskGiB')) { $options.WorkDiskGiB = $WorkDiskGiB }
         & (Join-Path $PSScriptRoot 'Install.ps1') @options
         if (-not $?) { throw 'Installation did not finish.' }
     }

@@ -129,7 +129,7 @@ PURPOSES = {
     'code_assist': 'create queues a reusable JavaScript skill against supplied fixed tests. Actual Python/Blender/CAD execution uses mini_task execute_code with import-based runtime selection; export_draft only exports saved text, not mesh geometry. request asks a background coding expert to repair/develop a known saved JavaScript skill; review/consult queues advice. plan queues a structured task plan without executing it. inspect reads stored results/status; compare checks saved activities against a completed task plan. Also cancel/delete jobs.',
     'reply': 'answer or discuss; no action or fresh stored data needed; also quoted, hypothetical or negated actions',
     'read_self': 'inspect own saved state, memories, skills, capabilities, configuration, tool manual, images or queued work; local handoff requirements are activities with the saved id',
-    'read_knowledge': 'search external read-only KairoGraph project knowledge',
+    'read_knowledge': 'search external read-only external knowledge project knowledge',
     'read_skill': 'read the source of a known saved skill revision',
     'generate_image': 'create and queue a new picture from text/reference images; cannot render saved Blender/CAD geometry or publish an existing picture',
     'show_image': 'open a previously generated picture',

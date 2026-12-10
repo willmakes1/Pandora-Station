@@ -16,6 +16,8 @@ import math
 import re
 from typing import TypedDict
 
+from .visual_prediction_ledger import VisualPredictionLedgerMixin
+
 
 class PublicObservation(TypedDict):
     frame_png: bytes
@@ -23,10 +25,19 @@ class PublicObservation(TypedDict):
     height: int
 
 
-class VisualEvidenceLedger:
+class EvidenceReferenceError(ValueError):
+    """Public, actionable lookup diagnostics; no hidden state or guessed IDs."""
+    def __init__(self, message, *, path, invalid, available, kind):
+        self.diagnostic = {'category': 'evidence_reference', 'path': list(path),
+            'invalid_ids': [value for value in invalid if isinstance(value, str)][:16],
+            'available_ids': list(available)[-16:], 'lookup': {'kind': kind, 'limit': 20}}
+        super().__init__(message + ' ' + json.dumps(self.diagnostic, ensure_ascii=False, separators=(',', ':')))
+
+
+class VisualEvidenceLedger(VisualPredictionLedgerMixin):
     def __init__(self):
         self._rows = {kind: {} for kind in ('frames', 'transitions', 'decisions', 'actions', 'starts',
-                                          'beliefs', 'belief_revisions')}
+                                          'beliefs', 'belief_revisions', 'observations')}
         self._pixels = {}
         self._prepared = {}
         self._frame_keys = {}
@@ -38,6 +49,15 @@ class VisualEvidenceLedger:
         # Retrieval never scans pixels or consults an external knowledge source.
         self._search_terms = {kind: {} for kind in ('decisions', 'beliefs', 'belief_revisions')}
         self._current_id = self._start_id = None
+        self._observation_id = None
+        self._init_predictions()
+
+    def _observe(self, frame_id, *, transition_id=None):
+        identifier = f'o{len(self._rows["observations"]) + 1}'
+        self._rows['observations'][identifier] = {'id': identifier, 'frame_id': frame_id,
+            'start_id': self._start_id, 'transition_id': transition_id}
+        self._observation_id = identifier
+        return identifier
 
     @staticmethod
     def _terms(text):
@@ -85,44 +105,123 @@ class VisualEvidenceLedger:
             'after_transition_count': len(self._rows['transitions'])}
         self._rows['frames'][frame_id]['seen_count'] += 1
         self._current_id = frame_id
+        self._rows['starts'][self._start_id]['observation_id'] = self._observe(frame_id)
         return frame_id
 
     def validate_belief_updates(self, updates):
-        """Validate a complete model-authored revision set without changing it.
+        """Validate without mutating input or memory; return resolved revisions.
 
         Status and confidence express the model's view. Evidence references
         establish provenance, never that the claim is true. Omitted evidence
         lists inherit the previous revision; explicit empty lists clear them.
+        Keep the original updates for subsequent validation/commit: newly
+        allocated IDs in this return value do not exist until commit.
         """
+        return self._validate_belief_updates(updates)[0]
+
+    def _validate_belief_updates(self, updates):
+        """Resolve references and collect host-owned, commit-only format audits."""
         if not isinstance(updates, (list, tuple)):
             raise ValueError('Belief updates must be an array.')
-        clean, revised = [], set()
-        for update in updates:
+        clean, revised, aliases, allocated = [], set(), {}, {}
+        normalizations = {}
+        next_belief = len(self._rows['beliefs']) + 1
+        for index, update in enumerate(updates):
+            if not isinstance(update, dict):
+                raise ValueError('Each belief update must be an object.')
+            if 'id' not in update:
+                allocated[index] = f'b{next_belief}'
+                next_belief += 1
+            if 'alias' in update:
+                alias = update['alias']
+                if ('id' in update or not isinstance(alias, str)
+                        or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', alias) or alias in aliases):
+                    raise ValueError('A new belief alias must be a unique short name; existing IDs are revised without aliases.')
+                aliases[alias] = allocated[index]
+        for index, update in enumerate(updates):
             if (not isinstance(update, dict) or set(update) - {
-                    'id', 'claim', 'status', 'support', 'counter', 'confidence'}
+                    'id', 'alias', 'claim', 'status', 'support', 'counter', 'confidence', 'kind', 'scope', 'lifetime', 'depends_on'}
                     or not isinstance(update.get('claim'), str) or not update['claim'].strip()
                     or update.get('status') not in ('hypothesis', 'supported', 'contradicted', 'retired')):
                 raise ValueError('Each belief requires a claim and an allowed model-authored status.')
             belief_id = update.get('id')
             if 'id' in update:
-                if (not isinstance(belief_id, str) or belief_id not in self._rows['beliefs']
-                        or belief_id in revised):
+                if not isinstance(belief_id, str) or belief_id not in self._rows['beliefs']:
+                    raise EvidenceReferenceError('Unknown belief id; omit id to create a claim, or retrieve an existing belief to revise.',
+                        path=['belief_updates', index, 'id'], invalid=[belief_id], available=self._rows['beliefs'], kind='beliefs')
+                if belief_id in revised:
                     raise ValueError('Revise an existing belief ID at most once per decision.')
                 revised.add(belief_id)
             row = deepcopy(update)
+            previous = self._rows['beliefs'].get(belief_id, {})
+            for key, default in (('kind', 'interpretation'), ('scope', ''), ('depends_on', [])):
+                row.setdefault(key, deepcopy(previous.get(key, default)))
+            if row['kind'] not in ('observation', 'interpretation', 'objective', 'plan', 'question'):
+                raise ValueError('Belief kind must be observation, interpretation, objective, plan or question.')
+            if not isinstance(row['scope'], str):
+                raise ValueError('Belief scope must be text describing where the claim applies.')
+            default_lifetime = ('observation' if row['kind'] == 'observation' else
+                                'session' if row['kind'] in ('plan', 'question') else 'archive')
+            row.setdefault('lifetime', previous.get('lifetime', default_lifetime))
+            if row['lifetime'] not in ('observation', 'session', 'archive'):
+                raise ValueError('Belief lifetime must be observation, session or archive.')
+            if not isinstance(row['depends_on'], list):
+                raise ValueError('depends_on must be an array of existing belief IDs or @aliases from this update.')
+            resolved = []
+            for ref_index, ref in enumerate(row['depends_on']):
+                # Only recover the missing alias marker for an exact, unique
+                # declaration in this update. Existing IDs win; never guess a
+                # future bN ID, old alias, spelling, case or surrounding space.
+                if (isinstance(ref, str) and ref in aliases
+                        and ref not in self._rows['beliefs']
+                        and not re.fullmatch(r'b[0-9]+', ref)):
+                    normalizations.setdefault(index, []).append({
+                        'source': 'host', 'kind': 'declared_alias_marker',
+                        'path': ['belief_updates', index, 'depends_on', ref_index],
+                        'original': ref, 'canonical': '@' + ref, 'resolved_id': aliases[ref]})
+                    ref = '@' + ref
+                target = aliases.get(ref[1:]) if isinstance(ref, str) and ref.startswith('@') else ref
+                if (not isinstance(target, str) or target == (belief_id or allocated.get(index))
+                        or target not in self._rows['beliefs'] and not (
+                            isinstance(ref, str) and ref.startswith('@') and target in aliases.values())):
+                    raise EvidenceReferenceError('depends_on requires another existing belief ID or a declared @alias.',
+                        path=['belief_updates', index, 'depends_on'], invalid=[ref],
+                        available=list(self._rows['beliefs']) + ['@' + key for key in aliases], kind='beliefs')
+                resolved.append(target)
+            row['depends_on'] = list(dict.fromkeys(resolved))
             for key in ('support', 'counter'):
                 refs = row.setdefault(key, deepcopy(self._rows['beliefs'][belief_id][key]) if belief_id else [])
                 if (not isinstance(refs, list) or any(not isinstance(ref, str) or not any(
-                        ref in self._rows[kind] for kind in ('frames', 'transitions', 'decisions')) for ref in refs)):
-                    raise ValueError('Belief evidence must reference existing public frame, transition or decision IDs.')
+                        ref in self._rows[kind] for kind in ('frames', 'transitions', 'decisions', 'observations')) for ref in refs)):
+                    invalid = refs if isinstance(refs, list) else [refs]
+                    raise EvidenceReferenceError('Belief evidence must reference existing public frame, observation, transition or decision IDs.',
+                        path=['belief_updates', index, key], invalid=invalid,
+                        available=[ref for kind in ('frames', 'observations', 'transitions', 'decisions') for ref in self._rows[kind]],
+                        kind='observations')
             if 'confidence' in row:
                 value = row['confidence']
                 if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
                     raise ValueError('Model confidence must be a finite number from zero to one.')
             clean.append(row)
-        return clean
+        graph = {key: row.get('depends_on', []) for key, row in self._rows['beliefs'].items()}
+        graph.update({row.get('id', allocated.get(index)): row['depends_on'] for index, row in enumerate(clean)})
+        visiting, visited = set(), set()
+        def visit(key):
+            if key in visiting:
+                raise ValueError('Belief dependencies must not contain a cycle.')
+            if key in visited:
+                return
+            visiting.add(key)
+            for ref in graph[key]:
+                visit(ref)
+            visiting.remove(key)
+            visited.add(key)
+        for key in graph:
+            visit(key)
+        return clean, normalizations
 
-    def begin_decision(self, notes: str, *, belief_updates=()) -> str:
+    def begin_decision(self, notes: str, *, belief_updates=(), prediction=None,
+                       outcome_review=None, planned_actions=0) -> str:
         """Atomically store notes and validated belief revisions before execution.
 
         The caller must validate the entire action/recall decision first. No
@@ -130,10 +229,16 @@ class VisualEvidenceLedger:
         """
         if self._current_id is None or not isinstance(notes, str):
             raise ValueError('Start a session and supply textual public decision notes.')
-        updates = self.validate_belief_updates(belief_updates)
+        updates, normalizations = self._validate_belief_updates(belief_updates)
+        prediction, outcome_review = self._validate_prediction_review(
+            prediction, outcome_review, planned_actions, updates)
         decision_id = f'd{len(self._rows["decisions"]) + 1}'
         prepared, next_belief = [], len(self._rows['beliefs']) + 1
-        for update in updates:
+        revisions = {key: row['revision'] for key, row in self._rows['beliefs'].items()}
+        revisions.update({row['id']: revisions[row['id']] + 1 for row in updates if 'id' in row})
+        revisions.update({f'b{next_belief + index}': 1
+                          for index, _row in enumerate(row for row in updates if 'id' not in row)})
+        for update_index, update in enumerate(updates):
             if 'id' in update:
                 belief_id = update['id']
                 revision = self._rows['beliefs'][belief_id]['revision'] + 1
@@ -141,16 +246,21 @@ class VisualEvidenceLedger:
                 belief_id, revision = f'b{next_belief}', 1
                 next_belief += 1
             prepared.append(dict(update, id=belief_id, revision=revision, revision_id=f'{belief_id}:r{revision}',
-                source='model', verified=False, authored_in_decision=decision_id, start_id=self._start_id))
+                source='model', verified=False, authored_in_decision=decision_id, start_id=self._start_id,
+                observation_id=self._observation_id,
+                dependency_revisions={ref: revisions[ref] for ref in update['depends_on']}))
+            if update_index in normalizations:
+                prepared[-1]['reference_normalizations'] = normalizations[update_index]
         decision = {'id': decision_id, 'start_id': self._start_id,
-            'before_id': self._current_id, 'notes': notes, 'source': 'model',
+            'before_id': self._current_id, 'observation_id': self._observation_id, 'notes': notes, 'source': 'model',
             'notes_timing': 'pre_execution', 'verified': False, 'accepted_actions': 0,
             'first_transition_id': None, 'last_transition_id': None}
         if prepared:
             decision['belief_updates'] = [{key: row[key] for key in ('id', 'revision', 'revision_id')} for row in prepared]
+        self._bind_prediction_review(decision, prediction, outcome_review, prepared, planned_actions)
         for row in prepared:
             self._rows['belief_revisions'][row['revision_id']] = row
-            terms = self._terms(row['claim'])
+            terms = self._terms(row['claim'] + ' ' + row['scope'])
             self._search_terms['belief_revisions'][row['revision_id']] = terms
             self._search_terms['beliefs'].pop(row['id'], None)
             self._search_terms['beliefs'][row['id']] = terms
@@ -158,6 +268,7 @@ class VisualEvidenceLedger:
             self._rows['beliefs'].pop(row['id'], None)
             self._rows['beliefs'][row['id']] = row
         self._rows['decisions'][decision_id] = decision
+        self._index_prediction_review(decision)
         self._search_terms['decisions'][decision_id] = self._terms(notes)
         self._decision_transitions[decision_id] = []
         self._decision_pixel_counts[decision_id] = {'changed': 0, 'different_from_start': 0}
@@ -169,6 +280,8 @@ class VisualEvidenceLedger:
         decision = self._rows['decisions'].get(decision_id)
         if decision is None or decision['start_id'] != self._start_id:
             raise ValueError('The decision must belong to the current session start.')
+        if 'prediction_execution' in decision:
+            raise ValueError('A finalized prediction execution cannot accept further transitions.')
         if not isinstance(action, dict) or not action:
             raise ValueError('An accepted action must be a nonempty JSON object.')
         try:
@@ -184,8 +297,11 @@ class VisualEvidenceLedger:
         # All inputs are validated before publishing any new record.
         before_id, after_id = self._current_id, self._ensure_frame(prepared_after)
         transition_id = f't{len(self._rows["transitions"]) + 1}'
+        before_occurrence = self._observation_id
+        after_occurrence = self._observe(after_id, transition_id=transition_id)
         self._rows['transitions'][transition_id] = {'id': transition_id, 'start_id': self._start_id,
-            'decision_id': decision_id, 'before_id': before_id, 'action': clean_action, 'after_id': after_id}
+            'decision_id': decision_id, 'before_id': before_id, 'action': clean_action, 'after_id': after_id,
+            'before_observation_id': before_occurrence, 'after_observation_id': after_occurrence}
         self._decision_transitions[decision_id].append(transition_id)
         pixel_counts = self._decision_pixel_counts[decision_id]
         pixel_counts['changed'] += before_id != after_id
@@ -210,6 +326,113 @@ class VisualEvidenceLedger:
         if type(value) is not int or value < 0:
             raise ValueError(f'{name} must be a nonnegative integer.')
 
+    def dependency_review(self, belief_id, *, _memo=None):
+        """Mechanical provenance checks, never adjudication of the model's claims."""
+        memo = {} if _memo is None else _memo
+        if belief_id in memo:
+            return deepcopy(memo[belief_id])
+        row = self._rows['beliefs'][belief_id]
+        reasons = self._prediction_dependency_reasons(belief_id)
+        for ref in row.get('depends_on', []):
+            premise = self._rows['beliefs'][ref]
+            saved = row.get('dependency_revisions', {}).get(ref)
+            if not self.applicability(premise)['current']:
+                reasons.append({'id': ref, 'premise_scope_expired': True})
+            elif premise['status'] in ('contradicted', 'retired') or saved != premise['revision']:
+                reasons.append({'id': ref, 'recorded_revision': saved, 'current_revision': premise['revision'],
+                                'current_status': premise['status']})
+            elif self.dependency_review(ref, _memo=memo)['needed']:
+                reasons.append({'id': ref, 'upstream_dependency_changed': True})
+        memo[belief_id] = {'needed': bool(reasons), 'reasons': reasons}
+        return deepcopy(memo[belief_id])
+
+    def applicability(self, row):
+        """Compare authored lifetime anchors, never decide whether a claim is true."""
+        lifetime = row.get('lifetime', 'archive')  # Existing archives retain their original behavior.
+        current = (lifetime == 'archive' or lifetime == 'session' and row.get('start_id') == self._start_id
+                   or lifetime == 'observation' and row.get('observation_id') == self._observation_id)
+        return {'lifetime': lifetime, 'current': current,
+                'authored_start_id': row.get('start_id'), 'authored_observation_id': row.get('observation_id')}
+
+    def working_memory(self, goal, notes='', *, limit=8, referenced_ids=()):
+        """Select a small working set from this archive only, retaining full recall.
+
+        Relevance is lexical/citation-based and explicitly not truth scoring.
+        Never synthesize conclusions or consult evaluator state or other runs.
+        """
+        self._nonnegative(limit, 'limit')
+        rows, memo = self._rows['beliefs'], {}
+        ignored = {'the', 'a', 'an', 'and', 'or', 'is', 'are', 'to', 'of', 'in', 'on', 'it',
+                   'this', 'that', 'with', 'for', 'from', 'my', 'your', 'i', 'we', 'as'}
+        goal_terms = self._terms(goal) - ignored
+        focus_terms = self._terms(notes) - ignored
+        explicit = (set(re.findall(r'\bb[1-9][0-9]*\b', notes)) | set(referenced_ids)) & rows.keys()
+        reviews = {key: self.dependency_review(key, _memo=memo) for key in rows}
+        ranked = sorted(rows, key=lambda key: (
+            key in explicit,
+            3 * len(goal_terms & self._search_terms['beliefs'][key])
+                + len(focus_terms & self._search_terms['beliefs'][key]),
+            int(rows[key]['authored_in_decision'][1:])), reverse=True)
+        active = [key for key in ranked if rows[key]['status'] not in ('contradicted', 'retired')
+                  and self.applicability(rows[key])['current']]
+        selected, reasons = [], {}
+        def add(key, reason):
+            if key not in selected and len(selected) < limit:
+                selected.append(key)
+                reasons[key] = reason
+        # Reserve space for goals and dependent plans without allowing either
+        # category to monopolize the entire working set.
+        for key in ranked:
+            if key in explicit:
+                add(key, 'explicit_reference')
+        # A historical review backlog must not consume the working set merely
+        # because it exists. Relevance comes from the current goal/notes.
+        for key in [key for key in active if reviews[key]['needed'] and
+                    self._search_terms['beliefs'][key] & (goal_terms | focus_terms)][:2]:
+            add(key, 'relevant_dependency_changed')
+        for kind in ('objective', 'plan'):
+            for key in [key for key in active if rows[key].get('kind') == kind and
+                        (key in explicit or self._search_terms['beliefs'][key] & (goal_terms | focus_terms))][:1]:
+                add(key, kind)
+        for key in list(selected):
+            for ref in rows[key].get('depends_on', []):
+                add(ref, 'selected_claim_dependency')
+        for key in active:
+            if rows[key].get('kind') == 'question' and (
+                    self._search_terms['beliefs'][key] & (goal_terms | focus_terms)):
+                add(key, 'relevant_question')
+                break
+        for key in active:
+            add(key, 'goal_notes_overlap_or_recency')
+        closure = set(selected)
+        pending = list(selected)
+        while pending:
+            for ref in rows[pending.pop()].get('depends_on', []):
+                if ref not in closure:
+                    closure.add(ref)
+                    pending.append(ref)
+        review_ids = [key for key in ranked if key in closure and reviews[key]['needed']]
+        backlog = [key for key in ranked if key not in closure and reviews[key]['needed']
+                   and rows[key]['status'] not in ('contradicted', 'retired')]
+        items = [dict(deepcopy(rows[key]), dependency_review=reviews[key],
+                      applicability=self.applicability(rows[key]), selected_because=reasons[key])
+                 for key in selected]
+        for item in items:
+            review = item['dependency_review']
+            if len(review['reasons']) > 4:
+                # Many failed predictions may cite the same premise. Preserve
+                # every receipt in the archive without repeating that history
+                # in each prompt; exact belief reads still show all reasons.
+                item['dependency_review'] = dict(review, reasons=review['reasons'][-4:],
+                    reasons_omitted=len(review['reasons']) - 4,
+                    read_full={'kind': 'beliefs', 'ids': [item['id']], 'limit': 1})
+        return {'items': items, 'total': len(rows), 'omitted': len(rows) - len(items),
+                'review_needed_ids': review_ids, 'background_review_count': len(backlog),
+                'scope_expired_count': sum(not self.applicability(row)['current'] for row in rows.values()),
+                'background_review_lookup': {'kind': 'beliefs', 'limit': 20},
+                'selection': 'explicit references, dependency changes, objectives/plans, linked premises, lexical relevance; not truth',
+                'source': 'current_public_archive_only'}
+
     def summary(self, *, latest_transitions=0, latest_decisions=0, action_usage_limit=20, latest_beliefs=8):
         self._nonnegative(latest_transitions, 'latest_transitions')
         self._nonnegative(latest_decisions, 'latest_decisions')
@@ -218,6 +441,7 @@ class VisualEvidenceLedger:
         action_usage_total = len(self._rows['actions'])
         result = {'counts': {kind: len(rows) for kind, rows in self._rows.items()},
             'current_frame_id': self._current_id, 'current_start_id': self._start_id,
+            'current_observation_id': self._observation_id,
             'current_frame': self._rows['frames'].get(self._current_id),
             'action_usage': list(islice(self._rows['actions'].values(), action_usage_limit)),
             'action_usage_total': action_usage_total,
@@ -276,14 +500,20 @@ class VisualEvidenceLedger:
             selected = [row[-1] for row in ranked[offset:offset + limit]]
         elif ids is not None:
             if not isinstance(ids, (list, tuple)) or any(not isinstance(key, str) or key not in rows for key in ids):
-                raise ValueError('Requested evidence IDs must exist in the selected record kind.')
+                invalid = [key for key in ids if not isinstance(key, str) or key not in rows] if isinstance(ids, (list, tuple)) else [ids]
+                raise EvidenceReferenceError('Requested evidence IDs must exist in the selected record kind.',
+                    path=['recall', 'ids'], invalid=invalid, available=rows, kind=kind)
             total = len(ids)
             selected = ids[offset:offset + limit]
         else:
             total = len(rows)
             selected = list(islice(rows, offset, offset + limit))
         items = [deepcopy(rows[key]) for key in selected]
-        if query is not None and kind == 'belief_revisions':
+        if kind == 'beliefs':
+            for row in items:
+                row['dependency_review'] = self.dependency_review(row['id'])
+                row['applicability'] = self.applicability(row)
+        if kind == 'belief_revisions':
             for row in items:
                 current = self._rows['beliefs'][row['id']]
                 row.update(current_revision=current['revision'], current_status=current['status'],
@@ -296,7 +526,7 @@ class VisualEvidenceLedger:
             **({'query': query, 'ranking': 'word_matches,current_active_revision,recency'} if query is not None else {}),
             'next_offset': end if end < total else None, 'items': items}
 
-    def linked_text(self, beliefs, *, visible_ids=(), max_chars=6000):
+    def linked_text(self, beliefs, *, visible_ids=(), max_chars=6000, compact=False):
         """Dereference model-selected belief citations without another model turn.
 
         Only original public records are supplied. Whole records fit a prompt
@@ -304,6 +534,8 @@ class VisualEvidenceLedger:
         pixels, evaluates a claim or chooses a task-specific interpretation.
         """
         self._nonnegative(max_chars, 'max_chars')
+        if type(compact) is not bool:
+            raise ValueError('compact must be boolean.')
         requested = list(dict.fromkeys(ref for belief in beliefs
             for field in ('support', 'counter') for ref in belief.get(field, [])))
         visible = set(visible_ids)
@@ -312,11 +544,23 @@ class VisualEvidenceLedger:
             if ref in visible:
                 present.append(ref)
                 continue
-            kind = next((kind for kind in ('frames', 'transitions', 'decisions')
+            kind = next((kind for kind in ('frames', 'transitions', 'decisions', 'observations')
                          if ref in self._rows[kind]), None)
             if kind is None:
                 raise ValueError('Belief citations must reference public evidence records.')
-            item = {'kind': kind, 'record': self._rows[kind][ref]}
+            original = self._rows[kind][ref]
+            item = {'kind': kind, 'record': original}
+            # A belief already states the saved conclusion. Repeating its full
+            # author's notes at every checkpoint adds tokens without new data.
+            # Keep original records intact and provide exact, revision-safe reads.
+            omitted_fields = [key for key in ('notes', 'prediction', 'outcome_review') if original.get(key)]
+            if compact and kind == 'decisions' and omitted_fields:
+                item = {'kind': kind, 'record': {key: value for key, value in original.items()
+                                               if key not in omitted_fields},
+                    'omitted_fields': omitted_fields, 'notes_characters': len(original.get('notes', '')),
+                    'sha256': hashlib.sha256(json.dumps(original, sort_keys=True, ensure_ascii=False,
+                        separators=(',', ':')).encode('utf8')).hexdigest(),
+                    'read_full': {'kind': kind, 'ids': [ref], 'limit': 1}}
             size = len(json.dumps(item, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
             if used + size > max_chars:
                 omitted.append(ref)
@@ -325,7 +569,10 @@ class VisualEvidenceLedger:
             used += size
         return {'records': records, 'already_visible_ids': present, 'omitted_ids': omitted,
                 'text_characters': used,
-                'meaning': 'Original public evidence, not verified claims. Frame metadata contains no image interpretation.'}
+                'compact': compact,
+                'meaning': ('Public evidence receipts, not verified claims; omitted fields have exact reads. '
+                            'Frame metadata contains no image interpretation.' if compact else
+                            'Original public evidence, not verified claims. Frame metadata contains no image interpretation.')}
 
     def _bundle(self, ids, *, offset, limit, image_ids, image_offset, image_limit):
         """Join selected public records, paging transitions and images separately."""
@@ -369,17 +616,27 @@ class VisualEvidenceLedger:
                 shown_invalid = [key for key in invalid if isinstance(key, str)
                                  and re.fullmatch(r'f[1-9][0-9]{0,18}', key)][:16]
                 details = {'kind': 'bundle_image_selection', 'offset': offset, 'limit': limit,
+                    'category': 'retrieval_page_mismatch', 'path': ['recall', 'image_ids'],
                     'total_transitions': total,
                     'next_offset': offset + len(items) if offset + len(items) < total else None,
                     'available_frame_ids': frame_ids[:32],
                     'available_frame_ids_omitted': max(0, len(frame_ids) - 32),
                     'invalid_image_ids': shown_invalid,
                     'invalid_image_id_values_omitted': len(invalid) - len(shown_invalid)}
-                raise ValueError('Bundle image IDs must belong to the delivered transition/decision page. '
+                # Offer an exact read of caller-selected, already existing IDs.
+                # This is an alternative request, never an automatic action,
+                # invented ID or silent expansion of the requested evidence.
+                if (image_limit > 0 and 0 < len(image_ids) <= 16
+                        and all(isinstance(key, str) and key in self._rows['frames'] for key in image_ids)):
+                    details['suggested_recall'] = {'kind': 'frames', 'ids': list(dict.fromkeys(image_ids)),
+                        'offset': image_offset, 'limit': min(image_limit, 100)}
+                error = ValueError('Bundle image IDs must belong to the delivered transition/decision page. '
                     'offset/limit page transitions, not source decision IDs. Select frames from that page, '
                     'choose another record page, or omit image_ids. For direct known-frame retrieval use '
                     'kind:frames with ids and offset/limit, without image_* fields. '
                     + json.dumps(details, ensure_ascii=False, separators=(',', ':')))
+                error.diagnostic = details
+                raise error
             image_candidates = list(dict.fromkeys(image_ids))
         else:
             endpoints = [items[0]['before_id'], items[-1]['after_id']] if items else []
@@ -413,6 +670,8 @@ class VisualEvidenceLedger:
         counts = self._decision_pixel_counts[decision_id]
         return {'decision_id': decision_id, 'start_id': first['start_id'],
             'before_id': before_id, 'after_id': after_id, 'transition_count': len(keys),
+            'before_observation_id': first['before_observation_id'],
+            'after_observation_id': final['after_observation_id'],
             'endpoint_pixels_equal': before_id == after_id,
             'any_step_pixels_changed': bool(counts['changed']),
             'changed_transition_count': counts['changed'],

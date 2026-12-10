@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import QApplication, QWidget
 
 from .config import DATA, ROOT, atomic_json, save_settings, load_settings
 from .conversation import bounded_messages, conversation_budget
-from .knowledge_reader import KairoGraphReader
+from .knowledge_reader import ExternalKnowledgeReader
 from .reflection import ReflectionEngine, ReflectionPolicy, ReflectionError, validate_plan, LEARNING_ACTIONS, MAX_PLAN_CHARS
 from .storage_budget import StorageBudget, StorageBudgetError
 from .capture_controller import capture_origin, capture_context, capture_provenance
@@ -56,7 +56,7 @@ class IdleCoordinator(QObject):
     def __init__(self, controller, *, start_timer=True, reader=None, storage=None, initialize=True):
         super().__init__(controller.window)
         self.controller = controller
-        self.reader = reader or KairoGraphReader()
+        self.reader = reader or ExternalKnowledgeReader()
         self.storage = storage or StorageBudget(ROOT)
         self.prompt_capture_dir = DATA if start_timer else None
         self.allocations = []
@@ -1403,6 +1403,7 @@ class IdleCoordinator(QObject):
                     from .skill_workspace import step_activity_id
                     index = (activity.get('result') or {}).get('next_step', 0) if primitive is not None else None
                     result = execute_mini_task(params, activity_id=step_activity_id(activity['id'], index),
+                                              parent_activity_id=activity['id'],
                                               cancel=cancel, controller=self.controller,
                                               authorize=authorize_workspace_step)
                 elif action in {'code_assist','compare_plan'}:
@@ -1440,7 +1441,7 @@ class IdleCoordinator(QObject):
                     if configuration is not None:
                         result['configuration_evidence'] = configuration
                     try:
-                        result['references'] = self.reader.search(params['query'], limit=params['limit'])
+                        result['references'] = self.reader.search(params['query'], limit=params['limit'], cancel=cancel)
                     except (OSError, RuntimeError, ValueError) as exc:
                         if configuration is None:
                             raise

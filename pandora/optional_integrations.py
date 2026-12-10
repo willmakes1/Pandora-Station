@@ -1,27 +1,37 @@
-"""Local optional integrations; discovery never imports or launches their code."""
-from functools import lru_cache
+"""Private adapters are optional and are excluded from distributable builds."""
 from pathlib import Path
+from importlib import import_module
+
+try:
+    _private = import_module('.private_integrations', __package__)
+except ModuleNotFoundError as exc:
+    # A missing adapter is normal in public builds; no sibling-folder discovery.
+    if exc.name != __package__ + '.private_integrations':
+        raise
+    _private = None
 
 
-@lru_cache(maxsize=1)
-def kairograph_capabilities():
-    from .config import ROOT
-    root = ROOT.parent / 'KairoGraph'
-    def regular(relative):
-        target = root / relative
-        try:
-            if not target.is_file():
-                return False
-            for part in (target, *target.parents):
-                if part.is_symlink() or (hasattr(part, 'is_junction') and part.is_junction()):
-                    return False
-                if part == root:
-                    break
-            return True
-        except OSError:
-            return False
-    return {
-        'knowledge': regular(Path('data/knowledge.sqlite3')),
-        'email': regular(Path('kairograph/owner_email_bridge.py')) and
-                 regular(Path('.venv/Scripts/python.exe')),
-    }
+def private_capabilities():
+    if _private is None:
+        return {'knowledge': False, 'email': False, 'knowledge_label': 'Read knowledge bridge'}
+    return _private.capabilities()
+
+
+def integration_capabilities():
+    value = dict(private_capabilities())
+    from .email_settings import setup_status
+    # A saved standalone account takes precedence, even if disabled or incomplete.
+    # Never silently send through another account after a configuration failure.
+    status = setup_status()
+    if status.get('settings_saved'):
+        value['email'] = bool(status.get('can_send'))
+    from .knowledge_bridge import setup_status as knowledge_status
+    source = knowledge_status()
+    if source.get('settings_saved'):
+        value['knowledge'] = bool(source.get('available') and source.get('enabled'))
+        value['knowledge_label'] = 'Read knowledge bridge'
+    return value
+
+
+def external_cache_path(relative, default, *, root=None):
+    return _private.cache_path(relative, root=root) if _private is not None else Path(default)

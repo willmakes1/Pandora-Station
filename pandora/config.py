@@ -76,7 +76,9 @@ DEFAULTS = {
     "diarization_backend": "diart", "diarization_threads": 4,
     "agent_provider": "ollama", "llama_endpoint": "http://127.0.0.1:8080",
     "enable_thinking": False,
-    "agent_reasoning_budget": 1024,
+    # Qwen4 reasoning level while reasoning is on (low|high|xhigh); OFF is enable_thinking=False.
+    "agent_reasoning_effort": "xhigh",
+    "agent_reasoning_budget": 65536,
     "fast_spoken_replies": True,
     "coding_specialist_enabled": True, "coding_specialist_model": "qwen36-35b-a3b-q4",
     "agent_cpu": False,
@@ -84,6 +86,8 @@ DEFAULTS = {
     "agent_native_batch_threads": 8,
     "agent_qwen4_engine": "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
     "agent_strata_vision_gpu_device": "cpu",
+    # Strata exact-prefix prompt reuse (conversation cache + checkpoints) is an opt-in.
+    "agent_strata_prompt_cache": False,
     "agent_temperature": 0.0, "agent_top_p": 0.9, "agent_top_k": 20, "agent_min_p": 0.0,
     "agent_max_tokens": 0, "agent_context": 65536, "context_budget_revision": 1,
     "conversation_max_tool_calls": 0,
@@ -129,7 +133,7 @@ def read_json(path: Path, default):
         return default
 
 
-def atomic_json(path: Path, value) -> None:
+def atomic_json(path: Path, value, *, durable=False) -> None:
     from .modification_log import COMMIT_LOCK, MAX_TRACKED_BYTES, observers_for, notify_committed
     path=Path(path)
     with COMMIT_LOCK:
@@ -143,7 +147,11 @@ def atomic_json(path: Path, value) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(path.suffix + ".tmp")
         encoded=json.dumps(value, indent=2, ensure_ascii=False).encode('utf-8')
-        temporary.write_bytes(encoded)
+        with temporary.open("wb") as stream:
+            stream.write(encoded)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
         # Windows readers can briefly hold a sharing lock.
         for attempt in range(7):
             try:
@@ -155,7 +163,7 @@ def atomic_json(path: Path, value) -> None:
         if callbacks:notify_committed(callbacks,path,before,encoded,read_error)
 
 
-def load_settings() -> dict:
+def load_settings(*, startup=False) -> dict:
     path = DATA / "settings.json"
     if not path.exists():
         # Hardware discovery is deferred until a new installation actually
@@ -168,6 +176,14 @@ def load_settings() -> dict:
         fresh.update(context_budget_revision=1, image_queue_budget_revision=1, sampling_revision=1)
         return normalize_decision_guidance(DEFAULTS | fresh)
     saved = read_json(path, {})
+    if startup:
+        from .persona_migration import neutralize_seeded_persona
+        migrated = neutralize_seeded_persona(saved, DEFAULTS)
+        if migrated != saved:
+            # Only the startup caller persists the targeted presentation change.
+            # Preserve every unrelated saved key, including operational settings.
+            atomic_json(path, migrated, durable=True)
+            saved = migrated
     result = DEFAULTS | saved
     # Upgrade the former native-Qwen default once. A later explicit choice of
     # 4096 remains valid after save_settings persists this revision marker.

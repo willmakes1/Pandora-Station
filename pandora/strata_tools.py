@@ -13,7 +13,9 @@ import re
 from .conversation import (LlamaCppClient, OllamaClient, LocalServiceError, LocalGenerationError,
                            _object_schema, bounded_messages, conversation_budget)
 from .qwen_reasoned_tools import QwenReasonedToolClient
+from .harness_templates import compile_provider_request
 from .structured_json import StructuredJSONError, parse_structured_json
+from .structured_response import public_response_diagnostic, schema_diagnostics
 
 
 def _only_object_schema(schema):
@@ -86,6 +88,25 @@ def _schema_prompt_messages(messages, schema):
     else:
         messages.insert(0, {'role': 'system', 'content': directive})
     return messages
+
+
+def _text_characters(messages):
+    return sum(len(row.get('content', '')) if isinstance(row.get('content'), str) else
+               sum(len(part.get('text', '')) for part in row.get('content', [])
+                   if isinstance(part, dict) and part.get('type') in ('text', 'input_text'))
+               for row in messages)
+
+
+def _check_complete_request(messages, sampling, *, visual):
+    """Budget the actual schema-bearing messages, never their shorter precursor.
+
+    This is deliberately labelled a character estimate. The pinned server still
+    counts template/image tokens exactly and reserves final-answer capacity.
+    """
+    visible = [{'role': row.get('role'), 'content': row.get('content', '')} for row in messages]
+    if bounded_messages(messages, **conversation_budget(sampling), allow_images=visual) != visible:
+        raise LocalServiceError('The complete task, schema and evidence must fit in the configured context.',
+                                failure_kind='context')
 
 
 def _diagnostic_nodes(nodes):
@@ -301,7 +322,15 @@ class StrataToolClient(QwenReasonedToolClient):
             if response.get('type') != 'json_schema' or 'schema' not in response:
                 raise LocalServiceError('Unsupported Strata structured-output contract.', failure_kind='configuration')
             schema = _schema_copy(response['schema'])
+            before_schema = _text_characters(payload['messages'])
             payload['messages'] = _schema_prompt_messages(payload['messages'], schema)
+            _check_complete_request(payload['messages'], self.sampling, visual=self.supports_images)
+            submitted = _text_characters(payload['messages'])
+            self.last_metrics['agent_submitted_text_characters'] = submitted
+            self.last_metrics['agent_schema_text_characters'] = submitted - before_schema
+            self.last_metrics['agent_context_preflight_method'] = 'complete_text_estimate_server_tokenizes'
+            self.last_metrics['agent_context_capacity'] = self.sampling['context_size']
+            self.last_metrics['agent_requested_reasoning_budget_tokens'] = self.reasoning_budget_tokens if thinking else 0
             self.last_metrics['agent_structured_reasoning_protocol'] = 'strata_host_json_schema'
             self.last_metrics['agent_schema_validation_location'] = 'host'
         payload['cache_prompt'] = True
@@ -378,20 +407,16 @@ class StrataToolClient(QwenReasonedToolClient):
         finally:
             self._active_cancel = None
 
+    @compile_provider_request("schema")
     def _structured_json(self, model, messages, cancel, schema, *, visual=False, thinking=None):
         """Buffer one complete public object; no invalid prefix reaches a tool."""
-        from jsonschema import Draft202012Validator
-        from jsonschema.exceptions import ValidationError
         if cancel.is_set():
             return None
         if visual and not self.supports_images:
             raise LocalServiceError('Structured visual decisions require an explicit local vision capability.',
                                     failure_kind='configuration')
         schema = _schema_copy(schema)
-        visible = [{'role': row.get('role'), 'content': row.get('content', '')} for row in messages]
-        if bounded_messages(messages, **conversation_budget(self.sampling), allow_images=visual) != visible:
-            raise LocalServiceError('The complete task and evidence must fit in the configured context.',
-                                    failure_kind='context')
+        _check_complete_request(_schema_prompt_messages(messages, schema), self.sampling, visual=visual)
         effective = self._effective_thinking(thinking)
         routine = self._routine_structure() if thinking is None and not visual else None
         previous = getattr(self, '_routine_reasoning_scope', None)
@@ -407,21 +432,22 @@ class StrataToolClient(QwenReasonedToolClient):
             if self.last_metrics.get('agent_provider_finish_reason') not in {'stop', 'eos', 'eos_token'}:
                 raise LocalGenerationError('Strata structured output has no successful completion marker.',
                     finish_reason='incomplete_stream', partial_text=raw, metrics=dict(self.last_metrics))
+            validation = None
             try:
                 parsed = parse_structured_json(raw)
                 self.last_metrics['agent_structured_json'] = deepcopy(parsed.audit)
                 value = parsed.value
-                Draft202012Validator(schema).validate(value)
-            except (ValueError, RecursionError, ValidationError) as exc:
+                validation = schema_diagnostics(value, schema)
+            except (ValueError, RecursionError) as exc:
                 if isinstance(exc, StructuredJSONError):
                     self.last_metrics['agent_structured_json'] = deepcopy(exc.audit)
+                validation = public_response_diagnostic(raw, schema)
+            if validation is not None:
                 self.last_metrics['agent_structured_validation'] = 'rejected'
                 failure = LocalServiceError('Strata returned invalid structured data; no action was emitted.',
                                             failure_kind='response_format')
                 failure.public_response = raw
-                path, _ = _diagnostic_path('/' + '/'.join(str(p) for p in getattr(exc, 'absolute_path', [])), schema)
-                failure.response_validation = {'validator': getattr(exc, 'validator', 'json'), 'path': path,
-                    'category': 'schema_violation' if isinstance(exc, ValidationError) else 'invalid_json'}
+                failure.response_validation = validation
                 self.last_metrics['agent_response_validation'] = deepcopy(failure.response_validation)
                 raise failure from None
             self.last_metrics['agent_structured_validation'] = 'accepted'
@@ -429,6 +455,12 @@ class StrataToolClient(QwenReasonedToolClient):
         finally:
             self._active_cancel = None
             self._routine_reasoning_scope = previous
+
+    def repair_structured_response(self, model, public_response, schema, cancel, *, diagnostic=None,
+                                   failed_fingerprints=()):
+        from .structured_response import repair_structured_response
+        return repair_structured_response(self, model, public_response, schema, cancel,
+            diagnostic=diagnostic, failed_fingerprints=failed_fingerprints)
 
     def _structured_evidence(self, model, messages, cancel, schema):
         value = self._structured_json(model, messages, cancel, schema)

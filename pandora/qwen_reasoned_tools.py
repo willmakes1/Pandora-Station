@@ -15,8 +15,8 @@ LOOKUP_OPERATIONS = frozenset({'list', 'list_artifacts', 'read', 'read_lines', '
 
 
 def validate_reasoning_budget(value):
-    if type(value) is not int or not 64 <= value <= 16384:
-        raise ValueError('Internal reasoning budget must be an integer from 64 to 16384 tokens.')
+    if type(value) is not int or not 64 <= value <= 131072:
+        raise ValueError('Internal reasoning budget must be an integer from 64 to 131072 tokens.')
     return value
 
 
@@ -134,7 +134,7 @@ class QwenReasonedToolClient(LlamaCppClient):
         inspection = scope in {'arguments', 'idle_agenda_arguments'} and (
             context.get('action') in {'read_self', 'read_skill'} or
             (context.get('action') == 'mini_task' and context.get('operation') in LOOKUP_OPERATIONS))
-        ceiling = 256 if route else 512 if inspection else self.reasoning_budget_tokens
+        ceiling = 1280 if route else 2560 if inspection else self.reasoning_budget_tokens
         budget = min(self.reasoning_budget_tokens, ceiling)
         if isinstance(max_tokens, int) and max_tokens > 0:
             budget = min(budget, max_tokens * 3 // 4)

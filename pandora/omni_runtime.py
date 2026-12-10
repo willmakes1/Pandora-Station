@@ -19,6 +19,7 @@ from .config import ROOT, DATA
 from .conversation import (OllamaClient, LocalServiceError, MODEL_TIMEOUT,
                            validated_sampling, bounded_messages, conversation_budget, _object_schema)
 from .generation_diagnostics import tracked_generation
+from .harness_templates import compile_provider_request
 from .omni_cache import MODEL_ID
 
 PYTHON = ROOT / '.venv-omni' / 'Scripts' / 'python.exe'
@@ -351,6 +352,7 @@ class OmniClient(OllamaClient):
         self.last_metrics = {'agent_warmup_seconds': time.perf_counter() - started}
         return dict(self.last_metrics)
 
+    @compile_provider_request("schema")
     @tracked_generation
     def _ollama_chat(self, model, messages, cancel, *, schema=None, thinking=None):
         from .agent_runtime import _ThinkingFilter, current_planning_reasoning

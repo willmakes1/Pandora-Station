@@ -8,7 +8,7 @@ import sys
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--app-root', required=True, type=Path)
-    parser.add_argument('--work-disk-gib', type=int, default=6)
+    parser.add_argument('--work-disk-gib', type=int, default=32)
     args = parser.parse_args()
     root = args.app_root.resolve()
     if not (root / 'pandora/config.py').is_file():

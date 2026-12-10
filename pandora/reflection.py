@@ -267,8 +267,8 @@ class ReflectionPolicy:
             if type(getattr(self, name)) is not bool:
                 raise ReflectionError(f"{name} must be a boolean.")
         if self.allow_knowledge or self.allow_owner_email:
-            from .optional_integrations import kairograph_capabilities
-            capabilities = kairograph_capabilities()
+            from .optional_integrations import integration_capabilities
+            capabilities = integration_capabilities()
             if not capabilities['knowledge']:
                 object.__setattr__(self, 'allow_knowledge', False)
             if not capabilities['email']:
@@ -379,6 +379,9 @@ class ReflectionEngine:
         from .idle_agenda import working_agenda
         data = {"type": "untrusted_reflection_context", "state": self.state.snapshot(),
                 "agenda": working_agenda(self.memory.current_agenda(), context), "context": context}
+        ready = self.memory.harness_work_queue()
+        if ready:
+            data['ready_work'] = ready
         from .prompt_layout import planner_json
         _json(data, MAX_CONTEXT_CHARS)  # Preserve the existing finite-data/size gate.
         encoded = planner_json(data)
@@ -403,12 +406,13 @@ class ReflectionEngine:
             "You may revise the agenda for continuity, or choose a normal activity instead. Do not nag or repeat questions. "
             "No shell, host code, arbitrary tools or host paths, model choices, downloads, or external communications except the enabled owner-only email_owner tool. "
             f"Allowed actions: {', '.join(actions)}. Exact parameter schemas: "
-            'read_self:{"section":"capabilities|tools|schema|entities|claims|skills|skill_tests|code_jobs|repairs|activities|drafts|references|libraries|approved_facts|configuration|architecture|state|persona|history|agenda|artifacts|tasks",'
+            'read_self:{"section":"capabilities|tools|schema|entities|claims|skills|skill_tests|code_jobs|repairs|activities|drafts|references|libraries|approved_facts|configuration|architecture|state|persona|history|agenda|artifacts|tasks|work_items|harness_workflows|harness_runs",'
             '"query":"optional text","id":"optional exact id","offset":0,"limit":5,"pointer":"optional / plus actual JSON keys/indices","compare_to":"second config id; offset0/no query","view":"optional fields: config paths/types, no pointer/compare_to"} (bounded own-data inspection; no external service or arbitrary query). '
             'update_skill:{"id":"lowercase_identifier","name":"<=120 chars","description":"<=1000 chars",'
             '"steps":[{"action":"primitive action","parameters":{}}],"expected_revision":0} (0 creates; current revision updates). '
             'A skill definition has exactly one of steps (1–4 primitive actions) OR code (JavaScript source <=262144 chars). '
             'compare_plan: id,activity_ids compares selected saved records with a completed task plan; no inference or execution. Matched/pending is historical evidence, not whole-task completion. '
+            'Saved work: read_self work_items/harness_workflows/harness_runs reads exact records or searches; mini_task harness manages these via its documented schema. Ready work is optional, not a forced agenda. Focus a chosen task, run its pinned workflow, verify real results and then save completion with the current task revision and actual activity_ids; graph execution alone does not prove task success. '
             'Topic knowledge: read_self libraries query=needed topic; retrieve exact cards only when relevant. mini_task library manages cited revisions. Discover slicer_profiles then slice_model/validate_gcode for local G-code, never physical dispatch. '
             'mini_task: list(offset?,limit?); read(path,offset?,limit?) and blender_help(offset?,limit?) return pages with next_offset; write/append(path,content); edit(path,old,new) replaces one unique exact string, preserving tests; delete(path); run_python/run_blender(path,args?:string[],timeout_seconds?) run saved .py. list_artifacts(path?,offset?,limit?) lists /data (limit<=15 keeps a page fully visible); inspect_artifact(path,offset?,limit?) reads actual hashes,dimensions,text; review_artifact(path,goal) asks local vision to critique a saved image (fallible). import_asset(source:reference|image,id:observedID) copies verified original bytes into /data/imports without extracting or executing. /work16MiB, /data4GiB files. VM execution only, no host commands/network. Verify actual results. '
             + (BLENDER_SCENE_DISCOVERY if 'mini_task' in actions else '') +
@@ -496,7 +500,7 @@ class ReflectionEngine:
             if plan["action"] == "email_owner" and not self.policy.allow_owner_email:
                 raise ReflectionError("Owner email is disabled.")
             if plan["action"] == "read_knowledge" and not self.policy.allow_knowledge:
-                raise ReflectionError("Reading KairoGraph is disabled.")
+                raise ReflectionError("Reading external knowledge is disabled.")
             if plan["action"] in LEARNING_ACTIONS and not self.policy.allow_learning:
                 raise ReflectionError("Own-memory adaptation is disabled.")
             if plan["action"] == "read_skill" and not (self.policy.allow_learning or self.policy.allow_skills):
@@ -637,7 +641,7 @@ class ReflectionEngine:
             if action == "email_owner" and not self.policy.allow_owner_email:
                 raise ReflectionError("Owner email is disabled.")
             if action == "read_knowledge" and not self.policy.allow_knowledge:
-                raise ReflectionError("Reading KairoGraph is disabled.")
+                raise ReflectionError("Reading external knowledge is disabled.")
             if action in LEARNING_ACTIONS and not self.policy.allow_learning:
                 raise ReflectionError("Own-memory adaptation is disabled.")
             if action == "read_skill" and not (self.policy.allow_learning or self.policy.allow_skills):

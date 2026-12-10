@@ -16,7 +16,7 @@ import subprocess
 from .cache import SPECS
 
 GIB = 1024 ** 3
-DEFAULT_VM_DISK_GIB = 6
+DEFAULT_VM_DISK_GIB = 32
 DEFAULT_WORKSPACE_QUOTA_BYTES = 400_000_000_000
 CORE_MODELS = (
     'qwen35-9b-q4', 'qwen35-9b-projector-f16',
@@ -108,7 +108,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
                      workspace_quota_bytes=DEFAULT_WORKSPACE_QUOTA_BYTES):
     """Recommend a conservative profile; user approval must precede acquisition.
 
-    The 6 GiB private artifact volume, the host WSL VHD capacity, and Pandora's
+    The 32 GiB private artifact volume, the host WSL VHD capacity, and Pandora's
     400 GB accounting quota are separate. This records a future provisioning
     preference; it does not resize any existing filesystem.
     """
@@ -146,7 +146,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     settings = {
         'agent_provider': 'llama_cached', 'agent_model': reasoner,
         'agent_context': 65536, 'enable_thinking': True,
-        'agent_reasoning_budget': 16384,
+        'agent_reasoning_budget': 65536,
         'agent_temperature': 1.0, 'agent_top_p': 0.95,
         'agent_top_k': 20, 'agent_min_p': 0.0,
         'agent_qwen4_engine': 'strata' if strata_supported(hardware, primary) else 'llama_cpp_qwen4', 'agent_qwen4_mtp': False,
@@ -276,7 +276,9 @@ def installation_readiness(plan, *, project_root=None, cache=None):
         # Match cached_llama.legacy_runtime_executable's local-first policy.
         local_server = data / 'runtime/llama.cpp/llama-server.exe'
         external = not local_server.is_file()
-        server = root.parent / 'KairoGraph/tools/llama.cpp/llama-server.exe' if external else local_server
+        from .optional_integrations import external_cache_path
+        server = external_cache_path('tools/llama.cpp/llama-server.exe', local_server, root=root) if external else local_server
+        external = external and server != local_server
         files_status('reasoning', 'llama.cpp runtime',
                      [server], external=external)
     elif engine in {'llama_cpp_qwen4', 'rustingstrata'}:

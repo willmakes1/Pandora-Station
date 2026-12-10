@@ -6,6 +6,10 @@ QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
 
 def runtime_choices(model):
     """Return (stored value, display label) pairs for supported combinations."""
+    if isinstance(model, str) and model.startswith('ollama:'):
+        return (('ollama', 'Ollama · installed local model'),)
+    if model == 'gemma4-e2b-huihui-qat':
+        return (('auto', 'llama.cpp · Gemma profile'),)
     if model == QWEN4_MODEL_ID:
         return (
             ('llama_cpp_qwen4', 'llama.cpp · Qwen4 native'),
@@ -35,7 +39,7 @@ def runtime_engine_for(settings, model=None):
         choices = settings.get('agent_model_engines', {})
         if not isinstance(choices, dict):
             raise ValueError('Per-model runtime choices must be a mapping.')
-        engine = choices.get(model, 'auto')
+        engine = choices.get(model, 'ollama' if isinstance(model, str) and model.startswith('ollama:') else 'auto')
     if engine not in [value for value, _ in runtime_choices(model)]:
         raise ValueError(f'Runtime {engine!r} is not supported for model {model!r}.')
     return engine

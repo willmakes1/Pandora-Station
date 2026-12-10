@@ -117,7 +117,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.history = []
         self._active_turn = {}
         self.listened = set()
-        self.settings = load_settings()
+        self.settings = load_settings(startup=True)
         self.initialize_visual_trials()
         for runtime in (self.speech, self.live_speech, self.asr):
             runtime.enabled = bool(self.settings.get('speech_models_enabled', True))
@@ -267,6 +267,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.restore_last_image()
         from .idle_runtime import IdleCoordinator
         self.idle = IdleCoordinator(self, start_timer=False, storage=self.storage, initialize=False)
+        if hasattr(window, 'kanban_panel'):
+            from .kanban_controller import KanbanController
+            self.kanban = KanbanController(self)
         self.memory_status_timer = QTimer(window)
         self.memory_status_timer.setInterval(1000)
         self.memory_status_timer.timeout.connect(self._poll_memory_status)
@@ -1157,7 +1160,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 self.settings["asr_path"] = str(self.cache.resolve("asr_small"))
             except CacheMissing:
                 # Only this known sibling cache is inspected, and it is never written.
-                candidate = ROOT.parent / "KairoGraph/models/asr/faster-whisper-medium"
+                from .optional_integrations import external_cache_path
+                candidate = external_cache_path("models/asr/faster-whisper-medium", DATA / "models/asr/faster-whisper-medium")
                 if (candidate / "model.bin").is_file():
                     self.settings["asr_path"] = str(candidate)
 
@@ -1919,9 +1923,18 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
 
     def deactivate_harley(self):
         """Stop the local session without inference, then follow normal app shutdown."""
-        self.reset_image_dialog()
         if self._closed:
             return
+        # Review embedded editor drafts before stopping workers or closing memory.
+        # The window's Close event reaches this method through the recovery guard.
+        if (getattr(self, 'kanban', None) is not None and self._deactivation is None
+                and not getattr(self.window, '_harness_close_approved', False)):
+            def approved():
+                self.window._harness_close_approved = True
+                self.deactivate_harley()
+            self.kanban.confirm_close(approved)
+            return
+        self.reset_image_dialog()
         if self._deactivation is not None:
             if self._deactivation['phase'] != 'failed':
                 return

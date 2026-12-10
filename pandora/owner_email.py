@@ -1,4 +1,4 @@
-"""Owner-only mail through a fixed KairoGraph bridge; no recipient or host paths.
+"""Owner-only mail through a user-selected transport; no recipient or host paths.
 
 Only owned graph assets and hash-checked files from the configured VM are staged.
 Durable content receipts and bridge idempotency survive cancellation and restart.
@@ -9,10 +9,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import subprocess
 import threading
 
-from .config import ROOT
 from .drafts import owned_root
 from .owned_trash import _clean
 
@@ -74,30 +72,23 @@ def validate_email_request(params):
 
 
 def bridge(request):
-    """One fixed local program; no shell, model-selected command or credentials."""
-    folder = _clean(ROOT.parent / 'KairoGraph', directory=True)
-    interpreter = _clean(folder / '.venv' / 'Scripts' / 'python.exe', directory=False)
-    if not interpreter.is_file():
-        raise RuntimeError('The local KairoGraph email bridge environment is unavailable.')
+    """Use the user-configured SMTP account, or an installed private adapter."""
+    from .email_settings import is_configured
+    if is_configured():
+        from .email_transport import dispatch
+        return dispatch(request)
+    from importlib import import_module
+    private_name = __package__ + '.private_owner_email'
     try:
-        result = subprocess.run([str(interpreter), '-m', 'kairograph.owner_email_bridge'],
-            input=json.dumps(request, ensure_ascii=False), text=True, encoding='utf-8',
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(folder),
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=120, check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError('Email delivery status is unknown after the bridge timed out; check the receipt instead of sending again.') from exc
-    try:
-        value = json.loads(result.stdout)
-    except (ValueError, TypeError) as exc:
-        raise RuntimeError('Email bridge returned no valid receipt; delivery is unconfirmed.') from exc
-    if not isinstance(value, dict):
-        raise RuntimeError('Email bridge returned an invalid receipt.')
-    # Do not forward arbitrary stderr, local paths, SMTP config or recipients.
-    keys = {'ok', 'receipt_id', 'idempotency_key', 'status', 'subject', 'created_at', 'updated_at', 'sent_at',
-            'error', 'attachments', 'inline_images', 'message_id', 'can_send', 'owner_configured',
-            'recipient_count', 'max_attachment_bytes', 'max_files', 'allowed_extensions',
-            'delivery', 'inbox_delivery_confirmed', 'automatic_retry', 'owner_only'}
-    return {key: value[key] for key in keys if key in value}
+        private_bridge = import_module(private_name).bridge
+    except ModuleNotFoundError as exc:
+        if exc.name != private_name:
+            raise
+        if request.get('action') == 'setup':
+            from .email_settings import setup_status
+            return setup_status()
+        raise RuntimeError('Configure an email account in Email settings before sending.') from None
+    return private_bridge(request)
 
 
 def _cancelled(cancel):
@@ -216,6 +207,11 @@ def execute_email(params, *, memory, activity_id, cancel=None, storage=None, vm_
                     staged.append(record)
             if receipt_path.exists():
                 saved = json.loads(receipt_path.read_text('utf-8'))
+                # Do not replay a completed or uncertain delivery through a new
+                # transport/account. Explicit status lookup remains available.
+                previous = saved.get('receipt')
+                if isinstance(previous, dict) and previous.get('status') in {'sent', 'queued', 'unknown'}:
+                    return dict(previous)
             else:
                 key = 'pandora-' + hashlib.sha256(str(activity_id).encode('utf-8')).hexdigest()
                 saved = {'idempotency_key': key, 'content_sha256': digest, 'activity_id': str(activity_id)}

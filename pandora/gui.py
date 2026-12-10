@@ -40,6 +40,7 @@ QFrame#subtleCard { background: #141923; border: 1px solid #252D3C; border-radiu
 QLabel { background: transparent; }
 QToolTip { background: #202838; color: #E2E6EC; border: 1px solid #52627F; padding: 7px; }
 QLabel#brand { font-size: 19px; font-weight: 700; letter-spacing: 1px; color: #F1F3FA; }
+QLabel#brandStation { font-size: 12px; font-weight: 600; letter-spacing: 4px; color: #A6B5D0; }
 QLabel#title { font-size: 26px; font-weight: 600; color: #F1F3FA; }
 QLabel#section { font-size: 15px; font-weight: 600; color: #EEF0FA; }
 QLabel#eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 2px; color: #8F9CB8; }
@@ -225,7 +226,7 @@ class GeneratedImageViewer(QDialog):
         # Windows. MainWindow instead manages this top-level window explicitly.
         super().__init__(None, Qt.WindowType.Window)
         self.setObjectName("imageViewer")
-        self.setWindowTitle("Pandora · Generated image")
+        self.setWindowTitle("Pandora Station · Generated image")
         self.setModal(False)
         self.setStyleSheet(STYLE + "QDialog#imageViewer { background: #090C11; }")
         self.image_path = ""
@@ -561,6 +562,7 @@ class MainWindow(QMainWindow):
                 if path.exists():
                     QFontDatabase.addApplicationFont(str(path))
         self.setWindowTitle("Pandora Station")
+        QApplication.setApplicationDisplayName("Pandora Station")
         self.resize(1430, 940)
         self.setMinimumSize(1050, 740)
         self.setStyleSheet(STYLE)
@@ -619,20 +621,40 @@ class MainWindow(QMainWindow):
         outer.setSpacing(0)
         rail = QFrame()
         rail.setObjectName("rail")
-        rail.setFixedWidth(188)
+        rail.setFixedWidth(168)
         rail_layout = QVBoxLayout(rail)
-        rail_layout.setContentsMargins(15, 27, 15, 20)
+        rail_layout.setContentsMargins(10, 24, 10, 18)
         rail_layout.setSpacing(8)
-        rail_layout.addWidget(label("◈  PANDORA", "brand"))
-        rail_layout.addSpacing(36)
-        self.nav_buttons = []
-        for index, text in enumerate(("◉   Harley Qwen", "♫   Voice samples", "▦   Models", "◇   Persona lab", "◎   AI Agent", "▧   Images", "▤   Memory")):
-            nav = button(text, lambda checked=False, i=index: self._navigate(i), "nav")
+        brand = QWidget(); brand.setAccessibleName("Pandora Station")
+        brand_layout = QVBoxLayout(brand); brand_layout.setContentsMargins(4, 0, 0, 0); brand_layout.setSpacing(0)
+        brand_layout.addWidget(label("PANDORA", "brand"))
+        brand_layout.addWidget(label("STATION", "brandStation"))
+        rail_layout.addWidget(brand)
+        rail_layout.addSpacing(22)
+        self.nav_buttons = [None] * 8
+        self.page_ids = ('harley', 'samples', 'models', 'persona', 'agent', 'images', 'memory', 'kanban')
+        self.sidebar_order = ('harley', 'kanban', 'persona', 'agent', 'models', 'memory', 'images', 'samples')
+        navigation = {
+            'harley': ('◉   Harley', 'Conversation, avatar and live activity.'),
+            'kanban': ('▥   Kanban', 'Task board, Harness graph, editable prompts, schemas, and import/export.'),
+            'persona': ('◇   Persona Lab', 'Identity, personality and initialization prompts.'),
+            'agent': ('◎   Agent Config', 'Reasoning models, providers and inference settings.'),
+            'models': ('▦   Models', 'Cached models and optional downloads.'),
+            'memory': ('▤   Memory', 'Knowledge, skills, recovery and project cleanup.'),
+            'images': ('▧   Images', 'Generate images and browse saved work.'),
+            'samples': ('♫   Voice samples', 'Optional reference audio and voice training.'),
+        }
+        for key in self.sidebar_order:
+            index = self.page_ids.index(key)
+            text, tip = navigation[key]
+            nav = button(text, lambda checked=False, key=key: self._navigate(key), "nav")
             nav.setCheckable(True)
+            nav.setAccessibleName(text.split('   ', 1)[-1])
+            nav.setToolTip(tip)
             if index == 4:
                 nav.setProperty("nextTurnPreference", True)
             rail_layout.addWidget(nav)
-            self.nav_buttons.append(nav)
+            self.nav_buttons[index] = nav
         rail_layout.addStretch()
         outer.addWidget(rail)
         content = QVBoxLayout()
@@ -664,6 +686,9 @@ class MainWindow(QMainWindow):
         self.memory_panel.action_requested.connect(self.memory_action_requested.emit)
         self.memory_panel.save_requested.connect(lambda: self.save_memory_requested.emit(self.settings()))
         self.pages.addWidget(self.memory_panel)
+        from .kanban_ui import KanbanPanel
+        self.kanban_panel = KanbanPanel()
+        self.pages.addWidget(self.kanban_panel)
         content.addWidget(self.pages, 1)
         footer = QHBoxLayout()
         footer.setContentsMargins(27, 9, 27, 12)
@@ -677,7 +702,9 @@ class MainWindow(QMainWindow):
 
     def _navigate(self, index):
         # Retain the old Avatar page route for local preview/desktop launchers.
-        legacy_avatar = index == 7
+        legacy_avatar = isinstance(index, int) and index == 7
+        if isinstance(index, str):
+            index = self.page_ids.index(index)
         if legacy_avatar:
             index = 0
         self.pages.setCurrentIndex(index)
@@ -702,6 +729,18 @@ class MainWindow(QMainWindow):
             self._ensure_avatar()
 
     def closeEvent(self, event):
+        confirm = getattr(getattr(self, 'kanban_panel', None), 'confirm_close', None)
+        if confirm and not getattr(self, '_harness_close_approved', False):
+            reviewing = [True]
+            def approved():
+                self._harness_close_approved = True
+                if not reviewing[0]:
+                    self.close()
+            confirm(approved)
+            reviewing[0] = False
+            if not getattr(self, '_harness_close_approved', False):
+                event.ignore()
+                return
         self.close_generated_image_viewer()
         super().closeEvent(event)
 
@@ -782,7 +821,7 @@ class MainWindow(QMainWindow):
         self.avatar_host = QWidget()
         self.avatar_layout = QVBoxLayout(self.avatar_host)
         self.avatar_layout.setContentsMargins(0, 0, 0, 0)
-        self.avatar_host.setMinimumHeight(240)
+        self.avatar_host.setMinimumHeight(150)
         stage_layout.addWidget(self.avatar_host, 1)
         self.reference_status = label("", "muted")
         self.reference_status.setParent(stage)
@@ -792,7 +831,6 @@ class MainWindow(QMainWindow):
         conversation_layout.setContentsMargins(14, 12, 14, 12)
         conversation_layout.setSpacing(6)
         title_row = QHBoxLayout()
-        title_row.addWidget(label("Conversation", "section"))
         self.metrics_label = label("First audio —   ·   Response —", "muted", True)
         self.metrics_label.setMinimumWidth(0)
         self.metrics_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -922,21 +960,17 @@ class MainWindow(QMainWindow):
         controls.addStretch()
         controls.addWidget(self.send_button)
         conversation_layout.addLayout(controls)
-        self.conversation_splitter.addWidget(conversation)
-        self.conversation_splitter.setStretchFactor(0, 3)
-        self.conversation_splitter.setStretchFactor(1, 2)
-        self.conversation_splitter.setSizes([440, 330])
-        self.studio_splitter.addWidget(self.conversation_splitter)
+        self.prompt_panel = conversation
         self.harley_details = QTabWidget()
-        self.harley_details.setMinimumWidth(320)
-        self.harley_details.setMaximumWidth(430)
         self.harley_details.setDocumentMode(True)
+        self.harley_details.addTab(conversation, "Prompt")
+        self.harley_details.setTabToolTip(0, "Conversation, attachments and microphone controls. Clearing chat does not clear memory or work.")
         from .activity_overview_ui import ActivityOverview
         self.activity_overview = ActivityOverview()
         self.activity_overview.refresh_requested.connect(self.activity_overview_requested)
         self.activity_overview.questions_requested.connect(self.questions_requested)
-        self.harley_details.addTab(self.activity_overview, "Activity")
-        self.harley_details.tabBar().setStyleSheet("QTabBar::tab { padding: 10px 9px; }")
+        self.harley_details.addTab(self.activity_overview, "Agenda")
+        self.harley_details.tabBar().setStyleSheet("QTabBar::tab { padding: 8px 12px; }")
         from .state_dashboard import StateDashboard
         self.state_dashboard = StateDashboard()
         self.harley_details.addTab(self.state_dashboard, "State")
@@ -1023,15 +1057,19 @@ class MainWindow(QMainWindow):
         inspector.setWidget(inspector_body)
         self.inspector_scroll = inspector
         self.harley_details.addTab(inspector, "Voice")
-        self.harley_details.addTab(self._avatar_controls_page(), "Character")
-        self.studio_splitter.insertWidget(0, self.harley_details)
+        self.harley_details.insertTab(2, self._avatar_controls_page(), "Character")
+        self.harley_details.setCurrentIndex(0)
+        self.conversation_splitter.addWidget(self.harley_details)
+        self.conversation_splitter.setStretchFactor(0, 1)
+        self.conversation_splitter.setStretchFactor(1, 2)
+        self.conversation_splitter.setSizes([240, 500])
+        self.studio_splitter.addWidget(self.conversation_splitter)
         from .generation_rain import GenerationRain
         self.generation_rain = GenerationRain(floating=False)
         self.studio_splitter.addWidget(self.generation_rain)
-        self.studio_splitter.setStretchFactor(0, 0)
-        self.studio_splitter.setStretchFactor(1, 3)
-        self.studio_splitter.setStretchFactor(2, 1)
-        self.studio_splitter.setSizes([330, 760, 340])
+        self.studio_splitter.setStretchFactor(0, 6)
+        self.studio_splitter.setStretchFactor(1, 5)
+        self.studio_splitter.setSizes([760, 640])
         layout.addWidget(self.studio_splitter, 1)
         return page
 
@@ -1131,7 +1169,7 @@ class MainWindow(QMainWindow):
         actions.addWidget(button("▷ Listen", lambda: self._sample_action(self.sample_play_requested)))
         actions.addWidget(button("Edit transcript", lambda: self._sample_action(self.sample_transcript_requested)))
         self.use_reference_button = button("Use reference", lambda: self._sample_action(self.sample_use_requested), "primary")
-        self.use_reference_button.setToolTip("Choose this clip and open the Voice controls in Harley Qwen. Click Preview voice there to generate an audition; no model training.")
+        self.use_reference_button.setToolTip("Choose this clip and open the Voice tab in Harley. Click Preview voice there to generate an audition; no model training.")
         actions.addWidget(self.use_reference_button)
         layout.addLayout(actions)
         return page
@@ -1182,6 +1220,20 @@ class MainWindow(QMainWindow):
         self.enable_thinking.setProperty("nextTurnPreference", True)
         self.enable_thinking.setToolTip("Allow extended reasoning for supported chat replies and Harley’s next native Qwen work or self-assessment turn. Changes apply on the next turn without refreshing and can increase response time.")
         self.enable_thinking.setChecked(False)
+        # The level menu is the visible control. The hidden checkbox keeps the
+        # on/off state other views follow; OFF turns reasoning off.
+        self._agent_reasoning_effort = DEFAULTS['agent_reasoning_effort']
+        self.agent_reasoning_level_label = label('Reasoning level', 'muted')
+        self.agent_reasoning_level = QComboBox()
+        self.agent_reasoning_level.setProperty('nextTurnPreference', True)
+        for text, value in (('OFF', 'off'), ('LOW', 'low'), ('HIGH', 'high'), ('XHIGH', 'xhigh')):
+            self.agent_reasoning_level.addItem(text, value)
+        self.agent_reasoning_level.setToolTip('OFF answers without extended reasoning. LOW, HIGH and XHIGH set the Qwen4 reasoning level '
+            '(Strata and llama.cpp); other models treat any level as on. Thinking tokens per decision still caps the length. '
+            'Applies on the next turn; higher levels can increase response time.')
+        self.agent_reasoning_level.currentIndexChanged.connect(self._select_reasoning_level)
+        self.enable_thinking.toggled.connect(lambda _checked: self._sync_reasoning_level())
+        self._sync_reasoning_level()
         self.agent_cpu = QCheckBox("Run Ollama on CPU")
         self.agent_cpu.setToolTip("Keep Ollama on CPU to reserve GPU memory for speech.")
         self.agent_cpu.setChecked(False)
@@ -1238,7 +1290,7 @@ class MainWindow(QMainWindow):
         self.kokoro_device.addItem('Fast voice · CPU', 'cpu')
         self.kokoro_device.addItem('Fast voice · Speech GPU', 'cuda')
         self.kokoro_device.setToolTip('Compute for the fast Kokoro voice. Studio has its own compute and GPU selection.')
-        open_agent = button("Open AI Agent  →", lambda: self._navigate(4), "quiet")
+        open_agent = button("Open Agent Config  →", lambda: self._navigate(4), "quiet")
         open_agent.setProperty("nextTurnPreference", True)
         agent_fields.addWidget(open_agent)
         agent_fields.addWidget(label("ASR · compute device", "muted"))
@@ -1387,7 +1439,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(27, 24, 27, 7)
         layout.setSpacing(18)
-        layout.addWidget(section("Persona lab"))
+        layout.addWidget(section("Persona Lab"))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1500,7 +1552,7 @@ class MainWindow(QMainWindow):
         body_layout.addLayout(columns)
         card, contents = panel()
         contents.addWidget(label("More controls", "section"))
-        open_agent = button("Open AI Agent  →", lambda: self._navigate(4), "quiet")
+        open_agent = button("Open Agent Config  →", lambda: self._navigate(4), "quiet")
         open_agent.setProperty("nextTurnPreference", True)
         contents.addWidget(open_agent, alignment=Qt.AlignmentFlag.AlignLeft)
         legacy_button = button("Open original persona lab  ↗", self.legacy_requested.emit, "quiet")
@@ -1518,11 +1570,11 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(27, 24, 27, 7)
         layout.setSpacing(18)
         heading = QHBoxLayout()
-        agent_heading = section("AI Agent")
+        agent_heading = section("Agent Config")
         agent_heading.findChild(QLabel, "title").setWordWrap(True)
         agent_heading.setMinimumWidth(0)
         heading.addWidget(agent_heading, 1)
-        self.save_agent_button = button("Save AI Agent settings", lambda: self.save_agent_requested.emit(self.settings()), "primary")
+        self.save_agent_button = button("Save agent settings", lambda: self.save_agent_requested.emit(self.settings()), "primary")
         self.save_agent_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         heading.addWidget(self.save_agent_button)
         layout.addLayout(heading)
@@ -1568,8 +1620,19 @@ class MainWindow(QMainWindow):
             'This does not change image generation. Takes effect on the next model request; an existing trial batch keeps its saved configuration.')
         runtime_layout.addWidget(label('Strata image understanding', 'muted'))
         runtime_layout.addWidget(self.agent_strata_vision_gpu_device)
+        self.agent_strata_prompt_cache = QCheckBox('Strata prompt reuse · conversation cache')
+        self.agent_strata_prompt_cache.setProperty('nextTurnPreference', True)
+        self.agent_strata_prompt_cache.setChecked(DEFAULTS['agent_strata_prompt_cache'])
+        self.agent_strata_prompt_cache.setToolTip('Strata only. Off (default): every request re-reads its whole prompt; no conversation is parked '
+            'and no prompt checkpoint is kept. On: an exactly matching earlier prompt prefix is reused instead of re-read '
+            '(Qwen4: up to 8,192 MiB of system RAM, checkpoints every 1,024 tokens; Qwen3.6: Strata cache defaults). '
+            'Takes effect on the next model request; the Strata worker restarts once to apply it.')
+        runtime_layout.addWidget(self.agent_strata_prompt_cache)
         runtime_layout.addWidget(self.agent_qwen4_mtp)
+        runtime_layout.addWidget(self.agent_reasoning_level_label)
+        runtime_layout.addWidget(self.agent_reasoning_level)
         runtime_layout.addWidget(self.enable_thinking)
+        self.enable_thinking.setVisible(False)
         self.fast_spoken_replies = QCheckBox('Fast spoken replies')
         self.fast_spoken_replies.setProperty('nextTurnPreference', True)
         self.fast_spoken_replies.setChecked(DEFAULTS['fast_spoken_replies'])
@@ -1683,11 +1746,11 @@ class MainWindow(QMainWindow):
         self.agent_context.setSingleStep(1024)
         self.agent_context.setValue(DEFAULTS['agent_context'])
         self.agent_reasoning_budget = QSpinBox()
-        self.agent_reasoning_budget.setRange(64, 16384)
+        self.agent_reasoning_budget.setRange(64, 131072)
         self.agent_reasoning_budget.setSingleStep(256)
         self.agent_reasoning_budget.setValue(DEFAULTS['agent_reasoning_budget'])
         self.agent_reasoning_budget.setProperty('nextTurnPreference', True)
-        self.agent_reasoning_budget.setToolTip('Cached Qwen only: internal thinking tokens per decision, then the model produces its answer or validated tool call. Routing uses at most 256; read/list, saved-skill invocation and design-history metadata arguments use at most 512. Coding, planning, image-prompt composition and visual review retain this configured allowance. This does not cap code, answer length, tool steps or task duration. Applies on the next turn; larger values increase latency.')
+        self.agent_reasoning_budget.setToolTip('Cached Qwen only: internal thinking tokens per decision, then the model produces its answer or validated tool call. Routing uses at most 1280; read/list, saved-skill invocation and design-history metadata arguments use at most 2560. Coding, planning, image-prompt composition and visual review retain this configured allowance. This does not cap code, answer length, tool steps or task duration. Applies on the next turn; larger values increase latency.')
         for title, field in (("Maximum generated tokens", self.agent_max_tokens), ("Context window · tokens", self.agent_context), ("Thinking tokens · per decision", self.agent_reasoning_budget)):
             sampler_layout.addWidget(label(title, "muted"))
             sampler_layout.addWidget(field)
@@ -2397,13 +2460,16 @@ class MainWindow(QMainWindow):
         self._sync_omni_voice_controls(omni)
         self.attach_image_button.setEnabled(provider_supports_images(provider, self.agent_model.currentData()) and not self._busy)
         self.enable_thinking.setEnabled(not gemma)
-        self.enable_thinking.setVisible(not gemma)
+        self.agent_reasoning_level.setEnabled(not gemma)
+        self.agent_reasoning_level.setVisible(not gemma)
+        self.agent_reasoning_level_label.setVisible(not gemma)
         from .qwen_reasoned_tools import QWEN_MODELS
         self.agent_reasoning_budget.setEnabled(provider == 'llama_cached' and self.agent_model.currentData() in QWEN_MODELS)
         qwen4 = provider == 'llama_cached' and self.agent_model.currentData() == 'qwen4-35b-a3b-q4'
         self._sync_agent_runtime_control()
         self.agent_qwen4_mtp.setEnabled(qwen4 and self.agent_qwen4_engine.currentData() == 'llama_cpp_qwen4')
         self.agent_strata_vision_gpu_device.setEnabled(provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata')
+        self.agent_strata_prompt_cache.setEnabled(provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata')
         self.ollama_endpoint.setEnabled(provider == "ollama")
         self.llama_endpoint.setEnabled(provider == "llama_cpp")
         self.agent_cpu.setEnabled(provider == "ollama")
@@ -2572,6 +2638,21 @@ class MainWindow(QMainWindow):
                 status.setText('Speech disabled · enable Speech models or use Models → Setup.')
             elif status.text().startswith('Speech disabled ·'):
                 status.setText('Microphone off')
+
+    def _select_reasoning_level(self, _index=None):
+        """OFF turns reasoning off; LOW, HIGH and XHIGH turn it on at that level."""
+        level = self.agent_reasoning_level.currentData()
+        if level in ('low', 'high', 'xhigh'):
+            self._agent_reasoning_effort = level
+        self.enable_thinking.setChecked(level != 'off')
+
+    def _sync_reasoning_level(self):
+        """Show the on/off state and remembered level without re-entering selection."""
+        target = self._agent_reasoning_effort if self.enable_thinking.isChecked() else 'off'
+        index = self.agent_reasoning_level.findData(target)
+        if index >= 0 and index != self.agent_reasoning_level.currentIndex():
+            with QSignalBlocker(self.agent_reasoning_level):
+                self.agent_reasoning_level.setCurrentIndex(index)
 
     def _remember_agent_runtime(self, *_args):
         from .model_runtimes import QWEN4_MODEL_ID
@@ -3116,7 +3197,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(card)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(4)
-        title = label("YOU" if role.lower() in ("user", "you") else "PANDORA" if role.lower() == "assistant" else role.upper(), "eyebrow")
+        title = label("YOU" if role.lower() in ("user", "you") else "PANDORA STATION" if role.lower() == "assistant" else role.upper(), "eyebrow")
         title.setStyleSheet("color: #83C7D3;" if role.lower() in ("user", "you") else "color: #ABB5FF;")
         layout.addWidget(title)
         body = label(text, "", True)
@@ -3195,7 +3276,9 @@ class MainWindow(QMainWindow):
             contents.addLayout(row)
             controls = QHBoxLayout()
             identifier = str(model.get("id", ""))
-            controls.addWidget(label(str(model.get("path", "")) or "Local snapshot required", "muted", True), 1)
+            detail = str(model.get("path", "")) or (str(model.get("note", ""))
+                     if "unavailable" in status.lower() else "Local snapshot required")
+            controls.addWidget(label(detail, "muted", True), 1)
             register = button("Use local folder…", lambda checked=False, key=identifier: self.register_requested.emit(key), "quiet")
             register.setEnabled(identifier != "zonos2")
             controls.addWidget(register)
@@ -3490,6 +3573,7 @@ class MainWindow(QMainWindow):
 
     def _microphone_from_shortcut(self):
         self._navigate(0)
+        self.harley_details.setCurrentWidget(self.prompt_panel)
         self.live_session_button.click()
 
     def _browser_from_shortcut(self):
@@ -3537,7 +3621,7 @@ class MainWindow(QMainWindow):
             self.avatar_widget.apply_command(command)
         else:
             self._avatar_commands = (self._avatar_commands + [dict(command)])[-4:]
-            self.avatar_status.setText("Animation queued · open Harley Qwen to view the character.")
+            self.avatar_status.setText("Animation queued · open Harley to view the character.")
 
     def set_avatar_speaking(self, speaking):
         self._avatar_speaking = bool(speaking)
@@ -3605,10 +3689,12 @@ class MainWindow(QMainWindow):
             "portrayal": self.portrayal.currentText(),
             "agent_provider": self.agent_provider.currentData() or "ollama",
             "enable_thinking": self.enable_thinking.isChecked(),
+            "agent_reasoning_effort": self._agent_reasoning_effort,
             "agent_reasoning_budget": self.agent_reasoning_budget.value(),
             "agent_qwen4_engine": self._agent_qwen4_engine_setting,
             "agent_model_engines": dict(self._agent_model_engines),
             "agent_strata_vision_gpu_device": self.agent_strata_vision_gpu_device.currentData() or 'cpu',
+            "agent_strata_prompt_cache": self.agent_strata_prompt_cache.isChecked(),
             "agent_qwen4_mtp": self.agent_qwen4_mtp.isChecked() and self._agent_qwen4_engine_setting == 'llama_cpp_qwen4',
             "fast_spoken_replies": self.fast_spoken_replies.isChecked(),
             "coding_specialist_enabled": self.coding_specialist_enabled.isChecked(),
@@ -3721,8 +3807,11 @@ class MainWindow(QMainWindow):
             self.speech_models_enabled.blockSignals(True)
             self.speech_models_enabled.setChecked(bool(settings["speech_models_enabled"]))
             self.speech_models_enabled.blockSignals(False)
+        if settings.get('agent_reasoning_effort') in ('low', 'high', 'xhigh'):
+            self._agent_reasoning_effort = settings['agent_reasoning_effort']
         if "enable_thinking" in settings:
             self.enable_thinking.setChecked(bool(settings["enable_thinking"]))
+        self._sync_reasoning_level()
         if 'agent_qwen4_engine' in settings:
             self._agent_qwen4_engine_setting = settings['agent_qwen4_engine']
         if 'agent_model_engines' in settings and isinstance(settings['agent_model_engines'], dict):
@@ -3731,6 +3820,8 @@ class MainWindow(QMainWindow):
             self._sync_agent_runtime_control(force=True)
         if 'agent_qwen4_mtp' in settings:
             self.agent_qwen4_mtp.setChecked(bool(settings['agent_qwen4_mtp']))
+        if 'agent_strata_prompt_cache' in settings:
+            self.agent_strata_prompt_cache.setChecked(bool(settings['agent_strata_prompt_cache']))
         if 'fast_spoken_replies' in settings:
             self.fast_spoken_replies.setChecked(bool(settings['fast_spoken_replies']))
         if "coding_specialist_enabled" in settings:

@@ -110,7 +110,7 @@ def validate_health(health, *, context, alias):
 def build_launch(executable, model_path, *, port, context, run_directory, secret,
                  gpu=True, threads=8, threads_batch=12, projector=None, alias=MODEL_ID,
                  gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None,
-                 vision_gpu_device='cpu'):
+                 vision_gpu_device='cpu', prompt_cache=True):
     """Use the native qwen35moe engine path; the caller owns the authenticated worker."""
     from .alternative_runtime import RuntimeLaunch, RuntimeUnsupported, _local_file
     from .gpu_devices import memory_snapshot
@@ -120,7 +120,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         raise RuntimeUnsupported('Strata Qwen3.6 requires its registered model.')
     if mtp_enabled or mtp is not None:
         raise RuntimeUnsupported('This cached Qwen3.6 model has no MTP block; disable MTP.')
-    for name, value, lower, upper in [('port', port, 1, 65535), ('context', context, 512, 65536),
+    for name, value, lower, upper in [('port', port, 1, 65535), ('context', context, 512, 131072),
             ('threads', threads, 1, 256), ('threads_batch', threads_batch, 1, 256),
             ('gpu_reserve_mib', gpu_reserve_mib, 1024, 1048576)]:
         if type(value) is not int or not lower <= value <= upper:
@@ -160,6 +160,11 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     args = ['--native', str(model_path), '--max-context', str(context), '--prefill', 'auto',
             '--mtp', '0', '--kv', KV_FORMAT, '--pool-workers', str(threads),
             '--expert-vram', f'{expert_vram:.3f}', '--vision']
+    if type(prompt_cache) is not bool:
+        raise ValueError('Strata prompt reuse must be explicitly enabled or disabled.')
+    if not prompt_cache:
+        # Owner opt-out (AI Agent tab). Enabled keeps Strata's own cache policy unchanged.
+        args += strata_runtime.prompt_cache_args(False, 0)
     from .strata_vision import build_vision_config
     vision = build_vision_config(executable, model_path, expected_projector,
         threads_batch=threads_batch, vision_gpu_device=vision_gpu_device,

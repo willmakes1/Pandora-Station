@@ -34,7 +34,8 @@ MODEL_FILES = {
         (986833408, 'd77ea8edb2f703d0bfd2a805d8471b1c99b11340c9ae7749fed4b5f2c9de0c48'),
 }
 RUNTIME_DIR = DATA/'runtimes'/('llama-gemma-'+RUNTIME_REVISION)
-CACHED_RUNTIME_SOURCE = ROOT.parent/'KairoGraph'/'tools'/'llama.cpp'
+from .optional_integrations import external_cache_path
+CACHED_RUNTIME_SOURCE = external_cache_path('tools/llama.cpp', DATA/'runtime/llama.cpp')
 # Gemma vision evaluates each image chunk with non-causal attention. llama.cpp
 # requires the entire chunk to fit one physical microbatch; the old 128-token
 # microbatch crashed on desktop screenshots despite small image fixtures passing.

@@ -6,7 +6,7 @@ experience only within the selected model/environment batch.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from copy import deepcopy
 import csv
 import io
@@ -37,6 +37,10 @@ class TrialConfig:
     goal: str = 'Play the game. Your goal is to win.'
     competition_mode: bool = False
     competition_rehearsal: bool = False
+    visual_observer_model: str = ''
+    visual_observer_device: str = 'auto'
+    visual_observer_context: int = 8192
+    model_engines: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         for field in ('model_ids', 'environment_ids'):
@@ -58,6 +62,16 @@ class TrialConfig:
             raise ValueError('Competition Mode must be an explicit boolean.')
         if self.competition_mode and self.competition_rehearsal:
             raise ValueError('Select online Competition Mode or offline rehearsal, not both.')
+        if not isinstance(self.visual_observer_model, str):
+            raise ValueError('The visual observer must be a model identifier or empty for native vision.')
+        from .gpu_devices import validate_selector
+        validate_selector(self.visual_observer_device)
+        if type(self.visual_observer_context) is not int or not 2048 <= self.visual_observer_context <= 131072:
+            raise ValueError('Visual observer context must be from 2048 to 131072 tokens.')
+        if (not isinstance(self.model_engines, dict) or any(key not in self.model_ids or not isinstance(value, str)
+                for key, value in self.model_engines.items())):
+            raise ValueError('Runtime choices must map selected model IDs to runtime identifiers.')
+        object.__setattr__(self, 'model_engines', dict(self.model_engines))
         if (self.competition_mode or self.competition_rehearsal) and (len(self.model_ids) != 1 or self.repetitions != 1
                 or self.carry_notes or self.max_actions != 0):
             raise ValueError('Competition Mode requires one model, one attempt per environment, '
@@ -92,6 +106,10 @@ def compare_results(results):
             'recovered_decisions': sum(r.get('recovered_decisions', 0) for r in rows),
             'inference_recoveries': sum(r.get('inference_recoveries', 0) for r in rows),
             'recovery_pauses': sum(r.get('recovery_pauses', 0) for r in rows),
+            'format_repair_attempts': sum(r.get('format_repair_attempts', 0) for r in rows),
+            'format_repair_successes': sum(r.get('format_repair_successes', 0) for r in rows),
+            'format_repair_seconds': sum(r.get('format_repair_seconds', 0.) for r in rows),
+            'routine_continuations': sum(r.get('routine_continuations', 0) for r in rows),
             'inference_seconds': sum(r['inference_seconds'] for r in rows),
             'environment_seconds': sum(r['environment_seconds'] for r in rows),
             'elapsed_seconds': sum(r['elapsed_seconds'] for r in rows),
@@ -434,13 +452,16 @@ class TrialRunner:
         records = [row for row in records or [] if row.get('total_actions', 0) > before_actions]
         if not step and not records:
             committed = getattr(session, 'last_evidence_commit', None)
-            if isinstance(committed, dict) and committed.get('belief_revisions'):
+            if isinstance(committed, dict) and any(committed.get(key) for key in
+                                                 ('belief_revisions', 'prediction', 'outcome_review')):
                 # Memory was validly committed before a failed/uncertain first
                 # action. Record that fact without claiming the action failed
                 # harmlessly or double-charging the ensuing error's inference.
                 self._event({'type': 'memory_commit', **identity, 'decision_id': decision_id,
                     'evidence_decision_id': committed['evidence_decision_id'],
                     'belief_revisions': deepcopy(committed['belief_revisions']),
+                    **{key: deepcopy(committed[key]) for key in
+                       ('prediction', 'outcome_review', 'prediction_execution') if key in committed},
                     'moves': session.moves, 'resets': session.resets,
                     'total_actions': session.total_actions,
                     'action_receipt_available': False, 'inference_seconds': 0.}, callback)
@@ -459,7 +480,8 @@ class TrialRunner:
             # copied from an unaccepted model response. Preserve revision audit
             # even when an action prefix was journaled before step() returned.
             evidence = {key: deepcopy(step.get(key, receipt.get(key))) for key in
-                ('evidence_decision_id', 'belief_revisions', 'batch_feedback')
+                ('evidence_decision_id', 'belief_revisions', 'batch_feedback',
+                 'prediction', 'outcome_review', 'prediction_execution', 'prediction_review')
                 if step.get(key, receipt.get(key)) is not None}
             self._event({'type': 'checkpoint', **identity, 'decision_id': decision_id,
                 'execution': {key: sequence[key] for key in
@@ -477,7 +499,12 @@ class TrialRunner:
                 'metrics': {} if records else receipt.get('metrics', {})}, callback)
 
     def _evaluation_protocol(self):
-        return {'evidence_protocol': 'public-evidence-bundles-beliefs-v2',
+        return {'evidence_protocol': 'public-evidence-bundles-beliefs-v5',
+            'working_memory': 'relevance_and_dependency_selection_from_current_public_archive',
+            'prediction_policy': 'optional_model_expectation_and_outcome_review; executed_prefix_evidence; no_host_truth_assignment',
+            'reference_policy': 'atomic_aliases_and_exact_lookup; model_authored_lifetimes; scoped_dependency_review',
+            'text_preferences': 'advisory; complete_public_notes_and_responses_retained',
+            'reasoning_policy': 'configured_after_actions_or_conflicts; routine_unchanged_memory_continuations; agent_deep_escalation',
             'evaluation_mode': ('competition' if self.config.competition_mode else
                 'competition_rehearsal' if self.config.competition_rehearsal else
                 'continual_learning' if self.config.carry_notes else 'fresh_attempts'),
@@ -527,6 +554,7 @@ class TrialRunner:
             'moves', 'resets', 'total_actions', 'invalid_decisions', 'transport_failures', 'inference_failures', 'technical_failures',
             'recovered_decisions', 'inference_recoveries', 'recovery_pauses', 'levels_completed', 'win_levels',
             'elapsed_seconds', 'inference_seconds', 'environment_seconds', 'initial_frame_sha256',
+            'format_repair_attempts', 'format_repair_successes', 'format_repair_seconds', 'routine_continuations',
             'arc_score_percent', 'arc_score_status', 'arc_score_provisional', 'arc_methodology_version')
         with io.StringIO(newline='') as stream:
             writer = csv.DictWriter(stream, fieldnames=fields, extrasaction='ignore')
@@ -715,7 +743,7 @@ class TrialRunner:
                                             'sequence': session.state.get('sequence'), 'game_unchanged': True,
                                             **({'native_runtime_diagnostic': diagnostic} if diagnostic else {}),
                                             'diagnostics': self._decision_diagnostics(planner)}, on_event)
-                                        if bad >= RECOVERY_PAUSE_THRESHOLD or inference_failure and not retry_inference:
+                                        if inference_failure and (bad >= RECOVERY_PAUSE_THRESHOLD or not retry_inference):
                                             # Retain the exact live environment, notes and frame. Resume
                                             # retries the decision; no fallback move or RESET is submitted.
                                             recovery_pause = True
@@ -776,6 +804,10 @@ class TrialRunner:
                                     'recovered_decisions': recovered_decisions,
                                     'inference_recoveries': inference_recoveries,
                                     'recovery_pauses': recovery_pauses,
+                                    'format_repair_attempts': getattr(session, 'format_repair_attempts', 0),
+                                    'format_repair_successes': getattr(session, 'format_repair_successes', 0),
+                                    'format_repair_seconds': getattr(session, 'format_repair_seconds', 0.),
+                                    'routine_continuations': getattr(session, 'routine_continuations', 0),
                                     'native_runtime_diagnostics': native_runtime_diagnostics,
                                     'inference_seconds': getattr(session, 'inference_seconds', 0),
                                     'environment_seconds': getattr(session, 'environment_seconds', 0),
@@ -858,7 +890,8 @@ class TrialRunner:
                  'visual_experience.py', 'expert_library.py',
                  'strata_vision.py', 'strata_vision_server.py', 'gpu_resource_leases.py',
                  'vision_messages.py', 'strata_tools.py', 'strata_runtime.py', 'strata_qwen36.py',
-                 'model_runtimes.py', 'structured_json.py', 'arc_environment.py',
+                 'model_runtimes.py', 'structured_json.py', 'structured_response.py', 'trial_models.py',
+                 'model_capabilities.py', 'arc_environment.py',
                  'arc_competition.py', 'arc_competition_worker.py',
                  'arc_environment_worker.py', 'arc_scoring.py', 'conversation.py',
                  'cached_llama.py', 'qwen_reasoned_tools.py', 'action_sequences.py', 'visual_level_stats.py')

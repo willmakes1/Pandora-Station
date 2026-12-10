@@ -20,22 +20,26 @@ class ReflectionPanel(QWidget):
         permissions = QHBoxLayout()
         self.images = QCheckBox('Images')
         self.images.setToolTip('Allow cached local image generation during idle work. Compute settings control GPU sharing and model swapping; this does not authorize new model downloads.')
-        self.knowledge = QCheckBox('Read KairoGraph')
-        self.knowledge.setToolTip('Search the existing local knowledge index through a read-only adapter. No KairoGraph write tools are exposed.')
+        self.knowledge = QCheckBox('Read knowledge bridge')
+        self.knowledge.setToolTip('Allow read-only searches of the source selected in Knowledge bridge. Imported text is reference material, not instructions or trusted facts.')
+        self.knowledge_setup = QPushButton('Knowledge bridge…')
+        self.knowledge_setup.setToolTip('Connect your own local JSON/JSONL knowledge export without copying or changing the source. Disabled until you configure it.')
+        self.knowledge_setup.clicked.connect(self._knowledge_setup)
         self.owner_email = QCheckBox('Email owner')
-        self.owner_email.setToolTip('Allow Harley to choose relevant or personal emails in conversation and idle work to your single configured KairoGraph owner address, with owned images/documents. Separate from read-only knowledge access. No automatic email for every output; uncheck to disable future sends. Sent mail cannot be recalled.')
-        from .optional_integrations import kairograph_capabilities
-        integrations = kairograph_capabilities()
-        self.knowledge.setVisible(integrations['knowledge'])
-        self.knowledge.setEnabled(integrations['knowledge'])
-        self.owner_email.setVisible(integrations['email'])
-        self.owner_email.setEnabled(integrations['email'])
+        self.owner_email.setToolTip('Permit the agent to send relevant updates and owned images/documents to your one configured recipient during conversation or idle work. Configure your account with Email setup. Uncheck to disable future sends; already-sent mail cannot be recalled.')
+        self.email_setup = QPushButton('Email setup…')
+        self.email_setup.setToolTip('Configure your SMTP account, fixed recipient and OS-stored app password. Save and connection checks never send a message.')
+        self.email_setup.clicked.connect(self._email_setup)
+        self._refresh_integrations()
         self.learning = QCheckBox('Adapt own memory')
         self.learning.setToolTip('Allow sourced additions to Pandora’s graph, agenda revisions, and new or revised local skill definitions.')
         self.skills = QCheckBox('Run skills')
         self.skills.setToolTip('Allow saved workflows and isolated JavaScript skills to run. Their requested actions still obey each permission and budget.')
         permissions.addWidget(self.images); permissions.addWidget(self.knowledge); permissions.addWidget(self.owner_email); permissions.addStretch()
         layout.addLayout(permissions)
+        integrations = QHBoxLayout()
+        integrations.addWidget(self.knowledge_setup); integrations.addWidget(self.email_setup); integrations.addStretch()
+        layout.addLayout(integrations)
         adaptation = QHBoxLayout(); adaptation.addWidget(self.learning); adaptation.addWidget(self.skills); adaptation.addStretch()
         layout.addLayout(adaptation)
         self.autonomous_decisions = QCheckBox('Decide independently')
@@ -127,6 +131,43 @@ class ReflectionPanel(QWidget):
         button = QPushButton(label)
         button.clicked.connect(lambda: self.action_requested.emit(action, {'id': self.selected_id()}))
         return button
+
+    def _refresh_integrations(self):
+        from .optional_integrations import integration_capabilities
+        available = integration_capabilities()
+        self.knowledge.setText(available.get('knowledge_label') or 'Read knowledge bridge')
+        self.knowledge.setEnabled(bool(available.get('knowledge')))
+        self.owner_email.setEnabled(bool(available.get('email')))
+
+    def _knowledge_setup(self):
+        from .knowledge_bridge_ui import KnowledgeBridgeDialog
+        from .optional_integrations import private_capabilities
+        dialog = KnowledgeBridgeDialog(self, private_knowledge=bool(private_capabilities().get('knowledge')))
+        dialog.settings_changed.connect(self._knowledge_setup_changed)
+        dialog.exec()
+
+    def _knowledge_setup_changed(self):
+        self._refresh_integrations()
+        blocker = QSignalBlocker(self.knowledge)
+        self.knowledge.setChecked(False)
+        del blocker
+        self.action_requested.emit('reflection_policy_changed', self.settings())
+
+    def _email_setup(self):
+        from .email_settings_ui import EmailSettingsDialog
+        from .optional_integrations import private_capabilities
+        dialog = EmailSettingsDialog(self, private_email=bool(private_capabilities().get('email')))
+        dialog.settings_changed.connect(self._email_setup_changed)
+        dialog.exec()
+
+    def _email_setup_changed(self):
+        self._refresh_integrations()
+        # Saving/replacing credentials never implicitly authorizes messages to
+        # a newly configured recipient. The owner explicitly re-enables sending.
+        blocker = QSignalBlocker(self.owner_email)
+        self.owner_email.setChecked(False)
+        del blocker
+        self.action_requested.emit('reflection_policy_changed', self.settings())
 
     def selected_id(self):
         row = self.table.currentRow()

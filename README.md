@@ -1,122 +1,76 @@
 # Pandora Station
 
-![Pandora Station](assets/docs/hero.svg)
+**A local AI agent workbench for Windows.**
 
-A local AI agent workbench built with Python and Qt. **Pandora Station is the
-platform; HarleyQwen is the starter agent.** Choose your own agent name, persona
-and supported local models. The workspace combines conversation, persistent
-memory, an avatar, visible activity and tools for code, Blender/CAD, images and
-documents. It does not import arbitrary third-party agent frameworks. Keep in
-mind this is a vibe coded master piece :)
+Pandora Station combines local language models, conversation, persistent memory and tools in a Python/Qt desktop app. Ask for a task, follow its progress, inspect the files it creates and adjust the instructions behind the work.
+
+**Pandora Station is the platform; Harley is the starter agent.** Change the agent's name, persona and supported models to suit your setup. Optional voice, a character avatar and image generation share the same workspace.
+
+![Harley workspace with demonstration data](assets/docs/workspace.png)
+
+*Actual application UI with demonstration data. Screenshots are not benchmark results.*
+
+## What's new
+
+- Cleaner workspace with larger prompt and activity views.
+- Integrated Kanban, visual Harness editor, and editable prompts and schemas.
+- Harness import/export for sharing workflows and settings.
+- Improved trial feedback, memory handling and tool-call recovery.
+- Neutral starter persona, optional email/knowledge connections, and concise setup guides.
+
+## What you can do
+
+- **Create and inspect work:** Python projects, documents, spreadsheets, slides, images and Blender/CAD files, with the required local software installed.
+- **Follow tasks:** use Kanban for dependencies, progress and verification evidence, then open **VM Files** to inspect outputs.
+- **Tune the agent:** choose models in **Agent Config**, edit identity and instructions in **Persona Lab**, and manage local knowledge in **Memory**.
+- **Edit the Harness:** inspect the graph, build reusable workflows and revise supported prompts and schemas.
+- **Run visual experiments:** compare saved trial outcomes, moves, timing and failures with the protocol recorded alongside them.
+
+This is an experimental preview. Check actual files and verification receipts before relying on a reported completion. Physical designs and machine instructions need practical review before use.
 
 ## Install on Windows
 
-Use Windows x64 with WSL2 support. GPU acceleration depends on the model,
-runtime and drivers; the application also uses system RAM. Initial setup needs
-internet. Model inference uses the approved, cached local files.
+Use **Windows x64 with WSL2 support**. Initial setup needs internet; GPU and RAM requirements depend on your chosen models and runtimes.
 
-1. Download the **installer ZIP** from the project's Releases section or the
-   person sharing this preview. GitHub's automatic source ZIP is not the installer.
-2. Extract the entire ZIP to a normal local folder. Do not run it inside the ZIP viewer.
-3. Double-click **Pandora.cmd** and choose **Install**. Review the software
-   terms and downloads before accepting. The default location is
-   `%LOCALAPPDATA%\PandoraStation`.
-4. If WSL needs enabling, use **Enable WSL** in the same launcher. Accept the
-   Windows administrator prompt and reboot if requested, then choose **Repair**.
-5. Open Pandora from its desktop shortcut. In **Models > Setup**, review the
-   detected hardware, recommended settings and exact download sizes. Approve
-   only the models you want. No model weights are included in either ZIP.
-6. Select a cached reasoner in **AI Agent**, then click **Activate** in the main
-   **Harley Qwen** workspace. The workspace name does not lock the model choice.
+1. Get the **installer ZIP** from [Releases](https://github.com/willmakes1/Pandora-Station/releases) and extract it completely. GitHub's automatic source ZIP is a different package.
+2. Run **Pandora.cmd** and choose **Install Pandora Station and its workspace**. Review the terms and proposed software downloads.
+3. If WSL needs enabling, use **Enable WSL**, approve the Windows prompt and reboot if requested. Then choose **Repair an installation**.
+4. Open Pandora Station from its shortcut. In **Models → Setup**, review hardware, download sizes and recommended settings. Approve only the models you want.
+5. Select a cached reasoner in **Agent Config**, open **Harley** and click **Activate**. Type a request and click **Send**.
 
-The private workspace disk defaults to **6 GiB**; model storage is separate.
-Full setup obtains about **2.076 GB** of pinned software plus Linux/CAD
-requirements. The installer includes its Python installer and selected native
-programs; other software comes from its original distributors after consent.
-An existing installation is preserved by Repair. Close that installation first.
+No model weights are bundled. The private workspace disk starts at **32 GiB**, with model storage separate. Speech and independent activity start disabled. See [Installation](docs/guide/Installation.md) for optional components, disk sizing and repair.
 
-To choose another location or disk size, run these from the extracted installer:
+The installer asks for your preferred VM size. To choose 64 GiB directly, run `Pandora.cmd -Action install -WorkDiskGiB 64` from the extracted installer. Repair preserves the existing disk size.
 
-```bat
-Pandora.cmd -Action install -InstallRoot "D:\PandoraStation" -WorkDiskGiB 32
-Pandora.cmd -Action repair -InstallRoot "D:\PandoraStation" -WorkDiskGiB 32
-```
+### Run from source
 
-The application allocation budget defaults to **400 GB**. It is an app-managed
-budget, not an operating-system disk quota. Leave room for optional model caches
-and runtime-specific converted copies.
+Install **Python 3.13 x64**, then clone the repository or extract its source package. Run **Pandora.cmd → Set up core Python dependencies**, approve the downloads, then choose **Open Pandora Station**.
 
-## Run from source
+This creates `.venv` from `requirements.txt`. It installs the desktop dependencies; use the installer packet for the complete WSL workspace and native inference programs. Optional voice and mesh dependencies use separate environments.
 
-For Python development, install **Python 3.13 x64**, extract the source ZIP or
-clone the repository, then double-click **Pandora.cmd** and choose **Setup**.
-This creates `.venv` and installs the single core **requirements.txt**. Choose
-**Open Pandora** afterwards, or run `.venv\Scripts\python.exe main.py`.
+## Workflows, prompts and schemas
 
-Source setup installs the desktop Python packages only. For the complete WSL
-workspace and native inference programs, use the installer packet. Its internal
-setup recipes are included under `distribution/installer` for inspection. Do not
-run its full installer directly against a source-only checkout with no payloads.
+Open **Kanban** for the compact task board and embedded Harness editor. Labels distinguish installed core code from editable settings, prompts and schemas. Saving a workflow does not execute it; required fields and tool permissions remain enforced.
 
-Optional voice and mesh models need isolated environments because their package
-versions can conflict with the desktop dependencies. Their setup recipes are
-internal; do not combine them into the core environment. Image and mesh setup is
-available through **Models**. For optional stock speech software, use **Speech**
-in Pandora.cmd, then enable speech and approve the voice/ASR models in the app.
-Speech is off initially; no custom voice recordings or training data are included.
+![Kanban and embedded Harness editor with demonstration tasks](assets/docs/harness.png)
 
-## Use the workspace
+Use **Prompts & schemas** for supported overrides, changes and version history. **Export Harness** and **Import Harness** share reusable definitions and eligible settings without bundling memories, generated files or models. [Read the Harness guide](docs/guide/Harness.md).
 
-| Task | Control |
-| --- | --- |
-| Ask for work | Type a request in the conversation panel and click **Send**. Specify the desired files and constraints. |
-| Customize your agent | Edit the persona and state controls; choose compatible models in **AI Agent**. |
-| Browse created files | Use **VM Files** for the private workspace and HTML previews. |
-| Generate or review images | Open **Images**; generation requires an approved local image model. |
-| Inspect memory and tools | Open **Memory** for knowledge, saved skills and activity records. |
-| Enable independent activity | Enable it deliberately in the activity controls; fresh installs start with it off. |
-| Pause or stop | Use the red diamond tray icon. **Sleep** pauses inference while keeping models loaded; **Deactivate** unloads them and closes the app. |
+## Visual trials and ARC
 
-The default avatar wears the Modern top and bottom. Installed compatible custom
-clothing remains available. Requests can produce Python projects, Blender/CAD
-files, PDF reports, spreadsheets and slide decks when their workspace software is
-installed. Inspect actual files and verification receipts before relying on a
-reported completion. Physical designs and G-code need practical review before use.
+**Trials** provides **Set up**, **Watch** and **Results** views for local practice, offline rehearsal and an optional online competition protocol. Running trials retain their frozen template snapshot. Project work pauses during trials and resumes only when requested.
 
-## Visual trials
+![Visual trial interface with demonstration data](assets/docs/arc-trials.png)
 
-Click **Trials** in the main controls. **Set up** selects the protocol, local
-vision-capable model, game, attempts and memory policy. **Watch** shows progress;
-**Results** reports per-level moves, time, outcomes and technical failures.
-The game environment is optional and must first be installed/cached. A local
-practice or competition rehearsal is not an officially verified competition result.
-Project work pauses during trials and resumes only when requested.
+Local practice and rehearsal are not officially verified competition results. An observer-plus-reasoner setup is a composed system, and repeated learning attempts are not independent evaluations. [Protocols and reporting details](docs/guide/ARC-Benchmarks.md) explain these distinctions.
 
-![Trial setup with synthetic example data](assets/docs/arc-setup-implemented.png)
+## Your data and next steps
 
-This preview uses synthetic data, not benchmark results.
+Public packages start clean: no developer projects, generated images, memories, credentials, model weights or private environments. Your own installation keeps its local data; preparing a release does not wipe it. Close the app before Repair, and back up important work before intentional cleanup. Automated email is optional and starts disabled; configure your own account in Memory.
 
-## Notes for your coding agent
-
-- Start with `main.py`; application code is in `pandora/`. Use this installation's
-  `.venv`, settings and model cache.
-- Runtime tool guides in `pandora/` and `docs/DOCUMENT_WORKSHOP.md` are functional
-  agent resources, not development history. Preserve them and internal installer
-  scripts when reorganizing the code.
-- Tools run through the host-validated harness. Workspace code runs as an
-  unprivileged user with host-drive access and networking blocked by the configured
-  boundary. WSL shares the host virtualization platform; it is not a perfect VM
-  security boundary. Do not disable these restrictions to repair an ordinary error.
-- Download models only after displaying sizes and receiving approval. Reuse cached
-  files; inference must not silently download replacements. Strata conversions can
-  require additional disk space and their own preparation approval.
-
+- [Using Pandora Station](docs/guide/Using-Pandora.md): navigation, everyday tasks and stopping work.
+- [Coding-agent guide](docs/guide/Agent-Guide.md): project layout, workspace boundaries and maintenance.
 
 ## Licenses
 
-Original code and documentation are **0BSD**; original artwork is **CC0** to the
-extent contributors hold the rights. Third-party components and models keep their
-own licenses. PyQt's GPLv3 obligations apply to redistribution of the combined
-application. Keep `LICENSE`, `LICENSES/`, upstream notices and asset provenance.
-The license notices explain the scope; names and third-party character rights are
-not granted. This is an experimental preview, not a production certification.
+Original code and documentation are **0BSD**; original artwork is **CC0** where contributors hold the rights. Third-party components and models retain their licenses. PyQt's GPLv3 obligations apply to redistribution of the combined application. Keep [LICENSE](LICENSE), [LICENSES](LICENSES/), upstream notices and asset provenance. Names and third-party character rights are not granted.

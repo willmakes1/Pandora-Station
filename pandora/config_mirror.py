@@ -23,6 +23,7 @@ MAX_LOG_BYTES=32*1024*1024
 MAX_EVENT_BYTES=4*1024*1024
 COPY_RECHECK_SECONDS=300
 DATA_FILES={
+    'saved.harness_templates':('harness_templates/overrides.json','Versioned harness prompt and schema customizations'),
     'request.appearance_design':('appearance_design_request.json','Owner face/hair design recommendation'),
     'avatar.behaviors':('avatar_revisions/behaviors.json','Editable movements, facial expressions and emotion presets'),
     'avatar.active_revision':('avatar_revisions/active.json','Active and previous avatar revision'),
@@ -60,6 +61,9 @@ SOURCE_FILES=('expert_library.py','expert_library_ui.py','fabrication_contract.p
               'desktop_control.py','desktop_agent.py','desktop_controller.py','session_commands.py',
               'agent_runtime.py','route_labels.py','native_tool_route.py','native_conversation.py','conversation.py','conversation_tools.py','conversation_actions.py','conversation_controller.py','chat_display.py','conversation_grammar.py')
 ORIGINAL_FILES=('settings.json','persona.py','config.py')
+SOURCE_FILES += ('harness_store.py','harness_workflows.py','harness_templates.py','harness_profiles.py',
+                 'harness_reports.py','harness_packages.py','harness_runtime_manifest.py',
+                 'structured_json.py','structured_response.py','trial_models.py')
 SOURCE_FILES += ('document_contract.py','document_guides.py','document_templates.py','document_publications.py',
                  'document_spreadsheets.py','document_office.py','document_runner.py','document_verification.py','harley_documents.py')
 ASSET_FILES=('physicsrig.json','animation_manifest.json','outfits.json')

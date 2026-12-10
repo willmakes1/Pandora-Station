@@ -21,10 +21,11 @@ import sys
 
 
 PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinking',
-    'agent_reasoning_budget', 'agent_max_tokens', 'agent_temperature', 'agent_top_p',
+    'agent_reasoning_budget', 'agent_reasoning_effort', 'agent_max_tokens', 'agent_temperature', 'agent_top_p',
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
     'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',
+    'agent_strata_prompt_cache',
     'agent_steering_profile', 'agent_steering_l14', 'agent_steering_l13',
     'reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device',
     'speech_models_enabled', 'share_reasoning_voice_gpu', 'live_tts_model', 'tts_model',
@@ -48,7 +49,8 @@ PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice
     'reflection_instruction', 'memory_instruction', 'avatar_instruction', 'image_prompt_instruction',
     'creator_mission')
 PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
-RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device')
+RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device', 'prompt_cache',
+                       'reasoning_effort')
 SOURCE_FILES = ('benchmark_manifest.py', 'visual_trials.py', 'visual_trials_controller.py',
     'strata_vision.py', 'strata_vision_server.py', 'gpu_resource_leases.py', 'image_runtime.py',
     'system_resources.py', 'native_runtime_diagnostics.py', 'inference_failures.py', 'visual_level_stats.py',
@@ -306,6 +308,11 @@ def _strata_vision_policy(settings, options, inventory):
             'vision_projector_gpu': _scalars(device or {}, ('index', 'uuid', 'name', 'total_mib'))}
 
 
+def _strata_prompt_cache(settings, options):
+    """Strata prompt reuse as launched: the run's options, else the saved opt-in (default off)."""
+    return bool(options.get('prompt_cache', settings.get('agent_strata_prompt_cache', False)))
+
+
 def _runtime(context):
     from .background_coder import SERVER
     from .cached_llama import cached_runtime_options, VISION_PROJECTORS, QWEN4_MODEL_ID
@@ -391,8 +398,9 @@ def _runtime(context):
                     runtime_agent_enabled=False)
                 if engine == 'strata':
                     from .config import DATA
-                    from .strata_runtime import (SOURCE_COMMIT, ENGINE_VERSION, ARCHIVE_SHA256,
+                    from .strata_runtime import (SOURCE_COMMIT, ENGINE_VERSION, ARCHIVE_SHA256, CONVERSATION_CACHE_MIB,
                                                  prompt_cache_every, PROMPT_CACHE_EVERY_ENV, VISION_MIN_TOKENS, VISION_MAX_TOKENS)
+                    prompt_cache = _strata_prompt_cache(settings, options)
                     derived = DATA / 'models' / 'strata-qwen4-derived'
                     row['runtime_attestation'].update(source_commit=SOURCE_COMMIT,
                         engine_version=ENGINE_VERSION, archive_sha256=ARCHIVE_SHA256)
@@ -404,8 +412,12 @@ def _runtime(context):
                         flash_attention='runtime default', microbatch_size=None,
                         ple_placement='original shard2 via --ple-gguf', mtp_enabled=False,
                         mtp_max_draft_tokens=None, speculation='suffix/prompt lookup', spec_tokens=2,
-                        prompt_cache_every_tokens=prompt_cache_every(),
-                        prompt_cache_every_source=('startup_environment' if PROMPT_CACHE_EVERY_ENV in os.environ
+                        prompt_cache_enabled=prompt_cache,
+                        conversation_cache_mib=CONVERSATION_CACHE_MIB if prompt_cache else 0,
+                        prefix_cache_mib_at_capture=CONVERSATION_CACHE_MIB if prompt_cache else 0,
+                        prompt_cache_every_tokens=prompt_cache_every() if prompt_cache else 0,
+                        prompt_cache_every_source=('prompt_cache_off' if not prompt_cache
+                                                   else 'startup_environment' if PROMPT_CACHE_EVERY_ENV in os.environ
                                                    else 'pandora_default'),
                         vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
                         seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
@@ -425,7 +437,8 @@ def _runtime(context):
                     microbatch_size=None, flash_attention='runtime default', actual_gpu_layers=None,
                     prefix_cache_mib_at_capture=None,
                     vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
-                    runtime_agent_enabled=False, seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
+                    runtime_agent_enabled=False, seed='request-scoped', **_strata_vision_policy(settings, options, inventory),
+                    prompt_cache_enabled=_strata_prompt_cache(settings, options))
             elif ampere:
                 marker = _small_json(RUNTIME_DIR/'verified.json')
                 relative = Path(marker.get('server', ''))

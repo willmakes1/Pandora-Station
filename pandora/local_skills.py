@@ -217,11 +217,13 @@ def migrate_skill_schema(connection):
 
 
 class LocalSkillsMixin:
-    def _skill_write(self, request, *, source, activity_id, operation):
+    def _skill_write(self, request, *, source, activity_id, operation, initial_enabled=True):
         from .memory import _rows, _now
         from .owned_trash import assert_not_trashed
         if source not in ("user", "reflection", "maintenance"):
             raise ValueError("Skill source must be user, reflection or maintenance.")
+        if type(initial_enabled) is not bool or not initial_enabled and (source != 'user' or operation != 'update' or request.get('expected_revision') != 0):
+            raise ValueError('Disabled initial definitions are only supported for user imports of new skills.')
         if source == "reflection":
             if not isinstance(activity_id, str) or not _ACTIVITY_ID.fullmatch(activity_id):
                 raise ValueError("A reflection skill write requires a trusted activity id.")
@@ -260,7 +262,7 @@ class LocalSkillsMixin:
                 definition["enabled"] = request["enabled"]
             else:
                 definition = {key: value for key, value in request.items() if key != "expected_revision"}
-                definition["enabled"] = json.loads(previous[0]["definition_json"])["enabled"] if previous else True
+                definition["enabled"] = json.loads(previous[0]["definition_json"])["enabled"] if previous else initial_enabled
             revision = current + 1
             row = {"revision_id": f"{request['id']}:{revision}", "skill_id": request["id"], "revision": revision,
                    "kind": "workflow" if "steps" in definition else "javascript", "definition_json": _json(definition),

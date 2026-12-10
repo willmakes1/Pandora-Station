@@ -17,7 +17,11 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / "user_data" / "runtime" / "agent-native"
 REVISION = "be4a6a63e"
-SOURCE = ROOT.parent / "KairoGraph" / "tools" / "llama.cpp"
+import sys
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from pandora.optional_integrations import external_cache_path
+SOURCE = external_cache_path("tools/llama.cpp", ROOT / "user_data/runtime/llama.cpp")
 HEADERS = {"llama.h": "include/llama.h", **{
     name: f"ggml/include/{name}" for name in
     ("ggml.h", "ggml-cpu.h", "ggml-backend.h", "ggml-opt.h", "ggml-alloc.h", "gguf.h")}}
