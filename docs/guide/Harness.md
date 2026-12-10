@@ -2,6 +2,12 @@
 
 Open **Kanban** to see the compact task board above the embedded **Harness editor** and **Prompts & schemas**. Drag the divider to give the board or editor more room.
 
+Use the board to follow work, the graph to inspect the agent's stages and build supported workflows, and the prompt/schema library to customize eligible instructions and contracts. The installed core flow remains host-controlled.
+
+![Kanban and the visual Harness editor with demonstration tasks](../../assets/docs/harness.png)
+
+*Actual application UI with sample tasks and the core Harness map. This capture does not show an executed workflow.*
+
 ## Tasks and verification
 
 Open a task to inspect its details, dependencies and verification requirements. Dragging it between columns changes its state; it does not execute a tool. Completed work still needs evidence. **Focus next** schedules a ready item at the next safe assessment boundary.

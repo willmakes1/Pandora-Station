@@ -31,3 +31,5 @@ Repair uses the existing launcher and is intended to preserve local data. Inspec
 Inspect generated artifacts and verification receipts when assessing completion. Physical designs and G-code require practical review before use. A test or benchmark report should state its inputs, configuration, coverage and limitations; a status label is not proof of correctness.
 
 Retain `LICENSE`, `LICENSES/`, upstream notices and asset provenance. Third-party libraries, models and character rights have their own terms.
+
+Related: [Installation](Installation.md) · [Harness](Harness.md) · [ARC Benchmarks](ARC-Benchmarks.md).
