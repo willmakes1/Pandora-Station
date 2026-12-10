@@ -3648,13 +3648,25 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
 
 
 def main():
+    arguments = list(sys.argv)
+    diagnostics = '--screenshot' in arguments
+    if diagnostics:
+        import faulthandler
+        faulthandler.enable()
+
+    def startup_stage(message):
+        if diagnostics:
+            print(f'Pandora startup: {message}', flush=True)
+
     from .avatar_view import configure_avatar_renderer
     configure_avatar_renderer()
-    arguments = list(sys.argv)
+    startup_stage('renderer configured')
     first_run = not (DATA / 'settings.json').exists() or load_settings().get('installation_setup', {}).get('reviewed') is False
     app = QApplication(sys.argv)
     window = MainWindow()
+    startup_stage('initializing controller')
     controller = Controller(window)
+    startup_stage('controller ready')
     from .harley_tray import install_controller_tray
     install_controller_tray(controller)
     app.aboutToQuit.connect(controller.close)
@@ -3669,6 +3681,7 @@ def main():
         window._navigate(0)
         window._ensure_avatar()
     window.showMaximized()
+    startup_stage('window shown')
     def open_desktop_character():
         window._navigate(0)
         window._ensure_avatar()
@@ -3746,8 +3759,13 @@ def main():
     if "--screenshot" in arguments:
         target = Path(arguments[arguments.index("--screenshot") + 1]).resolve()
         def capture():
+            startup_stage('capturing window')
             target.parent.mkdir(parents=True, exist_ok=True)
-            window.grab().save(str(target))
+            if not window.grab().save(str(target)):
+                raise RuntimeError(f'Could not save startup screenshot: {target}')
+            startup_stage('screenshot saved; closing')
             app.quit()
         QTimer.singleShot(1800, capture)
-    return app.exec()
+    result = app.exec()
+    startup_stage('application event loop closed')
+    return result

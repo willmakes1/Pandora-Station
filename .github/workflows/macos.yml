@@ -39,6 +39,11 @@ jobs:
       - name: Start and close the complete application (no model activation)
         timeout-minutes: 3
         run: python main.py --screenshot user_data/ci-startup.png
+      - name: Start the native Cocoa desktop (no model activation)
+        timeout-minutes: 3
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: python main.py --screenshot user_data/ci-cocoa.png
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.publish_macos && github.ref == 'refs/heads/main'
     needs: desktop

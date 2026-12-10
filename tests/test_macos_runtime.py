@@ -24,6 +24,25 @@ class MacRuntimeTests(unittest.TestCase):
             with patch.dict(os.environ, {'PANDORA_LLAMA_SERVER': str(expected)}):
                 self.assertEqual(platform_runtime.native_llama_server(tmp), expected)
 
+    def test_headless_mac_configures_both_software_compositors(self):
+        env = {'QT_QPA_PLATFORM': 'offscreen', 'QTWEBENGINE_CHROMIUM_FLAGS': '--enable-logging'}
+        with patch('sys.platform', 'darwin'):
+            result = avatar_rendering.configure_environment(env)
+            avatar_rendering.configure_environment(env)
+        self.assertEqual(result['mode'], 'software')
+        self.assertEqual(env['QT_QUICK_BACKEND'], 'software')
+        self.assertEqual(env['QTWEBENGINE_CHROMIUM_FLAGS'], '--enable-logging --disable-gpu')
+        self.assertNotIn('QSG_RHI_BACKEND', env)
+        self.assertNotIn('--no-sandbox', env['QTWEBENGINE_CHROMIUM_FLAGS'])
+
+    def test_cocoa_mac_keeps_native_renderer(self):
+        env = {'QT_QPA_PLATFORM': 'cocoa'}
+        with patch('sys.platform', 'darwin'):
+            result = avatar_rendering.configure_environment(env)
+        self.assertEqual(result['mode'], 'native')
+        self.assertNotIn('QT_QUICK_BACKEND', env)
+        self.assertNotIn('QTWEBENGINE_CHROMIUM_FLAGS', env)
+
     def test_platform_runtime_options(self):
         with patch('sys.platform', 'darwin'):
             self.assertEqual(model_runtimes.runtime_choices('qwen35-9b-q4')[0][0], 'auto')
