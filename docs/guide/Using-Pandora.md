@@ -1,6 +1,21 @@
 # Using Pandora Station
 
-The sidebar separates conversation, work tracking and configuration. Harley's workspace name does not restrict the models you can choose.
+**Pandora Station is the workbench; HarleyQwen is the starter agent template**, shown as **Harley** in the sidebar. Customize the agent's identity and choose supported local models while keeping the same tools, workspace and task views. For setup, begin with [Installation](Installation.md).
+
+## Complete a first task
+
+Use the packaged workspace for this example. It gives you a small file and a clear way to check whether the task succeeded.
+
+1. Select a compatible installed model in **Agent Config**, open **Harley** and click **Activate**.
+2. Paste the request below into the conversation and click **Send**.
+3. Follow the activity and tool results; open **Kanban** to inspect task progress and recorded evidence.
+4. Open **VM Files** to inspect the script and usage instructions. Check the three execution results against the expected values below.
+
+> Create a Python command-line tool named temperature.py in the workspace that converts Celsius to Fahrenheit. Include usage instructions. Run it with 0, 100 and -40 degrees Celsius, and report the output and where you saved the files.
+
+The expected values are **32, 212 and -40 degrees Fahrenheit**. These are checks for your run, not a claim that the starter agent has already completed it. If a file or execution result is missing, ask the agent to identify what remains and verify it. A completed task label alone does not demonstrate that a file works.
+
+## Find the right view
 
 | View | Use it for |
 | --- | --- |
@@ -13,20 +28,19 @@ The sidebar separates conversation, work tracking and configuration. Harley's wo
 | **Images** | Image requests, saved work and image or mesh generation settings. |
 | **Voice samples** | Optional reference recordings and supported voice training. |
 
-## Complete a first task
+**VM Files** opens private workspace files and supported HTML previews. **Trials** opens visual experiments; see [ARC Benchmarks](ARC-Benchmarks.md) for setup and reporting.
 
-1. Select an installed model in **Agent Config** and activate Harley.
-2. In **Harley**, enter a concrete request and click **Send**. State the desired output, useful context and any constraints.
-3. Follow activity in the conversation and **Kanban**. A task's status and its verification evidence are separate: a completed label alone does not demonstrate that a file works.
-4. Use **VM Files** to inspect private workspace files and supported HTML previews. Review the actual deliverable and any test or tool receipts.
+## Ask for useful deliverables
 
-For example: “Create a small Python command-line tool that converts Celsius to Fahrenheit. Include usage instructions and demonstrate it with three inputs.” This gives the agent a defined artifact and a way to check it.
+State the result, destination, constraints and how it should be checked. For example, request a Python project with run instructions, a spreadsheet with formulas, a document with editable source, or a Blender/CAD design with dimensions and saved source files. Relevant local software and models must be installed first.
+
+Inspect the actual files and execution receipts. For a document, review the rendered pages; for software, run the relevant checks; for a physical design, review geometry and fabrication assumptions before use. Generated G-code and physical designs need practical review before fabrication.
 
 ## Customize behavior
 
 **Persona Lab** shows the generated persona prompt and lets you enable an exact system prompt. Tool guidance and the read-only runtime protocol are displayed separately. Save initialization prompts to retain edits. Model templates, retrieved memory and conversation history remain separate inputs.
 
-Use **Agent Config** for supported model and inference settings. Changes apply at their normal request or runtime-load boundary; some memory configuration changes require a restart. Saving settings does not itself download a model.
+Use **Agent Config** for supported model and inference settings. A persona controls identity and style; it does not add model capabilities or change host-enforced tool permissions. Changes apply at their normal request or runtime-load boundary; some memory configuration changes require a restart. Saving settings does not itself download a model. See [model and runtime setup](Installation.md#choose-models-and-optional-capabilities) when changing backends.
 
 The **Memory** page controls local history and whether relevant memory enters replies. Independent activity is optional and starts disabled. Enable it deliberately and review its permissions and limits. Pandora Station has its own local knowledge graph. Optional automated email uses your own account; see setup below.
 

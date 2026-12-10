@@ -1,76 +1,119 @@
-# Pandora Station
+<div align="center">
 
-**A local AI agent workbench for Windows.**
+# ♦ Pandora Station
 
-Pandora Station combines local language models, conversation, persistent memory and tools in a Python/Qt desktop app. Ask for a task, follow its progress, inspect the files it creates and adjust the instructions behind the work.
+**A desktop workbench for local AI agents.**
 
-**Pandora Station is the platform; Harley is the starter agent.** Change the agent's name, persona and supported models to suit your setup. Optional voice, a character avatar and image generation share the same workspace.
+Run tasks. Inspect the work. Shape the agent's tools, memory and workflows.
 
-![Harley workspace with demonstration data](assets/docs/workspace.png)
+[![Release](https://img.shields.io/github/v/release/willmakes1/Pandora-Station?color=b32f49&label=release)](https://github.com/willmakes1/Pandora-Station/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20WSL2-3574b9)](docs/guide/Installation.md)
+[![Original code license](https://img.shields.io/badge/original%20code-0BSD-66717e)](LICENSE)
 
-*Actual application UI with demonstration data. Screenshots are not benchmark results.*
+[**Download v0.2.0**](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0) · [**Install**](docs/guide/Installation.md) · [**Wiki**](https://github.com/willmakes1/Pandora-Station/wiki) · [**Harness guide**](docs/guide/Harness.md) · [**ARC trials**](docs/guide/ARC-Benchmarks.md)
 
-## What's new
+</div>
 
-- Cleaner workspace with larger prompt and activity views.
-- Integrated Kanban, visual Harness editor, and editable prompts and schemas.
-- Harness import/export for sharing workflows and settings.
-- Improved trial feedback, memory handling and tool-call recovery.
-- Neutral starter persona, optional email/knowledge connections, and concise setup guides.
+![Pandora Station workspace: conversation, avatar and live activity](assets/docs/workspace.png)
 
-## What you can do
+*Actual application interface with demonstration data. Screenshots illustrate the UI, not benchmark results.*
 
-- **Create and inspect work:** Python projects, documents, spreadsheets, slides, images and Blender/CAD files, with the required local software installed.
-- **Follow tasks:** use Kanban for dependencies, progress and verification evidence, then open **VM Files** to inspect outputs.
-- **Tune the agent:** choose models in **Agent Config**, edit identity and instructions in **Persona Lab**, and manage local knowledge in **Memory**.
-- **Edit the Harness:** inspect the graph, build reusable workflows and revise supported prompts and schemas.
-- **Run visual experiments:** compare saved trial outcomes, moves, timing and failures with the protocol recorded alongside them.
+Pandora Station brings local models, persistent knowledge, sandboxed tools and a visual workflow editor into one Python/Qt application. Give an agent a task, follow its agenda, inspect its outputs and change the instructions and settings behind its work.
 
-This is an experimental preview. Check actual files and verification receipts before relying on a reported completion. Physical designs and machine instructions need practical review before use.
+**Pandora Station is the platform. HarleyQwen is the starter agent**, shown as **Harley** in the interface. Customize her name, persona and supported models to build your own setup. Optional independent activity and self-assessment support experiments in recursive self-improvement; they are not a claim of reliable autonomous improvement.
 
-## Install on Windows
+## What you can build
 
-Use **Windows x64 with WSL2 support**. Initial setup needs internet; GPU and RAM requirements depend on your chosen models and runtimes.
+| Work | Tools and visibility |
+| --- | --- |
+| **Code and applications** | Run Python in the private workspace, inspect files and tests, and preview supported HTML output. |
+| **Documents and presentations** | Create PDFs, spreadsheets and slide decks from project material, then inspect the saved deliverables. |
+| **Visual and 3D projects** | Combine image generation with Blender/CAD work, references and renders. Required software and models are installed separately. |
+| **Your own agent workflows** | Track tasks in Kanban; edit supported prompts, schemas and settings; share a Harness configuration. |
+| **Model and Harness experiments** | Run visual trials, inspect per-level results and compare recorded model, runtime and hardware configurations. |
 
-1. Get the **installer ZIP** from [Releases](https://github.com/willmakes1/Pandora-Station/releases) and extract it completely. GitHub's automatic source ZIP is a different package.
-2. Run **Pandora.cmd** and choose **Install Pandora Station and its workspace**. Review the terms and proposed software downloads.
-3. If WSL needs enabling, use **Enable WSL**, approve the Windows prompt and reboot if requested. Then choose **Repair an installation**.
-4. Open Pandora Station from its shortcut. In **Models → Setup**, review hardware, download sizes and recommended settings. Approve only the models you want.
-5. Select a cached reasoner in **Agent Config**, open **Harley** and click **Activate**. Type a request and click **Send**.
+Capabilities depend on the installed tools and model. A completed task label is a starting point for review: open the files and check the execution or verification evidence.
 
-No model weights are bundled. The private workspace disk starts at **32 GiB**, with model storage separate. Speech and independent activity start disabled. See [Installation](docs/guide/Installation.md) for optional components, disk sizing and repair.
+## Get started
 
-The installer asks for your preferred VM size. To choose 64 GiB directly, run `Pandora.cmd -Action install -WorkDiskGiB 64` from the extracted installer. Repair preserves the existing disk size.
+**Windows x64 · WSL2 · internet for initial setup.** Model size and runtime determine RAM, GPU and storage requirements. Model inference is local; optional online services are configured separately.
 
-### Run from source
+1. [Download the Windows installer ZIP](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0) and extract it fully. GitHub's automatic source ZIP is **not** the installer.
+2. Run **Pandora.cmd → Install Pandora Station and its workspace**. Review software downloads and choose workspace capacity. If needed, use **Enable WSL**, reboot, then **Repair an installation**.
+3. Open **Models → Setup**. Review detected hardware, recommended settings and download sizes; approve the models you want.
+4. Select a cached model in **Agent Config**, then choose **Harley → Activate**.
 
-Install **Python 3.13 x64**, then clone the repository or extract its source package. Run **Pandora.cmd → Set up core Python dependencies**, approve the downloads, then choose **Open Pandora Station**.
+The private workspace disk defaults to **32 GiB**; model storage is separate. No model weights are bundled. Speech and independent activity start disabled. [Installation, disk sizing and troubleshooting →](docs/guide/Installation.md)
 
-This creates `.venv` from `requirements.txt`. It installs the desktop dependencies; use the installer packet for the complete WSL workspace and native inference programs. Optional voice and mesh dependencies use separate environments.
+### Try one complete task
 
-## Workflows, prompts and schemas
+Send this in the **Prompt** tab:
 
-Open **Kanban** for the compact task board and embedded Harness editor. Labels distinguish installed core code from editable settings, prompts and schemas. Saving a workflow does not execute it; required fields and tool permissions remain enforced.
+> Create a Python command-line tool that converts Celsius to Fahrenheit. Save the source and usage instructions in the workspace. Run it with 0, 100 and -40 Celsius, and tell me where to find the files and results.
 
-![Kanban and embedded Harness editor with demonstration tasks](assets/docs/harness.png)
+Follow the work in **Kanban**, then open **VM Files** to inspect the saved files. The expected outputs are **32, 212 and -40 °F**. This exercises the task → tool → file → verification path before you add more complex workflows. [First session and everyday controls →](docs/guide/Using-Pandora.md)
 
-Use **Prompts & schemas** for supported overrides, changes and version history. **Export Harness** and **Import Harness** share reusable definitions and eligible settings without bundling memories, generated files or models. [Read the Harness guide](docs/guide/Harness.md).
+<details>
+<summary><strong>Developers: run from source</strong></summary>
 
-## Visual trials and ARC
+Install **Python 3.13 x64**, clone this repository, then run **Pandora.cmd → Set up core Python dependencies**. Approve the downloads and choose **Open Pandora Station**.
 
-**Trials** provides **Set up**, **Watch** and **Results** views for local practice, offline rehearsal and an optional online competition protocol. Running trials retain their frozen template snapshot. Project work pauses during trials and resumes only when requested.
+```powershell
+git clone https://github.com/willmakes1/Pandora-Station.git
+cd Pandora-Station
+.\Pandora.cmd
+```
 
-![Visual trial interface with demonstration data](assets/docs/arc-trials.png)
+This creates `.venv` from `requirements.txt` for the desktop application. The complete WSL workspace and native inference programs require the installer packet; source setup alone does not provision them. Optional components use their supported setup flows. [Source layout and development guide →](docs/guide/Agent-Guide.md)
 
-Local practice and rehearsal are not officially verified competition results. An observer-plus-reasoner setup is a composed system, and repeated learning attempts are not independent evaluations. [Protocols and reporting details](docs/guide/ARC-Benchmarks.md) explain these distinctions.
+</details>
 
-## Your data and next steps
+## See and edit the Harness
 
-Public packages start clean: no developer projects, generated images, memories, credentials, model weights or private environments. Your own installation keeps its local data; preparing a release does not wipe it. Close the app before Repair, and back up important work before intentional cleanup. Automated email is optional and starts disabled; configure your own account in Memory.
+The **Harness** is the machinery around the model: instructions, memory retrieval, tool contracts, workflows and checkpoints. **Kanban** brings these controls together with the task board.
 
-- [Using Pandora Station](docs/guide/Using-Pandora.md): navigation, everyday tasks and stopping work.
-- [Coding-agent guide](docs/guide/Agent-Guide.md): project layout, workspace boundaries and maintenance.
+![Kanban task board and visual Harness editor](assets/docs/harness.png)
 
-## Licenses
+- **Inspect the flow.** Labeled nodes distinguish core code, settings, prompts, schemas, tools and checkpoints.
+- **Make focused changes.** Edit supported instructions and contracts, review differences and retain revision history. The graph does not make all application code editable.
+- **Share the setup.** Export and import `.pandora-harness.json` packages without bundling project memories, generated files or model weights.
 
-Original code and documentation are **0BSD**; original artwork is **CC0** where contributors hold the rights. Third-party components and models retain their licenses. PyQt's GPLv3 obligations apply to redistribution of the combined application. Keep [LICENSE](LICENSE), [LICENSES](LICENSES/), upstream notices and asset provenance. Names and third-party character rights are not granted.
+Saving a workflow does not execute it. Validation, tool permissions and cancellation still apply. [Explore the Harness →](docs/guide/Harness.md)
+
+## Run visual benchmarks
+
+**Trials → Set up → Watch → Results** provides a repeatable place to compare models and Harness configurations, including ARC visual game experiments. Keep moves, success, time and technical failures together when comparing runs.
+
+<details>
+<summary><strong>See the trial interface and protocol notes</strong></summary>
+
+![Visual trial setup with demonstration data](assets/docs/arc-trials.png)
+
+Local practice, offline rehearsal and the online competition protocol are distinct. Practice with carried notes is a learning experiment, not independent repeated evaluation. A separate vision observer makes the entry a composed system. No benchmark scores or competition certification are claimed here. [Read the protocol and reporting guide →](docs/guide/ARC-Benchmarks.md)
+
+</details>
+
+## What's new in v0.2.0
+
+- Integrated Kanban, visual Harness editing, and prompt/schema revision controls.
+- Shareable Harness configurations and clearer task and trial views.
+- Improved tool validation, memory handling and prediction/outcome feedback.
+- Neutral starter defaults, optional user-configured email and a local knowledge-export bridge.
+
+[Release notes and downloads →](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0)
+
+## Documentation
+
+| Start here | Go deeper |
+| --- | --- |
+| [Install and choose models](docs/guide/Installation.md) | [Edit workflows, prompts and schemas](docs/guide/Harness.md) |
+| [Use the workspace and inspect outputs](docs/guide/Using-Pandora.md) | [Run and compare ARC trials](docs/guide/ARC-Benchmarks.md) |
+| [Browse the wiki](https://github.com/willmakes1/Pandora-Station/wiki) | [Understand the source and contribute](docs/guide/Agent-Guide.md) |
+
+## Data, status and licenses
+
+Public packages start clean: no developer projects, memories, trial histories, credentials, recordings or model weights. Agent data is stored locally by default; configured email and online services can send data. Email uses your own account, and the knowledge bridge reads a local export you choose.
+
+**v0.2.0 is under active development.** Model/runtime compatibility and output quality vary. Review generated code, designs and machine instructions before using them. [Report a reproducible issue](https://github.com/willmakes1/Pandora-Station/issues) with versions and relevant errors, after removing private data.
+
+Original code and documentation use [0BSD](LICENSE). Original artwork is CC0 where contributors hold the rights. Third-party components, models and character rights retain their own terms; PyQt's GPLv3 obligations apply to redistribution of the combined application. See [LICENSES](LICENSES/) and the included upstream notices.
