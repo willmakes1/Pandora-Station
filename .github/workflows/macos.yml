@@ -45,13 +45,14 @@ jobs:
         run: python scripts/macos_smoke.py
       - name: Start and close the app with fresh data
         timeout-minutes: 4
-        run: python main.py --screenshot user_data/ci-startup.png
+        run: python -c "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(45,repeat=True); sys.argv=['main.py','--screenshot','user_data/ci-startup.png']; runpy.run_path('main.py',run_name='__main__')"
       - name: Check native Cocoa desktop
         if: runner.os == 'macOS'
         timeout-minutes: 4
         env:
           QT_QPA_PLATFORM: cocoa
-        run: python main.py --screenshot user_data/ci-cocoa.png
+          PANDORA_AVATAR_RENDERER: auto
+        run: python -c "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(45,repeat=True); sys.argv=['main.py','--screenshot','user_data/ci-cocoa.png']; runpy.run_path('main.py',run_name='__main__')"
       - name: Show native crash diagnostics
         if: failure() && runner.os == 'macOS'
         run: |
