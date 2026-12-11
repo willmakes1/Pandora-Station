@@ -25,7 +25,7 @@ PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinki
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
     'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',
-    'agent_strata_prompt_cache',
+    'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_strata_vision_devices',
     'agent_steering_profile', 'agent_steering_l14', 'agent_steering_l13',
     'reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device',
     'speech_models_enabled', 'share_reasoning_voice_gpu', 'live_tts_model', 'tts_model',
@@ -50,9 +50,9 @@ PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice
     'creator_mission')
 PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
 RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device', 'prompt_cache',
-                       'reasoning_effort')
+                       'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib')
 SOURCE_FILES = ('benchmark_manifest.py', 'visual_trials.py', 'visual_trials_controller.py',
-    'strata_vision.py', 'strata_vision_server.py', 'gpu_resource_leases.py', 'image_runtime.py',
+    'strata_vision.py', 'strata_vision_server.py', 'strata_gpu_plan.py', 'gpu_resource_leases.py', 'image_runtime.py',
     'system_resources.py', 'native_runtime_diagnostics.py', 'inference_failures.py', 'visual_level_stats.py',
     'visual_decision.py', 'visual_interaction.py', 'visual_evidence.py', 'structured_json.py', 'vision_messages.py', 'action_sequences.py', 'workspace_sequences.py',
     'workspace_registry.py', 'mini_task_contract.py', 'conversation.py', 'cached_llama.py',
@@ -314,7 +314,10 @@ def _strata_vision_policy(settings, options, inventory):
     device = resolve_gpu(selector, devices=inventory) if selector != 'cpu' else None
     return {'vision_projector_selector': selector,
             'vision_projector_device': device['uuid'] if device else 'cpu',
-            'vision_projector_gpu': _scalars(device or {}, ('index', 'uuid', 'name', 'total_mib'))}
+            'vision_projector_gpu': _scalars(device or {}, ('index', 'uuid', 'name', 'total_mib')),
+            'expert_helper_selector': options.get('helper_gpu_device', 'cpu'),
+            'expert_helper_budget_mib': options.get('helper_cache_mib', 3072),
+            'expert_helper_note': 'Qwen4 only, experimental. Actual slots and primary vision reserve are captured at worker load.'}
 
 
 def _strata_prompt_cache(settings, options):

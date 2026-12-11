@@ -55,12 +55,40 @@ class MacRuntimeTests(unittest.TestCase):
         profile = QObject(parent)  # Created before the view, like AvatarWidget.
         view = QObject(parent)
         page = QObject(view)
-        retire_webengine_view(view, page, profile)
+        completed = retire_webengine_view(view, page, profile)
+        self.assertFalse(completed.is_set())
         sip.delete(parent)  # Parent disappears before queued view retirement.
         self.assertTrue(sip.isdeleted(page))
         self.assertFalse(sip.isdeleted(profile))
+        self.assertFalse(completed.is_set())
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertTrue(sip.isdeleted(profile))
+        self.assertTrue(completed.is_set())
+
+    def test_fast_shutdown_waits_for_both_deferred_delete_turns(self):
+        from PyQt6 import sip
+        from PyQt6.QtCore import QObject, QEvent, QCoreApplication
+        from PyQt6.QtWidgets import QApplication
+        from pandora.avatar_view import retire_webengine_view
+        from pandora.gui import MainWindow
+        from types import SimpleNamespace
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        application = QApplication.instance() or QApplication([])
+        parent = QObject()
+        profile, view = QObject(parent), QObject(parent)
+        page = QObject(view)
+        complete = retire_webengine_view(view, page, profile)
+        window = SimpleNamespace(_avatar_retirements=[complete])
+        self.assertTrue(MainWindow.avatar_shutdown_pending(window))
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertTrue(sip.isdeleted(page))
+        self.assertFalse(sip.isdeleted(profile))
+        self.assertTrue(MainWindow.avatar_shutdown_pending(window))
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertTrue(sip.isdeleted(profile))
+        self.assertFalse(MainWindow.avatar_shutdown_pending(window))
+        self.assertEqual(complete._webengine_owners, ())
+        sip.delete(parent)
 
     def test_platform_runtime_options(self):
         with patch('sys.platform', 'darwin'):

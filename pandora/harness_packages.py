@@ -18,7 +18,7 @@ PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_ena
     'autonomous_decisions', 'reflection_allow_skills', 'reflection_allow_learning',
     'reflection_allow_images', 'reflection_allow_knowledge', 'enable_thinking',
     'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_temperature',
-    'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_qwen4_engine', 'agent_strata_prompt_cache',
+    'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_qwen4_engine', 'agent_strata_prompt_cache', 'agent_strata_helper_cache_mib',
     'agent_qwen4_mtp', 'agent_reasoning_effort'})
 TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_evidence', 'structured_response',
     'blender_scene_contract', 'design_contract', 'document_contract', 'fabrication_contract',

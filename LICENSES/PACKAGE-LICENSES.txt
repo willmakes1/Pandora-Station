@@ -1,6 +1,6 @@
 # Licensing
 
-## Original Pandora code: 0BSD
+## Original Pandora Station code: 0BSD
 
 Original Pandora Station source code, installer scripts and documentation are
 provided under the [BSD Zero Clause License](LICENSE), except where a file or
@@ -57,6 +57,6 @@ these project licenses.
 - [PyQt-WebEngine licensing](https://www.riverbankcomputing.com/software/pyqtwebengine/intro)
 - [GNU: GPL library combinations](https://www.gnu.org/licenses/gpl-faq.html#IfLibraryIsGPL)
 
-Review date: December 6, 2026. This inventory review is not a representation of
+Release inventory: v0.3.0, December 11, 2026. This inventory review is not a representation of
 rights in private files, unbundled dependencies, future updates or third-party
-characters. Nothing has been published as part of this build.
+characters. Consult the notices included with the package for the components it distributes.

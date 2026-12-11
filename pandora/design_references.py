@@ -8,6 +8,7 @@ import time
 from urllib.parse import urlencode, unquote
 
 from .public_web import fetch_public, public_url, _search_terms
+from . import agent_web_policy
 
 
 # Small process-only caches: no graph, model, workspace or file writes. These
@@ -35,6 +36,7 @@ def _fetch_reference(url, *, cancel, check, image=False):
     """Avoid hammering a source that actually returned HTTP429."""
     _active(cancel, check)
     url = public_url(url)[0]
+    agent_web_policy.check_url(url)
     with _CACHE_LOCK:
         until = _RATE_LIMITED.get(url, 0)
     remaining = until - time.monotonic()
@@ -96,9 +98,23 @@ class ImageCandidates(HTMLParser):
 
 def search_references(params, *, cancel, check):
     _active(cancel, check)
+    agent_web_policy.require_access()
+    providers = {}
+    for name, site in (('bing', 'https://www.bing.com/'),
+                       ('commons', 'https://commons.wikimedia.org/')):
+        try:
+            agent_web_policy.check_url(site)
+        except agent_web_policy.WebPolicyError:
+            agent_web_policy.require_access()
+            providers[name] = False
+        else:
+            providers[name] = True
+    if not any(providers.values()):
+        raise agent_web_policy.WebPolicyError('No image search provider is allowed. The operator must allow '
+            'www.bing.com or commons.wikimedia.org, or import an image from an allowed site.')
     query = params['query']
     offset, limit = params.get('offset', 0), min(params.get('limit', 8), 20)
-    cache_key = (query, offset, limit)
+    cache_key = (query, offset, limit, agent_web_policy.policy_fingerprint())
     with _CACHE_LOCK:
         cached = _EMPTY_SEARCHES.get(cache_key)
     if cached and cached[0] > time.monotonic():
@@ -107,6 +123,8 @@ def search_references(params, *, cancel, check):
     errors, rows, provenance = [], [], {}
     url = 'https://www.bing.com/images/search?' + urlencode({'q':query, 'first':offset+1})
     try:
+        if not providers['bing']:
+            raise ValueError('Bing Images is not in the operator allowed sites')
         page = _fetch_reference(url, cancel=cancel, check=check)
         parser = ImageCandidates(); parser.feed(page['body'])
         terms = _search_terms(query) - {'single','isolated','product','view','image','images','photo','background'}
@@ -129,6 +147,8 @@ def search_references(params, *, cancel, check):
             gsrnamespace=6, gsrlimit=limit, gsroffset=offset,
             prop='imageinfo', iiprop='url', iiurlwidth=1600))
         try:
+            if not providers['commons']:
+                raise ValueError('Wikimedia Commons is not in the operator allowed sites')
             page = _fetch_reference(url, cancel=cancel, check=check)
             doc = json.loads(page['body'])
             for item in doc.get('query', {}).get('pages', {}).values():
@@ -164,10 +184,15 @@ def import_reference(params, *, history, request_id, cancel, check):
     # Validate the project and both public URLs before any transfer.
     board = history.read(params['project'])
     page = public_url(params['source_url'])[0]
-    public_url(params['url'])
+    requested = public_url(params['url'])[0]
+    agent_web_policy.check_url(page)
+    agent_web_policy.check_url(requested)
     existing = next((r for r in board['images']
                      if r.get('operation_key') == request_id), None)
     if existing:
+        for key in ('source_url', 'image_url', 'requested_url'):
+            if (existing.get('source') or {}).get(key):
+                agent_web_policy.check_url(existing['source'][key])
         history.image_path(params['project'], existing['id'])
         history.image_path(params['project'], existing['id'], reference=True)
         _active(cancel, check)
@@ -175,12 +200,17 @@ def import_reference(params, *, history, request_id, cancel, check):
     source = _fetch_reference(params['url'], cancel=cancel, check=check, image=True)
     check()
     if cancel.is_set(): raise InterruptedError('Reference import cancelled.')
+    agent_web_policy.check_url(page)
+    agent_web_policy.check_url(source['url'])
     # Deduplicate only verified identical downloaded bytes, not similar images
     # or a URL whose contents might have changed. Keep the original attribution.
     existing = next((r for r in board['images'] if r.get('kind') == 'reference'
         and (r.get('source') or {}).get('kind') == 'external_inspiration'
         and (r.get('source') or {}).get('source_sha256') == source['source_sha256']), None)
     if existing:
+        for key in ('source_url', 'image_url', 'requested_url'):
+            if (existing.get('source') or {}).get(key):
+                agent_web_policy.check_url(existing['source'][key])
         try:
             history.image_path(params['project'], existing['id'])
             history.image_path(params['project'], existing['id'], reference=True)

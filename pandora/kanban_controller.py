@@ -148,6 +148,8 @@ class KanbanController(QObject):
             if command == 'trials':
                 return self.controller.open_visual_trials()
             if command in {'profile', 'workspace_harness'}:
+                if command == 'profile':
+                    self.panel.show_editor(0)
                 editor = self.panel.editor_widget
                 if editor is not None and (command == 'workspace_harness' or editor._definition.get('id') == 'core-harness'):
                     self.panel.workspace_tabs.setCurrentIndex(0)
@@ -169,7 +171,7 @@ class KanbanController(QObject):
                 from .tools_skills_ui import show_tools_skills, capability_catalog
                 return show_tools_skills(self.controller.memory, self.controller.window,
                     catalog_provider=lambda: capability_catalog(self.controller.current(), self.controller.idle.engine.policy),
-                    on_edit=lambda: self.panel.tabs.setCurrentIndex(1))
+                    on_edit=lambda: self.panel.open_records(1))
             if command == 'new_task':
                 return self._task({})
             if command == 'new_workflow':
@@ -290,7 +292,7 @@ class KanbanController(QObject):
             self.panel.embed_template_library(library, activate=False)
         elif stage:
             library.open_stage(stage)
-        self.panel.workspace_tabs.setCurrentIndex(1)
+        self.panel.show_editor(1)
 
     def confirm_close(self, on_success):
         """Keep embedded drafts visible until saved or deliberately discarded."""

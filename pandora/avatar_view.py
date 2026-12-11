@@ -54,16 +54,24 @@ def configure_avatar_renderer() -> None:
 
 
 def retire_webengine_view(view, page, profile):
-    """Keep a custom profile alive until its page has actually been destroyed.
+    """Retire native objects in order and report their completed destruction.
 
     A parent's child-destruction order is independent of deleteLater ordering.
     In particular, deleting AvatarWidget can otherwise destroy its profile
     before the view/page, even after both have been scheduled for retirement.
     """
-    if profile is not None and page is not None:
+    completed = threading.Event()
+    # setParent(None) transfers ownership back to Python. Keep the wrappers
+    # alive until the caller observes completion, even if AvatarWidget dies.
+    completed._webengine_owners = (view, page, profile)
+    if profile is not None:
         profile.setParent(None)
-        page.destroyed.connect(profile.deleteLater)
+        (page or view).destroyed.connect(profile.deleteLater)
+        profile.destroyed.connect(lambda *_: completed.set())
+    else:
+        view.destroyed.connect(lambda *_: completed.set())
     view.deleteLater()
+    return completed
 
 
 class AssetServer:
@@ -878,7 +886,7 @@ class AvatarWidget(QWidget):
 
     def shutdown(self):
         if self.closed:
-            return
+            return getattr(self, '_retirement', None)
         if self._motion_save_timer.isActive():
             self._motion_save_timer.stop()
             self._save_motion_strength()
@@ -911,7 +919,8 @@ class AvatarWidget(QWidget):
             # shutdown hook tears down the transparent native compositor.
             profile = getattr(self, 'profile', None)
             page = getattr(self, 'page', None)
-            retire_webengine_view(self.view, page, profile)
+            self._retirement = retire_webengine_view(self.view, page, profile)
         if self.server:
             self.server.close()
             self.server = None
+        return getattr(self, '_retirement', None)

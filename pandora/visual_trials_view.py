@@ -1,11 +1,12 @@
 """Bounded Qt display for local visual-agent trials; no model or environment work."""
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import math
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import Qt, QUrl, QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QPixmap
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QMessageBox, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
@@ -14,6 +15,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
 from .llamampere_runtime import MODEL_ID as MODEL_27B
 from .config import DATA
 from .visual_level_stats import compare_levels, derive_level_results
+from .vision_defaults import OBSERVER_CONTEXT, native_observer_is_redundant
 
 MODEL_9B = 'qwen35-9b-q4'
 OFFICIAL_ENVIRONMENTS = 'official-server-catalog'
@@ -237,6 +239,7 @@ class VisualTrialsView(QDialog):
     pause_requested = pyqtSignal(bool)
     stop_requested = pyqtSignal()
     resume_projects_requested = pyqtSignal()
+    vision_defaults_changed = pyqtSignal(dict)
 
     def __init__(self, parent=None, *, current_model=MODEL_27B):
         super().__init__(parent)
@@ -255,6 +258,12 @@ class VisualTrialsView(QDialog):
         self._model_user_changed = False
         self._available_models = None
         self._catalog_rows = {}
+        self._vision_settings = {}
+        self._observer_devices = []
+        self._applying_vision_defaults = False
+        self._pending_model_catalog = None
+        self._pending_observer_devices = None
+        self._pending_environment_catalog = None
         self._engine_selection = None
         self._running = False
         self._practice_options = None
@@ -311,7 +320,7 @@ class VisualTrialsView(QDialog):
         self.model.addItem('27B · llamAmpere', (MODEL_27B,))
         self.model.addItem('9B · Qwen', (MODEL_9B,))
         self.model.addItem('Compare 27B + 9B', (MODEL_27B, MODEL_9B))
-        self.model.setToolTip('Choose from locally cached vision models supported by the trial runtime. Models need their matching cached vision components; selecting one does not download weights.')
+        self.model.setToolTip('Choose a locally cached model. Native vision uses its matching cached projector; text models use a separate vision observer. Selecting a model does not download weights.')
         self.model.activated.connect(self._model_selected)
         if current_model == MODEL_9B:
             self.model.setCurrentIndex(1)
@@ -330,8 +339,14 @@ class VisualTrialsView(QDialog):
         self.observer_context = QSpinBox()
         self.observer_context.setRange(2048, 131072)
         self.observer_context.setSingleStep(1024)
-        self.observer_context.setValue(8192)
-        self.observer_context.setToolTip('Context available to the separate perception model. This does not change the primary reasoner context. The complete observer request must fit; images are never silently dropped.')
+        self.observer_context.setValue(OBSERVER_CONTEXT)
+        self.observer_context.setToolTip('Context available to a separate observer; the default is 64K tokens. Native vision uses the reasoning model’s own context. The complete observer request must fit; images are never silently dropped.')
+        self.recommended_vision_button = QPushButton('Use recommended vision')
+        self.recommended_vision_button.setToolTip('Restore automatic vision model and device choices for the selected reasoning model. Manual choices for other models are preserved.')
+        self.recommended_vision_button.clicked.connect(self._restore_recommended_vision)
+        self.vision_description = self._label('')
+        self.vision_description.setWordWrap(True)
+        self.vision_description.setProperty('muted', True)
         self.environment = QComboBox()
         self.environment.addItem('LS20', 'ls20')
         self.environment.setToolTip('Local interactive environment. The agent sees frames and available actions only.')
@@ -431,6 +446,8 @@ class VisualTrialsView(QDialog):
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         form.addLayout(grid)
+        form.addWidget(self.vision_description)
+        form.addWidget(self.recommended_vision_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.memory_note = self._label('')
         self.memory_note.setWordWrap(True)
         self.memory_note.setProperty('muted', True)
@@ -587,8 +604,11 @@ class VisualTrialsView(QDialog):
         for widget in (self.model, self.environment, self.learning):
             widget.currentIndexChanged.connect(self._update_setup_summary)
         self.model.currentIndexChanged.connect(self._update_engine_choices)
-        self.observer_enabled.toggled.connect(self._refresh_control_modes)
-        self.observer_model.currentIndexChanged.connect(self._refresh_control_modes)
+        self.model.currentIndexChanged.connect(self._apply_vision_defaults)
+        self.observer_enabled.toggled.connect(self._vision_control_changed)
+        self.observer_model.currentIndexChanged.connect(self._vision_control_changed)
+        self.observer_device.currentIndexChanged.connect(self._vision_control_changed)
+        self.observer_context.valueChanged.connect(self._vision_control_changed)
         self.episodes.valueChanged.connect(self._update_setup_summary)
         for label in (self.status, self.counters, self.level_progress, self.totals, self.hold):
             label.setMinimumWidth(0)
@@ -650,12 +670,16 @@ class VisualTrialsView(QDialog):
         self.memory_note.setText(
             'Carries notes and feedback between full attempts in this batch, model and game.' if carry else
             'Each full attempt starts fresh. Experience within the current attempt is retained.')
+        native = all(self._catalog_rows.get(identifier, {}).get('native_vision', True)
+                     for identifier in tuple(self.model.currentData() or ()))
+        vision = ('separate observer + reasoner' if self.observer_enabled.isChecked() else
+                  'native model' if native else 'observer required')
         self.setup_summary.setText(
             f'{self.mode.currentText()}\n\n'
             f'{1 if mode else self.episodes.value()} full attempts / model\n'
             f'{"Carry notes + feedback" if carry else "Fresh attempts"}\n\n'
             'Model inference: local\n'
-            f'{"Vision: separate observer + reasoner" if self.observer_enabled.isChecked() else "Vision: native model"}\n'
+            f'Vision: {vision}\n'
             f'Environment: {"online service" if mode is True else "local cache"}\n\n'
             'Project work pauses during trials.\nRun trials starts a new batch.')
 
@@ -732,10 +756,12 @@ class VisualTrialsView(QDialog):
         self.observer_model.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.observer_device.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.observer_context.setEnabled(not self._running and self.observer_enabled.isChecked())
+        self.recommended_vision_button.setEnabled(not self._running and bool(self.model.currentData()))
         ollama_observer = str(self.observer_model.currentData() or '').startswith('ollama:')
         self.observer_device.setItemText(0, 'Ollama service default' if ollama_observer else 'App image GPU')
         for index in range(2, self.observer_device.count()):
-            self.observer_device.model().item(index).setEnabled(not ollama_observer)
+            present = any(row['uuid'] == self.observer_device.itemData(index) for row in self._observer_devices)
+            self.observer_device.model().item(index).setEnabled(not ollama_observer and present)
         for widget in (self.environment, self.episodes, self.max_actions, self.learning):
             widget.setEnabled(not self._running and not competition)
         online = self.mode.currentData() is True
@@ -747,13 +773,22 @@ class VisualTrialsView(QDialog):
             single = not competition or len(identifiers) == 1
             perception = self.observer_enabled.isChecked() or all(
                 self._catalog_rows.get(identifier, {}).get('native_vision', True) for identifier in identifiers)
-            self.model.model().item(index).setEnabled(cached and single and perception)
+            # Keep text models selectable so their observer defaults can apply.
+            # Vision readiness gates Run, not the reasoner selection itself.
+            self.model.model().item(index).setEnabled(cached and single)
             self.model.setItemData(index, 'Competition and rehearsal modes require one model.' if not single else
                 'Enable a separate vision observer for this text model.' if not perception else
                 '' if cached else 'Local model/runtime is unavailable.', Qt.ItemDataRole.ToolTipRole)
         selected = self.model.currentIndex()
         available = selected >= 0 and self.model.model().item(selected).isEnabled()
-        observer_ready = not self.observer_enabled.isChecked() or bool(self.observer_model.currentData())
+        identifiers = tuple(self.model.currentData() or ())
+        native = all(self._catalog_rows.get(identifier, {}).get('native_vision', True) for identifier in identifiers)
+        observer = self._catalog_rows.get(self.observer_model.currentData(), {})
+        device = self.observer_device.currentData()
+        observer_ready = native
+        if self.observer_enabled.isChecked():
+            observer_ready = (bool(observer) and observer.get('available', True) and observer.get('native_vision', True)
+                              and (device in ('auto', 'cpu') or any(row['uuid'] == device for row in self._observer_devices)))
         self.run_button.setEnabled(not self._running and available and observer_ready)
         self.seed.setToolTip('The online server controls the seed.' if online else 'Local environment seed.')
         self._update_setup_summary()
@@ -792,14 +827,96 @@ class VisualTrialsView(QDialog):
                 self.model_engine.addItem(label, value)
         self._refresh_control_modes()
 
+    def set_vision_settings(self, settings):
+        self._vision_settings = deepcopy(settings)
+        if not isinstance(self._vision_settings.get('visual_observer_overrides'), dict):
+            self._vision_settings['visual_observer_overrides'] = {}
+        self._apply_vision_defaults()
+
+    def _resolved_vision(self):
+        from .vision_defaults import resolve_vision_defaults
+        return resolve_vision_defaults(self._vision_settings, tuple(self.model.currentData() or ()),
+                                       list(self._catalog_rows.values()), self._observer_devices)
+
+    def _apply_vision_defaults(self, *_args):
+        if self._running or self._applying_vision_defaults:
+            return
+        resolved = self._resolved_vision()
+        self._applying_vision_defaults = True
+        blockers = [QSignalBlocker(widget) for widget in
+                    (self.observer_enabled, self.observer_model, self.observer_device, self.observer_context)]
+        try:
+            observer = resolved['visual_observer_model']
+            identifiers = tuple(self.model.currentData() or ())
+            for index in range(self.observer_model.count()):
+                candidate = self.observer_model.itemData(index)
+                row = self._catalog_rows.get(candidate, {})
+                duplicate = native_observer_is_redundant(self._vision_settings, identifiers,
+                    list(self._catalog_rows.values()), candidate)
+                self.observer_model.model().item(index).setEnabled(
+                    bool(row) and row.get('available', True) and row.get('native_vision', False) and not duplicate)
+                self.observer_model.setItemData(index, 'Already supplied by the selected model’s native vision.' if duplicate else '',
+                                               Qt.ItemDataRole.ToolTipRole)
+            if observer:
+                index = self.observer_model.findData(observer)
+                if index < 0:
+                    self.observer_model.addItem(observer + ' (unavailable)', observer)
+                    index = self.observer_model.count() - 1
+                    self.observer_model.model().item(index).setEnabled(False)
+                self.observer_model.setCurrentIndex(index)
+            elif self.observer_model.currentIndex() < 0 or not self.observer_model.model().item(self.observer_model.currentIndex()).isEnabled():
+                index = next((i for i in range(self.observer_model.count())
+                              if self.observer_model.model().item(i).isEnabled()), -1)
+                self.observer_model.setCurrentIndex(index)
+            self.observer_enabled.setChecked(bool(observer))
+            device = resolved['visual_observer_device']
+            index = self.observer_device.findData(device)
+            if index < 0:
+                self.observer_device.addItem(device + ' (unavailable)', device)
+                index = self.observer_device.count() - 1
+                self.observer_device.model().item(index).setEnabled(False)
+            self.observer_device.setCurrentIndex(index)
+            self.observer_context.setValue(resolved['visual_observer_context'])
+            self.vision_description.setText(resolved['description'])
+        finally:
+            del blockers
+            self._applying_vision_defaults = False
+        self._refresh_control_modes()
+
+    def _vision_control_changed(self, *_args):
+        if self._running or self._applying_vision_defaults:
+            return
+        choice = dict(mode='manual',
+            visual_observer_model=(self.observer_model.currentData() or '') if self.observer_enabled.isChecked() else '',
+            visual_observer_device=self.observer_device.currentData() or 'auto',
+            visual_observer_context=self.observer_context.value())
+        overrides = self._vision_settings.setdefault('visual_observer_overrides', {})
+        for identifier in tuple(self.model.currentData() or ()):
+            overrides[identifier] = deepcopy(choice)
+        self._apply_vision_defaults()
+        self.vision_defaults_changed.emit(deepcopy(overrides))
+
+    def _restore_recommended_vision(self):
+        if self._running:
+            return
+        overrides = self._vision_settings.setdefault('visual_observer_overrides', {})
+        for identifier in tuple(self.model.currentData() or ()):
+            overrides[identifier] = {'mode': 'auto'}
+        self._apply_vision_defaults()
+        self.vision_defaults_changed.emit(deepcopy(overrides))
+
     def set_observer_devices(self, rows):
-        selected = self.observer_device.currentData()
+        if self._running:
+            self._pending_observer_devices = deepcopy(rows)
+            return
+        self._observer_devices = deepcopy(rows)
+        blocker = QSignalBlocker(self.observer_device)
         while self.observer_device.count() > 2:
             self.observer_device.removeItem(2)
         for row in rows:
             self.observer_device.addItem(row['name'], row['uuid'])
-        index = self.observer_device.findData(selected)
-        self.observer_device.setCurrentIndex(max(0, index))
+        del blocker
+        self._apply_vision_defaults()
 
     def _open_local_models(self):
         from .local_model_registry import CUSTOM_ROOT
@@ -810,6 +927,18 @@ class VisualTrialsView(QDialog):
         if running and not self._running:
             self.tabs.setCurrentWidget(self.watch_page)
         self._running = running
+        if not running:
+            if self._pending_environment_catalog is not None:
+                rows, self._pending_environment_catalog = self._pending_environment_catalog, None
+                self.set_catalog(rows)
+            if self._pending_model_catalog is not None:
+                rows, self._pending_model_catalog = self._pending_model_catalog, None
+                self.set_model_catalog(rows)
+            if self._pending_observer_devices is not None:
+                rows, self._pending_observer_devices = self._pending_observer_devices, None
+                self.set_observer_devices(rows)
+            if self._catalog_rows:
+                self._apply_vision_defaults()
         self._refresh_control_modes()
         self.pause_button.setEnabled(running and not draining)
         self.stop_button.setEnabled(running)
@@ -844,6 +973,9 @@ class VisualTrialsView(QDialog):
         self.totals.clear()
 
     def set_catalog(self, rows):
+        if self._running:
+            self._pending_environment_catalog = deepcopy(rows)
+            return
         selected = self._practice_options[3] if self._practice_options is not None else self.environment.currentData()
         options = [(str(row['base_id']).upper(), str(row['game_id'])) for row in rows
                    if isinstance(row, dict) and row.get('base_id') and row.get('game_id')]
@@ -863,6 +995,10 @@ class VisualTrialsView(QDialog):
             self.environment.setCurrentIndex(self.environment.count() - 1)
 
     def set_model_catalog(self, rows):
+        if self._running:
+            self._pending_model_catalog = deepcopy(rows)
+            return
+        model_blocker = QSignalBlocker(self.model)
         selected = tuple(self.model.currentData() or ())
         self._catalog_rows = {row['id']: row for row in rows if isinstance(row, dict) and isinstance(row.get('id'), str)}
         available = {row['id']: row.get('name') or row['id'] for row in rows
@@ -898,19 +1034,28 @@ class VisualTrialsView(QDialog):
         if index < 0:
             index = next((i for i in range(self.model.count()) if self.model.model().item(i).isEnabled()), 0)
         self.model.setCurrentIndex(index)
+        del model_blocker
         self._engine_selection = None
         self._update_engine_choices()
-        self._refresh_control_modes()
+        self._apply_vision_defaults()
 
     def observe(self, event):
         kind = event.get('type')
+        if kind == 'preparing':
+            self.status.setText(str(event.get('message') or 'Preparing trial'))
         if kind in ('started', 'recovery_succeeded'):
             self.recovery_details.clear()
             self.recovery_box.hide()
         if kind in ('invalid_decision', 'inference_error', 'recovery_paused', 'error'):
             failure = event.get('failure') or {}
-            detail = '\n'.join(str(value) for value in (
-                event.get('message') or event.get('error'), failure.get('operator_action')) if value)
+            # A pause summary must not replace the provider's actual diagnosis.
+            # operator_action is often already contained in the pause message.
+            parts = []
+            for value in (event.get('error'), event.get('message'), failure.get('operator_action')):
+                value = str(value or '').strip()
+                if value and value not in '\n'.join(parts):
+                    parts.append(value)
+            detail = '\n'.join(parts)
             self.recovery_details.setText(detail)
             self.recovery_box.setVisible(bool(detail))
         progress = event.get('level_progress')

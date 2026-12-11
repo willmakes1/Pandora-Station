@@ -10,7 +10,7 @@ class ProjectCleanupDialog(QDialog):
         self.setWindowTitle('Wipe Memory')
         self.resize(590, 570)
         layout = QVBoxLayout(self)
-        intro = QLabel('Remove project work. Harley’s identity and setup stay intact.')
+        intro = QLabel('Remove project work. Your agent’s identity and setup stay intact.')
         intro.setWordWrap(True)
         layout.addWidget(intro)
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
@@ -21,13 +21,13 @@ class ProjectCleanupDialog(QDialog):
             ('projects', 'Project histories, renders and agendas', 'Remove project histories with their saved renders, drafts, task checkpoints and project tracking.'),
             ('generated_images', 'Image-generator outputs', 'Remove generated image files and their queue records. Original supplied references stay.'),
             ('project_knowledge', 'Project-related knowledge', 'Remove identified project knowledge and work-repair records. Personal notes and identity stay.'),
-            ('vm_files', 'Project files in Harley’s local VM', 'Delete identified project files in the local workspace. System tools, references and avatar sources stay. Unknown files are retained and reported.'),
+            ('vm_files', 'Project files in the local VM', 'Delete identified project files in the local workspace. System tools, references and avatar sources stay. Unknown files are retained and reported.'),
             ('owned_temps', 'Pandora’s temporary work files', 'Remove only known Pandora work caches. Other Windows temporary files are never swept.'),
         ):
             checkbox = QCheckBox(label); checkbox.setChecked(True); checkbox.setToolTip(tip)
             checkbox.toggled.connect(self._validate)
             self.scopes[key] = checkbox; choices.addWidget(checkbox)
-        self.keep_tools = QCheckBox('Keep Harley-created tools and skills')
+        self.keep_tools = QCheckBox('Keep agent-created tools and skills')
         self.keep_tools.setChecked(True)
         self.keep_tools.setToolTip('Keep agent-created skills and known reusable VM tools with their dependencies. Uncheck to include identified agent-created tools in deletion; built-in tools remain protected.')
         self.keep_tools.toggled.connect(self._validate)

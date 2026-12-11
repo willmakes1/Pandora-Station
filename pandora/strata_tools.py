@@ -35,19 +35,12 @@ def _only_object_schema(schema):
 def _schema_copy(schema):
     from jsonschema import Draft202012Validator
     from jsonschema.exceptions import SchemaError
+    from .local_schema_refs import validate_local_schema_refs
     try:
         schema = json.loads(json.dumps(schema, allow_nan=False))
         if not isinstance(schema, dict):
             raise ValueError('Expected an object schema.')
-        pending = [schema]
-        while pending:
-            item = pending.pop()
-            if isinstance(item, dict):
-                if {'$ref', '$dynamicRef'} & item.keys():
-                    raise ValueError('Only self-contained schemas are supported.')
-                pending.extend(item.values())
-            elif isinstance(item, list):
-                pending.extend(item)
+        validate_local_schema_refs(schema)
         Draft202012Validator.check_schema(schema)
         if not _only_object_schema(schema):
             raise ValueError('Response schemas must accept only JSON objects at their root.')
@@ -319,9 +312,11 @@ class StrataToolClient(QwenReasonedToolClient):
             self.last_metrics['agent_reasoning_budget_scope'] = getattr(self, '_routine_reasoning_scope', None) or 'disabled'
         response = payload.pop('response_format', None)
         if response is not None:
-            if response.get('type') != 'json_schema' or 'schema' not in response:
+            wrapper = response.get('json_schema') if isinstance(response, dict) else None
+            if (not isinstance(response, dict) or response.get('type') != 'json_schema'
+                    or not isinstance(wrapper, dict) or 'schema' not in wrapper):
                 raise LocalServiceError('Unsupported Strata structured-output contract.', failure_kind='configuration')
-            schema = _schema_copy(response['schema'])
+            schema = _schema_copy(wrapper['schema'])
             before_schema = _text_characters(payload['messages'])
             payload['messages'] = _schema_prompt_messages(payload['messages'], schema)
             _check_complete_request(payload['messages'], self.sampling, visual=self.supports_images)
@@ -437,6 +432,11 @@ class StrataToolClient(QwenReasonedToolClient):
                 parsed = parse_structured_json(raw)
                 self.last_metrics['agent_structured_json'] = deepcopy(parsed.audit)
                 value = parsed.value
+                if visual:
+                    from .visual_response_schema import canonicalize_declared_aliases
+                    value, aliases = canonicalize_declared_aliases(value, schema)
+                    if aliases:
+                        self.last_metrics['agent_reference_normalizations'] = aliases
                 validation = schema_diagnostics(value, schema)
             except (ValueError, RecursionError) as exc:
                 if isinstance(exc, StructuredJSONError):

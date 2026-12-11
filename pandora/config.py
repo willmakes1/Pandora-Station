@@ -7,6 +7,7 @@ from pathlib import Path
 from .avatar_commands import DEFAULT_AVATAR_INSTRUCTION
 from .persona import PERSONA_DEFAULTS, PROTECTIVE_GUIDE, normalize_decision_guidance
 from .creator_mission import DEFAULT_CREATOR_MISSION
+from .vision_defaults import OBSERVER_CONTEXT
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "user_data"
@@ -86,6 +87,15 @@ DEFAULTS = {
     "agent_native_batch_threads": 8,
     "agent_qwen4_engine": "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
     "agent_strata_vision_gpu_device": "cpu",
+    "agent_strata_vision_devices": {},
+    "agent_strata_helper_gpu_device": "cpu",
+    "agent_strata_helper_cache_mib": 3072,
+    # Missing per-model entries follow the locally available vision recommendation.
+    "visual_observer_overrides": {},
+    "visual_observer_context": OBSERVER_CONTEXT,
+    # Operator permissions, never granted by an imported harness or a webpage.
+    "agent_web_access_enabled": False, "agent_web_interaction_enabled": False,
+    "agent_web_allowed_sites": [],
     # Strata exact-prefix prompt reuse (conversation cache + checkpoints) is an opt-in.
     "agent_strata_prompt_cache": False,
     "agent_temperature": 0.0, "agent_top_p": 0.9, "agent_top_k": 20, "agent_min_p": 0.0,

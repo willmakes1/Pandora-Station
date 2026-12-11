@@ -117,6 +117,23 @@ def _validate_mini_task(params, *, recorded=False):
     if not required <= set(params) <= allowed:
         raise ValueError('mini_task accepts only fields for its selected workspace operation.')
     params = dict(params)
+    if operation in {'browser_open', 'browser_observe', 'browser_action', 'browser_close', 'browser_login'}:
+        try:
+            from .contract_validation import validate_contract
+        except ImportError:
+            from contract_validation import validate_contract
+        validate_contract(params, operation_schema(operation))
+        if operation == 'browser_action':
+            kind = params['kind']
+            if kind in {'click', 'fill', 'select', 'upload', 'press'} and not params.get('element_id'):
+                raise ValueError('This browser action requires a current observed element_id.')
+            if kind in {'fill', 'select', 'press', 'scroll'} and 'value' not in params:
+                raise ValueError('This browser action requires value; use tool_help browser_action.')
+            if (kind == 'upload') != ('files' in params):
+                raise ValueError('Only upload accepts files, and upload requires files with their inspected hashes.')
+            for item in params.get('files', []):
+                relative_path(item['path'])
+        return params
     if operation.startswith('document_'):
         try:
             from .document_contract import validate_document_request

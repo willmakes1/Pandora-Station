@@ -1,6 +1,6 @@
 # Third-party software and provenance
 
-Pandora's original code is available under **0BSD**; see `LICENSE` and `app/LICENSING.md` for scope. Third-party software keeps its own license. The installed application uses GPL-3.0-only PyQt bindings, so distributing a combined PyQt application must comply with GPLv3. The 0BSD grant does not remove that obligation or change anyone else's license.
+Pandora's original code is available under **0BSD**; see `LICENSE` and `app/LICENSES/PACKAGE-LICENSES.txt` for scope. Third-party software keeps its own license. The installed application uses GPL-3.0-only PyQt bindings, so distributing a combined PyQt application must comply with GPLv3. The 0BSD grant does not remove that obligation or change anyone else's license.
 
 ## What this packet supplies
 

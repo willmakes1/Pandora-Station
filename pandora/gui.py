@@ -10,6 +10,7 @@ import html
 import re
 import sys
 import time
+from copy import deepcopy
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSignalBlocker, QUrl, pyqtSignal
@@ -28,6 +29,7 @@ from .conversation_tools import tool_instruction, conversation_action_names
 from .memory_ui import MemoryPanel
 from .session_commands import is_deactivate_command, desktop_control_command
 from .vision_messages import provider_supports_images
+from .vision_defaults import OBSERVER_CONTEXT
 
 
 STYLE = """
@@ -281,6 +283,7 @@ class TrainingDialog(QDialog):
         total = sum(float(row.get("duration", row.get("duration_seconds", 0)) or 0) for row in samples)
         layout.addWidget(section("Train Voice", f"{len(samples)} clips · {total:.1f} seconds"))
         self.readiness_table = QTableWidget(len(samples), 3)
+        self.readiness_table.setToolTip("The checked training clips and their preparation status. Select a row to listen or edit its transcript; hover over cells for full details.")
         self.readiness_table.setHorizontalHeaderLabels(["CLIP", "PORTRAYAL", "PREPARATION"])
         self.readiness_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.readiness_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -317,6 +320,8 @@ class TrainingDialog(QDialog):
         layout.addWidget(label("Profile name", "muted"))
         self.profile_name = QLineEdit("Custom voice")
         self.profile_name.setMaxLength(80)
+        self.profile_name.setAccessibleName("Voice profile name")
+        self.profile_name.setToolTip("Name for the trained voice profile. A non-empty name is required; the profile is available after training completes and its artifacts are validated.")
         layout.addWidget(self.profile_name)
         mix_row = QHBoxLayout()
         mix_row.addWidget(label("Voice mix", "muted"), 1)
@@ -336,6 +341,7 @@ class TrainingDialog(QDialog):
         self.steps = QSpinBox()
         self.steps.setRange(1, 2000)
         self.steps.setValue(200)
+        self.steps.setAccessibleName("Training steps")
         self.steps.setToolTip("Number of training updates. More steps take longer and do not guarantee a better voice. At least one update per selected clip is required.")
         steps_layout.addWidget(self.steps)
         device_layout = QVBoxLayout()
@@ -343,7 +349,8 @@ class TrainingDialog(QDialog):
         self.device = QComboBox()
         self.device.addItem("CPU · recommended", "cpu")
         self.device.addItem("CUDA · memory check required", "cuda")
-        self.device.setToolTip("CPU training can be slow. This FP32 trainer does not fit the 6 GB GPU. CUDA must pass its memory check and will not silently fall back. Estimates require measured steps.")
+        self.device.setAccessibleName("Training device")
+        self.device.setToolTip("CPU training can be slow. CUDA training needs sufficient free video memory and must pass its allocation check; it will not silently fall back. Time estimates require measured steps.")
         device_layout.addWidget(self.device)
         options.addLayout(steps_layout, 1)
         options.addLayout(device_layout, 2)
@@ -351,6 +358,7 @@ class TrainingDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.start_button = buttons.addButton("Start training", QDialogButtonBox.ButtonRole.AcceptRole)
         self.start_button.setObjectName("primary")
+        self.start_button.setToolTip("Accept this configuration and request local training using only the checked clips. Preparation and device checks must succeed before optimization runs.")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -368,21 +376,21 @@ class TrainingDialog(QDialog):
             self.selection_errors.append("Each clip must be at least 8 seconds; replace shorter clips.")
         if sum(durations) > 200:
             self.selection_errors.append("Selected audio exceeds the 200-second total limit.")
-        groups = {"kaley": 0, "classic": 0, "other": 0}
+        groups = {"primary": 0, "secondary": 0, "other": 0}
         for row in self.samples:
             portrayal = str(row.get("portrayal", "")).casefold()
-            kaley = "kaley" in portrayal
-            classic = "arleen sorkin" in portrayal or bool(re.search(r"\bclassic\b", portrayal))
-            if "tara" in portrayal or kaley == classic:
+            primary = "primary" in portrayal
+            classic = "secondary" in portrayal or bool(re.search(r"\bclassic\b", portrayal))
+            if "other" in portrayal or primary == classic:
                 groups["other"] += 1
             else:
-                groups["kaley" if kaley else "classic"] += 1
+                groups["primary" if primary else "secondary"] += 1
         self.mix.blockSignals(True)
-        if groups["kaley"] and not groups["classic"] and not groups["other"]:
+        if groups["primary"] and not groups["secondary"] and not groups["other"]:
             self.mix.setValue(100)
             self.mix.setEnabled(False)
             self.mix_label.setText("Primary 100% · selected group")
-        elif groups["classic"] and not groups["kaley"] and not groups["other"]:
+        elif groups["secondary"] and not groups["primary"] and not groups["other"]:
             self.mix.setValue(0)
             self.mix.setEnabled(False)
             self.mix_label.setText("Secondary 100% · selected group")
@@ -499,6 +507,7 @@ class AcousticCanvas(QWidget):
 
 class MainWindow(QMainWindow):
     send_attachments_requested = pyqtSignal(str, object)
+    think_about_file_requested = pyqtSignal(list)
     send_images_requested = pyqtSignal(str, object)
     send_requested = pyqtSignal(str)
     questions_requested = pyqtSignal()
@@ -521,6 +530,8 @@ class MainWindow(QMainWindow):
     warmup_requested = pyqtSignal()
     joint_work_requested = pyqtSignal()
     visual_trials_requested = pyqtSignal()
+    agent_web_policy_changed = pyqtSignal(dict)
+    agent_browser_requested = pyqtSignal()
     activate_harley_requested = pyqtSignal()
     deactivate_harley_requested = pyqtSignal()
     desktop_control_requested = pyqtSignal(bool)
@@ -613,6 +624,8 @@ class MainWindow(QMainWindow):
         apply_main_window_help(self)
         if sys.platform == 'darwin':
             self._apply_macos_capabilities()
+        self.persona_name.textChanged.connect(self._sync_agent_identity)
+        self._sync_agent_identity()
 
     def _apply_macos_capabilities(self):
         self.desktop_control_button.setEnabled(False)
@@ -637,6 +650,14 @@ class MainWindow(QMainWindow):
                 box.setEnabled(False)
                 box.setToolTip('This Mac package does not include the Windows CUDA/Vulkan worker for this feature.')
 
+    def _sync_agent_identity(self, *_args):
+        """Refresh presentation without changing saved keys or navigation routes."""
+        name = self.persona_name.text().strip() or 'Agent'
+        primary = self.nav_buttons[self.page_ids.index('harley')]
+        primary.setText('◉   ' + name.replace('&', '&&'))
+        primary.setAccessibleName(name)
+        primary.setToolTip(f'{name} · conversation, avatar and live activity.')
+
     def _build(self):
         root = QWidget()
         root.setObjectName("root")
@@ -660,8 +681,8 @@ class MainWindow(QMainWindow):
         self.page_ids = ('harley', 'samples', 'models', 'persona', 'agent', 'images', 'memory', 'kanban')
         self.sidebar_order = ('harley', 'kanban', 'persona', 'agent', 'models', 'memory', 'images', 'samples')
         navigation = {
-            'harley': ('◉   Harley', 'Conversation, avatar and live activity.'),
-            'kanban': ('▥   Kanban', 'Task board, Harness graph, editable prompts, schemas, and import/export.'),
+            'harley': ('◉   Agent', 'Conversation, avatar and live activity.'),
+            'kanban': ('▥   Kanban', 'Basic: tasks, workflows and run records. Advanced: node editor, Harness controls, prompts and schemas. Import/export remains available above both views.'),
             'persona': ('◇   Persona Lab', 'Identity, personality and initialization prompts.'),
             'agent': ('◎   Agent Config', 'Reasoning models, providers and inference settings.'),
             'models': ('▦   Models', 'Cached models and optional downloads.'),
@@ -717,10 +738,15 @@ class MainWindow(QMainWindow):
         content.addWidget(self.pages, 1)
         footer = QHBoxLayout()
         footer.setContentsMargins(27, 9, 27, 12)
-        self.status_label = label("Ready", "status")
+        self.status_label = HeaderStatus("Ready")
+        self.status_label.setObjectName('status')
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setToolTip("Choose a cached local model to begin.")
         footer.addWidget(self.status_label, 1)
+        self._status_activity = None
+        self.status_activity_timer = QTimer(self)
+        self.status_activity_timer.setInterval(1000)
+        self.status_activity_timer.timeout.connect(self._refresh_status_activity)
         content.addLayout(footer)
         outer.addLayout(content, 1)
         self._navigate(0)
@@ -805,7 +831,7 @@ class MainWindow(QMainWindow):
         self.harley_controls.setSpacing(7)
         self.activate_harley_button = button("Activate", self.activate_harley_requested.emit, "primary")
         self.activate_harley_button.setToolTip(
-            "Open Harley on the desktop, prepare cached conversation models, and enable idle self-assessment. "
+            "Open the agent on the desktop, prepare cached conversation models, and enable idle self-assessment. "
             "Microphone capture is controlled separately.")
         self.harley_controls.addWidget(self.activate_harley_button)
         # Keep the parked peer controller's attribute contract without exposing
@@ -815,17 +841,17 @@ class MainWindow(QMainWindow):
         self.joint_work_button.setEnabled(False)
         self.joint_work_button.hide()
         self.vm_files_button = button("VM Files", self.open_vm_files, "quiet")
-        self.vm_files_button.setToolTip("Browse Harley’s saved VM files, save copies, or preview HTML in your browser.")
+        self.vm_files_button.setToolTip("Browse the agent’s saved VM files, save copies, or preview HTML in your browser.")
         self.harley_controls.addWidget(self.vm_files_button)
         self.visual_trials_button = button("Trials", self.visual_trials_requested.emit, "quiet")
         self.visual_trials_button.setToolTip("Watch local visual-agent trials and compare cached models. Projects stay paused until you resume them.")
         self.harley_controls.addWidget(self.visual_trials_button)
         self.deactivate_harley_button = button("Deactivate", self.deactivate_harley_requested.emit, "quiet")
-        self.deactivate_harley_button.setToolTip("Save this session, stop the microphone and idle activity, unload local models, and close Pandora. You can also type or say ‘Harley Deactivate’.")
+        self.deactivate_harley_button.setToolTip("Save this session, stop the microphone and idle activity, unload local models, and close Pandora.")
         self.harley_controls.addWidget(self.deactivate_harley_button)
-        self.desktop_control_button = button('Control browser', kind='quiet')
+        self.desktop_control_button = button('Agent Browser', kind='quiet')
         self.desktop_control_button.setCheckable(True)
-        self.desktop_control_button.setToolTip('Choose a Chrome, Edge, or Firefox window. Ctrl+Shift+B opens this control. Typed or hands-free turns then direct browser actions using local vision. Shift+Esc stops control immediately; microphone settings stay separate.')
+        self.desktop_control_button.setToolTip('Open the dedicated Agent Browser monitor. Ctrl+Shift+B opens the same controls. Web access and autonomous interaction require their separate settings; Shift+Esc pauses browser actions.')
         self.desktop_control_button.toggled.connect(self.desktop_control_requested.emit)
         self.harley_controls.addWidget(self.desktop_control_button)
         self.activation_status = HeaderStatus("Desktop hidden")
@@ -856,19 +882,22 @@ class MainWindow(QMainWindow):
         conversation_layout.setContentsMargins(14, 12, 14, 12)
         conversation_layout.setSpacing(6)
         title_row = QHBoxLayout()
-        self.metrics_label = label("First audio —   ·   Response —", "muted", True)
+        self.listening_status = HeaderStatus('Microphone off')
+        self.listening_status.setToolTip('Microphone status. Open Voice below to start or stop hands-free listening.')
+        title_row.addWidget(self.listening_status, 1)
+        self.metrics_label = HeaderStatus("First audio —   ·   Response —")
         self.metrics_label.setMinimumWidth(0)
         self.metrics_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.metrics_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         title_row.addWidget(self.metrics_label, 1)
         self.questions_button = button("Questions", self.questions_requested.emit, "quiet")
-        self.questions_button.setToolTip("View Harley’s pending questions and answer one.")
+        self.questions_button.setToolTip("View the agent’s pending questions and answer one.")
         title_row.addWidget(self.questions_button)
         clear_chat_button = button("Clear", self.clear_requested.emit, "quiet")
         clear_chat_button.setToolTip("Clear visible chat only. Memory, reasoning, queued tasks and ongoing work continue.")
         title_row.addWidget(clear_chat_button)
         conversation_layout.addLayout(title_row)
-        self.generation_label = label('', 'muted', True)
+        self.generation_label = HeaderStatus('')
         self.generation_label.setTextFormat(Qt.TextFormat.PlainText)
         self.generation_label.setToolTip('Actual generation and tool progress. Token counts remain unknown until the local provider reports them; character counts are not tokens.')
         conversation_layout.addWidget(self.generation_label)
@@ -882,7 +911,7 @@ class MainWindow(QMainWindow):
         self.chat_layout = QVBoxLayout(self.chat_body)
         self.chat_layout.setContentsMargins(0, 2, 0, 2)
         self.chat_layout.setSpacing(12)
-        self.empty_chat = label("Type, record a turn, or start hands-free.", "muted", True)
+        self.empty_chat = label("Start a conversation.", "muted", True)
         self.empty_chat.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.chat_layout.addWidget(self.empty_chat)
         self.chat_layout.addStretch()
@@ -894,13 +923,27 @@ class MainWindow(QMainWindow):
         self._chat_stream_timer.timeout.connect(self._flush_chat_stream)
         self.chat_scroll.setMinimumHeight(36)
         conversation_layout.addWidget(self.chat_scroll, 1)
-        live_controls = QHBoxLayout()
+        # Secondary speech settings stay available without taking space from chat.
+        from .kanban_ui import ActionFlow
+        self.prompt_voice_panel = QScrollArea()
+        self.prompt_voice_panel.setWidgetResizable(True)
+        self.prompt_voice_panel.setMinimumHeight(0)
+        self.prompt_voice_panel.setMaximumHeight(155)
+        self.prompt_voice_panel.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.prompt_voice_panel.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        voice_body = QWidget()
+        self.prompt_voice_panel.setWidget(voice_body)
+        voice_layout = QVBoxLayout(voice_body)
+        voice_layout.setContentsMargins(0, 4, 0, 4)
+        voice_layout.setSpacing(6)
+        voice_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        live_controls = ActionFlow()
         self.live_session_button = button("Start hands-free", kind="quiet")
         self.live_session_button.setCheckable(True)
         self.live_session_button.setToolTip("Start/stop microphone capture (Ctrl+Shift+M). Listening continues while Pandora is minimized; Stop hands-free or Deactivate turns it off. Headphones reduce playback pickup; conservative playback rejection is not acoustic echo cancellation.")
         self.live_session_button.toggled.connect(self._request_live_session)
         live_controls.addWidget(self.live_session_button)
-        self.interrupt_voice_button = button("Interrupt voice", self.speech_interrupt_requested.emit, "quiet")
+        self.interrupt_voice_button = button("Interrupt", self.speech_interrupt_requested.emit, "quiet")
         self.interrupt_voice_button.setToolTip("Stop the current spoken response without ending hands-free listening.")
         live_controls.addWidget(self.interrupt_voice_button)
         self.speech_muted = QCheckBox("Mute voice")
@@ -912,24 +955,20 @@ class MainWindow(QMainWindow):
         self.speech_models_enabled.toggled.connect(self.speech_models_enabled_requested.emit)
         self.speech_models_enabled.toggled.connect(self._sync_speech_controls)
         live_controls.addWidget(self.speech_models_enabled)
-        live_controls.addStretch()
         self.studio_live_tts_model = QComboBox()
-        self.studio_live_tts_model.setMinimumWidth(190)
-        self.studio_live_tts_model.setMaximumWidth(240)
+        self.studio_live_tts_model.setMinimumWidth(0)
+        self.studio_live_tts_model.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.studio_live_tts_model.addItem("Live voice: Kokoro · stock", "kokoro")
         self.studio_live_tts_model.addItem("Live voice: Studio · VoxCPM2", "studio")
         self.studio_live_tts_model.addItem('Live voice: Omni · native speech', 'omni')
         self.studio_live_tts_model.currentIndexChanged.connect(lambda: self._sync_live_voice_selection(self.studio_live_tts_model))
-        conversation_layout.addLayout(live_controls)
-        self.listening_status = label("Microphone off", "muted", True)
-        self.listening_status.setToolTip("Start hands-free to listen. Headphones reduce speaker pickup.")
-        self.listening_status.setTextFormat(Qt.TextFormat.PlainText)
+        voice_layout.addLayout(live_controls)
         voice_row = QHBoxLayout()
-        voice_row.addWidget(self.listening_status, 1)
-        voice_row.addWidget(self.studio_live_tts_model)
-        conversation_layout.addLayout(voice_row)
+        voice_row.addWidget(label('Reply voice', 'muted'))
+        voice_row.addWidget(self.studio_live_tts_model, 1)
+        voice_layout.addLayout(voice_row)
         self.omni_voice_controls = QWidget()
-        omni_voice_row = QHBoxLayout(self.omni_voice_controls)
+        omni_voice_row = ActionFlow(self.omni_voice_controls)
         omni_voice_row.setContentsMargins(0, 0, 0, 0)
         self.omni_asr_backend = QComboBox()
         self.omni_asr_backend.setAccessibleName('Omni microphone backend')
@@ -955,34 +994,55 @@ class MainWindow(QMainWindow):
         self.omni_speech_style.setProperty('nextTurnPreference', True)
         self.omni_speaker.currentIndexChanged.connect(self._sync_live_voice_labels)
         omni_voice_row.addWidget(self.omni_speaker)
-        omni_voice_row.addWidget(self.omni_speech_style, 1)
+        omni_voice_row.addWidget(self.omni_speech_style)
         self.omni_voice_controls.hide()
-        conversation_layout.addWidget(self.omni_voice_controls)
+        voice_layout.addWidget(self.omni_voice_controls)
+        conversation_layout.addWidget(self.prompt_voice_panel)
+        self.prompt_voice_panel.hide()
         self.prompt = QTextEdit()
-        self.prompt.setPlaceholderText("Say something to your persona…")
-        self.prompt.setFixedHeight(57)
+        self.prompt.setPlaceholderText("Message your agent…")
+        self.prompt.setAccessibleName('Message to agent')
+        self.prompt.setToolTip('Write a message, then Send. Enter adds a new line. Attachments below travel with the next message.')
+        self.prompt.setFixedHeight(72)
         self.prompt.textChanged.connect(self._sync_send_button)
         conversation_layout.addWidget(self.prompt)
         controls = QHBoxLayout()
-        self.record_button = button("●  Record turn", self.record_requested.emit, "quiet")
-        self.stop_button = button("■  Stop", self.stop_requested.emit, "quiet")
+        self.record_button = button("Record", self.record_requested.emit, "quiet")
+        self.record_button.setToolTip('Record one microphone turn for transcription. Review the text, then Send.')
+        self.stop_button = button("Stop", self.stop_requested.emit, "quiet")
+        self.stop_button.setToolTip('Stop the current recording or response through the existing session controls.')
         self.send_button = button("Send  ↗", self._send, "primary")
+        self.send_button.setToolTip('Send this message and its attachments to the agent.')
         self._chat_image_paths = []
         self._chat_file_paths = []
-        self.attach_file_button = button('+ File', self._attach_chat_files, 'quiet')
+        self.attach_file_button = button('File', self._attach_chat_files, 'quiet')
         self.attach_file_button.setToolTip('Attach CAD files, documents or archives. Originals stay local and can be imported into the sandbox.')
-        self.attach_image_button = button('+ Image', self._attach_chat_images, 'quiet')
+        self.attach_image_button = button('Image', self._attach_chat_images, 'quiet')
         self.attach_image_button.setAccessibleName('Attach image')
         self.attach_image_button.setToolTip('Local vision: up to two PNG, JPEG or WebP images. Images stay on this computer.')
+        self.think_about_file_button = button('Private file', self._think_about_file, 'quiet')
+        self.think_about_file_button.setAccessibleName('Think About File')
+        self.think_about_file_button.setToolTip('Analyze files in a temporary private session. This does not attach them to ordinary chat or import them into the VM.')
         self.clear_attachment_button = button('×', self._clear_chat_images, 'quiet')
         self.clear_attachment_button.setToolTip('Remove attachments from this prompt')
+        self.clear_attachment_button.setAccessibleName('Remove prompt attachments')
         self.clear_attachment_button.hide()
-        controls.addWidget(self.record_button)
+        self.prompt_voice_toggle = button('Voice', kind='quiet')
+        self.prompt_voice_toggle.setCheckable(True)
+        self.prompt_voice_toggle.setToolTip('Show or hide hands-free, playback and speech-model options. '
+            'Closing this panel does not stop listening; microphone status stays above the conversation.')
+        self.prompt_voice_toggle.toggled.connect(self.prompt_voice_panel.setVisible)
+        self.prompt_actions = QWidget()
+        action_flow = ActionFlow(self.prompt_actions)
+        for control in (self.attach_image_button, self.attach_file_button, self.think_about_file_button,
+                        self.clear_attachment_button, self.record_button, self.prompt_voice_toggle):
+            control.setProperty('headerAction', True)
+            action_flow.addWidget(control)
+        for control in (self.live_session_button, self.interrupt_voice_button, self.stop_button,
+                        self.send_button, self.questions_button, clear_chat_button):
+            control.setProperty('headerAction', True)
+        controls.addWidget(self.prompt_actions, 1)
         controls.addWidget(self.stop_button)
-        controls.addWidget(self.attach_image_button)
-        controls.addWidget(self.attach_file_button)
-        controls.addWidget(self.clear_attachment_button)
-        controls.addStretch()
         controls.addWidget(self.send_button)
         conversation_layout.addLayout(controls)
         self.prompt_panel = conversation
@@ -1012,7 +1072,7 @@ class MainWindow(QMainWindow):
         self.canvas.setFixedHeight(120)
         inspector_layout.addWidget(self.canvas)
         inspector_layout.addWidget(label("Persona & voice", "section"))
-        self.persona_name = QLineEdit("Harley")
+        self.persona_name = QLineEdit(DEFAULTS.get('persona_name', 'Agent'))
         self.user_title = QLineEdit("User")
         self.traits = QTextEdit("Helpful, clear, thoughtful and lightly playful. Prioritize accuracy and useful verified results.")
         self.traits.setFixedHeight(85)
@@ -1105,43 +1165,93 @@ class MainWindow(QMainWindow):
         return self.isVisible() and not self.isMinimized() and self.activity_overview.isVisible()
 
     def _samples_page(self):
+        from .settings_sections import SettingsSections
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(27, 24, 27, 7)
         layout.setSpacing(18)
-        layout.addWidget(section("Voice samples"))
-        card, card_layout = panel()
+        heading = QHBoxLayout()
+        heading.addWidget(section("Voice samples"), 1)
+        self.save_samples_button = button("Save settings", lambda: self.save_requested.emit(self.settings()), "primary")
+        self.save_samples_button.setToolTip("Save the voice source label and checked training selection with your user settings. Imported clips are saved by the import operation; saving settings does not start training.")
+        heading.addWidget(self.save_samples_button)
+        layout.addLayout(heading)
+        self.sample_sections = SettingsSections()
+        self.sample_sections.tabs.setTabToolTip(0, "Import audio, browse clips, listen, edit transcripts and select a voice reference.")
+        self.sample_sections.tabs.setTabToolTip(1, "Configure sample collection, train from checked clips and manage the library. Switching tabs preserves selections.")
+        self.samples_scroll = self.sample_sections.basic_scroll
+        library_card, library_layout = panel()
         row = QHBoxLayout()
-        row.addWidget(label("VOICE SAMPLES", "eyebrow"))
-        row.addStretch()
+        row.addWidget(label("Sample library", "section"), 1)
         self.sample_count = label("0 clips  ·  0.0 seconds", "tag")
+        self.sample_count.setToolTip("Number and combined duration of clips in the library. A training selection accepts up to 20 clips, at least 8 seconds each and at most 200 seconds total.")
         row.addWidget(self.sample_count)
-        self.sample_tools_button = button("Collection tools", kind="quiet")
+        library_layout.addLayout(row)
+        library_actions = QHBoxLayout()
+        self.import_sample_button = button("Import audio…", self.import_sample_requested.emit, "primary")
+        self.import_sample_button.setToolTip("Choose a local recording to add to the library. The voice source label in Advanced is used for labeling; importing does not start training.")
+        self.sample_collection_button = button("Collection…", lambda: self.sample_sections.reveal(collection_card), "quiet")
+        self.sample_collection_button.setToolTip("Open Advanced to name the voice source, search for samples or import from a YouTube URL. Opening the view makes no network request.")
+        self.sample_training_button = button("Training…", lambda: self.sample_sections.reveal(training_card), "quiet")
+        self.sample_training_button.setToolTip("Open Advanced training controls for the clips checked in the Train column. A highlighted row alone is not a training selection.")
+        for action in (self.import_sample_button, self.sample_collection_button, self.sample_training_button):
+            library_actions.addWidget(action)
+        library_actions.addStretch()
+        library_layout.addLayout(library_actions)
+
+        training_card, training_layout = panel()
+        training_layout.addWidget(label("Voice training", "section"))
+        self.training_selection_label = label("0 checked clips · 0.0 seconds", "muted", True)
+        self.training_selection_label.setToolTip("Totals for the checked training clips. Readiness includes clip duration and cached audio; missing transcripts are generated locally when training begins.")
+        training_layout.addWidget(self.training_selection_label)
+        training_actions = QHBoxLayout()
+        choose_training = button("Choose clips…", lambda: self.sample_sections.reveal(library_card), "quiet")
+        choose_training.setToolTip("Return to Basic and check the Train boxes beside the clips to use. Existing checks are retained.")
+        training_actions.addWidget(choose_training)
+        self.clear_training_button = button("Clear checks", self.clear_training_selection, "quiet")
+        training_actions.addWidget(self.clear_training_button)
+        training_actions.addStretch()
+        self.train_voice_button = button("Train voice…", self._open_training_dialog, "primary")
+        self.train_voice_button.setToolTip("Review the checked clips and configure profile name, voice mix, steps and device before starting local training. Missing transcripts are generated automatically; listening and transcript editing are optional.")
+        training_actions.addWidget(self.train_voice_button)
+        training_layout.addLayout(training_actions)
+        self.sample_sections.add_card(training_card, advanced=True)
+
+        collection_card, collection_layout = panel()
+        collection_heading = QHBoxLayout()
+        collection_heading.addWidget(label("Collection", "section"), 1)
+        self.sample_tools_button = button("Show tools", kind="quiet")
         self.sample_tools_button.setCheckable(True)
         self.sample_tools_button.setChecked(True)
-        row.addWidget(self.sample_tools_button)
-        card_layout.addLayout(row)
-        card_layout.addWidget(label("Check clips → Train Voice → Test in chat", "muted"))
+        collection_heading.addWidget(self.sample_tools_button)
+        collection_layout.addLayout(collection_heading)
         self.sample_collection_tools = QWidget()
         tools_layout = QVBoxLayout(self.sample_collection_tools)
         tools_layout.setContentsMargins(0, 0, 0, 0)
         tools_layout.setSpacing(12)
         self.sample_tools_button.toggled.connect(self.sample_collection_tools.setVisible)
-        tools_layout.addWidget(label("Up to 20 clips · at least 8 sec each · 200 sec total", "muted"))
+        tools_layout.addWidget(label("Voice source", "muted"))
         options = QHBoxLayout()
         self.portrayal = QComboBox()
         self.portrayal.setEditable(True)
         self.portrayal.addItem("Custom voice")
-        self.portrayal.setToolTip("Name or describe the voice source for imported samples and optional search.")
+        self.portrayal.setAccessibleName("Voice source")
+        self.portrayal.setToolTip("Name or describe the voice source used for imported-sample labeling and optional online search. Keep one speaker's recordings together for a consistent reference. Save settings to retain this label.")
         options.addWidget(self.portrayal, 1)
-        options.addWidget(button("Find voice samples", self.search_samples_requested.emit))
-        options.addWidget(button("+ Import local sample", self.import_sample_requested.emit, "primary"))
+        self.sample_search_button = button("Search samples", self.search_samples_requested.emit)
+        self.sample_search_button.setToolTip("Run the existing online sample search using the voice source above. This uses the internet; the source label alone does not start a search.")
+        options.addWidget(self.sample_search_button)
         tools_layout.addLayout(options)
-        tools_layout.addWidget(button("Import from YouTube URL…", self.youtube_import_requested.emit, "quiet"), alignment=Qt.AlignmentFlag.AlignLeft)
-        card_layout.addWidget(self.sample_collection_tools)
-        layout.addWidget(card)
+        self.sample_youtube_button = button("YouTube URL…", self.youtube_import_requested.emit, "quiet")
+        self.sample_youtube_button.setToolTip("Open the existing URL import dialog to choose an online video and the audio excerpt to keep locally. This uses the internet.")
+        tools_layout.addWidget(self.sample_youtube_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        collection_layout.addWidget(self.sample_collection_tools)
+        self.sample_sections.add_card(collection_card, advanced=True)
+
         self.samples_table = QTableWidget(0, 6)
-        self.samples_table.setHorizontalHeaderLabels(["TRAIN", "CLIP", "DURATION", "PREPARATION", "SOURCE / ACTOR", "TRANSCRIPT"])
+        self.samples_table.setAccessibleName("Voice sample library")
+        self.samples_table.setToolTip("Select a row for listening, transcript editing or use as a reference. Check Train to include a clip in a training selection; highlighting alone does not check it. Hover over cells for full source and transcript details.")
+        self.samples_table.setHorizontalHeaderLabels(["Train", "Clip", "Duration", "Preparation", "Source", "Transcript"])
         self.samples_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.samples_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.samples_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1153,23 +1263,50 @@ class MainWindow(QMainWindow):
         self.samples_table.setColumnWidth(0, 60)
         self.samples_table.setColumnWidth(2, 85)
         self.samples_table.setColumnWidth(3, 195)
+        self.samples_table.setMinimumHeight(240)
+        self.samples_table.setMaximumHeight(420)
         self.samples_table.itemSelectionChanged.connect(self._show_sample_details)
         self.samples_table.itemChanged.connect(self._training_check_changed)
-        layout.addWidget(self.samples_table, 1)
+        library_layout.addWidget(self.samples_table, 1)
+        actions = QHBoxLayout()
+        self.listen_sample_button = button("Listen", lambda: self._sample_action(self.sample_play_requested))
+        self.listen_sample_button.setToolTip("Play the highlighted original recording. This does not generate speech or select clips for training.")
+        actions.addWidget(self.listen_sample_button)
+        self.edit_sample_transcript_button = button("Edit transcript", lambda: self._sample_action(self.sample_transcript_requested))
+        self.edit_sample_transcript_button.setToolTip("Edit the words spoken in the highlighted clip using the existing transcript editor. Accurate text can help local voice training.")
+        actions.addWidget(self.edit_sample_transcript_button)
+        actions.addStretch()
+        self.use_reference_button = button("Use reference", lambda: self._sample_action(self.sample_use_requested), "primary")
+        self.use_reference_button.setToolTip("Choose this clip and open the main workspace’s Voice tab. Click Preview voice there to generate an audition; no model training.")
+        actions.addWidget(self.use_reference_button)
+        library_layout.addLayout(actions)
         self.sample_details = QTextEdit()
         self.sample_details.setReadOnly(True)
+        self.sample_details.setAcceptRichText(False)
         self.sample_details.setFixedHeight(92)
         self.sample_details.setPlainText("Select a clip to inspect its source and duration, or check clips for training.")
-        layout.addWidget(self.sample_details)
-        training_actions = QHBoxLayout()
-        self.training_selection_label = label("Training: 0 checked clips · 0.0 seconds", "muted")
-        training_actions.addWidget(self.training_selection_label, 1)
-        self.clear_training_button = button("Clear checks", self.clear_training_selection, "quiet")
-        training_actions.addWidget(self.clear_training_button)
-        self.train_voice_button = button("Train Voice…", self._open_training_dialog, "primary")
-        self.train_voice_button.setToolTip("Train locally on the checked clips. Missing transcripts are generated automatically; listening and transcript editing are optional.")
-        training_actions.addWidget(self.train_voice_button)
-        layout.addLayout(training_actions)
+        library_layout.addWidget(self.sample_details)
+        self.sample_sections.add_card(library_card)
+
+        cleanup_card, cleanup_layout = panel()
+        cleanup_layout.addWidget(label("Library cleanup", "section"))
+        self.sample_selection_label = label("No clip selected", "muted", True)
+        self.sample_selection_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.sample_selection_label.setToolTip("The highlighted library row, independent of the Train checkboxes. Only this clip is passed to Remove clip.")
+        cleanup_layout.addWidget(self.sample_selection_label)
+        cleanup_actions = QHBoxLayout()
+        choose_clip = button("Choose clip…", lambda: self.sample_sections.reveal(library_card), "quiet")
+        choose_clip.setToolTip("Return to Basic and highlight the clip to inspect or remove. No files are changed by navigation.")
+        cleanup_actions.addWidget(choose_clip)
+        self.remove_sample_button = button("Remove clip", lambda: self._sample_action(self.sample_remove_requested), "quiet")
+        self.remove_sample_button.setToolTip("Remove the highlighted clip using the existing library removal action. This is separate from clearing training checkboxes.")
+        cleanup_actions.addWidget(self.remove_sample_button)
+        cleanup_actions.addStretch()
+        cleanup_layout.addLayout(cleanup_actions)
+        self.sample_sections.add_card(cleanup_card, advanced=True)
+        layout.addWidget(self.sample_sections, 1)
+
+        # Keep a real training job's status and cancellation visible on both tabs.
         self.training_progress_panel = QWidget()
         progress_layout = QVBoxLayout(self.training_progress_panel)
         progress_layout.setContentsMargins(0, 0, 0, 0)
@@ -1188,18 +1325,10 @@ class MainWindow(QMainWindow):
         progress_layout.addWidget(self.training_progress_bar)
         self.training_progress_panel.hide()
         layout.addWidget(self.training_progress_panel)
-        actions = QHBoxLayout()
-        actions.addWidget(button("Remove from library", lambda: self._sample_action(self.sample_remove_requested), "quiet"))
-        actions.addStretch()
-        actions.addWidget(button("▷ Listen", lambda: self._sample_action(self.sample_play_requested)))
-        actions.addWidget(button("Edit transcript", lambda: self._sample_action(self.sample_transcript_requested)))
-        self.use_reference_button = button("Use reference", lambda: self._sample_action(self.sample_use_requested), "primary")
-        self.use_reference_button.setToolTip("Choose this clip and open the Voice tab in Harley. Click Preview voice there to generate an audition; no model training.")
-        actions.addWidget(self.use_reference_button)
-        layout.addLayout(actions)
         return page
 
     def _models_page(self):
+        from .settings_sections import SettingsSections
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(27, 24, 27, 7)
@@ -1208,33 +1337,31 @@ class MainWindow(QMainWindow):
         heading.addWidget(section("Models"), 1)
         self.installation_setup_button = button("Setup…", self.installation_setup_requested.emit, "quiet")
         self.installation_setup_button.setToolTip(
-            "Review this PC's hardware, recommended model downloads, optional speech and workspace/VM settings.")
+            "Review detected hardware, recommended downloads, optional speech and workspace settings. Downloads require your approval.")
         heading.addWidget(self.installation_setup_button)
         heading.addWidget(button("↻  Refresh local models", self.refresh_requested.emit, "quiet"))
         layout.addLayout(heading)
         heading.itemAt(0).widget().setToolTip("Downloads happen only when explicitly requested. Cached models load offline. Missing or incomplete files produce an error instead of a background download.")
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.models_scroll = scroll
+        self.models_sections = SettingsSections()
+        self.models_scroll = self.models_sections.basic_scroll
+        self.settings_scroll = self.models_sections.advanced_scroll
+        layout.addWidget(self.models_sections, 1)
         body = QWidget()
         self.model_cards = QVBoxLayout(body)
         self.model_cards.setContentsMargins(0, 0, 0, 0)
         self.model_cards.setSpacing(13)
         self.model_cards.addStretch()
-        scroll.setWidget(body)
-        layout.addWidget(scroll, 1)
         advanced, advanced_layout = panel()
-        advanced_layout.addWidget(label("Runtime", "section"))
-        settings_columns = QHBoxLayout()
+        advanced_layout.addWidget(label("Recognition & speakers", "section"))
         agent_fields = QVBoxLayout()
-        voice_fields = QVBoxLayout()
+        voice_runtime, voice_fields = panel()
+        voice_fields.addWidget(label("Runtime paths", "section"))
         agent_fields.setAlignment(Qt.AlignmentFlag.AlignTop)
         voice_fields.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.agent_provider = QComboBox()
         self.agent_provider.addItem("Ollama · local", "ollama")
-        self.agent_provider.addItem("Local GGUF models · llama.cpp", "llama_cached")
-        self.agent_provider.setItemData(1, "Downloaded Qwen 9B / 35B, Kimi, Nemotron and other local GGUF models. Listing files never loads or downloads a model.", Qt.ItemDataRole.ToolTipRole)
+        self.agent_provider.addItem("Local GGUF models", "llama_cached")
+        self.agent_provider.setItemData(1, "Pandora-managed cached models. Choose a compatible llama.cpp or Strata runtime in Agent Config → Advanced. Listing files never loads or downloads a model.", Qt.ItemDataRole.ToolTipRole)
         self.agent_provider.addItem("llama.cpp · external server", "llama_cpp")
         self.agent_provider.addItem("Native steering · local", "native_steering")
         self.agent_provider.addItem('Gemma 4 E2B · local vision', 'gemma_local')
@@ -1243,7 +1370,7 @@ class MainWindow(QMainWindow):
         self.agent_provider.setItemData(self.agent_provider.count() - 1, PROFILE_NOTE, Qt.ItemDataRole.ToolTipRole)
         self.enable_thinking = QCheckBox("Enable reasoning")
         self.enable_thinking.setProperty("nextTurnPreference", True)
-        self.enable_thinking.setToolTip("Allow extended reasoning for supported chat replies and Harley’s next native Qwen work or self-assessment turn. Changes apply on the next turn without refreshing and can increase response time.")
+        self.enable_thinking.setToolTip("Allow extended reasoning for supported chat replies and the agent’s next native Qwen work or self-assessment turn. Changes apply on the next turn without refreshing and can increase response time.")
         self.enable_thinking.setChecked(False)
         # The level menu is the visible control. The hidden checkbox keeps the
         # on/off state other views follow; OFF turns reasoning off.
@@ -1260,7 +1387,7 @@ class MainWindow(QMainWindow):
         self.enable_thinking.toggled.connect(lambda _checked: self._sync_reasoning_level())
         self._sync_reasoning_level()
         self.agent_cpu = QCheckBox("Run Ollama on CPU")
-        self.agent_cpu.setToolTip("Keep Ollama on CPU to reserve GPU memory for speech.")
+        self.agent_cpu.setToolTip("Run Ollama inference on the CPU, leaving GPU memory available for other model roles.")
         self.agent_cpu.setChecked(False)
         self.ollama_endpoint = QLineEdit("http://127.0.0.1:11434")
         self.llama_endpoint = QLineEdit("http://127.0.0.1:8080")
@@ -1272,7 +1399,8 @@ class MainWindow(QMainWindow):
         self.asr_path.setPlaceholderText("Path to cached faster-whisper model")
         self.asr_device = QComboBox()
         self.asr_device.addItem("CPU", "cpu")
-        self.asr_device.addItem("GPU · CUDA", "cuda")
+        self.asr_device.addItem("Speech device · CUDA", "cuda")
+        self.asr_device.setToolTip("CUDA uses the Speech device selected in Agent Config → Advanced. A compatible NVIDIA GPU and installed CUDA libraries are required. CPU remains available.")
         self.asr_cuda_library_path = QLineEdit()
         self.asr_cuda_library_path.setPlaceholderText("Existing installed CUDA 12 library directory")
         self.asr_cuda_library_path.setToolTip("Reuse an existing local CUDA 12 library directory. Pandora does not download libraries automatically; CPU remains available.")
@@ -1296,7 +1424,7 @@ class MainWindow(QMainWindow):
         self.diarization_backend.setToolTip('Group speech by speaker using cached local models. Recognition remains faster-whisper; speaker labels are recording-local until matched or assigned.')
         self.diarization_threads = QSpinBox(); self.diarization_threads.setRange(1, 16)
         self.diarization_threads.setValue(4)
-        self.diarization_threads.setToolTip('CPU threads for the isolated speaker worker; leaves GPU memory for voice.')
+        self.diarization_threads.setToolTip('CPU threads for the isolated speaker-grouping worker. This worker does not reserve GPU memory.')
         self.diarization_status = label('', 'muted', True)
         self.diarization_backend.currentIndexChanged.connect(self._sync_diarization_controls)
         self.live_silence_ms = QSpinBox()
@@ -1313,19 +1441,38 @@ class MainWindow(QMainWindow):
         self.live_tts_model.currentIndexChanged.connect(lambda: self._sync_live_voice_selection(self.live_tts_model))
         self.kokoro_device = QComboBox()
         self.kokoro_device.addItem('Fast voice · CPU', 'cpu')
-        self.kokoro_device.addItem('Fast voice · Speech GPU', 'cuda')
-        self.kokoro_device.setToolTip('Compute for the fast Kokoro voice. Studio has its own compute and GPU selection.')
+        self.kokoro_device.addItem('Fast voice · Speech device (CUDA)', 'cuda')
+        self.kokoro_device.setToolTip('CUDA uses the Speech device selected in Agent Config → Advanced. Studio has its own device selection.')
+        basic, basic_layout = panel()
+        basic_layout.addWidget(label("Speech defaults", "section"))
+        basic_columns = QHBoxLayout()
+        language_fields, live_fields = QVBoxLayout(), QVBoxLayout()
+        language_fields.addWidget(label("Spoken language", "muted"))
+        language_fields.addWidget(self.asr_language)
+        live_fields.addWidget(label("Live voice", "muted"))
+        live_fields.addWidget(self.live_tts_model)
+        basic_columns.addLayout(language_fields, 1)
+        basic_columns.addSpacing(14)
+        basic_columns.addLayout(live_fields, 1)
+        basic_layout.addLayout(basic_columns)
+        basic_actions = QHBoxLayout()
+        voice_controls = button("Voice controls", lambda: (self._navigate(0), self.harley_details.setCurrentWidget(self.inspector_scroll)), "quiet")
+        voice_controls.setToolTip("Open the agent's Voice panel for voice selection and auditions. Enable optional speech from the main workspace or Models → Setup.")
+        basic_actions.addWidget(voice_controls)
         open_agent = button("Open Agent Config  →", lambda: self._navigate(4), "quiet")
         open_agent.setProperty("nextTurnPreference", True)
-        agent_fields.addWidget(open_agent)
-        agent_fields.addWidget(label("ASR · compute device", "muted"))
+        basic_actions.addWidget(open_agent)
+        basic_actions.addStretch()
+        basic_layout.addLayout(basic_actions)
+        self.models_sections.add_card(basic)
+        self.models_sections.add_card(body)
+        agent_fields.addWidget(label("Recognition device", "muted"))
         agent_fields.addWidget(self.asr_device)
-        agent_fields.addWidget(label("ASR · spoken language", "muted"))
-        agent_fields.addWidget(self.asr_language)
-        agent_fields.addWidget(label("ASR · CPU threads", "muted"))
+        agent_fields.addWidget(label("Recognition CPU threads", "muted"))
         agent_fields.addWidget(self.asr_threads)
-        agent_fields.addWidget(label('Speakers', 'muted'))
+        agent_fields.addWidget(label('Speaker grouping', 'muted'))
         agent_fields.addWidget(self.diarization_backend)
+        agent_fields.addWidget(label('Speaker CPU threads', 'muted'))
         agent_fields.addWidget(self.diarization_threads)
         agent_fields.addWidget(self.diarization_status)
         self._sync_diarization_controls()
@@ -1334,25 +1481,22 @@ class MainWindow(QMainWindow):
             voice_fields.addWidget(field)
         voice_fields.addWidget(label("ASR · CUDA 12 library directory", "muted"))
         voice_fields.addWidget(self.asr_cuda_library_path)
-        voice_fields.addWidget(label("Hands-free silence", "muted"))
-        voice_fields.addWidget(self.live_silence_ms)
-        voice_fields.addWidget(label("Live voice", "muted"))
-        voice_fields.addWidget(self.live_tts_model)
-        voice_fields.addWidget(self.kokoro_device)
-        settings_columns.addLayout(agent_fields, 1)
-        settings_columns.addSpacing(14)
-        settings_columns.addLayout(voice_fields, 1)
-        advanced_layout.addLayout(settings_columns)
-        self._build_studio_performance(advanced_layout)
-        advanced_layout.addWidget(button("Save and refresh local models", self._save_runtime, "quiet"), alignment=Qt.AlignmentFlag.AlignRight)
-        self.settings_scroll = QScrollArea()
-        self.settings_scroll.setWidgetResizable(True)
-        self.settings_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.settings_scroll.setWidget(advanced)
-        self.settings_scroll.setMinimumHeight(250)
-        self.settings_scroll.setMaximumHeight(330)
-        layout.addWidget(self.settings_scroll)
+        agent_fields.addWidget(label("Hands-free silence", "muted"))
+        agent_fields.addWidget(self.live_silence_ms)
+        agent_fields.addWidget(label("Fast voice device", "muted"))
+        agent_fields.addWidget(self.kokoro_device)
+        advanced_layout.addLayout(agent_fields)
+        self.models_sections.add_card(advanced, advanced=True)
+        self.models_sections.add_card(voice_runtime, advanced=True)
+        performance = QWidget()
+        performance_layout = QVBoxLayout(performance)
+        performance_layout.setContentsMargins(0, 0, 0, 0)
+        self._build_studio_performance(performance_layout)
+        self.models_sections.add_card(performance, advanced=True)
+        save_row = QHBoxLayout()
+        save_row.addWidget(label("Downloads stay explicit. Cached models run offline.", "muted"), 1)
+        save_row.addWidget(button("Save and refresh", self._save_runtime, "quiet"))
+        layout.addLayout(save_row)
         return page
 
     def _sync_diarization_controls(self, *_):
@@ -1460,20 +1604,82 @@ class MainWindow(QMainWindow):
         self._sync_studio_performance_controls()
 
     def _lab_page(self):
+        from .settings_sections import SettingsSections
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(27, 24, 27, 7)
         layout.setSpacing(18)
-        layout.addWidget(section("Persona Lab"))
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.persona_scroll = scroll
-        body = QWidget()
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 7, 0)
-        body_layout.setSpacing(15)
+        heading = QHBoxLayout()
+        heading.addWidget(section("Persona Lab"), 1)
+        self.save_prompts_button = button("Save persona settings", lambda: self.save_requested.emit(self.settings()), "primary")
+        self.save_prompts_button.setToolTip("Save identity, personality, voice controls and all initialization prompt settings from both tabs.")
+        heading.addWidget(self.save_prompts_button)
+        layout.addLayout(heading)
+        self.persona_sections = SettingsSections()
+        self.persona_sections.tabs.setTabToolTip(0, "Agent identity, everyday voice controls and conversation tools.")
+        self.persona_sections.tabs.setTabToolTip(1, "Full initialization prompts, tool protocol and speech adapter inputs. Hidden controls keep their values.")
+        self.persona_scroll = self.persona_sections.basic_scroll
+
+        identity_card, identity_layout = panel()
+        identity_layout.addWidget(label("Identity and style", "section"))
+        identity_layout.addWidget(label("Choose how your agent presents itself. Advanced shows the full prompts.", "muted", True))
+        identity_row = QHBoxLayout()
+        # Keep the main workspace controls in place. These fields edit the same
+        # settings, with blocked reverse updates to avoid recursive changes.
+        for key, title in (("persona_name", "Agent name"), ("user_title", "Call me")):
+            original = getattr(self, key)
+            proxy = QLineEdit(original.text())
+            setattr(self, "persona_basic_" + key, proxy)
+            proxy.setAccessibleName(title)
+            proxy.setToolTip("The same setting shown in the main workspace. Exact system prompts remain unchanged.")
+            def sync_line(value, target=proxy):
+                if target.text() != value:
+                    with QSignalBlocker(target):
+                        target.setText(value)
+            original.textChanged.connect(sync_line)
+            proxy.textChanged.connect(original.setText)
+            column = QVBoxLayout()
+            column.addWidget(label(title, "muted"))
+            column.addWidget(proxy)
+            identity_row.addLayout(column, 1)
+        identity_layout.addLayout(identity_row)
+        identity_layout.addWidget(label("Personality traits", "muted"))
+        self.persona_basic_traits = QTextEdit()
+        self.persona_basic_traits.setAcceptRichText(False)
+        self.persona_basic_traits.setPlainText(self.traits.toPlainText())
+        self.persona_basic_traits.setFixedHeight(90)
+        self.persona_basic_traits.setAccessibleName("Personality traits")
+        self.persona_basic_traits.setToolTip(self.traits.toolTip())
+        def sync_traits():
+            if self.persona_basic_traits.toPlainText() != self.traits.toPlainText():
+                with QSignalBlocker(self.persona_basic_traits):
+                    self.persona_basic_traits.setPlainText(self.traits.toPlainText())
+        self.traits.textChanged.connect(sync_traits)
+        self.persona_basic_traits.textChanged.connect(lambda: self.traits.setPlainText(self.persona_basic_traits.toPlainText()))
+        identity_layout.addWidget(self.persona_basic_traits)
+        identity_actions = QHBoxLayout()
+        self.persona_prompts_button = button("Edit full prompts", self._show_prompt_editor, "quiet")
+        identity_actions.addWidget(self.persona_prompts_button)
+        def show_personality():
+            self._navigate("agent")
+            self.agent_sections.reveal(self.persona_sliders["warmth"])
+        self.persona_personality_button = button("Personality sliders", show_personality, "quiet")
+        self.persona_personality_button.setToolTip("Open the existing personality controls in Agent Config → Advanced. Exact prompts bypass these sliders.")
+        identity_actions.addWidget(self.persona_personality_button)
+        identity_actions.addStretch()
+        identity_layout.addLayout(identity_actions)
+        self.persona_sections.add_card(identity_card)
+
+        conversation_card, conversation_layout = panel()
+        conversation_layout.addWidget(label("Conversation", "section"))
+        self.conversation_tools_enabled = QCheckBox("Use tools in conversation")
+        self.conversation_tools_enabled.setChecked(DEFAULTS["conversation_tools_enabled"])
+        self.conversation_tools_enabled.setToolTip("Let the reasoner select enabled local actions from the conversation and current state. This does not start idle activity, browser control or the microphone. Knowledge, learning and skills permissions remain in Memory.")
+        conversation_layout.addWidget(self.conversation_tools_enabled)
+        self.persona_tools_button = button("Tool guidance and protocol", lambda: self.persona_sections.reveal(self.conversation_tool_instruction), "quiet")
+        conversation_layout.addWidget(self.persona_tools_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.persona_sections.add_card(conversation_card)
+
         prompt_card, prompt_layout = panel()
         prompt_layout.addWidget(label("System prompt", "section"))
         self.system_prompt_override_enabled = QCheckBox("Use my exact system prompt")
@@ -1483,28 +1689,23 @@ class MainWindow(QMainWindow):
         self.system_prompt_editor.setMinimumHeight(230)
         self.system_prompt_editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.system_prompt_editor.setAcceptRichText(False)
-        self.system_prompt_editor.setToolTip("The full persona system prompt. Enable exact editing to change it, then Save initialization prompts. Tool guidance and its runtime protocol are shown separately below.")
+        self.system_prompt_editor.setToolTip("The full persona system prompt. Enable exact editing to change it, then Save persona settings. Tool guidance and its runtime protocol are shown separately below.")
         prompt_layout.addWidget(self.system_prompt_editor)
         prompt_actions = QHBoxLayout()
         self.reset_system_prompt_button = button("Reset to generated default", self._reset_system_prompt, "quiet")
         prompt_actions.addWidget(self.reset_system_prompt_button)
         prompt_actions.addStretch()
-        self.save_prompts_button = button("Save initialization prompts", lambda: self.save_requested.emit(self.settings()), "primary")
-        prompt_actions.addWidget(self.save_prompts_button)
         prompt_layout.addLayout(prompt_actions)
-        body_layout.addWidget(prompt_card)
+        self.persona_sections.add_card(prompt_card, advanced=True)
         tools_card, tools_layout = panel()
-        self.conversation_tools_enabled = QCheckBox("Use tools in conversation")
-        self.conversation_tools_enabled.setChecked(DEFAULTS["conversation_tools_enabled"])
-        self.conversation_tools_enabled.setToolTip("Let the reasoner select enabled local actions from the conversation and current state. This does not start idle activity, browser control or the microphone. Knowledge, learning and skills permissions remain in Memory.")
-        tools_layout.addWidget(self.conversation_tools_enabled)
+        tools_layout.addWidget(label("Tool guidance and protocol", "section"))
         self.conversation_tool_instruction = QTextEdit()
         self.conversation_tool_instruction.setAcceptRichText(False)
         self.conversation_tool_instruction.setPlainText(DEFAULTS["conversation_tool_instruction"])
         self.conversation_tool_instruction.setMinimumHeight(90)
         self.conversation_tool_instruction.setMaximumHeight(150)
         self.conversation_tool_instruction.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.conversation_tool_instruction.setToolTip("Editable intent guidance added separately from the persona prompt. Save initialization prompts retains these edits. The fixed protocol below still validates every action.")
+        self.conversation_tool_instruction.setToolTip("Editable intent guidance added separately from the persona prompt. Save persona settings retains these edits. The fixed protocol below still validates every action.")
         tools_layout.addWidget(self.conversation_tool_instruction)
         tools_layout.addWidget(label("Tool protocol · read only", "muted"))
         self.conversation_tool_protocol = QTextEdit()
@@ -1515,8 +1716,7 @@ class MainWindow(QMainWindow):
         self.conversation_tool_protocol.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.conversation_tool_protocol.setToolTip("Full runtime contract for the currently enabled actions. It is appended separately when conversational tools are on. Direct user image requests are independent of the automatic idle-image permission.")
         tools_layout.addWidget(self.conversation_tool_protocol)
-        tools_layout.addWidget(button("Save initialization prompts", lambda: self.save_requested.emit(self.settings()), "primary"), alignment=Qt.AlignmentFlag.AlignRight)
-        body_layout.addWidget(tools_card)
+        self.persona_sections.add_card(tools_card, advanced=True)
         voice_prompt_card, voice_prompt_layout = panel()
         voice_prompt_layout.addWidget(label("Full TTS instruction", "section"))
         self.voice_prompt_override_enabled = QCheckBox("Use my exact TTS style instruction")
@@ -1543,13 +1743,23 @@ class MainWindow(QMainWindow):
         self.reset_voice_prompt_button = button("Reset to generated voice direction", self._reset_voice_prompt, "quiet")
         voice_prompt_actions.addWidget(self.reset_voice_prompt_button)
         voice_prompt_actions.addStretch()
-        voice_prompt_actions.addWidget(button("Save initialization prompts", lambda: self.save_requested.emit(self.settings()), "primary"))
         voice_prompt_layout.addLayout(voice_prompt_actions)
-        body_layout.addWidget(voice_prompt_card)
-        columns = QHBoxLayout()
-        columns.setSpacing(16)
+        self.persona_sections.add_card(voice_prompt_card, advanced=True)
         voice_card, voice_layout = panel()
         voice_layout.addWidget(label("Voice controls", "section"))
+        voice_actions = QHBoxLayout()
+        def show_voice():
+            self._navigate("harley")
+            self.harley_details.setCurrentWidget(self.inspector_scroll)
+            self.inspector_scroll.ensureWidgetVisible(self.voice_description, 16, 24)
+            self.voice_description.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.persona_voice_button = button("Voice selection and direction", show_voice, "quiet")
+        self.persona_voice_button.setToolTip("Open the existing voice selector, voice direction and preview controls in the main workspace.")
+        voice_actions.addWidget(self.persona_voice_button)
+        self.persona_voice_prompt_button = button("Full voice prompt", lambda: self.persona_sections.reveal(self.voice_prompt_editor), "quiet")
+        voice_actions.addWidget(self.persona_voice_prompt_button)
+        voice_actions.addStretch()
+        voice_layout.addLayout(voice_actions)
         preset_row = QHBoxLayout()
         preset_row.setSpacing(7)
         self.synthesis_preset_buttons = {}
@@ -1571,25 +1781,18 @@ class MainWindow(QMainWindow):
             self._add_slider(voice_layout, self.voice_sliders, key, name, low, high, default)
         self.voice_capability_label = label("", "muted", True)
         voice_layout.addWidget(self.voice_capability_label)
-        voice_layout.addStretch()
-        voice_layout.addWidget(button("Save persona and voice controls", lambda: self.save_requested.emit(self.settings()), "primary"))
-        columns.addWidget(voice_card, 1)
-        body_layout.addLayout(columns)
+        self.persona_sections.add_card(voice_card)
         card, contents = panel()
-        contents.addWidget(label("More controls", "section"))
-        open_agent = button("Open Agent Config  →", lambda: self._navigate(4), "quiet")
-        open_agent.setProperty("nextTurnPreference", True)
-        contents.addWidget(open_agent, alignment=Qt.AlignmentFlag.AlignLeft)
-        legacy_button = button("Open original persona lab  ↗", self.legacy_requested.emit, "quiet")
+        contents.addWidget(label("Experiments", "section"))
+        legacy_button = button("Open experimental persona lab  ↗", self.legacy_requested.emit, "quiet")
         legacy_button.setToolTip("Separate activation-vector and evaluation experiments with your existing GGUF models.")
         contents.addWidget(legacy_button, alignment=Qt.AlignmentFlag.AlignLeft)
-        body_layout.addWidget(card)
-        body_layout.addStretch()
-        scroll.setWidget(body)
-        layout.addWidget(scroll, 1)
+        self.persona_sections.add_card(card, advanced=True)
+        layout.addWidget(self.persona_sections, 1)
         return page
 
     def _agent_page(self):
+        from .settings_sections import SettingsSections
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(27, 24, 27, 7)
@@ -1603,20 +1806,24 @@ class MainWindow(QMainWindow):
         self.save_agent_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         heading.addWidget(self.save_agent_button)
         layout.addLayout(heading)
-        self.agent_scroll = QScrollArea()
-        self.agent_scroll.setWidgetResizable(True)
-        self.agent_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.agent_sections = SettingsSections()
+        self.agent_scroll = self.agent_sections.basic_scroll
         self.agent_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        body = QWidget()
-        contents = QVBoxLayout(body)
-        contents.setContentsMargins(0, 0, 7, 0)
-        contents.setSpacing(15)
-        columns = QHBoxLayout()
-        columns.setSpacing(16)
-        left = QVBoxLayout()
-        left.setSpacing(15)
         runtime, runtime_layout = panel()
         runtime_layout.addWidget(label("Reasoning model", "section"))
+        runtime_layout.addWidget(label('Choose the model and how much context it can use. Advanced keeps all tuning and device controls.', 'muted', True))
+        acceleration, acceleration_layout = panel()
+        acceleration_layout.addWidget(label('Runtime and cache', 'section'))
+        devices, device_layout = panel()
+        device_layout.addWidget(label('Devices', 'section'))
+        device_layout.addWidget(label('Choose devices by role. External model servers manage their own hardware.', 'muted', True))
+        observer, observer_layout = panel()
+        observer_layout.addWidget(label('Image understanding', 'section'))
+        specialist, specialist_layout = panel()
+        specialist_layout.addWidget(label('Task routing and spoken replies', 'section'))
+        connections, connection_layout = panel()
+        connection_layout.addWidget(label('Model services', 'section'))
+        connection_layout.addWidget(label('Endpoints are used only by the selected external provider.', 'muted', True))
         self.agent_tab_model = QComboBox()
         self.agent_tab_model.addItem("No local agent discovered", "")
         self.agent_qwen4_engine = QComboBox()
@@ -1631,20 +1838,48 @@ class MainWindow(QMainWindow):
         self.agent_qwen4_engine.currentIndexChanged.connect(self._remember_agent_runtime)
         self.agent_tab_model.currentIndexChanged.connect(lambda: self._sync_agent_model(self.agent_tab_model))
         self.agent_model.currentIndexChanged.connect(lambda: self._sync_agent_model(self.agent_model))
-        for title, field in (("Provider", self.agent_provider), ("Installed model", self.agent_tab_model),
-                             ("Ollama endpoint", self.ollama_endpoint), ("llama.cpp endpoint", self.llama_endpoint)):
-            runtime_layout.addWidget(label(title, "muted"))
-            runtime_layout.addWidget(field)
+        model_row = QHBoxLayout()
+        for title, field in (("Provider", self.agent_provider), ("Installed model", self.agent_tab_model)):
+            field_column = QVBoxLayout()
+            field_column.addWidget(label(title, 'muted'))
+            field_column.addWidget(field)
+            model_row.addLayout(field_column, 1)
+        runtime_layout.addLayout(model_row)
+        for title, field in (("Ollama endpoint", self.ollama_endpoint), ("llama.cpp endpoint", self.llama_endpoint)):
+            connection_layout.addWidget(label(title, 'muted'))
+            connection_layout.addWidget(field)
         self.save_agent_button.setProperty("nextTurnPreference", True)
-        runtime_layout.addWidget(label('Runtime for selected model', 'muted'))
-        runtime_layout.addWidget(self.agent_qwen4_engine)
+        acceleration_layout.addWidget(label('Runtime for selected model', 'muted'))
+        acceleration_layout.addWidget(self.agent_qwen4_engine)
         self.agent_strata_vision_gpu_device = QComboBox()
+        self._strata_vision_devices = {}
+        self._strata_vision_model = None
+        self._strata_vision_fallback = 'cpu'
         self.agent_strata_vision_gpu_device.setProperty('nextTurnPreference', True)
         self.agent_strata_vision_gpu_device.addItem('CPU', 'cpu')
-        self.agent_strata_vision_gpu_device.setToolTip('Image understanding for Strata only. Select a separate GPU to keep the reasoning GPU available. '
+        self.agent_strata_vision_gpu_device.currentIndexChanged.connect(self._remember_strata_vision)
+        self.agent_strata_vision_gpu_device.setToolTip('Image understanding for Strata only. Qwen4 can share the reasoning GPU with reserved vision memory; other profiles use a separate GPU or CPU. '
             'This does not change image generation. Takes effect on the next model request; an existing trial batch keeps its saved configuration.')
-        runtime_layout.addWidget(label('Strata image understanding', 'muted'))
-        runtime_layout.addWidget(self.agent_strata_vision_gpu_device)
+        device_layout.addWidget(label('Strata vision device', 'muted'))
+        device_layout.addWidget(self.agent_strata_vision_gpu_device)
+        self.agent_strata_helper_gpu_device = QComboBox()
+        self.agent_strata_helper_gpu_device.setProperty('nextTurnPreference', True)
+        self.agent_strata_helper_gpu_device.addItem('Automatic · spare GPU', 'auto')
+        self.agent_strata_helper_gpu_device.addItem('Off', 'cpu')
+        self.agent_strata_helper_gpu_device.setCurrentIndex(1)
+        self.agent_strata_helper_gpu_device.setToolTip('Experimental Qwen4 / Strata only. Main computation, context and highest-ranked experts stay on the reasoning GPU. A second GPU computes additional cached experts; the CPU handles the remainder. Mixed GPUs can fail in native cuBLAS; Off is the stable fallback. Can be slower on some hardware. New trials capture this setting; existing batches retain theirs.')
+        self.agent_strata_helper_cache_mib = QSpinBox()
+        self.agent_strata_helper_cache_mib.setProperty('nextTurnPreference', True)
+        self.agent_strata_helper_cache_mib.setRange(256, 131072)
+        self.agent_strata_helper_cache_mib.setSingleStep(256)
+        self.agent_strata_helper_cache_mib.setSuffix(' MiB')
+        self.agent_strata_helper_cache_mib.setValue(DEFAULTS['agent_strata_helper_cache_mib'])
+        self.agent_strata_helper_cache_mib.setToolTip('Maximum expert weight memory on the helper. Actual slots are sized from free dedicated VRAM, preserving 1024 MiB for display, CUDA and scratch. This is a ceiling, not a reservation. Image generation can release the model between turns and it reloads on demand.')
+        device_layout.addWidget(label('Strata expert helper · experimental', 'muted'))
+        helper_row = QHBoxLayout()
+        helper_row.addWidget(self.agent_strata_helper_gpu_device, 2)
+        helper_row.addWidget(self.agent_strata_helper_cache_mib, 1)
+        device_layout.addLayout(helper_row)
         self.agent_strata_prompt_cache = QCheckBox('Strata prompt reuse · conversation cache')
         self.agent_strata_prompt_cache.setProperty('nextTurnPreference', True)
         self.agent_strata_prompt_cache.setChecked(DEFAULTS['agent_strata_prompt_cache'])
@@ -1652,17 +1887,22 @@ class MainWindow(QMainWindow):
             'and no prompt checkpoint is kept. On: an exactly matching earlier prompt prefix is reused instead of re-read '
             '(Qwen4: up to 8,192 MiB of system RAM, checkpoints every 1,024 tokens; Qwen3.6: Strata cache defaults). '
             'Takes effect on the next model request; the Strata worker restarts once to apply it.')
-        runtime_layout.addWidget(self.agent_strata_prompt_cache)
-        runtime_layout.addWidget(self.agent_qwen4_mtp)
-        runtime_layout.addWidget(self.agent_reasoning_level_label)
-        runtime_layout.addWidget(self.agent_reasoning_level)
-        runtime_layout.addWidget(self.enable_thinking)
+        acceleration_layout.addWidget(self.agent_strata_prompt_cache)
+        acceleration_layout.addWidget(self.agent_qwen4_mtp)
+        decision_row = QHBoxLayout()
+        reasoning_column, context_column = QVBoxLayout(), QVBoxLayout()
+        reasoning_column.addWidget(self.agent_reasoning_level_label)
+        reasoning_column.addWidget(self.agent_reasoning_level)
+        reasoning_column.addWidget(self.enable_thinking)
+        decision_row.addLayout(reasoning_column, 1)
+        decision_row.addLayout(context_column, 1)
+        runtime_layout.addLayout(decision_row)
         self.enable_thinking.setVisible(False)
         self.fast_spoken_replies = QCheckBox('Fast spoken replies')
         self.fast_spoken_replies.setProperty('nextTurnPreference', True)
         self.fast_spoken_replies.setChecked(DEFAULTS['fast_spoken_replies'])
         self.fast_spoken_replies.setToolTip('Skip extended reasoning for the final spoken answer on supported models. Tool decisions, coding and self-assessment still follow Enable reasoning. Turn this off for deeper reasoning in spoken answers. Applies on the next turn.')
-        runtime_layout.addWidget(self.fast_spoken_replies)
+        specialist_layout.addWidget(self.fast_spoken_replies)
         self.coding_specialist_enabled = QCheckBox("Auto coding specialist")
         self.coding_specialist_enabled.setChecked(DEFAULTS['coding_specialist_enabled'])
         self.coding_specialist_enabled.setProperty("nextTurnPreference", True)
@@ -1676,9 +1916,9 @@ class MainWindow(QMainWindow):
         self._refresh_coding_specialist_models()
         self.coding_specialist_model.currentIndexChanged.connect(self._select_coding_specialist)
         self.coding_specialist_enabled.toggled.connect(lambda enabled: self.coding_specialist_model.setEnabled(enabled and bool(self._coding_specialist_available)))
-        runtime_layout.addWidget(self.coding_specialist_enabled)
-        runtime_layout.addWidget(self.coding_specialist_model)
-        runtime_layout.addWidget(self.agent_cpu)
+        specialist_layout.addWidget(self.coding_specialist_enabled)
+        specialist_layout.addWidget(self.coding_specialist_model)
+        connection_layout.addWidget(self.agent_cpu)
         from .gpu_devices import gpu_inventory
         try:
             installed_gpus = gpu_inventory()
@@ -1686,12 +1926,13 @@ class MainWindow(QMainWindow):
             installed_gpus = []
         for gpu in installed_gpus:
             self.agent_strata_vision_gpu_device.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
-        for role, title in (('reasoning', 'Reasoning GPU'), ('speech', 'Speech / ASR GPU'),
-                            ('studio', 'Studio voice GPU'), ('image', 'Image models GPU')):
+            self.agent_strata_helper_gpu_device.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
+        for role, title in (('reasoning', 'Reasoning device'), ('speech', 'Speech / recognition device'),
+                            ('studio', 'Studio voice device'), ('image', 'Image generation device')):
             field = QComboBox()
             field.setProperty('nextTurnPreference', True)
-            field.addItem('Follow Speech GPU' if role == 'studio' else
-                          'Auto · secondary GPU' if role == 'speech' else 'Auto · strongest GPU', 'auto')
+            field.addItem('Follow speech device' if role == 'studio' else
+                          'Automatic · prefer a separate GPU' if role == 'speech' else 'Automatic · best available GPU', 'auto')
             field.addItem('CPU', 'cpu')
             for gpu in installed_gpus:
                 field.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
@@ -1699,16 +1940,53 @@ class MainWindow(QMainWindow):
                 'Speech can remain loaded on a separate GPU during reasoning or image generation. '
                 'Reasoning selection controls Pandora-owned native/cached workers; external Ollama or llama.cpp servers manage their own GPUs.')
             setattr(self, role + '_gpu_device', field)
-            runtime_layout.addWidget(label(title, 'muted'))
-            runtime_layout.addWidget(field)
+            device_layout.addWidget(label(title, 'muted'))
+            device_layout.addWidget(field)
+        self._vision_observer_overrides = {}
+        self._vision_observer_catalog = None
+        self._vision_observer_devices = list(installed_gpus)
+        self._vision_observer_model_key = None
+        self._vision_observer_recommendation = {}
+        self.agent_observer_auto = QCheckBox('Automatic vision recommendation')
+        self.agent_observer_auto.setChecked(True)
+        self.agent_observer_auto.setToolTip('Use the selected model’s own vision when available. Text models can use a cached vision observer. Turn this off to save your own choice for this reasoning model.')
+        self.agent_observer_model = QComboBox()
+        self.agent_observer_model.setToolTip('The separate observer describes visible evidence for the reasoner. Its interpretation can be incomplete or wrong. Only cached models are offered.')
+        self.agent_observer_device = QComboBox()
+        self.agent_observer_device.addItem('Follow image device', 'auto')
+        self.agent_observer_device.addItem('CPU', 'cpu')
+        for gpu in installed_gpus:
+            self.agent_observer_device.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
+        self.agent_observer_context = QSpinBox()
+        self.agent_observer_context.setRange(2048, 131072)
+        self.agent_observer_context.setSingleStep(1024)
+        self.agent_observer_context.setValue(OBSERVER_CONTEXT)
+        self.agent_observer_context.setToolTip('Context for a separate observer only; the default is 64K tokens. Native vision uses the reasoning model’s own context setting.')
+        self.agent_observer_note = label('', 'muted')
+        self.agent_observer_note.setWordWrap(True)
+        observer_layout.addWidget(self.agent_observer_auto)
+        for title, field in (('Vision observer', self.agent_observer_model),
+                             ('Observer device', self.agent_observer_device),
+                             ('Observer context', self.agent_observer_context)):
+            observer_layout.addWidget(label(title, 'muted'))
+            observer_layout.addWidget(field)
+        observer_layout.addWidget(self.agent_observer_note)
+        self.agent_observer_auto.setProperty('nextTurnPreference', True)
+        self.agent_observer_auto.toggled.connect(self._remember_vision_observer)
+        for field in (self.agent_observer_model, self.agent_observer_device, self.agent_observer_context):
+            field.setProperty('nextTurnPreference', True)
+            signal = field.valueChanged if field is self.agent_observer_context else field.currentIndexChanged
+            signal.connect(self._remember_vision_observer)
+        for role in ('reasoning', 'image', 'speech', 'studio'):
+            getattr(self, role + '_gpu_device').currentIndexChanged.connect(self._sync_vision_observer_controls)
         self.share_reasoning_voice_gpu = QCheckBox('Keep reasoning and Studio voice on the same GPU')
         self.share_reasoning_voice_gpu.setProperty('nextTurnPreference', True)
         self.share_reasoning_voice_gpu.setToolTip('Cached llama.cpp models can share GPU memory with the Studio voice. '
             'Load voice first; the reasoner fits its offload to available VRAM. Requires sufficient memory and measured streaming speed.')
-        runtime_layout.addWidget(self.share_reasoning_voice_gpu)
+        device_layout.addWidget(self.share_reasoning_voice_gpu)
         self.start_ollama_button = button("Start Ollama", lambda: self.start_ollama_requested.emit(), "quiet")
         self.start_ollama_button.setToolTip("Start the installed service on this PC if it is stopped.")
-        runtime_layout.addWidget(self.start_ollama_button)
+        connection_layout.addWidget(self.start_ollama_button)
         self.agent_native_options = QWidget()
         native_layout = QVBoxLayout(self.agent_native_options)
         native_layout.setContentsMargins(0, 0, 0, 0)
@@ -1731,22 +2009,36 @@ class MainWindow(QMainWindow):
         self.agent_gpu_layers.setRange(0, 34)
         self.agent_gpu_layers.setValue(DEFAULTS.get("agent_gpu_layers", 0))
         self.agent_gpu_layers.setSpecialValueText("0 · CPU only")
-        self.agent_native_threads.setToolTip("CPU worker threads for native reasoning. More threads are not always faster; leave capacity for speech and recognition.")
-        self.agent_gpu_layers.setToolTip("Runtime GPU placements include the output and any retained MTP block: 33 fully offloads Huihui; 34 fully offloads original Qwen. Zero uses CPU. Fast Kokoro conversation leaves GPU room for reasoning. A GPU Studio voice or image temporarily keeps reasoning on CPU. Actual free memory is checked before and after loading.")
+        self.agent_native_threads.setToolTip("CPU worker threads for Pandora-managed reasoning and local Ollama. More threads are not always faster; leave capacity for the desktop. An external llama.cpp server sets its own threads.")
+        connection_layout.addWidget(label("CPU threads", "muted"))
+        connection_layout.addWidget(self.agent_native_threads)
+        self.agent_gpu_layers.setToolTip("GPU offload placements for the compatible native steering model, including its output and any retained draft block. Zero uses CPU. The maximum and full-offload count depend on that model's architecture. This control does not set offload for other cached models; their runtimes fit available memory.")
         for title, field in (("Cached weight precision", self.agent_model_variant),
-                             ("Native CPU threads", self.agent_native_threads),
                              ("Prompt CPU threads", self.agent_native_batch_threads),
                              ("GPU layers", self.agent_gpu_layers)):
             native_layout.addWidget(label(title, "muted"))
             native_layout.addWidget(field)
         self.agent_compute_note = label("", "muted", True)
         native_layout.addWidget(self.agent_compute_note)
-        runtime_layout.addWidget(self.agent_native_options)
+        acceleration_layout.addWidget(self.agent_native_options)
         self.agent_provider.setToolTip("Settings apply on the next reply. Models stay resident between turns. Changing model, compute or context may reload the runtime. Saving never downloads a model.")
-        runtime_layout.addWidget(button("Refresh installed models", self.refresh_requested.emit, "quiet"))
-        left.addWidget(runtime)
+        shortcuts = QHBoxLayout()
+        shortcuts.addWidget(button('Refresh models', self.refresh_requested.emit, 'quiet'))
+        shortcuts.addWidget(button('Devices…', lambda: self.agent_sections.reveal(self.reasoning_gpu_device), 'quiet'))
+        shortcuts.addWidget(button('Image understanding…', lambda: self.agent_sections.reveal(self.agent_observer_auto), 'quiet'))
+        runtime_layout.addLayout(shortcuts)
+        self.agent_sections.add_card(runtime)
+        from .agent_web_ui import AgentWebControls
+        self.agent_web_controls = AgentWebControls()
+        self.agent_web_access_enabled = self.agent_web_controls.access
+        self.agent_web_interaction_enabled = self.agent_web_controls.interaction
+        self.agent_web_allowed_sites_button = self.agent_web_controls.edit_sites
+        self.agent_browser_button = self.agent_web_controls.open_browser
+        self.agent_web_controls.policy_changed.connect(self.agent_web_policy_changed.emit)
+        self.agent_web_controls.browser_requested.connect(self.agent_browser_requested.emit)
+        self.agent_sections.add_card(self.agent_web_controls)
         sampler, sampler_layout = panel()
-        sampler_layout.addWidget(label("Generation", "section"))
+        sampler_layout.addWidget(label("Generation tuning", "section"))
         self.agent_samplers = {}
         for key, title, minimum, maximum, default, formatter in (
             ("agent_temperature", "Temperature", 0, 200, 0, lambda n: f"{n / 100:.2f}"),
@@ -1776,14 +2068,13 @@ class MainWindow(QMainWindow):
         self.agent_reasoning_budget.setValue(DEFAULTS['agent_reasoning_budget'])
         self.agent_reasoning_budget.setProperty('nextTurnPreference', True)
         self.agent_reasoning_budget.setToolTip('Cached Qwen only: internal thinking tokens per decision, then the model produces its answer or validated tool call. Routing uses at most 1280; read/list, saved-skill invocation and design-history metadata arguments use at most 2560. Coding, planning, image-prompt composition and visual review retain this configured allowance. This does not cap code, answer length, tool steps or task duration. Applies on the next turn; larger values increase latency.')
-        for title, field in (("Maximum generated tokens", self.agent_max_tokens), ("Context window · tokens", self.agent_context), ("Thinking tokens · per decision", self.agent_reasoning_budget)):
+        context_column.addWidget(label('Context window · tokens', 'muted'))
+        context_column.addWidget(self.agent_context)
+        for title, field in (("Maximum generated tokens", self.agent_max_tokens), ("Thinking tokens · per decision", self.agent_reasoning_budget)):
             sampler_layout.addWidget(label(title, "muted"))
             sampler_layout.addWidget(field)
-        left.addWidget(sampler)
-        left.addStretch()
-        right = QVBoxLayout()
-        right.setSpacing(15)
-        self._build_neural_card(right)
+        for card in (sampler, acceleration, devices, observer, specialist, connections):
+            self.agent_sections.add_card(card, advanced=True)
         behavior, behavior_layout = panel()
         behavior_layout.addWidget(label("Personality", "section"))
         self.agent_style_note = label("Generated prompt active", "muted", True)
@@ -1803,21 +2094,18 @@ class MainWindow(QMainWindow):
             ("formality", "Formality", "Conversational", "Formal", 15),
         ):
             self._add_slider(behavior_layout, self.persona_sliders, key, name, low, high, default)
-        right.addWidget(behavior)
-        right.addStretch()
-        columns.addLayout(left, 1)
-        columns.addLayout(right, 1)
-        contents.addLayout(columns)
-        contents.addStretch()
-        self.agent_scroll.setWidget(body)
-        layout.addWidget(self.agent_scroll, 1)
+        self.agent_sections.add_card(behavior, advanced=True)
+        self._build_neural_card(self.agent_sections.advanced)
+        layout.addWidget(self.agent_sections, 1)
         self.agent_provider.currentIndexChanged.connect(self._agent_provider_changed)
         self.agent_model_variant.currentIndexChanged.connect(self._sync_agent_controls)
         self.agent_gpu_layers.valueChanged.connect(self._sync_agent_controls)
+        self.agent_context.valueChanged.connect(self._sync_vision_observer_controls)
         self._sync_agent_controls()
         return page
 
     def _images_page(self):
+        from .settings_sections import SettingsSections
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(27, 24, 27, 7)
@@ -1827,29 +2115,28 @@ class MainWindow(QMainWindow):
         image_heading.findChild(QLabel, "title").setWordWrap(True)
         image_heading.setMinimumWidth(0)
         heading.addWidget(image_heading, 1)
-        self.save_image_button = button("Save image settings", lambda: self.save_image_requested.emit(self.settings()), "primary")
+        self.save_image_button = button("Save settings", lambda: self.save_image_requested.emit(self.settings()), "primary")
+        self.save_image_button.setToolTip("Save all image and mesh defaults, references and prompt instructions from both Basic and Advanced. This does not start generation.")
         self.save_image_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         heading.addWidget(self.save_image_button)
         self.delete_images_button = button('Delete all images', self.delete_images_requested.emit, 'quiet')
         self.delete_images_button.setToolTip(
             'Permanently delete Pandora generated images, local image references and image records in one click. '
             'Stops active work and pauses idle/mic. External originals, cached models and recovery archives remain.')
-        heading.addWidget(self.delete_images_button)
         layout.addLayout(heading)
-        self.images_scroll = QScrollArea()
-        self.images_scroll.setWidgetResizable(True)
-        self.images_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.image_sections = SettingsSections()
+        self.image_sections.tabs.setTabToolTip(0, "Image requests, references, previews and image or mesh model choices.")
+        self.image_sections.tabs.setTabToolTip(1, "Compute, sampling, mesh detail, workflow instructions and cleanup. All values are retained when switching tabs.")
+        self.images_scroll = self.image_sections.basic_scroll
         self.images_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        body = QWidget()
-        contents = QVBoxLayout(body)
-        contents.setContentsMargins(0, 0, 7, 0)
-        contents.setSpacing(15)
         columns = QHBoxLayout()
         columns.setSpacing(16)
         left = QVBoxLayout()
         left.setSpacing(15)
         request_card, request_layout = panel()
-        request_layout.addWidget(label("Image request", "section"))
+        request_heading = QHBoxLayout()
+        request_heading.addWidget(label("Create image", "section"), 1)
+        request_layout.addLayout(request_heading)
         self.image_request = QTextEdit()
         self.image_request.setAcceptRichText(False)
         self.image_request.setPlaceholderText("Describe your image, or leave this blank to illustrate the current conversation…")
@@ -1857,12 +2144,12 @@ class MainWindow(QMainWindow):
         self.image_request.setMaximumHeight(150)
         self.image_request.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         request_layout.addWidget(self.image_request)
-        self.image_use_agent_prompt = QCheckBox("Let the agent craft the prompt")
+        self.image_use_agent_prompt = QCheckBox("Agent-crafted prompt")
         self.image_use_agent_prompt.setChecked(True)
-        self.image_use_agent_prompt.setToolTip("Uses the local reasoning model and the full editable image-prompt instruction below. Turn off to send your request directly to the image model.")
+        self.image_use_agent_prompt.setToolTip("Use the local reasoning model and the image instruction in Advanced to craft the prompt. Turn off to send your request directly to the image model.")
         request_layout.addWidget(self.image_use_agent_prompt)
         references = QHBoxLayout()
-        self.choose_image_references_button = button("Choose references…", self.choose_image_references_requested.emit, "quiet")
+        self.choose_image_references_button = button("References…", self.choose_image_references_requested.emit, "quiet")
         self.choose_image_references_button.setToolTip("Select up to 8 local PNG or JPEG images to condition the next generation. More references increase CPU cost. Selection does not start a render.")
         self.clear_image_references_button = button("Clear selection", lambda: self.set_image_references([]), "quiet")
         self.clear_image_references_button.setToolTip('Deselect references without deleting their files.')
@@ -1874,34 +2161,31 @@ class MainWindow(QMainWindow):
         self.image_references_label.setTextFormat(Qt.TextFormat.PlainText)
         request_layout.addWidget(self.image_references_label)
         self.generate_image_button = button("Generate image", lambda: self.generate_image_requested.emit(self.image_request.toPlainText().strip()), "primary")
-        self.generate_image_button.setToolTip('Queue your own image request while Harley works. Requests share the image renderer and run in order.')
-        image_actions = QHBoxLayout()
-        self.stop_image_button = button("Stop image", self.stop_image_requested.emit, "quiet")
+        self.generate_image_button.setToolTip('Queue your own image request while the agent works. Requests share the image renderer and run in order.')
+        self.stop_image_button = button("Stop", self.stop_image_requested.emit, "quiet")
         self.stop_image_button.setToolTip("Cancel image generation independently of voice and chat.")
-        image_actions.addWidget(self.stop_image_button)
-        image_actions.addStretch()
-        image_actions.addWidget(self.generate_image_button)
-        request_layout.addLayout(image_actions)
+        request_heading.addWidget(self.stop_image_button)
+        request_heading.addWidget(self.generate_image_button)
         self.image_status_label = label("Checking the local image runtime…", "muted", True)
         self.image_status_label.setTextFormat(Qt.TextFormat.PlainText)
         request_layout.addWidget(self.image_status_label)
         left.addWidget(request_card)
         result_card, result_layout = panel()
         library_actions = QHBoxLayout()
+        library_actions.addWidget(label("Preview and library", "section"), 1)
         self.image_library_button = button('Browse images', self.open_image_library, 'quiet')
-        self.image_library_button.setToolTip('Browse generated images and project artwork or Blender renders in Harley’s local workspace, including earlier workspaces. Does not interrupt Harley.')
+        self.image_library_button.setToolTip('Browse generated images and project artwork or Blender renders in the agent’s local workspace, including earlier workspaces. Does not interrupt the agent.')
         library_actions.addWidget(self.image_library_button)
-        library_actions.addStretch()
         result_layout.addLayout(library_actions)
-        result_heading = QHBoxLayout()
         self.saved_images = QComboBox()
         self.saved_images.setAccessibleName('Saved images')
         self.saved_images.setPlaceholderText('Saved images')
         self.saved_images.setToolTip('Saved images · choose a completed render to preview')
         self.saved_images.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.saved_images.setMinimumContentsLength(18)
+        self.saved_images.setMinimumContentsLength(10)
         self.saved_images.activated.connect(lambda index: self.saved_image_selected.emit(self.saved_images.itemData(index)))
-        result_heading.addWidget(self.saved_images, 1)
+        result_layout.addWidget(self.saved_images)
+        result_heading = QHBoxLayout()
         self.open_image_button = button("Open fullscreen", self._open_generated_image, "quiet")
         self.open_image_button.setEnabled(False)
         result_heading.addWidget(self.open_image_button)
@@ -1921,34 +2205,37 @@ class MainWindow(QMainWindow):
         self.image_result_prompt.setTextFormat(Qt.TextFormat.PlainText)
         self.image_result_prompt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         result_layout.addWidget(self.image_result_prompt)
-        left.addWidget(result_card)
+        result_layout.addStretch()
         left.addStretch()
         controls, controls_layout = panel()
-        controls_layout.addWidget(label("Image settings", "section"))
+        controls_layout.addWidget(label("Image defaults", "section"))
         self.image_model = QComboBox()
         self.image_model.addItem("FLUX.2 klein 4B · Q4", "flux2-klein-4b-q4")
         self.image_model.addItem("FLUX.2 Klein · Huihui encoder", "flux2-klein-4b-huihui-q4")
         self.image_model.addItem("SDXL Turbo · FP16", "sdxl-turbo-fp16")
         self.image_model.addItem("DreamShaper 8 · SD 1.5", "dreamshaper-8")
         self.image_model.setItemData(1, "Experimental Huihui Qwen3 text encoder with the existing FLUX.2 Klein diffusion model. This is an encoder change, not a new diffusion model.", Qt.ItemDataRole.ToolTipRole)
-        self.image_model.setToolTip("Cached image weights stay local. Choose CPU or GPU rendering below. This backend has no runtime safety checker; no validated refusal-neuron profile is available for klein, so no neuron slider is applied.")
+        self.image_model.setAccessibleName("Image model")
+        self.image_model.setToolTip("Choose a cached local image model. Selecting one does not download it. Compute and sampling are in Advanced; supported reference inputs and settings vary by model.")
         controls_layout.addWidget(self.image_model)
-        controls_layout.addWidget(label("Image compute", "muted"))
+        tuning_card, tuning_layout = panel()
+        tuning_layout.addWidget(label("Compute and generation", "section"))
+        tuning_layout.addWidget(label("Image compute", "muted"))
         self.image_compute_mode = QComboBox()
         for title, mode, hint in (
-                ("Auto · responsive chat", "auto", "Keep reasoning on its GPU. Each queued image renders on the image GPU when that card is not the reasoner's, no live voice, recording or training needs it and enough memory is already free (nothing is unloaded; the image worker exits after the render); otherwise on CPU with a limited thread budget. Conversation continues while images render."),
-                ("Voice priority · CPU images", "cpu", "Render images on CPU and preserve GPU memory for voice."),
-                ("Shared GPU · keep voice loaded", "gpu_shared", "Render images on GPU and keep voice on GPU. Free dedicated VRAM is checked before rendering; a request that does not fit is rejected without switching to CPU."),
-                ("Image priority · GPU images", "gpu_image_priority", "Runs images on the selected Image GPU. Reasoning and voice sharing that GPU move to CPU; speech assigned to a different GPU stays there. Switching modes reloads affected workers once. Voice settings and image references are preserved.")):
+                ("Auto", "auto", "Keep reasoning on its GPU. Each queued image renders on the image GPU when that card is not the reasoner's, no live voice, recording or training needs it and enough memory is already free (nothing is unloaded; the image worker exits after the render); otherwise on CPU with a limited thread budget. Conversation continues while images render."),
+                ("CPU", "cpu", "Render images on CPU and preserve GPU memory for voice."),
+                ("Shared GPU", "gpu_shared", "Render images on GPU and keep voice on GPU. Free dedicated VRAM is checked before rendering; a request that does not fit is rejected without switching to CPU."),
+                ("GPU priority", "gpu_image_priority", "Runs images on the selected Image GPU. Reasoning and voice sharing that GPU move to CPU; speech assigned to a different GPU stays there. Switching modes reloads affected workers once. Voice settings and image references are preserved.")):
             self.image_compute_mode.addItem(title, mode)
             self.image_compute_mode.setItemData(self.image_compute_mode.count() - 1, hint, Qt.ItemDataRole.ToolTipRole)
         self.image_compute_mode.setCurrentIndex(self.image_compute_mode.findData(DEFAULTS.get("image_compute_mode", "cpu")))
         self.image_compute_mode.setAccessibleName("Image compute")
         self.image_compute_mode.setToolTip(self.image_compute_mode.currentData(Qt.ItemDataRole.ToolTipRole))
-        controls_layout.addWidget(self.image_compute_mode)
+        tuning_layout.addWidget(self.image_compute_mode)
         self.image_sliders = {}
-        self._add_agent_slider(controls_layout, self.image_sliders, "image_steps", "Denoising steps", 1, 8, 4, str)
-        self._add_agent_slider(controls_layout, self.image_sliders, "image_guidance", "Guidance", 10, 50, 10, lambda n: f"{n / 10:.1f}")
+        self._add_agent_slider(tuning_layout, self.image_sliders, "image_steps", "Steps", 1, 8, 4, str)
+        self._add_agent_slider(tuning_layout, self.image_sliders, "image_guidance", "Guidance", 10, 50, 10, lambda n: f"{n / 10:.1f}")
         self.image_sliders["image_steps"].setToolTip("Denoising iterations. This distilled model is designed for 4 steps; other values are experimental and may reduce quality.")
         self.image_sliders["image_guidance"].setToolTip("Strength of prompt guidance. This distilled model is designed for 1.0; other values are experimental and may reduce quality.")
         dimensions = QHBoxLayout()
@@ -1965,18 +2252,20 @@ class MainWindow(QMainWindow):
             column.addWidget(combo)
             dimensions.addLayout(column, 1)
         controls_layout.addLayout(dimensions)
-        controls_layout.addWidget(label("Seed", "muted"))
+        tuning_layout.addWidget(label("Seed", "muted"))
         self.image_seed = QSpinBox()
         self.image_seed.setRange(0, 2147483647)
         self.image_seed.setValue(0)
+        self.image_seed.setAccessibleName("Image seed")
         self.image_seed.setToolTip("Fixed seed. Reuse the same seed, prompt and settings to compare changes.")
-        controls_layout.addWidget(self.image_seed)
+        tuning_layout.addWidget(self.image_seed)
         # DreamShaper 8 (SD 1.5) sampling controls; other models keep their fixed sampler.
-        self.dreamshaper_title = label("DreamShaper sampling", "muted")
-        controls_layout.addWidget(self.dreamshaper_title)
+        self.image_sampling_card, sampling_layout = panel()
+        self.dreamshaper_title = label("DreamShaper options", "section")
+        sampling_layout.addWidget(self.dreamshaper_title)
         self.image_sampler = QComboBox()
         for title, value, hint in (
-                ("Euler (previous default)", "euler", "Plain Euler sampler; fast and stable."),
+                ("Euler", "euler", "Plain Euler sampler; fast and stable."),
                 ("Euler a", "euler_a", "Ancestral Euler: adds fresh noise each step, so results vary more."),
                 ("DPM++ 2M", "dpm++2m", "Commonly recommended for DreamShaper 8, especially with the Karras scheduler."),
                 ("DPM++ 2M v2", "dpm++2mv2", "Variant of DPM++ 2M."),
@@ -1992,69 +2281,84 @@ class MainWindow(QMainWindow):
         self.image_sampler.setAccessibleName("Sampler")
         self.image_sampler.setToolTip("Sampling method for DreamShaper 8.")
         self.image_scheduler = QComboBox()
-        for title, value in (("Scheduler: runtime default", "default"), ("Karras", "karras"), ("Discrete", "discrete"),
+        for title, value in (("Runtime default", "default"), ("Karras", "karras"), ("Discrete", "discrete"),
                              ("Exponential", "exponential"), ("AYS", "ays"), ("GITS", "gits"),
                              ("SGM uniform", "sgm_uniform"), ("Simple", "simple"), ("Smoothstep", "smoothstep")):
             self.image_scheduler.addItem(title, value)
         self.image_scheduler.setAccessibleName("Scheduler")
         self.image_scheduler.setToolTip("Noise schedule. Karras pairs well with DPM++ 2M.")
         self.image_clip_skip = QComboBox()
-        for title, value in (("CLIP skip: model default", 0), ("CLIP skip 1", 1), ("CLIP skip 2", 2)):
+        for title, value in (("Model default", 0), ("1", 1), ("2", 2)):
             self.image_clip_skip.addItem(title, value)
         self.image_clip_skip.setAccessibleName("CLIP skip")
         self.image_clip_skip.setToolTip("How many final text-encoder layers to skip. 2 changes style; the model works with 1 or 2.")
         sampling = QHBoxLayout()
-        for combo in (self.image_sampler, self.image_scheduler):
-            sampling.addWidget(combo, 1)
-        controls_layout.addLayout(sampling)
-        controls_layout.addWidget(self.image_clip_skip)
-        self.image_clothing_profile = QCheckBox("Clothing image preset")
+        for title, combo in (("Sampler", self.image_sampler), ("Schedule", self.image_scheduler), ("CLIP skip", self.image_clip_skip)):
+            column = QVBoxLayout()
+            column.addWidget(label(title, "muted"))
+            column.addWidget(combo)
+            sampling.addLayout(column, 1)
+        sampling_layout.addLayout(sampling)
+        self.image_clothing_profile = QCheckBox("Clothing preset")
         self.image_clothing_profile.setChecked(True)
         self.image_clothing_profile.setToolTip(
-            "Use DPM++ 2M with Karras, 28 steps and guidance 8 for Harley's isolated clothing part images "
+            "Use DPM++ 2M with Karras, 28 steps and guidance 8 for the character’s isolated clothing part images "
             "(design project tops and bottoms). These settings aim to keep the garment alone. "
             "Uncheck to use the settings above for them too.")
-        controls_layout.addWidget(self.image_clothing_profile)
-        self.image_instruction_experiment = QCheckBox("Alternate clothing prompt guidance")
+        sampling_layout.addWidget(self.image_clothing_profile)
+        self.image_instruction_experiment = QCheckBox("Alternate clothing guidance")
         self.image_instruction_experiment.setChecked(True)
         self.image_instruction_experiment.setToolTip(
             'When checked, every other clothing part attempt starts with the "System Instruction:" and "<INSTRUCTION>:" '
             "lines. Uncheck to leave them out; attempts then use the product framings (flat lay, hanger, midair) only.")
-        controls_layout.addWidget(self.image_instruction_experiment)
+        sampling_layout.addWidget(self.image_instruction_experiment)
         self.image_person_edit = QCheckBox("Remove people from clothing images")
         self.image_person_edit.setChecked(True)
         self.image_person_edit.setToolTip(
             'When a clothing part image fails review because a person is in it, the next attempt sends that image to '
             'FLUX.2 klein with "Remove the person from the image." Uncheck to always draw new images with DreamShaper.')
-        controls_layout.addWidget(self.image_person_edit)
-        sources = label('<a href="https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/flux2.md" style="color:#A7B5F8">Local runtime documentation ↗</a><br><a href="https://huggingface.co/black-forest-labs/FLUX.2-klein-4B" style="color:#A7B5F8">Official model card ↗</a>', "muted", True)
+        sampling_layout.addWidget(self.image_person_edit)
+        sources = label('<a href="https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/flux2.md" style="color:#A7B5F8">FLUX runtime guide ↗</a><br><a href="https://huggingface.co/black-forest-labs/FLUX.2-klein-4B" style="color:#A7B5F8">FLUX model card ↗</a>', "muted", True)
         sources.setOpenExternalLinks(True)
         sources.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        controls_layout.addWidget(sources)
-        controls_layout.addStretch()
-        columns.addLayout(left, 3)
-        columns.addWidget(controls, 2)
-        contents.addLayout(columns)
+        tuning_layout.addWidget(sources)
+        shortcuts = QHBoxLayout()
+        self.image_settings_button = button("Image settings…", lambda: self.image_sections.reveal(tuning_card), "quiet")
+        self.image_settings_button.setToolTip("Open Advanced compute, steps, guidance, seed and model-specific sampling settings. Opening the view does not change them.")
+        self.image_instruction_button = button("Prompt instruction…", lambda: self.image_sections.reveal(instruction_card), "quiet")
+        self.image_instruction_button.setToolTip("Open the full instruction used when the agent crafts an image prompt. Direct prompt mode bypasses it.")
+        shortcuts.addWidget(self.image_settings_button)
+        shortcuts.addWidget(self.image_instruction_button)
+        shortcuts.addStretch()
+        controls_layout.addLayout(shortcuts)
+        left.insertWidget(0, controls)
+        columns.addLayout(left, 1)
+        columns.addWidget(result_card, 1)
+        self.image_sections.basic.addLayout(columns)
+        self.image_sections.add_card(tuning_card, advanced=True)
+        self.image_sections.add_card(self.image_sampling_card, advanced=True)
         instruction_card, instruction_layout = panel()
-        instruction_layout.addWidget(label("Image prompt instruction", "section"))
+        instruction_layout.addWidget(label("Prompt instruction", "section"))
         self.image_prompt_instruction = QTextEdit()
         self.image_prompt_instruction.setAcceptRichText(False)
-        self.image_prompt_instruction.setToolTip("Complete system instruction used when the agent crafts an image prompt. Conversation supplies the scene context. Direct-prompt mode bypasses it. Save image settings to keep edits.")
+        self.image_prompt_instruction.setToolTip("Complete system instruction used when the agent crafts an image prompt. Conversation supplies the scene context. Direct-prompt mode bypasses it. Save settings to keep edits.")
         self.image_prompt_instruction.setMinimumHeight(180)
         self.image_prompt_instruction.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.image_prompt_instruction.setPlainText(str(DEFAULTS.get("image_prompt_instruction", "")))
         instruction_layout.addWidget(self.image_prompt_instruction)
         instruction_actions = QHBoxLayout()
-        self.reset_image_prompt_button = button("Reset to default instruction", self._reset_image_prompt, "quiet")
+        self.reset_image_prompt_button = button("Reset instruction", self._reset_image_prompt, "quiet")
         instruction_actions.addWidget(self.reset_image_prompt_button)
         instruction_actions.addStretch()
-        instruction_actions.addWidget(button("Save image settings", lambda: self.save_image_requested.emit(self.settings()), "primary"))
         instruction_layout.addLayout(instruction_actions)
-        contents.addWidget(instruction_card)
-        contents.addWidget(self._mesh_settings_card())
-        contents.addStretch()
-        self.images_scroll.setWidget(body)
-        layout.addWidget(self.images_scroll, 1)
+        self.image_sections.add_card(instruction_card, advanced=True)
+        self.image_sections.add_card(self._mesh_settings_card())
+        self.image_sections.add_card(self.mesh_advanced_card, advanced=True)
+        cleanup_card, cleanup_layout = panel()
+        cleanup_layout.addWidget(label("Cleanup", "section"))
+        cleanup_layout.addWidget(self.delete_images_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.image_sections.add_card(cleanup_card, advanced=True)
+        layout.addWidget(self.image_sections, 1)
         self._sync_image_controls()
         self._image_slider_model = self.image_model.currentData()
         self.image_model.currentIndexChanged.connect(self._image_model_changed)
@@ -2063,12 +2367,12 @@ class MainWindow(QMainWindow):
         return page
 
     def _mesh_settings_card(self):
-        """Hunyuan3D shape-model settings: owner defaults that Harley's design_generate_mesh values override."""
+        """Shape-model defaults; agent design_generate_mesh values can override them."""
         from .hunyuan3d_contract import MV_VARIANTS, OCTREE_RESOLUTIONS
         card, layout = panel()
-        heading = label("3D meshes · Hunyuan3D", "section")
+        heading = label("3D mesh defaults", "section")
         heading.setToolTip("Shape models run locally, offline once downloaded on the Models page. "
-                           "These are defaults; Harley can choose different settings for an individual mesh request.")
+                           "These are defaults; the agent can choose different settings for an individual mesh request.")
         layout.addWidget(heading)
         self.mesh_model = QComboBox()
         for title, value, hint in (
@@ -2079,37 +2383,61 @@ class MainWindow(QMainWindow):
             self.mesh_model.addItem(title, value)
             self.mesh_model.setItemData(self.mesh_model.count() - 1, hint, Qt.ItemDataRole.ToolTipRole)
         self.mesh_model.setAccessibleName("Mesh model")
-        self.mesh_model.setToolTip("If the chosen model is not downloaded yet, the other installed model is used and named in the result.")
+        self.mesh_model.setToolTip("Shape model used for agent mesh requests. Selecting a model does not start generation or download it. "
+                                   "If it is not installed, the other installed model is used and named in the result.")
         self.mesh_mv_variant = QComboBox()
         for key, row in MV_VARIANTS.items():
             self.mesh_mv_variant.addItem(row['label'], key)
         self.mesh_mv_variant.setAccessibleName("Multi-view variant")
         self.mesh_mv_variant.setToolTip("Each variant is its own 4.9 GB download on the Models page. Standard gives the "
                                         "best shapes; Fast and Turbo trade some detail for speed. Changing it sets its "
-                                        "recommended steps and FlashVDM below.")
+                                        "recommended steps and FlashVDM in Advanced.")
         models = QHBoxLayout()
-        models.addWidget(self.mesh_model, 1)
-        models.addWidget(self.mesh_mv_variant, 1)
+        for title, widget in (("Model", self.mesh_model), ("Variant", self.mesh_mv_variant)):
+            widget.setMinimumWidth(0)
+            widget.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            widget.setMinimumContentsLength(14)
+            column = QVBoxLayout()
+            column.addWidget(label(title, "muted"))
+            column.addWidget(widget)
+            models.addLayout(column, 1)
         layout.addLayout(models)
+        self.mesh_status_label = label("", "muted", True)
+        self.mesh_status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.mesh_status_label.setToolTip("Readiness of the selected local mesh model and runtime. Download missing components from Models.")
+        layout.addWidget(self.mesh_status_label)
+        self.mesh_settings_button = button("Mesh settings…", lambda: self.image_sections.reveal(self.mesh_advanced_card), "quiet")
+        self.mesh_settings_button.setToolTip("Open Advanced mesh compute, precision, geometry detail and reference-view options. No generation starts.")
+        layout.addWidget(self.mesh_settings_button, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        self.mesh_advanced_card, details = panel()
+        details.addWidget(label("Mesh settings", "section"))
         self.mesh_compute_mode = QComboBox()
         for title, mode, hint in (
-                ("RTX 3060 · exclusive", "exclusive",
-                 "Fastest. Harley's reasoning model is released from the GPU for the mesh and reloads afterwards."),
-                ("Image GPU · offload (slower)", "offload",
+                ("Reasoning GPU · exclusive", "exclusive",
+                 "Uses the configured reasoning GPU unless a mesh-device override is set. Releases reasoning weights for mesh generation and reloads them afterwards."),
+                ("Image GPU · offload", "offload",
                  "Streams the shape model to the image GPU so the reasoner stays loaded; slower."),
-                ("CPU · very slow", "cpu", "No GPU; for testing only.")):
+                ("CPU", "cpu", "No GPU; very slow, intended for testing.")):
             self.mesh_compute_mode.addItem(title, mode)
             self.mesh_compute_mode.setItemData(self.mesh_compute_mode.count() - 1, hint, Qt.ItemDataRole.ToolTipRole)
         self.mesh_compute_mode.setAccessibleName("Mesh compute")
+        self.mesh_compute_mode.setToolTip("Exclusive uses the reasoning GPU and temporarily releases its model. Offload uses the image GPU "
+                                          "while retaining the reasoner. CPU is much slower. Device assignments are configured in Agent Config.")
         self.mesh_dtype = QComboBox()
-        self.mesh_dtype.addItem("Half precision (float16)", "float16")
-        self.mesh_dtype.addItem("Full precision (float32)", "float32")
-        self.mesh_dtype.setToolTip("float16 is normal. Use float32 only if a GTX 16xx card produces empty meshes.")
+        self.mesh_dtype.addItem("Float16", "float16")
+        self.mesh_dtype.addItem("Float32", "float32")
+        self.mesh_dtype.setToolTip("Float16 uses less memory and is the normal choice. Float32 needs more memory; use it if your GPU "
+                                  "has half-precision compatibility problems, such as empty meshes on some GTX 16-series cards.")
         self.mesh_dtype.setAccessibleName("Mesh precision")
         compute = QHBoxLayout()
-        compute.addWidget(self.mesh_compute_mode, 1)
-        compute.addWidget(self.mesh_dtype, 1)
-        layout.addLayout(compute)
+        for title, widget in (("Compute", self.mesh_compute_mode), ("Precision", self.mesh_dtype)):
+            widget.setMinimumWidth(0)
+            column = QVBoxLayout()
+            column.addWidget(label(title, "muted"))
+            column.addWidget(widget)
+            compute.addLayout(column, 1)
+        details.addLayout(compute)
         numbers = QHBoxLayout()
         self.mesh_steps = QSpinBox()
         self.mesh_steps.setRange(5, 100)
@@ -2134,37 +2462,35 @@ class MainWindow(QMainWindow):
             widget.setAccessibleName("Mesh " + title.lower())
             column.addWidget(widget)
             numbers.addLayout(column, 1)
-        layout.addLayout(numbers)
-        self.mesh_flashvdm = QCheckBox("FlashVDM surface decoding (faster; Turbo is made for it)")
+        details.addLayout(numbers)
+        self.mesh_flashvdm = QCheckBox("Fast surface decoding")
+        self.mesh_flashvdm.setAccessibleName("FlashVDM surface decoding")
         self.mesh_flashvdm.setToolTip("Hierarchical decoding with adaptive key selection on the model's own decoder; "
-                                      "much faster at 384 and 512 with a small loss of fine detail.")
-        layout.addWidget(self.mesh_flashvdm)
+                                      "much faster at 384 and 512 with a small loss of fine detail. Uses FlashVDM; Turbo is designed for it.")
+        details.addWidget(self.mesh_flashvdm)
         self.mesh_remove_background = QComboBox()
-        for title, value in (("Background: remove unless transparent", "auto"), ("Background: always remove", "remove"),
-                             ("Background: keep (transparent images)", "keep")):
+        for title, value in (("Auto", "auto"), ("Remove", "remove"), ("Keep", "keep")):
             self.mesh_remove_background.addItem(title, value)
         self.mesh_remove_background.setAccessibleName("Mesh background")
+        self.mesh_remove_background.setToolTip("Auto removes the background unless the source already has transparency. Remove always processes it. "
+                                               "Keep leaves the source unchanged; useful for prepared transparent references.")
         self.mesh_view_size = QComboBox()
         for size in (512, 768, 1024):
-            self.mesh_view_size.addItem(f"Views {size} px", size)
+            self.mesh_view_size.addItem(f"{size} px", size)
         self.mesh_view_size.setToolTip("Size of the FLUX.2 klein images design_generate_views makes for each view.")
         self.mesh_view_size.setAccessibleName("Multi-view image size")
         extras = QHBoxLayout()
-        extras.addWidget(self.mesh_remove_background, 1)
-        extras.addWidget(self.mesh_view_size, 1)
-        layout.addLayout(extras)
-        self.mesh_green_form = QCheckBox("Clothing views on a green form, then cleaned (FLUX.2 klein)")
+        for title, widget in (("Background", self.mesh_remove_background), ("View size", self.mesh_view_size)):
+            column = QVBoxLayout()
+            column.addWidget(label(title, "muted"))
+            column.addWidget(widget)
+            extras.addLayout(column, 1)
+        details.addLayout(extras)
+        self.mesh_green_form = QCheckBox("Use clothing form")
         self.mesh_green_form.setToolTip("When checked, design_generate_views dresses a flat green form in the approved "
                                         "garment, turns it to the left, back and right and removes the form, so each view "
-                                        "shows the garment filled out as worn. Unchecked, the garment image is turned directly.")
-        layout.addWidget(self.mesh_green_form)
-        self.mesh_status_label = label("", "muted", True)
-        self.mesh_status_label.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.mesh_status_label)
-        actions = QHBoxLayout()
-        actions.addStretch()
-        actions.addWidget(button("Save mesh settings", lambda: self.save_image_requested.emit(self.settings()), "primary"))
-        layout.addLayout(actions)
+                                        "shows the garment filled out as worn. Uses FLUX.2 klein. Unchecked, the garment image is turned directly.")
+        details.addWidget(self.mesh_green_form)
         self._apply_mesh_settings(DEFAULTS)
         self.mesh_mv_variant.currentIndexChanged.connect(self._mesh_variant_changed)
         self.mesh_model.currentIndexChanged.connect(self._sync_mesh_controls)
@@ -2272,6 +2598,7 @@ class MainWindow(QMainWindow):
         self.stop_image_button.setEnabled(self._image_busy)
         self.image_model.setEnabled(not self._image_busy)
         dreamshaper = self.image_model.currentData() == "dreamshaper-8"
+        self.image_sampling_card.setVisible(dreamshaper)
         for widget in (self.dreamshaper_title, self.image_sampler, self.image_scheduler, self.image_clip_skip,
                        self.image_clothing_profile, self.image_instruction_experiment, self.image_person_edit):
             widget.setVisible(dreamshaper)
@@ -2467,7 +2794,8 @@ class MainWindow(QMainWindow):
                             field.setCurrentIndex(index)
                     with QSignalBlocker(self.share_reasoning_voice_gpu):
                         self.share_reasoning_voice_gpu.setChecked(False)
-                    self.set_status('Omni selected · RTX 3060 + GTX 1660 · choose microphone backend below; native speech and saved voice preferences retained.')
+                    self.set_status('Omni selected · reasoning: ' + self.reasoning_gpu_device.currentText()
+                                    + ' · speech: ' + self.speech_gpu_device.currentText())
                 except (ValueError, RuntimeError, OSError) as exc:
                     self.set_status(str(exc))
         elif self.agent_provider.currentData() == 'llama_cached' and self._cached_agent_models is not None:
@@ -2483,7 +2811,8 @@ class MainWindow(QMainWindow):
         from .omni_profile import PROVIDER as OMNI_PROVIDER, PROFILE_NOTE
         omni = provider == OMNI_PROVIDER
         self._sync_omni_voice_controls(omni)
-        self.attach_image_button.setEnabled(provider_supports_images(provider, self.agent_model.currentData()) and not self._busy)
+        self._sync_vision_observer_controls()
+        self.attach_image_button.setEnabled(self._chat_supports_images() and not self._busy)
         self.enable_thinking.setEnabled(not gemma)
         self.agent_reasoning_level.setEnabled(not gemma)
         self.agent_reasoning_level.setVisible(not gemma)
@@ -2492,9 +2821,14 @@ class MainWindow(QMainWindow):
         self.agent_reasoning_budget.setEnabled(provider == 'llama_cached' and self.agent_model.currentData() in QWEN_MODELS)
         qwen4 = provider == 'llama_cached' and self.agent_model.currentData() == 'qwen4-35b-a3b-q4'
         self._sync_agent_runtime_control()
+        self._sync_strata_vision_selection()
         self.agent_qwen4_mtp.setEnabled(qwen4 and self.agent_qwen4_engine.currentData() == 'llama_cpp_qwen4')
         self.agent_strata_vision_gpu_device.setEnabled(provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata')
         self.agent_strata_prompt_cache.setEnabled(provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata')
+        helper_enabled = (provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata'
+                          and self.agent_tab_model.currentData() == 'qwen4-35b-a3b-q4')
+        self.agent_strata_helper_gpu_device.setEnabled(helper_enabled)
+        self.agent_strata_helper_cache_mib.setEnabled(helper_enabled)
         self.ollama_endpoint.setEnabled(provider == "ollama")
         self.llama_endpoint.setEnabled(provider == "llama_cpp")
         self.agent_cpu.setEnabled(provider == "ollama")
@@ -2542,7 +2876,7 @@ class MainWindow(QMainWindow):
             message = 'Omni · full suite: text, images, hearing and native speech · experimental.'
             self.agent_steering_status_label.setToolTip(PROFILE_NOTE)
         elif gemma:
-            message = 'Gemma · cached local vision · CPU 8 threads · thinking off. Qwen neuron settings remain saved.'
+            message = 'Gemma · cached local vision · thinking off. Device follows the reasoning-device selection.'
         elif not native:
             message = "Steering inactive. Choose Native steering · local for the compatible Qwen3.5 profile; Ollama does not expose these controls."
         elif not supports_steering:
@@ -2679,6 +3013,27 @@ class MainWindow(QMainWindow):
             with QSignalBlocker(self.agent_reasoning_level):
                 self.agent_reasoning_level.setCurrentIndex(index)
 
+    def _remember_strata_vision(self, *_args):
+        if not self._syncing_prompts and self._strata_vision_model:
+            self._strata_vision_devices[self._strata_vision_model] = self.agent_strata_vision_gpu_device.currentData() or 'cpu'
+
+    def _sync_strata_vision_selection(self):
+        if self._syncing_prompts:
+            return
+        model = self.agent_model.currentData()
+        if model == self._strata_vision_model:
+            return
+        self._remember_strata_vision()
+        self._strata_vision_model = model
+        selector = self._strata_vision_devices.get(model, self._strata_vision_fallback)
+        field = self.agent_strata_vision_gpu_device
+        with QSignalBlocker(field):
+            index = field.findData(selector)
+            if index < 0:
+                field.addItem('Unavailable · ' + selector, selector)
+                index = field.count() - 1
+            field.setCurrentIndex(index)
+
     def _remember_agent_runtime(self, *_args):
         from .model_runtimes import QWEN4_MODEL_ID
         engine = self.agent_qwen4_engine.currentData()
@@ -2740,6 +3095,90 @@ class MainWindow(QMainWindow):
                 self._refresh_coding_specialist_models()
         if hasattr(self, "agent_steering_profile"):
             self._sync_agent_controls()
+
+    def _vision_observer_settings(self):
+        values = {'agent_provider': self.agent_provider.currentData(),
+                  'agent_model': self.agent_model.currentData() or '',
+                  'visual_observer_overrides': deepcopy(self._vision_observer_overrides)}
+        context = getattr(self, 'agent_context', None)
+        values['agent_context'] = context.value() if context is not None else DEFAULTS['agent_context']
+        for role in ('reasoning', 'image', 'speech', 'studio'):
+            values[role + '_gpu_device'] = getattr(self, role + '_gpu_device').currentData() or 'auto'
+        return values
+
+    def set_vision_observer_overrides(self, overrides):
+        """Synchronize saved trial choices without changing other agent settings."""
+        from .vision_defaults import copy_overrides
+        self._vision_observer_overrides = copy_overrides(overrides)
+        self._sync_vision_observer_controls()
+
+    def _sync_vision_observer_controls(self, *_args):
+        if not hasattr(self, 'agent_observer_auto'):
+            return
+        from .vision_defaults import (local_vision_catalog, resolve_vision_defaults, vision_model_key,
+                                      native_observer_is_redundant)
+        values = self._vision_observer_settings()
+        if self._vision_observer_catalog is None:
+            self._vision_observer_catalog = local_vision_catalog(values, cached_ids=self._cached_agent_models or [])
+        key = vision_model_key(values)
+        self._vision_observer_model_key = key
+        manual = self._vision_observer_overrides.get(key, {})
+        manual = manual if isinstance(manual, dict) and manual.get('mode') == 'manual' else None
+        resolved = resolve_vision_defaults(values, (key,), self._vision_observer_catalog, self._vision_observer_devices)
+        self._vision_observer_recommendation = dict(resolved)
+        selected = resolved
+        model = selected.get('visual_observer_model', '')
+        device = selected.get('visual_observer_device', 'auto')
+        with QSignalBlocker(self.agent_observer_auto):
+            self.agent_observer_auto.setChecked(manual is None)
+        with QSignalBlocker(self.agent_observer_model):
+            self.agent_observer_model.clear()
+            native = native_observer_is_redundant(values, (key,), self._vision_observer_catalog, key)
+            self.agent_observer_model.addItem('Native vision · selected model' if native else 'No separate observer', '')
+            for row in self._vision_observer_catalog:
+                if (row.get('available', True) and row.get('native_vision')
+                        and not native_observer_is_redundant(values, (key,), self._vision_observer_catalog, row['id'])):
+                    self.agent_observer_model.addItem(row.get('name') or row['id'], row['id'])
+            index = self.agent_observer_model.findData(model)
+            if index < 0:
+                self.agent_observer_model.addItem('Unavailable observer · ' + str(model), model)
+                index = self.agent_observer_model.count() - 1
+            self.agent_observer_model.setCurrentIndex(index)
+        with QSignalBlocker(self.agent_observer_device):
+            index = self.agent_observer_device.findData(device)
+            if index < 0:
+                self.agent_observer_device.addItem('Unavailable device · ' + str(device), device)
+                index = self.agent_observer_device.count() - 1
+            self.agent_observer_device.setCurrentIndex(index)
+        with QSignalBlocker(self.agent_observer_context):
+            self.agent_observer_context.setValue(selected.get('visual_observer_context', OBSERVER_CONTEXT))
+        self.agent_observer_model.setEnabled(manual is not None)
+        self.agent_observer_device.setEnabled(manual is not None and bool(model))
+        self.agent_observer_context.setEnabled(manual is not None and bool(model))
+        self.agent_observer_note.setText(str(resolved.get('description', '')) +
+            ' Choices are saved for this reasoning model and apply to future visual requests. Running trials keep their recorded settings.')
+        if hasattr(self, 'attach_image_button'):
+            self.attach_image_button.setEnabled(not self._busy and self._chat_supports_images())
+
+    def _remember_vision_observer(self, *_args):
+        key = self._vision_observer_model_key
+        if not key:
+            return
+        if self.agent_observer_auto.isChecked():
+            self._vision_observer_overrides.pop(key, None)
+        else:
+            self._vision_observer_overrides[key] = {
+                'mode': 'manual', 'visual_observer_model': self.agent_observer_model.currentData() or '',
+                'visual_observer_device': self.agent_observer_device.currentData() or 'auto',
+                'visual_observer_context': self.agent_observer_context.value()}
+        self._sync_vision_observer_controls()
+
+    def _chat_supports_images(self):
+        if not hasattr(self, 'agent_observer_auto'):
+            return provider_supports_images(self.agent_provider.currentData(), self.agent_model.currentData())
+        from .vision_messages import settings_support_images
+        return settings_support_images(self._vision_observer_settings(),
+                                       vision_defaults=self._vision_observer_recommendation)
 
     @staticmethod
     def _add_agent_slider(layout, collection, key, title, minimum, maximum, default, formatter):
@@ -2847,9 +3286,8 @@ class MainWindow(QMainWindow):
         self._sync_prompt_editors()
 
     def _show_prompt_editor(self):
-        self._navigate(3)
-        self.persona_scroll.verticalScrollBar().setValue(0)
-        self.system_prompt_editor.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._navigate("persona")
+        self.persona_sections.reveal(self.system_prompt_editor)
 
     def _add_slider(self, layout, collection, key, name, low, high, default):
         heading = QHBoxLayout()
@@ -3001,7 +3439,7 @@ class MainWindow(QMainWindow):
         if self._chat_image_paths and not text:
             text = 'Describe the attached image briefly.'
         if text and (not self._busy or self.desktop_control_button.isChecked() or desktop_control_command(text)):
-            if self._chat_image_paths and not provider_supports_images(self.agent_provider.currentData(), self.agent_model.currentData()):
+            if self._chat_image_paths and not self._chat_supports_images():
                 self.set_status('Select a local vision model or remove the attachment.')
                 return
             self._assistant = None
@@ -3024,7 +3462,7 @@ class MainWindow(QMainWindow):
     def set_desktop_control(self, active):
         blocker = QSignalBlocker(self.desktop_control_button)
         self.desktop_control_button.setChecked(bool(active))
-        self.desktop_control_button.setText('Stop control' if active else 'Control browser')
+        self.desktop_control_button.setText('Stop control' if active else 'Agent Browser')
         del blocker
         self._sync_send_button()
 
@@ -3052,12 +3490,18 @@ class MainWindow(QMainWindow):
         self.attach_file_button.setToolTip('\n'.join(Path(p).name for p in self._chat_file_paths))
         self.clear_attachment_button.show()
 
+    def _think_about_file(self):
+        from .private_file_ui import FILE_FILTER
+        paths, _ = QFileDialog.getOpenFileNames(self, 'Think About File · private session', '', FILE_FILTER)
+        if paths:
+            self.think_about_file_requested.emit(list(dict.fromkeys(paths)))
+
     def _clear_chat_images(self):
         self._chat_image_paths = []
         self._chat_file_paths = []
-        self.attach_file_button.setText('+ File')
+        self.attach_file_button.setText('File')
         self.attach_file_button.setToolTip('Attach CAD files, documents or archives. Originals stay local.')
-        self.attach_image_button.setText('Attach image')
+        self.attach_image_button.setText('Image')
         self.attach_image_button.setToolTip('Local vision: up to two PNG, JPEG or WebP images.')
         self.clear_attachment_button.hide()
 
@@ -3145,6 +3589,7 @@ class MainWindow(QMainWindow):
 
     def _route_training_review(self, identifier, signal):
         self._navigate(1)
+        self.sample_sections.reveal(self.samples_table)
         for index, row in enumerate(self._samples):
             if self._sample_id(row) == identifier:
                 self.samples_table.selectRow(index)
@@ -3222,7 +3667,9 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(card)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(4)
-        title = label("YOU" if role.lower() in ("user", "you") else "PANDORA STATION" if role.lower() == "assistant" else role.upper(), "eyebrow")
+        agent_name = self.persona_name.text().strip() or 'Agent'
+        title = label("YOU" if role.lower() in ("user", "you") else agent_name.upper() if role.lower() == "assistant" else role.upper(), "eyebrow")
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setStyleSheet("color: #83C7D3;" if role.lower() in ("user", "you") else "color: #ABB5FF;")
         layout.addWidget(title)
         body = label(text, "", True)
@@ -3276,11 +3723,34 @@ class MainWindow(QMainWindow):
                 item.widget().deleteLater()
         self.empty_chat.show()
 
-    def set_status(self, text: str):
+    def set_status(self, text: str, *, ongoing=False):
+        self._generation_in_status = False
+        text = str(text)
+        if ongoing:
+            if self._status_activity is None or self._status_activity[0] != text:
+                self._status_activity = (text, time.monotonic())
+            self.status_activity_timer.start()
+            self._refresh_status_activity()
+        else:
+            self._status_activity = None
+            self.status_activity_timer.stop()
+            self._display_status(text)
+
+    def _refresh_status_activity(self):
+        if self._status_activity is not None:
+            text, started = self._status_activity
+            seconds = max(0, int(time.monotonic()-started))
+            self._display_status(f'{text} · {seconds // 60}:{seconds % 60:02d} elapsed',
+                                 header=f'{seconds // 60}:{seconds % 60:02d} · {text}')
+
+    def _display_status(self, text, *, header=None):
         self.status_label.setText(text)
         self.status_label.setToolTip(html.escape(text))
-        self.header_state.setText(text.split("·", 1)[0][:32])
+        self.header_state.setText(header or text)
         self.header_state.setToolTip(text)
+        # Paint short startup stages before the next synchronous GUI step.
+        self.status_label.repaint()
+        self.header_state.repaint()
         self.canvas.update()
 
     def set_models(self, models: list[dict]):
@@ -3351,9 +3821,12 @@ class MainWindow(QMainWindow):
     def set_cached_agent_models(self, models: list[str]):
         """Keep offline GGUF discovery separate from the current chat provider."""
         self._cached_agent_models = list(models)
+        self._vision_observer_catalog = None
         self.set_coding_specialist_models(models)
         if self.agent_provider.currentData() == 'llama_cached':
             self.set_agent_models(models)
+        else:
+            self._sync_vision_observer_controls()
 
     def set_coding_specialist_models(self, cached_models):
         """Controller supplies its offline GGUF discovery, independent of chat provider."""
@@ -3393,7 +3866,11 @@ class MainWindow(QMainWindow):
         self.metrics_label.setText(f"First audio {first}   ·   Response {response}")
         self.metrics_label.setToolTip("\n".join(f"{key}: {value}" for key, value in metrics.items()))
 
-    def set_generation_progress(self, progress: dict):
+    def set_generation_progress(self, progress: dict, *, show_status=False):
+        self._generation_in_status = show_status
+        if show_status:
+            self.status_activity_timer.stop()
+            self._status_activity = None
         self._generation_progress = dict(progress)
         self._generation_received = time.monotonic()
         self._refresh_generation_progress()
@@ -3411,6 +3888,9 @@ class MainWindow(QMainWindow):
         if progress.get('state') == 'running':
             elapsed += time.monotonic() - self._generation_received
         self.generation_label.setText(progress_text(progress, elapsed))
+        if getattr(self, '_generation_in_status', False):
+            self._display_status(progress_text(progress, elapsed),
+                header=f'{int(elapsed)//60}:{int(elapsed)%60:02d} · ' + str(progress.get('phase') or 'Model response'))
         detail = {key: value for key, value in progress.items() if key != 'generation_id' and value is not None}
         self.generation_label.setToolTip(
             'Counts and elapsed time describe this generation, not the whole conversation turn.\n'
@@ -3471,8 +3951,11 @@ class MainWindow(QMainWindow):
         index = self.samples_table.currentRow()
         if not 0 <= index < len(self._samples):
             self.sample_details.setPlainText("Select a clip to inspect its source and duration, or check clips for training.")
+            self.sample_selection_label.setText("No clip selected")
             return
         item = self._samples[index]
+        name = str(item.get("name") or Path(str(item.get("path") or item.get("file") or "clip")).stem)
+        self.sample_selection_label.setText("Selected clip: " + name)
         parts = ["Cached local clip · no verification step required"]
         readiness = training_readiness(item)
         parts.append("Training: " + ("; ".join(readiness) if readiness else "selection is sufficient; missing text is generated locally"))
@@ -3511,8 +3994,9 @@ class MainWindow(QMainWindow):
         self._sync_image_controls()
         self.memory_panel.set_busy(busy)
         self._sync_send_button()
-        self.attach_image_button.setEnabled(not busy and provider_supports_images(self.agent_provider.currentData(), self.agent_model.currentData()))
+        self.attach_image_button.setEnabled(not busy and self._chat_supports_images())
         self.attach_file_button.setEnabled(not busy)
+        self.think_about_file_button.setEnabled(not busy)
         self.clear_attachment_button.setEnabled(not busy)
         self.preview_button.setEnabled(not busy)
         self.warmup_button.setEnabled(not busy)
@@ -3553,7 +4037,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(10)
         self.avatar_enabled = QCheckBox("Animate replies")
-        self.avatar_enabled.setToolTip("Enable the character stage and animation commands in Harley's replies.")
+        self.avatar_enabled.setToolTip("Enable the character stage and animation commands in the agent’s replies.")
         self.avatar_enabled.setChecked(bool(DEFAULTS.get("avatar_enabled", True)))
         self.avatar_enabled.toggled.connect(self._avatar_enabled_changed)
         layout.addWidget(self.avatar_enabled)
@@ -3646,7 +4130,7 @@ class MainWindow(QMainWindow):
             self.avatar_widget.apply_command(command)
         else:
             self._avatar_commands = (self._avatar_commands + [dict(command)])[-4:]
-            self.avatar_status.setText("Animation queued · open Harley to view the character.")
+            self.avatar_status.setText("Animation queued · open the main workspace to view the character.")
 
     def set_avatar_speaking(self, speaking):
         self._avatar_speaking = bool(speaking)
@@ -3657,16 +4141,32 @@ class MainWindow(QMainWindow):
         self.avatar_status.show()
         if self.avatar_widget is not None:
             widget, self.avatar_widget = self.avatar_widget, None
-            widget.shutdown()
+            retirement = widget.shutdown()
+            if retirement is not None:
+                if not hasattr(self, '_avatar_retirements'):
+                    self._avatar_retirements = []
+                self._avatar_retirements.append(retirement)
             controls = widget.controls_widget
             self.avatar_controls_layout.removeWidget(controls)
             controls.setParent(widget)
             self.avatar_layout.removeWidget(widget)
             widget.deleteLater()
 
+    def avatar_shutdown_pending(self):
+        """Qt must remain alive until WebEngine pages and profiles are gone."""
+        pending = []
+        for event in getattr(self, '_avatar_retirements', []):
+            if event.is_set():
+                event._webengine_owners = ()  # Native destruction already completed.
+            else:
+                pending.append(event)
+        self._avatar_retirements = pending
+        return bool(pending)
+
     def settings(self) -> dict:
         return {
             **self.memory_panel.settings(),
+            **self.agent_web_controls.settings(),
             "avatar_enabled": self.avatar_enabled.isChecked(),
             "avatar_instruction": self.avatar_instruction.toPlainText(),
             "persona_name": self.persona_name.text().strip(),
@@ -3718,7 +4218,12 @@ class MainWindow(QMainWindow):
             "agent_reasoning_budget": self.agent_reasoning_budget.value(),
             "agent_qwen4_engine": self._agent_qwen4_engine_setting,
             "agent_model_engines": dict(self._agent_model_engines),
+            "visual_observer_overrides": deepcopy(self._vision_observer_overrides),
             "agent_strata_vision_gpu_device": self.agent_strata_vision_gpu_device.currentData() or 'cpu',
+            "agent_strata_vision_devices": dict(self._strata_vision_devices,
+                **({self._strata_vision_model: self.agent_strata_vision_gpu_device.currentData() or 'cpu'} if self._strata_vision_model else {})),
+            "agent_strata_helper_gpu_device": self.agent_strata_helper_gpu_device.currentData() or 'cpu',
+            "agent_strata_helper_cache_mib": self.agent_strata_helper_cache_mib.value(),
             "agent_strata_prompt_cache": self.agent_strata_prompt_cache.isChecked(),
             "agent_qwen4_mtp": self.agent_qwen4_mtp.isChecked() and self._agent_qwen4_engine_setting == 'llama_cpp_qwen4',
             "fast_spoken_replies": self.fast_spoken_replies.isChecked(),
@@ -3784,6 +4289,15 @@ class MainWindow(QMainWindow):
 
     def apply_settings(self, settings: dict):
         self._syncing_prompts = True
+        if 'agent_strata_vision_gpu_device' in settings or 'agent_strata_vision_devices' in settings:
+            self._strata_vision_fallback = settings.get('agent_strata_vision_gpu_device', self._strata_vision_fallback)
+            self._strata_vision_devices = dict.fromkeys(('qwen4-35b-a3b-q4', 'qwen36-35b-a3b-q4'), self._strata_vision_fallback)
+            self._strata_vision_devices.update(settings.get('agent_strata_vision_devices') or {})
+            self._strata_vision_model = None
+        self.agent_web_controls.apply_settings(settings)
+        if isinstance(settings.get('visual_observer_overrides'), dict):
+            from .vision_defaults import copy_overrides
+            self._vision_observer_overrides = copy_overrides(settings['visual_observer_overrides'])
         self.memory_panel.apply_settings(settings)
         if "avatar_enabled" in settings:
             self.avatar_enabled.setChecked(bool(settings["avatar_enabled"]))
@@ -3815,7 +4329,7 @@ class MainWindow(QMainWindow):
                 self.asr_language.addItem(code, code)
                 index = self.asr_language.count() - 1
             self.asr_language.setCurrentIndex(index)
-        for key in ('reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device', 'agent_strata_vision_gpu_device'):
+        for key in ('reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'):
             if key in settings:
                 selector = str(settings[key])
                 field = getattr(self, key)
@@ -3847,6 +4361,8 @@ class MainWindow(QMainWindow):
             self.agent_qwen4_mtp.setChecked(bool(settings['agent_qwen4_mtp']))
         if 'agent_strata_prompt_cache' in settings:
             self.agent_strata_prompt_cache.setChecked(bool(settings['agent_strata_prompt_cache']))
+        if 'agent_strata_helper_cache_mib' in settings:
+            self.agent_strata_helper_cache_mib.setValue(int(settings['agent_strata_helper_cache_mib']))
         if 'fast_spoken_replies' in settings:
             self.fast_spoken_replies.setChecked(bool(settings['fast_spoken_replies']))
         if "coding_specialist_enabled" in settings:
@@ -3932,6 +4448,10 @@ class MainWindow(QMainWindow):
         self._sync_prompt_editors()
         self._sync_agent_controls()
         self._sync_speech_controls()
+
+    def set_agent_web_settings(self, settings):
+        """Synchronize persisted browser policy without confirmations or signals."""
+        self.agent_web_controls.apply_settings(settings)
 
 
 def main():

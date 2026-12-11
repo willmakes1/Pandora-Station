@@ -1,66 +1,76 @@
-name: macOS compatibility
+name: Desktop checks and v0.3 release
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      publish_macos:
-        description: Publish v0.2.1 Mac package after checks (main only)
-        type: boolean
-        default: false
 permissions:
   contents: read
+concurrency:
+  group: v03-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   desktop:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        include:
+          - os: windows-latest
+            python: '3.13'
+          - os: macos-26
+            python: '3.12'
+          # macOS 26 Intel runner has an IconServices/Metal deadlock:
+          # https://github.com/actions/runner-images/issues/14751
+          - os: macos-15-intel
+            python: '3.12'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
       QT_QPA_PLATFORM: offscreen
+      PANDORA_AVATAR_RENDERER: software
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
           cache: pip
-      - name: Install core dependencies (no model downloads)
+      - name: Install core software (no models)
         run: python -m pip install -r requirements.txt
-      - name: Check launcher and Python modules
+      - name: Compile application and installers
+        run: python -m compileall -q pandora distribution/installer
+      - name: Check macOS launcher and adapters
+        if: runner.os == 'macOS'
         run: |
           bash -n Pandora.command
-          python -m compileall -q pandora distribution/installer
           python -m unittest discover -s tests -p 'test_macos*.py'
-      - name: Exercise Qt, graph storage and script runtime
+      - name: Check desktop, graph and script runtime without activating models
         run: python scripts/macos_smoke.py
-      - name: Start and close the complete application (no model activation)
-        timeout-minutes: 3
-        run: python main.py --screenshot user_data/ci-startup.png
-      - name: Start the native Cocoa desktop (no model activation)
-        timeout-minutes: 3
+      - name: Start and close the app with fresh data
+        timeout-minutes: 4
+        run: python -c "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(45,repeat=True); sys.argv=['main.py','--screenshot','user_data/ci-startup.png']; runpy.run_path('main.py',run_name='__main__')"
+      - name: Check native Cocoa desktop
+        if: runner.os == 'macOS'
+        timeout-minutes: 4
         env:
           QT_QPA_PLATFORM: cocoa
-        run: python main.py --screenshot user_data/ci-cocoa.png
-      - name: Capture native crash diagnostics if startup fails
-        if: failure()
+          PANDORA_AVATAR_RENDERER: auto
+        run: python -c "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(45,repeat=True); sys.argv=['main.py','--screenshot','user_data/ci-cocoa.png']; runpy.run_path('main.py',run_name='__main__')"
+      - name: Show native crash diagnostics
+        if: failure() && runner.os == 'macOS'
         run: |
           python - <<'PY'
           from pathlib import Path
-          import time
-          time.sleep(5)
-          folder = Path.home() / 'Library/Logs/DiagnosticReports'
-          reports = [p for p in folder.glob('*.ips') if 'python' in p.name.lower() or 'qtwebengine' in p.name.lower()]
-          for path in sorted(reports, key=lambda p: p.stat().st_mtime)[-3:]:
-              print(path.name, flush=True)
-              print(path.read_text(errors='replace')[-40000:], flush=True)
+          root = Path.home() / 'Library/Logs/DiagnosticReports'
+          reports = sorted(root.glob('*.ips'), key=lambda p: p.stat().st_mtime, reverse=True)
+          for report in reports[:3]:
+              print(report.name)
+              print(report.read_text(errors='replace')[-40000:])
           PY
   release:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_macos && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: desktop
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -68,16 +78,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Package only reviewed tracked files
-        run: python scripts/package_macos.py --output dist
-      - name: Publish new release without replacing older tags or assets
+      - name: Check whether v0.3.0 is already published
+        id: existing
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v0.2.1 >/dev/null 2>&1; then
-            echo 'v0.2.1 already exists; refusing to replace it.' >&2
-            exit 1
+          if gh release view v0.3.0 --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx false; then
+            echo 'published=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'published=false' >> "$GITHUB_OUTPUT"
           fi
-          gh release create v0.2.1 dist/Pandora-Station-macOS-v0.2.1.zip dist/Pandora-Station-macOS-v0.2.1.zip.sha256 \
-            --target "$GITHUB_SHA" --title 'Pandora Station v0.2.1' --latest \
-            --notes-file docs/guide/Release-v0.2.1.md
+      - name: Fetch verified software payloads from the preserved Windows release
+        if: steps.existing.outputs.published != 'true'
+        run: |
+          curl --fail --location --retry 3 --output bootstrap.zip 'https://github.com/willmakes1/Pandora-Station/releases/download/v0.2.0-preview.1/Pandora-Station-Handoff-20261210-r8.zip'
+          echo '67ba913d2dc68bf0f0b04915f2568f07b26b325b14853d53ea095ab1bd6a9f8d  bootstrap.zip' | sha256sum --check
+      - name: Build clean platform packages
+        if: steps.existing.outputs.published != 'true'
+        run: python scripts/package_release.py --output dist --payload-archive bootstrap.zip
+      - name: Publish v0.3.0 after checking all asset digests
+        if: steps.existing.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/publish_release.py --output dist

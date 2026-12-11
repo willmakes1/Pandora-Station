@@ -169,9 +169,9 @@ class VisionLease:
         self.vision.restart()
 
 
-def install(upstream, *, vision_gpu_uuid, reasoning_gpu_uuid):
-    """Install process-local hooks only for an explicitly separate GPU reader."""
-    if not vision_gpu_uuid or vision_gpu_uuid == reasoning_gpu_uuid:
+def install(upstream, *, vision_gpu_uuid, reasoning_gpu_uuid, allow_shared=False):
+    """The shared-card path requires a verified fixed VRAM reservation."""
+    if not vision_gpu_uuid or (vision_gpu_uuid == reasoning_gpu_uuid and not allow_shared):
         raise ValueError('A vision lease requires an explicitly separate GPU.')
     original_prepare = upstream.Service.prepare
     original_down = upstream.Service._vision_down
@@ -269,11 +269,14 @@ def main(argv=None):
     config = json.loads(Path(args[args.index('--config') + 1]).read_text(encoding='utf-8'))
     reader = config.get('vision') or {}
     vision_uuid = (reader.get('env') or {}).get('CUDA_VISIBLE_DEVICES')
-    reasoning_uuid = (config.get('env') or {}).get('CUDA_VISIBLE_DEVICES')
+    reasoning_devices = ((config.get('env') or {}).get('CUDA_VISIBLE_DEVICES') or '').split(',')
+    reasoning_uuid = reasoning_devices[0]
     from pandora.gpu_devices import validate_selector
     if reader.get('gpu'):
         validate_selector(vision_uuid)
         validate_selector(reasoning_uuid)
+        for device in reasoning_devices[1:]:
+            validate_selector(device)
         if vision_uuid in {'auto', 'cpu'} or reasoning_uuid in {'auto', 'cpu'}:
             raise ValueError('The vision wrapper requires explicit GPU UUIDs.')
     sys.path.insert(0, str(source.parent.parent))
@@ -281,7 +284,14 @@ def main(argv=None):
     if Path(upstream.__file__).resolve() != source:
         raise ValueError('An unexpected Strata server module was imported.')
     if reader.get('gpu'):
-        install(upstream, vision_gpu_uuid=vision_uuid, reasoning_gpu_uuid=reasoning_uuid)
+        plan = config.get('pandora_gpu_plan') or {}
+        shared = vision_uuid == reasoning_uuid
+        if shared:
+            engine_args = config.get('args') or []
+            reserve = int(engine_args[engine_args.index('--vram-reserve-mib') + 1])
+            if not plan.get('shared_vision') or reserve < 3072 or reader.get('elastic') is not False:
+                raise ValueError('Shared Strata vision requires a fixed GPU reservation of at least 3072 MiB.')
+        install(upstream, vision_gpu_uuid=vision_uuid, reasoning_gpu_uuid=reasoning_uuid, allow_shared=shared)
     return upstream.main(args)
 
 

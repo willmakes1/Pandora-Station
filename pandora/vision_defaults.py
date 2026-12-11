@@ -1,0 +1,170 @@
+"""Local, model-aware perception recommendations; never load or acquire weights.
+
+Placement is an estimate, not an allocation guarantee. Runtime fit/resource checks
+still apply. Explicit per-model choices take priority and are never substituted.
+"""
+from copy import deepcopy
+
+GEMMA_ID = 'gemma4-e2b-huihui-qat'
+GIB = 1024 ** 3
+MIB = 1024 ** 2
+OBSERVER_CONTEXT = 65536
+
+
+def vision_model_key(settings):
+    model = str(settings.get('agent_model') or '')
+    return 'ollama:' + model if settings.get('agent_provider') == 'ollama' and not model.startswith('ollama:') else model
+
+
+def local_vision_catalog(settings=None, cached_ids=None):
+    """Stat/manifest discovery only: no Ollama probes, hash scans or downloads."""
+    from .trial_models import trial_model_catalog
+    rows = trial_model_catalog(settings, include_ollama=False)
+    if cached_ids is not None:
+        allowed = set(cached_ids) | {GEMMA_ID}
+        rows = [row for row in rows if row['id'] in allowed]
+    return rows
+
+
+def _size(row):
+    files = row.get('manifest_files') or {}
+    if files:
+        sizes = [item.get('bytes') for item in files.values()]
+    else:
+        sizes = [row.get('model_file', {}).get('bytes')]
+        if row.get('projector_file'):
+            sizes.append(row['projector_file'].get('bytes'))
+    return sum(sizes) if sizes and all(type(n) is int and n > 0 for n in sizes) else None
+
+
+def _result(model='', device='cpu', context=OBSERVER_CONTEXT, description=''):
+    return dict(visual_observer_model=model, visual_observer_device=device,
+                visual_observer_context=context, description=description)
+
+
+def native_observer_is_redundant(settings, model_ids, catalog, observer):
+    """One native-vision reasoner already supplies the same model's perception."""
+    ids = (model_ids,) if isinstance(model_ids, str) else tuple(model_ids or ())
+    if not observer or ids != (observer,):
+        return False
+    row = next((row for row in catalog if isinstance(row, dict) and row.get('id') == observer), None)
+    if row is not None:
+        return bool(row.get('available', True) and row.get('native_vision', False))
+    if observer == vision_model_key(settings):
+        from .vision_messages import provider_supports_images
+        return provider_supports_images(settings.get('agent_provider'), settings.get('agent_model'))
+    return False
+
+
+def _without_duplicate_observer(settings, ids, catalog, selection):
+    if native_observer_is_redundant(settings, ids, catalog, selection['visual_observer_model']):
+        return dict(selection, visual_observer_model='', description=(
+            'Use the selected model’s native vision. The observer is the same model, '
+            'so no second copy is loaded. Choose a different observer to use separate perception.'))
+    return selection
+
+
+def resolve_vision_defaults(settings, model_ids, catalog, devices):
+    """Pure recommendation using supplied inventory; manual choices win.
+
+    Shared-GPU eligibility uses full weights plus a conservative runtime/context
+    allowance. Unknown sizes/service-owned placement are not guessed. A model's
+    active allocation is not counted twice by using topology rather than live free
+    memory; the loader remains responsible for checking current availability.
+    """
+    ids = (model_ids,) if isinstance(model_ids, str) else tuple(model_ids or ())
+    overrides = settings.get('visual_observer_overrides') or {}
+    for identifier in ids:
+        entry = overrides.get(identifier, {})
+        if isinstance(entry, dict) and entry.get('mode') == 'manual':
+            return _without_duplicate_observer(settings, ids, catalog,
+                _result(entry.get('visual_observer_model', ''),
+                        entry.get('visual_observer_device', 'cpu'),
+                        entry.get('visual_observer_context', OBSERVER_CONTEXT),
+                        'Separate vision observer: manual settings for this model.' if entry.get('visual_observer_model')
+                        else 'No separate observer: use the selected model’s own capabilities.'))
+    rows = {row['id']: row for row in catalog if isinstance(row, dict) and row.get('id')}
+    selected = [rows.get(identifier) for identifier in ids]
+    if len(ids) == 1 and ids[0] == vision_model_key(settings) and selected[0] is None:
+        # Provider-specific native suites (for example Omni) need no extra
+        # observer even when their cache is outside the generic GGUF catalog.
+        from .vision_messages import provider_supports_images
+        if provider_supports_images(settings.get('agent_provider'), settings.get('agent_model')):
+            return _result(description='Use the selected model’s native vision; no extra observer is needed.')
+    if not selected or any(row is None or not row.get('available', True) for row in selected):
+        return _result(description='Select an available model to see its recommended vision setup.')
+    if all(row.get('native_vision', False) for row in selected):
+        return _result(description='Use the selected model’s native vision; no extra observer is needed.')
+    candidates = [row for row in rows.values() if row.get('available', True) and row.get('native_vision', False)]
+    if not candidates:
+        return _result(description='No cached vision observer is available. Choose or install one before using images.')
+    observer = min(candidates, key=lambda row: (row['id'] != GEMMA_ID, _size(row) or float('inf'), row['id']))
+    observer_id, observer_size = observer['id'], _size(observer)
+    selector = settings.get('reasoning_gpu_device', 'auto')
+    ordered = sorted(devices, key=lambda row: (row.get('total_mib', 0), row.get('uuid', '')), reverse=True)
+    primary = (ordered[0] if ordered else None) if selector == 'auto' else next(
+        (row for row in ordered if row.get('uuid') == selector), None)
+    # Ollama owns placement independently of Pandora's explicit CUDA pinning.
+    service_owned = any(identifier.startswith('ollama:') for identifier in ids) or observer_id.startswith('ollama:')
+    sizes = [_size(row) for row in selected]
+    context = settings.get('agent_context', 65536)
+    context = context if type(context) is int and context > 0 else 65536
+    # Account for the larger observer window too. This is placement headroom,
+    # not a model-specific KV prediction; the loader still checks actual memory.
+    observer_context_allowance = max(0, OBSERVER_CONTEXT - 8192) * 16384
+    runtime_allowance = 4 * GIB + max(0, context - 98304) * 32768 + observer_context_allowance
+    if (primary and not service_owned and observer_size and all(sizes)
+            and max(sizes) <= 4 * GIB
+            and primary.get('total_mib', 0) * MIB >= max(sizes) + observer_size + runtime_allowance):
+        return _result(observer_id, primary['uuid'], description=(
+            f"Recommended: {observer.get('name', observer_id)} on {primary.get('name', 'the reasoning GPU')}, "
+            'alongside the small reasoner. Runtime memory checks still apply.'))
+    if observer_size and not service_owned:
+        # Leave headroom for display and the observer's runtime reserve. In
+        # particular, do not auto-select a 6 GiB display GPU for 4.1 GiB Gemma.
+        for device in ordered:
+            if primary and device['uuid'] == primary['uuid']:
+                continue
+            if device.get('total_mib', 0) * MIB >= observer_size + 2.25 * GIB + observer_context_allowance:
+                return _result(observer_id, device['uuid'], description=(
+                    f"Recommended: {observer.get('name', observer_id)} on {device.get('name', 'a separate GPU')} "
+                    'to preserve reasoning memory.'))
+    return _result(observer_id, 'cpu', description=(
+        f"Recommended: {observer.get('name', observer_id)} on CPU; shared-GPU capacity or placement is unverified. "
+        'You can select another device manually.'))
+
+
+def resolve_settings_vision(settings, model_id=None):
+    """Runtime entry point for general visual work, separate from pinned trials."""
+    from .gpu_devices import gpu_inventory
+    model_id = model_id or vision_model_key(settings)
+    catalog = local_vision_catalog(settings)
+    # Preserve older explicitly configured integrations until edited in the UI.
+    if not settings.get('visual_observer_overrides') and settings.get('visual_observer_model'):
+        return _without_duplicate_observer(settings, (model_id,), catalog,
+            _result(settings['visual_observer_model'], settings.get('visual_observer_device', 'auto'),
+                    settings.get('visual_observer_context', OBSERVER_CONTEXT), 'Existing explicit observer settings.'))
+    return resolve_vision_defaults(settings, (model_id,), catalog, gpu_inventory())
+
+
+def copy_overrides(value):
+    """Validate persisted selections without accepting unrelated settings keys."""
+    from .gpu_devices import validate_selector
+    if not isinstance(value, dict):
+        raise ValueError('Vision overrides must be a per-model mapping.')
+    result = {}
+    for key, entry in value.items():
+        if not isinstance(key, str) or not key or not isinstance(entry, dict):
+            raise ValueError('Invalid per-model vision override.')
+        mode = entry.get('mode', 'auto')
+        if mode == 'auto':
+            continue
+        if mode != 'manual' or not isinstance(entry.get('visual_observer_model', ''), str):
+            raise ValueError('Invalid vision observer selection.')
+        device = validate_selector(entry.get('visual_observer_device', 'cpu'))
+        context = entry.get('visual_observer_context', OBSERVER_CONTEXT)
+        if type(context) is not int or not 2048 <= context <= 131072:
+            raise ValueError('Observer context must be between 2048 and 131072 tokens.')
+        result[key] = dict(mode='manual', visual_observer_model=entry.get('visual_observer_model', ''),
+                           visual_observer_device=device, visual_observer_context=context)
+    return deepcopy(result)

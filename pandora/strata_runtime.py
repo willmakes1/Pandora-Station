@@ -242,7 +242,8 @@ def derived_files(*, folder=None):
 def build_launch(executable, model_path, *, port, context, run_directory, secret,
                  gpu=True, threads=8, threads_batch=12, projector=None, alias=MODEL_ID,
                  gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None,
-                 vision_gpu_device='cpu', prompt_cache=True):
+                 vision_gpu_device='cpu', prompt_cache=True,
+                 helper_gpu_device='cpu', helper_cache_mib=3072):
     """Prepare an authenticated offline server; caller cleans run_directory."""
     from .alternative_runtime import RuntimeLaunch, RuntimeUnsupported, _local_file
     if not gpu:
@@ -282,6 +283,11 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     selected_gpu = environment.get('CUDA_VISIBLE_DEVICES')
     if not selected_gpu or ',' in selected_gpu:
         raise ValueError('Strata requires one explicitly selected CUDA device.')
+    from .strata_gpu_plan import helper_plan
+    plan = (helper_plan(selected_gpu, helper_gpu_device, helper_cache_mib, derived)
+            if helper_gpu_device != 'cpu' else {'primary': selected_gpu, 'helper': None, 'helper_slots': 0})
+    visible = ','.join(filter(None, (selected_gpu, plan['helper'])))
+    environment['CUDA_VISIBLE_DEVICES'] = visible
     environment.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', STRATA_API_KEY=secret,
         STRATA_NO_UPDATE_CHECK='1', OMP_NUM_THREADS=str(threads), NO_COLOR='1',
         PYTHONNOUSERSITE='1', PYTHONPYCACHEPREFIX=str(run_directory / 'pycache'),
@@ -296,13 +302,27 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     from .strata_vision import build_vision_config
     vision = build_vision_config(executable, derived / 'trunk40.gguf', expected_projector,
         threads_batch=threads_batch, vision_gpu_device=vision_gpu_device,
-        reasoning_gpu_device=selected_gpu)
+        reasoning_gpu_device=selected_gpu, allow_shared=True)
+    if plan['helper'] and vision.get('gpu') and vision['env']['CUDA_VISIBLE_DEVICES'].lower() == plan['helper'].lower():
+        from .strata_vision import VISION_GPU_REQUIRED_MIB
+        plan = helper_plan(selected_gpu, plan['helper'], helper_cache_mib, derived,
+                           vision_reserve_mib=VISION_GPU_REQUIRED_MIB)
+    if vision.get('gpu') and vision['env']['CUDA_VISIBLE_DEVICES'].lower() == selected_gpu.lower():
+        from .strata_vision import VISION_GPU_REQUIRED_MIB
+        # A fixed reservation is compatible with helper caches. Do not enable
+        # elastic caches or allow the helper to turn this into a layer split.
+        args[args.index('--vram-reserve-mib') + 1] = str(gpu_reserve_mib + VISION_GPU_REQUIRED_MIB)
+        plan['shared_vision'] = True
+        plan['primary_reserve_mib'] = gpu_reserve_mib + VISION_GPU_REQUIRED_MIB
+    if plan['helper']:
+        args += ['--expert-cache-device1', str(plan['helper_slots']), '--remote-expert-opt']
     config = {'exe': str(executable), 'cwd': str(executable.parent), 'args': args,
         'tokenizer': str(derived / 'pack/tokenizer'), 'model_name': alias,
         'backend': 'cuda', 'threads': threads, 'parallel': 1,
         'log': str(run_directory / 'engine.log'), 'lib_dirs': [str(executable.parent)],
         'mcp_servers': {}, 'fit_max_tokens': False,
-        'env': {'CUDA_VISIBLE_DEVICES': selected_gpu, 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID', 'STRATA_ROUTE_TAIL_SKIP': '0'},
+        'env': {'CUDA_VISIBLE_DEVICES': visible, 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID', 'STRATA_ROUTE_TAIL_SKIP': '0'},
+        'pandora_gpu_plan': plan,
         # The reader's default minimum of 8 turns a 64x64 input into only
         # 9 image tokens. Preserve spatial detail through encoder preprocessing;
         # this changes neither source pixels nor the action coordinate space.

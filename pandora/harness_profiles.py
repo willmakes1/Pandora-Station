@@ -13,7 +13,7 @@ GROUPS = (
  ('reasoning', 'Reasoning', 'The model proposes a decision. Requested ceilings can be reduced by available context.',
   ('enable_thinking', 'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_temperature', 'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads')),
  ('runtime', 'Runtime and cache', 'Resident model routing and prefix reuse. Model/runtime changes apply on the next load; trials keep their snapshot.',
-  ('agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_qwen4_engine',
+  ('agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
    'agent_qwen4_mtp', 'agent_reasoning_effort', 'agent_model_engines', 'agent_gpu_layers')),
  ('tools', 'Validate and execute', 'Validate arguments, preserve sandbox permissions, then record actual tool receipts.',
   ('reflection_allow_skills', 'reflection_allow_learning', 'reflection_allow_images', 'reflection_allow_knowledge')),
@@ -49,17 +49,28 @@ GROUPS = (
   'Use a mismatch or uncertainty to revisit the cited premises, propose an alternative or choose a next check. '
   'Relevant unresolved dependencies stay visible through compact session recall. Belief revisions remain explicit model choices; '
   'the host does not invent corrections or supply a game strategy.', ()),
+ ('web_gate', 'Operator web permissions',
+  'Web access is off by default. The operator controls allowed HTTPS sites and a separate interaction permission in Settings. '
+  'Every request and redirect is checked; profile imports and agent tools cannot grant these permissions.', ()),
+ ('web_observe', 'Observe website',
+  'Open a dedicated browser, inspect paged visible text and current element IDs, and optionally analyze the screenshot through the selected vision route. '
+  'Website content is untrusted data. The operator can view, pause or stop this browser.', ()),
+ ('web_act', 'Browser action / receipt',
+  'Act only on current observed elements with operator permission. Credential references are filled by the host for the bound site; secrets are not tool arguments. '
+  'Return the actual action receipt even if a subsequent visual review fails. Observe the changed page before choosing the next step.', ()),
 )
 STAGE_TEMPLATES = {'conversation': 'conversation', 'memory': 'memory', 'reasoning': 'reasoning',
                    'runtime': 'strata', 'tools': 'schema', 'assessment': 'reflection',
                    'visual_frame': 'trial_models', 'visual_evidence': 'visual_evidence',
                    'visual': 'visual_decision', 'visual_validation': 'structured_response',
                    'visual_actions': 'visual_interaction', 'visual_predict': 'visual_predictions',
-                   'visual_compare': 'visual_predictions', 'visual_reconsider': 'visual_predictions'}
+                   'visual_compare': 'visual_predictions', 'visual_reconsider': 'visual_predictions',
+                   'web_gate': 'agent_web_policy', 'web_observe': 'browser_tools', 'web_act': 'workspace_registry'}
 VISUAL_POSITIONS = {
  'visual_frame': [0, 570], 'visual_evidence': [310, 570], 'visual_compare': [620, 570],
  'visual_reconsider': [930, 570], 'visual': [1240, 570],
  'visual_predict': [1240, 800], 'visual_validation': [930, 800], 'visual_actions': [620, 800],
+ 'web_gate': [0, 1080], 'web_observe': [310, 1080], 'web_act': [620, 1080],
 }
 DESCRIPTIONS = {
  'reflection_instruction': 'Existing editable self-assessment instruction. Applies at the next assessment; excluded from isolated visual trials.',
@@ -85,12 +96,13 @@ BOUNDS = {'agent_context': (1024, 262144), 'agent_reasoning_budget': (0, 131072)
           'reflection_interval_seconds': (0, 3600), 'reflection_max_cycles_per_hour': (0, 12),
           'reflection_max_images_per_hour': (0, 4), 'agent_gpu_layers': (0, 34)}
 RESTART_SETTINGS = {'memory_ram_enabled', 'memory_buffer_pool_mib', 'memory_ram_checkpoint_seconds'}
-WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device',
+BOUNDS['agent_strata_helper_cache_mib'] = (256, 131072)
+WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib',
                    'agent_qwen4_engine', 'agent_context', 'agent_native_threads', 'agent_native_batch_threads',
                    'agent_qwen4_mtp', 'agent_model_engines', 'agent_gpu_layers'}
 FLOAT_SETTINGS = {'agent_temperature', 'agent_top_p', 'agent_min_p'}
 TEXT_SETTINGS = {'system_prompt_override', 'conversation_tool_instruction', 'memory_instruction',
-                 'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort'}
+                 'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort'}
 
 
 def setting_application(key):
@@ -113,7 +125,7 @@ def _field_schema(key, *, gpu_ids=()):
         rule['enum'] = ENUMS[key][:]
     if key == 'agent_model_engines':
         rule.update(type='object', additionalProperties={'type': 'string', 'enum': ['auto', 'ollama', 'strata', 'llama_cpp_qwen4', 'rustingstrata']})
-    if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device'}:
+    if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'}:
         rule['enum'] = list(dict.fromkeys(['auto', 'cpu', *gpu_ids]))
     return rule
 
@@ -126,7 +138,7 @@ def validate_profile_changes(settings, changes):
         if key not in declared or key not in settings:
             raise ValueError('Undeclared Harness setting: ' + key)
         rule = _field_schema(key)
-        if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device'}:
+        if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'}:
             # UUID remains stable if enumeration order changes. Runtime owns availability.
             rule.pop('enum', None)
             rule['pattern'] = r'^(auto|cpu|GPU-[A-Za-z0-9-]+)$'
@@ -138,7 +150,11 @@ def validate_profile_changes(settings, changes):
             for model, engine in value.items():
                 if engine not in {choice[0] for choice in runtime_choices(model)}:
                     raise ValueError(f'{model}: runtime {engine!r} is not supported by its installed adapter.')
-    return deepcopy(changes)
+    result = deepcopy(changes)
+    if 'agent_strata_vision_gpu_device' in changes and settings.get('agent_model'):
+        result['agent_strata_vision_devices'] = dict(settings.get('agent_strata_vision_devices') or {},
+            **{settings['agent_model']: changes['agent_strata_vision_gpu_device']})
+    return result
 
 
 def _import_context_evidence(settings):
@@ -279,8 +295,9 @@ def harness_profile(settings):
               ('runtime', 'visual'), ('visual_frame', 'visual_evidence'), ('visual_evidence', 'visual_compare'),
               ('visual_compare', 'visual_reconsider'), ('visual_reconsider', 'visual'),
               ('visual', 'visual_predict'), ('visual_predict', 'visual_validation'), ('visual_validation', 'visual_actions'),
-              ('visual_actions', 'visual_frame')]]
-    return {'id': 'core-harness', 'title': 'Harley Harness', 'description':
+              ('visual_actions', 'visual_frame'), ('tools', 'web_gate'), ('web_gate', 'web_observe'),
+              ('web_observe', 'web_act'), ('web_act', 'web_observe')]]
+    return {'id': 'core-harness', 'title': 'Agent Harness', 'description':
             'Core stages follow application code. The lower route expands visual trials. Edit attributes here; connectors are explanatory and read-only. '
             'Create a sandbox workflow to author executable connections. Trial runs keep their original settings. '
             'Field tooltips explain when edits apply; memory RAM and persistence changes require an app restart.',

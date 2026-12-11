@@ -38,8 +38,8 @@ def _reader_architectures(folder):
 
 
 def build_vision_config(executable, model_path, projector, threads_batch,
-                        vision_gpu_device='cpu', reasoning_gpu_device=None):
-    """Return an isolated reader config; use only CPU or a separate NVIDIA GPU.
+                        vision_gpu_device='cpu', reasoning_gpu_device=None, allow_shared=False):
+    """Return an isolated reader config; sharing requires a reserved profile.
 
     ``cuda_device`` tells upstream that this is a separate card, avoiding its
     shared-card elastic policy. The reader-only environment then pins a stable
@@ -61,11 +61,11 @@ def build_vision_config(executable, model_path, projector, threads_batch,
         config['env'] = {'CUDA_VISIBLE_DEVICES': ''}
         return config
 
-    # Auto follows the existing secondary-card preference; explicit UUIDs never
-    # fall back to another GPU. A sole/shared card is rejected below.
+    # Auto follows the secondary-card preference; explicit UUIDs never switch
+    # to another GPU. Qwen4 can explicitly reserve room on its reasoning card.
     device = resolve_gpu(vision_gpu_device, role='speech')
     reasoner = resolve_gpu(reasoning_gpu_device or 'auto', role='reasoning')
-    if reasoner and device['uuid'].lower() == reasoner['uuid'].lower():
+    if not allow_shared and reasoner and device['uuid'].lower() == reasoner['uuid'].lower():
         raise GPUSelectionError('Strata vision needs a separate GPU or CPU; the selected card is already assigned to reasoning.')
     capability = str(device.get('compute_capability', ''))
     match = re.fullmatch(r'(\d+)\.(\d)', capability)

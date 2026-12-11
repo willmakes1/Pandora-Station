@@ -22,3 +22,7 @@ PyQt6-WebEngine-Qt6==6.10.1
 
 # Local isolated page checks reuse the installed Edge/Chrome; no browser/model pull.
 playwright>=1.65.2,<2
+
+# Private in-memory PDF analysis and optional macOS Keychain credentials.
+pypdfium2>=5.15.2,<6
+keyring>=25,<26; sys_platform == 'darwin'

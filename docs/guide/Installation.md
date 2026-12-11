@@ -1,26 +1,43 @@
 # Installation
 
-Choose the installation path for your platform. Pandora Station remains under active development.
+This guide covers **Pandora Station v0.3.0**. Choose the package for your platform; model weights are separate downloads.
 
 | Platform | Package and setup |
 | --- | --- |
-| Windows x64 | The [v0.2.0 Windows installer](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0), with WSL2 workspace setup. These existing links remain supported. |
-| macOS 13+, Apple Silicon or Intel | The [v0.2.1 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.2.1/Pandora-Station-macOS-v0.2.1.zip), native Python 3.12, and `Pandora.command`. Follow the [Mac guide](macOS.md), including runtime and Lima workspace steps. |
+| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-Windows-v0.3.0.zip); follow the steps below. |
+| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-macOS-v0.3.0.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
+| Linux / app running inside WSL | Manual source configuration with a separately installed local model server. The hardware planner detects Linux/WSL; no complete Linux desktop installer is supplied. |
 
-The sections below describe Windows installation. Mac users should use the linked Mac guide; Windows CUDA/Strata and optional feature installers do not run on macOS.
+Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-Source-v0.3.0.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. Earlier Windows and Mac release links remain available.
 
-For the Windows installer, you need **Windows x64 with WSL2 support** and internet access for initial setup. GPU support, memory use and speed depend on the selected model, runtime and drivers. Model weights are downloaded separately after you review their sizes.
+## Install the Windows package
 
-## Install the packaged application
-
-1. Download the **Windows installer ZIP** from [v0.2.0 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.2.0). Use the Downloads links in the release description; the files retain their original download URLs. GitHub's automatic source ZIP is a different package.
+1. Download the **Windows installer ZIP** from [v0.3.0 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0). GitHub's automatic source ZIP is a different package.
 2. Extract the entire ZIP into a normal local folder.
 3. Run **Pandora.cmd** and choose **Install Pandora Station and its workspace**. Review and accept the software terms and proposed downloads.
 4. If prompted to enable WSL, use **Enable WSL** in the launcher. Windows may request administrator approval and a reboot. Afterwards, choose **Repair an installation**.
 5. Open Pandora Station from its desktop shortcut. Open **Models → Setup** to review detected hardware, recommended settings and exact download sizes. Approve the models you want.
-6. Choose a compatible cached reasoning model in **Agent Config**, then open **Harley** and click **Activate**. Send a short question to check that it responds, then try [your first task](Using-Pandora.md#complete-a-first-task).
+6. Choose a compatible cached reasoning model in **Agent Config**, then open your agent's workspace and click **Activate**. Send a short question to check that it responds, then try [your first task](Using-Pandora.md#complete-a-first-task).
 
 **Harley** is the workspace name for the HarleyQwen starter template. You can change its name and persona and choose other supported models. The workspace name does not determine which model is loaded.
+
+## Hardware profiles
+
+Open **Models → Setup** and choose a starting profile:
+
+| Profile | Recommendation |
+| --- | --- |
+| **Auto** | Uses detected RAM and NVIDIA VRAM. Suitable Windows systems receive a cached native model recommendation; other configurations use local Ollama, which manages its own supported GPU or CPU backend. |
+| **CPU only** | Uses local Ollama with GPU layers disabled. Recommends a compact model, CPU threads and a smaller context from available RAM. |
+| **Low memory** | Starts with a 0.8B model and a 2K–4K context. Ollama can still use supported acceleration. Smaller models can be less reliable at tool use and difficult tasks. |
+
+Review the proposed model, context and memory budget. **Apply recommended model and GPU settings** is optional for an existing installation; saving preferences alone preserves the active configuration. This does not download models or resize a VM. Memory allocation changes require an app restart.
+
+For an Ollama recommendation, Setup shows a model-size review link and a copyable `ollama pull …` command. Install [Ollama](https://ollama.com/download) for your operating system and run that command only after approving the download. Then select **Agent Config → Ollama → Refresh models**. Use the local endpoint by default. Apple Silicon can use Ollama's Metal backend; other hardware uses the backends supported by the installed Ollama version and drivers. CPU-only mode explicitly requests CPU inference.
+
+**Agent Config → Advanced** retains CPU threads, context, sampling and native device controls. The CPU thread setting applies to local Ollama and Pandora-managed reasoning. An external llama.cpp server controls its own threads and context; Ollama manages GPU placement separately from Pandora's native GPU selectors. Speech, image generation and mesh generation are optional downloads, so a small machine can start with only a reasoner.
+
+Windows binary packages are not offered as native runtimes on macOS or Linux. Use the matching platform installation and sandbox; running a local model server alone does not provision Blender, a VM or its tools. WSL is detected as Linux when Pandora runs inside it. These configuration paths do not imply every OS/runtime/GPU combination has been tested.
 
 ## Choose storage
 
@@ -58,7 +75,7 @@ Selecting a model or saving settings does not download weights. Review any separ
 
 ## Run from source
 
-Install **Python 3.13 x64**, then extract the source package or clone the repository. Run **Pandora.cmd** and choose **Set up core Python dependencies**. After approving the package downloads, setup creates a local `.venv` using `requirements.txt`.
+On Windows, install **Python 3.13 x64**, then extract the source package or clone the repository. Run **Pandora.cmd** and choose **Set up core Python dependencies**. After approving the package downloads, setup creates a local `.venv` using `requirements.txt`. Mac users should follow the separate [Python 3.12 setup](macOS.md#install).
 
 Choose **Open Pandora Station** afterwards, or run this from the source folder:
 

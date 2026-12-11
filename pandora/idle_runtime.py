@@ -258,7 +258,7 @@ class IdleCoordinator(QObject):
 
     def busy(self):
         c = self.controller
-        return bool(getattr(c, '_installation_setup_open', False) or c.recording or (c.job and c.job.is_alive()) or
+        return bool(getattr(c, '_private_analysis_active', False) or getattr(c, '_installation_setup_open', False) or c.recording or (c.job and c.job.is_alive()) or
                     (hasattr(c, 'image_queue') and c.image_queue.snapshot()['active_count'] > 0) or
                     (c.image_job and c.image_job.is_alive()) or c.external_training_path is not None or
                     c._image_mode_switching or c.live_pending is not None or

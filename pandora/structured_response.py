@@ -18,6 +18,30 @@ def json_pointer(path):
     return ''.join('/' + str(part).replace('~', '~0').replace('/', '~1') for part in path)
 
 
+def _json_type(value):
+    """Describe structure without echoing rejected content into another prompt."""
+    if value is None:
+        return 'null'
+    return {bool: 'boolean', int: 'integer', float: 'number', str: 'string',
+            list: 'array', dict: 'object'}.get(type(value), 'unknown')
+
+
+def _resolve_schema_node(node, root):
+    seen = set()
+    while isinstance(node, dict) and '$ref' in node:
+        ref = node['$ref']
+        if not isinstance(ref, str) or not ref.startswith('#/') or ref in seen:
+            return {}
+        seen.add(ref)
+        try:
+            node = root
+            for part in ref[2:].split('/'):
+                node = node[part.replace('~1', '/').replace('~0', '~')]
+        except (KeyError, TypeError):
+            return {}
+    return node
+
+
 def _sibling_enum_match(error, schema):
     """Explain a value used in the wrong field, using only schema-declared values.
 
@@ -31,13 +55,30 @@ def _sibling_enum_match(error, schema):
         return None
     try:
         parent = schema
-        for part in path[:-3]: parent = parent[part]
+        for part in path[:-3]:
+            parent = _resolve_schema_node(parent, schema)[part]
+        parent = _resolve_schema_node(parent, schema)
         matches = [key for key, rule in parent.get('properties', {}).items()
                    if key != path[-2] and isinstance(rule, dict)
                    and any(type(candidate) is type(value) and candidate == value for candidate in rule.get('enum', []))]
     except (KeyError, TypeError, IndexError):
         return None
     return {'value': deepcopy(value), 'valid_for_sibling_fields': matches} if matches else None
+
+
+def _branch_shape(schema, root, *, properties=True):
+    """Use only structural discriminators to choose useful union diagnostics."""
+    schema = _resolve_schema_node(schema, root)
+    if not isinstance(schema, dict):
+        return {}
+    result = {key: schema[key] for key in ('type', 'const', 'enum', 'minItems', 'maxItems') if key in schema}
+    if properties:
+        if 'required' in schema:
+            result['required'] = schema['required']
+        if isinstance(schema.get('properties'), dict):
+            result['properties'] = {key: _branch_shape(value, root, properties=False)
+                                    for key, value in schema['properties'].items()}
+    return result
 
 
 def schema_diagnostics(value, schema, *, max_errors=8):
@@ -54,6 +95,32 @@ def schema_diagnostics(value, schema, *, max_errors=8):
         # Include branch details as well as their enclosing combinator.
         while pending:
             item = pending.pop(0)
+            # For an object-or-null contract, an object with a bad property
+            # needs that property's diagnostic, not a suggestion to become null.
+            # Only narrow diagnostics when its explicit JSON type selects the
+            # non-null branch. Validation and ambiguous unions stay unchanged.
+            if item.validator == 'anyOf' and isinstance(item.validator_value, list):
+                branches = item.validator_value
+                # E.g. nonempty actions select the action branch, so memory-only
+                # alternatives must not advise deleting actions or a prediction.
+                # This filters explanations only; the full schema already failed.
+                matches = [i for i, branch in enumerate(branches)
+                           if Draft202012Validator(_branch_shape(branch, schema)).is_valid(item.instance)]
+                if len(matches) == 1:
+                    relevant = [child for child in item.context
+                                if child.schema_path and child.schema_path[0] == matches[0]]
+                    if relevant:
+                        pending = relevant + pending
+                        continue
+                if len(branches) == 2 and {'type': 'null'} in branches and item.instance is not None:
+                    index = 1 - branches.index({'type': 'null'})
+                    expected = branches[index].get('type') if isinstance(branches[index], dict) else None
+                    if expected and Draft202012Validator({'type': expected}).is_valid(item.instance):
+                        relevant = [child for child in item.context
+                                    if child.schema_path and child.schema_path[0] == index]
+                        if relevant:
+                            pending = relevant + pending
+                            continue
             path = list(item.absolute_path)
             marker = (json_pointer(path), item.validator, json_pointer(item.absolute_schema_path))
             if marker in seen:
@@ -74,6 +141,7 @@ def schema_diagnostics(value, schema, *, max_errors=8):
                 row['allowed_fields'] = sorted(known)
             elif item.validator == 'type':
                 row['expected_type'] = item.validator_value
+                row['received_type'] = _json_type(item.instance)
             elif item.validator in {'enum', 'const'}:
                 row['allowed_values'] = deepcopy(item.validator_value if item.validator == 'enum'
                                                 else [item.validator_value])

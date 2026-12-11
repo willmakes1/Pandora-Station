@@ -220,7 +220,7 @@ class DataCleanupMixin:
         state['inventory_needed'] = True
         self._last_project_cleanup = {'result': result, 'error': error, 'options': options}
         message = ('Project cleanup incomplete: ' + error if error else
-                   'Selected project work deleted. Harley’s identity, setup and protected assets were kept.')
+                   'Selected project work deleted. Your agent’s identity, setup and protected assets were kept.')
         self._end_recovery(message + ' Idle and microphone are paused.', rebuild_idle=True)
         from .project_cleanup_ui import show_cleanup_result
         self._cleanup_result_dialog = show_cleanup_result(self.window, result, error)

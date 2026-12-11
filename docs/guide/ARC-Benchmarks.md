@@ -23,6 +23,8 @@ Model inference stays local in all three modes. The online environment service i
 
 Fresh attempts clear working evidence between full attempts. **Carry notes + feedback** retains the agent's own experience within the same model/game batch; it is a learning experiment, not independent repetition. Memory remains isolated across models and environments. Trials pin their configuration and template snapshot. Project work pauses during trials and resumes only when requested.
 
+On Windows, install the game environment in the private workspace using its supported setup. On Mac, create the Lima workspace and run `bash Pandora.command arc` after reviewing its download prompt; see [macOS setup](macOS.md#optional-arc-environment). The app's general web-access switches are separate from the selected trial protocol.
+
 ![Visual trial setup with demonstration data](../../assets/docs/arc-trials.png)
 
 *Actual setup interface with demonstration data. No trial was started and no benchmark result is shown.*
@@ -43,5 +45,7 @@ Use **Results folder** to inspect saved reports. Review report contents before s
 ## Compare runs
 
 Match protocols and inspect configuration differences before interpreting a change. Different attempt counts, learning policies, games, models, observers, hardware or settings can invalidate a simple comparison. Lower raw totals alone do not demonstrate improvement. Saved-report comparisons do not choose a winner, adopt a change or establish a controlled experiment.
+
+Changing Agent Config does not rewrite a saved batch's frozen configuration. Resume it to preserve comparability, or create a new batch to evaluate the new model/context/device settings. Technical schema, runtime or transport failures are recorded separately from game losses. Inspect the reported error before treating a failed request as a gameplay outcome.
 
 See [Harness](Harness.md) for the editable graph and instructions, and [Installation](Installation.md) for local model setup.

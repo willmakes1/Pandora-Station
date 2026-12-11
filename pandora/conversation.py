@@ -709,6 +709,7 @@ class LlamaCppClient(OllamaClient):
         from jsonschema import Draft202012Validator
         from jsonschema.exceptions import SchemaError
         from .agent_runtime import current_planning_reasoning
+        from .local_schema_refs import validate_local_schema_refs
         if cancel.is_set():
             return
         if not self.supports_images:
@@ -718,15 +719,7 @@ class LlamaCppClient(OllamaClient):
             schema = json.loads(json.dumps(response_schema, allow_nan=False))
             if not isinstance(schema, dict):
                 raise ValueError('The response schema must be an object.')
-            pending = [schema]
-            while pending:
-                item = pending.pop()
-                if isinstance(item, dict):
-                    if '$ref' in item or '$dynamicRef' in item:
-                        raise ValueError('The response schema must be self-contained.')
-                    pending.extend(item.values())
-                elif isinstance(item, list):
-                    pending.extend(item)
+            validate_local_schema_refs(schema)
             Draft202012Validator.check_schema(schema)
         except (TypeError, ValueError, RecursionError, SchemaError) as exc:
             raise LocalServiceError('Invalid self-contained visual response schema.', failure_kind='configuration') from exc
@@ -903,7 +896,10 @@ class LlamaCppClient(OllamaClient):
         if response_schema is not None:
             if grammar is not None or idle_plan:
                 raise LocalServiceError('Visual response schemas cannot be combined with text-only tool grammars.')
-            payload['response_format'] = {'type': 'json_schema', 'schema': response_schema}
+            # llama.cpp reads json_schema.schema for this type; a top-level
+            # schema is silently treated as an empty, unconstrained schema.
+            payload['response_format'] = {'type': 'json_schema', 'json_schema': {
+                'name': 'pandora_response', 'strict': True, 'schema': response_schema}}
             self.last_metrics['agent_response_format'] = 'json_schema'
         self.last_metrics['agent_submitted_text_characters'] = sum(
             len(m['content']) if isinstance(m.get('content'), str) else

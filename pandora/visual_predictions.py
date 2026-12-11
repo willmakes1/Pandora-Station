@@ -31,8 +31,10 @@ OUTCOME_REVIEW_SCHEMA = {'type': 'object', 'properties': {
     'outcome': {'type': 'string', 'enum': ['matched', 'mismatched', 'uncertain']},
     'observed': {'type': 'string', 'minLength': 1,
                  'description': 'Brief evidence-based comparison, not private deliberation.'},
-    'alternative': {'type': 'string', 'description': 'Optional alternative explanation when needed.'},
-    'next_check': {'type': 'string', 'description': 'Optional observable test to distinguish explanations.'}},
+    'alternative': {'type': ['string', 'null'],
+                    'description': 'Optional alternative explanation; omit or use null when unused.'},
+    'next_check': {'type': ['string', 'null'],
+                   'description': 'Optional observable test to distinguish explanations; omit or use null when unused.'}},
     'required': ['decision_id', 'outcome', 'observed'], 'additionalProperties': False}
 
 

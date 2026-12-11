@@ -66,11 +66,15 @@ SOURCE_FILES += ('harness_store.py','harness_workflows.py','harness_templates.py
                  'structured_json.py','structured_response.py','trial_models.py')
 SOURCE_FILES += ('document_contract.py','document_guides.py','document_templates.py','document_publications.py',
                  'document_spreadsheets.py','document_office.py','document_runner.py','document_verification.py','harley_documents.py')
+SOURCE_FILES += ('agent_web_policy.py','agent_browser.py','browser_network.py','browser_tools.py',
+                 'private_file_context.py','private_credential_vault.py','private_analysis.py')
 ASSET_FILES=('physicsrig.json','animation_manifest.json','outfits.json')
 GUIDE_FILES=('docs/EXPERT_LIBRARIES.md','docs/LOCAL_SLICER.md','docs/FABRICATION_OVERVIEW.md','docs/AVATAR_BEHAVIORS.md','docs/AVATAR_APPEARANCE_REVISIONS.md','docs/AVATAR_CLOTHING_DESIGN.md','docs/LOCAL_WORKSPACE.md','pandora/blender_guide.md','pandora/cad_guide.md','pandora/assembly_guide.md','docs/TOOL_REGISTRY_AND_VERIFICATION.md','docs/CREATIVE_WORKFLOWS.md','docs/CREATIVE_WORK_FOLLOWTHROUGH.md','docs/CREATIVE_WORKSHOP_STATUS.md',
              'docs/REUSABLE_VM_TOOLS.md','docs/PRINT_PRODUCT_WORKSHOP.md','docs/PRINTABLE_PRODUCT_SESSION.md','docs/REASONING.md','docs/IMAGES.md',
              'docs/AGENT_OPERATING_MODEL.md','docs/RECOVERY.md','docs/DUAL_GPU.md','docs/REASONER_LATENCY_AUDIT.md','docs/OMNI_TRIAL.md','docs/OWNER_EMAIL.md','docs/CONTEXT_MEMORY.md','docs/DOCUMENT_WORKSHOP.md')
 
+
+GUIDE_FILES += ('docs/AGENT_WEB_ACCESS.md',)
 
 def _now():return datetime.now(timezone.utc).isoformat()
 def _encoded(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2,allow_nan=False)

@@ -62,6 +62,10 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         authorize()
     if on_sequence_step is not None and not callable(on_sequence_step):
         raise ValueError('The sequence observation callback must be callable.')
+    if params['operation'] in {'browser_open', 'browser_observe', 'browser_action', 'browser_close', 'browser_login'}:
+        from .browser_tools import execute_browser_tool
+        return execute_browser_tool(params, activity_id=activity_id, cancel=cancel, controller=controller,
+                                    authorize=authorize, config_path=config_path)
     if params['operation'] == 'benchmark_report':
         from .harness_reports import execute_report
         if cancel.is_set():
