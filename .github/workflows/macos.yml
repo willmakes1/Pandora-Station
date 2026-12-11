@@ -52,6 +52,17 @@ jobs:
         env:
           QT_QPA_PLATFORM: cocoa
         run: python main.py --screenshot user_data/ci-cocoa.png
+      - name: Show native crash diagnostics
+        if: failure() && runner.os == 'macOS'
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root = Path.home() / 'Library/Logs/DiagnosticReports'
+          reports = sorted(root.glob('*.ips'), key=lambda p: p.stat().st_mtime, reverse=True)
+          for report in reports[:3]:
+              print(report.name)
+              print(report.read_text(errors='replace')[-40000:])
+          PY
   release:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: desktop

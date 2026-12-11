@@ -2185,6 +2185,11 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 or self.external_training_path is not None or self._image_mode_switching):
             self.window.set_status('Deactivating Harley · stopping local workers and saving progress…')
             return
+        if self.window.avatar_shutdown_pending():
+            # deleteLater needs another Qt event turn. A fast device-stop worker
+            # must not close the last window while WebEngine still owns pages.
+            self.window.set_status('Closing character renderer…')
+            return
         # close() repeats runtime cleanup after the drain, catching a runtime
         # created by a worker just as cancellation began. No producer can reload it.
         state['phase'] = 'closing'

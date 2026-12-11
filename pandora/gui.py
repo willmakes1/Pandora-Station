@@ -4141,12 +4141,27 @@ class MainWindow(QMainWindow):
         self.avatar_status.show()
         if self.avatar_widget is not None:
             widget, self.avatar_widget = self.avatar_widget, None
-            widget.shutdown()
+            retirement = widget.shutdown()
+            if retirement is not None:
+                if not hasattr(self, '_avatar_retirements'):
+                    self._avatar_retirements = []
+                self._avatar_retirements.append(retirement)
             controls = widget.controls_widget
             self.avatar_controls_layout.removeWidget(controls)
             controls.setParent(widget)
             self.avatar_layout.removeWidget(widget)
             widget.deleteLater()
+
+    def avatar_shutdown_pending(self):
+        """Qt must remain alive until WebEngine pages and profiles are gone."""
+        pending = []
+        for event in getattr(self, '_avatar_retirements', []):
+            if event.is_set():
+                event._webengine_owners = ()  # Native destruction already completed.
+            else:
+                pending.append(event)
+        self._avatar_retirements = pending
+        return bool(pending)
 
     def settings(self) -> dict:
         return {
