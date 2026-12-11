@@ -49,17 +49,25 @@ jobs:
         timeout-minutes: 4
         run: python -c "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(45,repeat=True); sys.argv=['main.py','--screenshot','user_data/ci-startup.png']; runpy.run_path('main.py',run_name='__main__')"
       - name: Check native Cocoa desktop
-        if: runner.os == 'macOS'
+        if: always() && !cancelled() && runner.os == 'macOS'
         timeout-minutes: 4
         env:
           QT_QPA_PLATFORM: cocoa
           PANDORA_AVATAR_RENDERER: auto
         run: python -c "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(45,repeat=True); sys.argv=['main.py','--screenshot','user_data/ci-cocoa.png']; runpy.run_path('main.py',run_name='__main__')"
+      - name: Capture native WebEngine backtrace on failure
+        if: failure() && runner.os == 'macOS'
+        timeout-minutes: 4
+        continue-on-error: true
+        run: |
+          lldb --batch -o 'settings set target.disable-aslr false' -o run -k 'thread backtrace all' -k 'image list' -- "$(python -c 'import sys;print(sys.executable)')" main.py --screenshot user_data/ci-lldb.png
       - name: Show native crash diagnostics
         if: failure() && runner.os == 'macOS'
         run: |
           python - <<'PY'
           from pathlib import Path
+          import time
+          time.sleep(10)  # macOS writes crash reports asynchronously.
           root = Path.home() / 'Library/Logs/DiagnosticReports'
           reports = sorted(root.glob('*.ips'), key=lambda p: p.stat().st_mtime, reverse=True)
           for report in reports[:3]:
@@ -67,7 +75,7 @@ jobs:
               print(report.read_text(errors='replace')[-40000:])
           PY
   release:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     needs: desktop
     runs-on: ubuntu-latest
     timeout-minutes: 30
