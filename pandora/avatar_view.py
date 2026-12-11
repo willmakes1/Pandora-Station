@@ -612,7 +612,7 @@ class AvatarWidget(QWidget):
                 return url.toString().startswith(base)
 
             def javaScriptConsoleMessage(page_self, level, message, line, source):
-                if level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel:
+                if not self.closed and level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel:
                     self.status.setText("Stage: " + message[:250])
 
         self.profile = QWebEngineProfile(self)

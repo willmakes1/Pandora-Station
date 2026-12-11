@@ -1,5 +1,6 @@
 PyQt6==6.10.1
-PyQt6-Qt6==6.10.1
+PyQt6-Qt6==6.10.1; sys_platform != 'darwin'
+PyQt6-Qt6==6.10.2; sys_platform == 'darwin'
 PyQt6-sip==13.10.2
 numpy>=1.26
 sounddevice>=0.5,<1
@@ -18,7 +19,8 @@ Pillow>=11,<13
 kuzu==0.11.3
 quickjs-ng==0.18.0.1
 PyQt6-WebEngine==6.10.0
-PyQt6-WebEngine-Qt6==6.10.1
+PyQt6-WebEngine-Qt6==6.10.1; sys_platform != 'darwin'
+PyQt6-WebEngine-Qt6==6.10.2; sys_platform == 'darwin'
 
 # Local isolated page checks reuse the installed Edge/Chrome; no browser/model pull.
 playwright>=1.65.2,<2
