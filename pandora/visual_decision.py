@@ -32,6 +32,10 @@ class VisualInferenceError(RuntimeError):
         from .inference_failures import classify_inference_failure
         super().__init__(str(error))
         self.failure = classify_inference_failure(error)
+        stage = getattr(error, 'failure_stage', None)
+        self.failure_stage = stage if stage in ('vision_observer', 'reasoner') else 'planner'
+        model = getattr(error, 'model_id', None)
+        self.model_id = model[:256] if isinstance(model, str) else ''
         diagnostic = getattr(error, 'native_runtime_diagnostic', None)
         # Retain only the runtime's structured evidence reference, never its log
         # body, partial generation or arbitrary exception attributes.
@@ -111,7 +115,7 @@ conflicts restore the configured reasoning mode. In a routine turn, request deep
 with actions:[] if further deliberation is needed; this executes no action.
 """
 
-RECALL_SCHEMA = {'type': 'object', 'properties': {
+_RECALL_FIELDS = {
     'kind': {'type': 'string', 'enum': ['frames', 'transitions', 'decisions', 'actions', 'starts',
                                      'bundles', 'beliefs', 'belief_revisions', 'observations']},
     'ids': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1},
@@ -123,8 +127,32 @@ RECALL_SCHEMA = {'type': 'object', 'properties': {
                   'description': 'Bundles only: select from frame_ids of the requested transition page.'},
     'image_offset': {'type': 'integer', 'minimum': 0},
     'image_limit': {'type': 'integer', 'minimum': 0, 'maximum': 100,
-                    'description': 'Bundles only. For kind=frames use limit instead.'}},
-    'required': ['kind'], 'additionalProperties': False}
+                    'description': 'Bundles only. For kind=frames use limit instead.'}}
+
+
+def _recall_contract():
+    """Match lookup's field combinations, retaining harmless default values."""
+    # Full object alternatives work in both host JSON Schema and the pinned
+    # native grammar converter; sibling conditional keywords are not reliable.
+    paging = {name: deepcopy(_RECALL_FIELDS[name]) for name in ('offset', 'limit')}
+    inert_image_defaults = {
+        'image_offset': {'type': 'integer', 'const': 0},
+        'image_limit': {'type': 'integer', 'const': 2}}
+    records = {**paging, **inert_image_defaults,
+        'kind': {'type': 'string', 'enum': [kind for kind in _RECALL_FIELDS['kind']['enum'] if kind != 'bundles']},
+        'ids': deepcopy(_RECALL_FIELDS['ids'])}
+    search = {**paging, **inert_image_defaults,
+        'kind': {'type': 'string', 'enum': ['beliefs', 'belief_revisions', 'decisions']},
+        'query': deepcopy(_RECALL_FIELDS['query'])}
+    bundles = {name: deepcopy(value) for name, value in _RECALL_FIELDS.items() if name != 'query'}
+    bundles['kind'] = {'type': 'string', 'const': 'bundles'}
+    return {'anyOf': [
+        {'type': 'object', 'properties': records, 'required': ['kind'], 'additionalProperties': False},
+        {'type': 'object', 'properties': search, 'required': ['kind', 'query'], 'additionalProperties': False},
+        {'type': 'object', 'properties': bundles, 'required': ['kind', 'ids'], 'additionalProperties': False}]}
+
+
+RECALL_SCHEMA = _recall_contract()
 
 BELIEF_UPDATES_SCHEMA = {'type': 'array', 'items': {
     'type': 'object', 'properties': {
@@ -410,6 +438,8 @@ class CachedVisualDecisionAdapter:
             response_schema['properties']['next_reasoning'] = {'type': 'string', 'enum': ['auto', 'deep', 'routine']}
             from .visual_predictions import prediction_properties
             response_schema['properties'].update(prediction_properties())
+            from .visual_response_schema import build_response_schema
+            response_schema = build_response_schema(response_schema, evidence_ledger.reference_catalog())
         current, current_identity = _frame(observation)
         temporal, temporal_identity, temporal_input = None, None, None
         if observation_frames is not None:
@@ -472,6 +502,17 @@ class CachedVisualDecisionAdapter:
             prediction_refs = prediction_review.get('relevant_belief_ids', [])
             if prediction_review.get('items'):
                 data['prediction_review'] = prediction_review
+            unreviewed = evidence_ledger.unreviewed_prediction_summary()
+            if unreviewed['count']:
+                data['unreviewed_predictions'] = unreviewed
+            repetition = evidence_ledger.repetition_feedback()
+            if repetition is not None:
+                data['repetition_feedback'] = repetition
+                data['repetition_review'] = (
+                    'Reconsider the assumption supporting the repeated operation, or state what new evidence '
+                    'you expect if repeating intentionally. You may choose the same operation; unchanged pixels '
+                    'alone do not establish stalled progress, and waiting can be intentional. '
+                    'Use the cited public records to review any relevant earlier prediction.')
             data['working_memory'] = evidence_ledger.working_memory(goal, notes, referenced_ids=prediction_refs)
             # Page only an already archived note, never silently lose a model
             # response or truncate the current task. Exact source remains readable.
@@ -504,9 +545,8 @@ class CachedVisualDecisionAdapter:
             data['response_shape']['recall'] = (
                 'optional {kind: frames|observations|transitions|decisions|actions|starts|bundles|beliefs|belief_revisions, '
                 'ids?: existing IDs, query?: words (beliefs|belief_revisions|decisions, without ids), '
-                'offset?: 0, limit?: 1..100, image_ids?: related frame IDs, '
-                'image_offset?: 0, image_limit?: 0..100}; image fields apply to bundles, which require ids; '
-                'image_limit:0 retrieves metadata only')
+                'offset?: 0, limit?: 1..100}; only bundles add image_ids/image_offset/image_limit and require ids; '
+                'bundle image_limit:0 retrieves metadata only; frames use ids and limit')
             data['response_shape']['belief_updates'] = (
                 'optional list of {id?: existing belief ID, alias?: new claim name, claim, status: hypothesis|supported|contradicted|retired, '
                 'kind?: observation|interpretation|objective|plan|question, scope?: text, lifetime?: observation|session|archive, '
@@ -514,9 +554,12 @@ class CachedVisualDecisionAdapter:
                 'support?: evidence IDs, counter?: evidence IDs, confidence?: 0..1}; revisions retain earlier claims; '
                 'omitted evidence lists retain existing references, [] clears them')
             data['response_shape']['next_reasoning'] = 'optional auto|deep|routine; deep alone with actions:[] requests deliberation'
-            data['response_shape']['prediction'] = 'optional {expected, depends_on?: belief IDs or @aliases}; with actions only'
-            data['response_shape']['outcome_review'] = 'optional {decision_id, outcome: matched|mismatched|uncertain, observed, alternative?, next_check?}'
-            data['response_shape']['actions'] = 'ordered action_schema objects; empty for evidence recall, belief updates or outcome review'
+            data['response_shape']['prediction'] = ('optional {expected, depends_on?: existing belief IDs or declared @aliases}; '
+                'with actions only; omit depends_on or use [] without premises, never substitute decision/frame/observation IDs')
+            data['response_shape']['outcome_review'] = ('optional {decision_id: prior executed prediction, '
+                'outcome: matched|mismatched|uncertain, observed, alternative?, next_check?}; omit or null if none')
+            data['response_shape']['actions'] = ('ordered action_schema objects; [] requires recall, nonempty belief_updates, '
+                'outcome_review or next_reasoning:deep; unused null/empty fields alone perform no operation')
             data['batch_feedback'] = evidence_ledger.last_batch_feedback()
             if recalled_evidence is not None:
                 # Re-read the validated request from the archive. Never accept
@@ -561,6 +604,9 @@ class CachedVisualDecisionAdapter:
                 visible_ids.add(summary['current_frame']['id'])
             data['belief_evidence'] = evidence_ledger.linked_text(displayed_beliefs, visible_ids=visible_ids, compact=True)
             memory_metrics = {'linked_records': len(data['belief_evidence']['records']),
+                'unreviewed_predictions': data.get('unreviewed_predictions', {}).get('count', 0),
+                'repetition_patterns': len(data.get('repetition_feedback', {}).get('recurring_transitions', [])),
+                'unchanged_operation_tail': data.get('repetition_feedback', {}).get('unchanged_operation_tail', {}).get('transition_count', 0),
                 'prediction_review_items': len(data.get('prediction_review', {}).get('items', [])),
                 'prediction_review_needed': data.get('prediction_review', {}).get('needs_review', False),
                 'working_beliefs': [row['id'] for row in data['working_memory']['items']],
@@ -594,7 +640,7 @@ class CachedVisualDecisionAdapter:
             if validation.get('category') == 'schema_violation':
                 data['correction_focus'] = {
                     'fields': [{key: deepcopy(error[key]) for key in ('pointer', 'validator', 'allowed_values',
-                                'missing_fields', 'extra_fields', 'expected_type', 'enum_field_mismatch') if key in error}
+                                'missing_fields', 'extra_fields', 'expected_type', 'received_type', 'enum_field_mismatch') if key in error}
                                for error in validation.get('errors', [validation])],
                     'instruction': 'Correct the reported fields in rejected_response. A value valid for a sibling field '
                     'is still invalid here. Choose an allowed value for this field yourself; do not default or copy it '
@@ -788,7 +834,7 @@ class CachedVisualDecisionAdapter:
                 # arbitrary provider payloads. Preserve actionable locations.
                 for key in ('validator', 'path', 'pointer', 'schema_path', 'category', 'phase',
                             'line', 'column', 'offset', 'message', 'errors', 'more_errors',
-                            'missing_fields', 'extra_fields', 'allowed_fields', 'expected_type',
+                            'missing_fields', 'extra_fields', 'allowed_fields', 'expected_type', 'received_type',
                             'allowed_values', 'constraint', 'repairable', 'repair_scope', 'recovery',
                             'enum_field_mismatch', 'protocol_mismatch', 'finish_reason'):
                     if key in validation:
@@ -882,16 +928,31 @@ class CachedVisualDecisionAdapter:
         if recalling:
             error = next(_validator(RECALL_SCHEMA)[1].iter_errors(decision['recall']), None)
             if error is not None:
-                raise VisualDecisionError('A recall requires a valid evidence request using existing archive IDs.')
+                from .structured_response import schema_diagnostics
+                detail = schema_diagnostics({'recall': decision['recall']},
+                    {'type': 'object', 'properties': {'recall': RECALL_SCHEMA}})
+                self.last_receipt['response_validation'] = detail
+                raise VisualDecisionError('A recall requires fields appropriate to its record kind. '
+                                          + json.dumps(detail, ensure_ascii=False))
             try:
                 evidence_ledger.lookup(**decision['recall'])
             except (ValueError, KeyError, TypeError) as exc:
                 if isinstance(getattr(exc, 'diagnostic', None), dict):
                     self.last_receipt['response_validation'] = deepcopy(exc.diagnostic)
+                else:
+                    self.last_receipt['response_validation'] = {
+                        'category': 'evidence_request', 'path': ['recall'], 'pointer': '/recall',
+                        'message': str(exc), 'request_kind': decision['recall'].get('kind')}
                 raise VisualDecisionError(str(exc)) from exc
         if (not isinstance(selected_actions, list) or not selected_actions and not recalling
                 and not belief_updates and not decision.get('outcome_review') and decision.get('next_reasoning') != 'deep'):
-            raise VisualDecisionError('Actions must be a nonempty ordered array.')
+            self.last_receipt['response_validation'] = {
+                'category': 'missing_operation', 'path': ['actions'], 'pointer': '/actions',
+                'allowed_operations': ['nonempty actions', 'recall', 'nonempty belief_updates',
+                                       'outcome_review', 'next_reasoning:deep'],
+                'message': 'Unused null/empty fields alone do not request an operation.'}
+            raise VisualDecisionError('Provide nonempty actions or an explicit memory/reasoning operation. '
+                                      + json.dumps(self.last_receipt['response_validation'], ensure_ascii=False))
         for index, action in enumerate(selected_actions):
             if not isinstance(action, dict):
                 raise VisualDecisionError('Each action must be an object.')

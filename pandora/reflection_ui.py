@@ -1,7 +1,7 @@
 """Idle activity controls and inspectable local results; no inference/storage."""
 import json
 from PyQt6.QtCore import Qt, QSignalBlocker, pyqtSignal
-from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
+from PyQt6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QCheckBox,
                             QSpinBox, QPushButton, QTextEdit, QTableWidget,
                             QTableWidgetItem, QHeaderView, QAbstractItemView)
 
@@ -12,11 +12,18 @@ class ReflectionPanel(QWidget):
     def __init__(self, defaults, parent=None):
         super().__init__(parent)
         self.rows = []
-        layout = QVBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0)
-        head = QHBoxLayout(); head.addWidget(QLabel('Idle activity'), 1)
+        self._sections_layout = QVBoxLayout(self)
+        self._sections_layout.setContentsMargins(0, 0, 0, 0)
+        self._sections_layout.setSpacing(14)
+        self.overview, overview = self._section('Activity')
+        self.policy, policy = self._section('Activity permissions and schedule')
+        self.integrations, integrations = self._section('Connected services')
+        self.resources, resources = self._section('Skills and saved work')
+        self.instructions, instructions = self._section('Activity instructions and agenda')
+        head = QHBoxLayout()
         self.enabled = QCheckBox('Enable')
         self.enabled.setToolTip('Continue choosing and executing work or self-assessment while enabled. Zero Idle and Interval remove routine pauses. Foreground requests and explicit Pause/Stop take priority.')
-        head.addWidget(self.enabled); layout.addLayout(head)
+        head.addWidget(self.enabled); head.addStretch(); overview.addLayout(head)
         permissions = QHBoxLayout()
         self.images = QCheckBox('Images')
         self.images.setToolTip('Allow cached local image generation during idle work. Compute settings control GPU sharing and model swapping; this does not authorize new model downloads.')
@@ -36,31 +43,34 @@ class ReflectionPanel(QWidget):
         self.skills = QCheckBox('Run skills')
         self.skills.setToolTip('Allow saved workflows and isolated JavaScript skills to run. Their requested actions still obey each permission and budget.')
         permissions.addWidget(self.images); permissions.addWidget(self.knowledge); permissions.addWidget(self.owner_email); permissions.addStretch()
-        layout.addLayout(permissions)
-        integrations = QHBoxLayout()
-        integrations.addWidget(self.knowledge_setup); integrations.addWidget(self.email_setup); integrations.addStretch()
-        layout.addLayout(integrations)
+        policy.addLayout(permissions)
+        connections = QHBoxLayout()
+        connections.addWidget(self.knowledge_setup); connections.addWidget(self.email_setup); connections.addStretch()
+        integrations.addLayout(connections)
         adaptation = QHBoxLayout(); adaptation.addWidget(self.learning); adaptation.addWidget(self.skills); adaptation.addStretch()
-        layout.addLayout(adaptation)
+        policy.addLayout(adaptation)
         self.autonomous_decisions = QCheckBox('Decide independently')
-        self.autonomous_decisions.setToolTip('Harley chooses routine details herself in chat and idle work. She does not wait for answers in Questions. Missing credentials or permissions do not become approval.')
-        layout.addWidget(self.autonomous_decisions)
+        self.autonomous_decisions.setToolTip('The agent chooses routine details independently in chat and idle work, without waiting for answers in Questions. Missing credentials or permissions do not become approval.')
+        policy.addWidget(self.autonomous_decisions)
         self.numbers = {}
-        row = QHBoxLayout()
-        for key, title, low, high, suffix in (
+        schedule = QGridLayout()
+        for index, (key, title, low, high, suffix) in enumerate((
             ('reflection_idle_seconds', 'Idle', 0, 3600, ' s'),
             ('reflection_interval_seconds', 'Interval', 0, 3600, ' s'),
             ('reflection_max_cycles_per_hour', 'Activities/h', 0, 12, ''),
-            ('reflection_max_images_per_hour', 'Images/h', 0, 4, '')):
-            row.addWidget(QLabel(title)); spin = QSpinBox(); spin.setRange(low, high); spin.setSuffix(suffix)
+            ('reflection_max_images_per_hour', 'Images/h', 0, 4, ''))):
+            spin = QSpinBox(); spin.setRange(low, high); spin.setSuffix(suffix)
             if key in {'reflection_max_cycles_per_hour', 'reflection_max_images_per_hour'}:
                 spin.setSpecialValueText('Unlimited')
                 spin.setToolTip('Zero removes the hourly cap. The Enable and Images checkboxes control whether these activities run.')
             else:
                 spin.setSpecialValueText('Immediate')
                 spin.setToolTip('Zero removes this routine delay. With both Idle and Interval at zero, a model-selected wait defers only that objective; self-assessment continues.')
-            spin.setAccessibleName(title); row.addWidget(spin); self.numbers[key] = spin
-        layout.addLayout(row)
+            spin.setAccessibleName(title)
+            schedule.addWidget(QLabel(title), index // 2, (index % 2) * 2)
+            schedule.addWidget(spin, index // 2, (index % 2) * 2 + 1)
+            self.numbers[key] = spin
+        policy.addLayout(schedule)
         buttons = QHBoxLayout()
         self.reflect = self._button('Reflect now', 'reflection_now')
         self.reflect.setToolTip('Run one local self-assessment now (Ctrl+Shift+R).')
@@ -78,13 +88,16 @@ class ReflectionPanel(QWidget):
         self.manage_drafts.setToolTip('Find completed text/image-prompt drafts, copy text, or export a local text file.')
         self.manage_repairs = self._button('Repairs…', 'reflection_repairs')
         self.manage_repairs.setToolTip('Inspect background skill fixes, original test results, and saved revisions; cancel pending work.')
-        for button in (self.reflect, self.pause, self.resume, self.refresh, self.manage_skills, self.manage_drafts, self.manage_repairs, self.manage_trash): buttons.addWidget(button)
-        buttons.addStretch(); layout.addLayout(buttons)
+        for button in (self.reflect, self.pause, self.resume, self.refresh): buttons.addWidget(button)
+        buttons.addStretch(); overview.addLayout(buttons)
+        management = QHBoxLayout()
+        for button in (self.manage_skills, self.manage_drafts, self.manage_repairs, self.manage_trash): management.addWidget(button)
+        management.addStretch(); resources.addLayout(management)
         self.status = QLabel('Idle activity is off'); self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.TextFormat.PlainText); layout.addWidget(self.status)
+        self.status.setTextFormat(Qt.TextFormat.PlainText); overview.addWidget(self.status)
         self.storage_status = QLabel('Storage inventory pending'); self.storage_status.setWordWrap(True)
         self.storage_status.setToolTip('Application-enforced allocation budget. Models and backups count toward the folder total. A background scan reconciles external changes every 15 minutes; no model inference is used.')
-        layout.addWidget(self.storage_status)
+        resources.addWidget(self.storage_status)
         self.table = QTableWidget(0, 3); self.table.setHorizontalHeaderLabels(['Status', 'Activity', 'Updated'])
         self.table.setToolTip('Select an activity to inspect its saved plan, result and checkpoint below.')
         self.table.verticalHeader().hide(); self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -92,21 +105,21 @@ class ReflectionPanel(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setMinimumHeight(130); self.table.setMaximumHeight(220)
-        self.table.itemSelectionChanged.connect(self._selected); layout.addWidget(self.table)
+        self.table.itemSelectionChanged.connect(self._selected); overview.addWidget(self.table)
         self.detail = QTextEdit(); self.detail.setReadOnly(True); self.detail.setMaximumHeight(200)
         self.detail.setToolTip('Saved plan, result and checkpoint for the selected activity. This view does not edit the activity.')
-        self.detail.setPlaceholderText('Select an activity to inspect its plan, result and checkpoint.'); layout.addWidget(self.detail)
-        layout.addWidget(QLabel('Idle instruction'))
+        self.detail.setPlaceholderText('Select an activity to inspect its plan, result and checkpoint.'); overview.addWidget(self.detail)
+        instructions.addWidget(QLabel('Idle instruction'))
         self.instruction = QTextEdit(); self.instruction.setAcceptRichText(False)
         self.instruction.setMaximumHeight(150); self.instruction.setToolTip('Editable creative direction. The fixed action schema and code-enforced permissions still apply.')
-        layout.addWidget(self.instruction)
+        instructions.addWidget(self.instruction)
         self.preview = QTextEdit(); self.preview.setReadOnly(True); self.preview.setMaximumHeight(160)
         self.preview.setToolTip('Inspect the composed self-assessment prompt. Edit Idle instruction above to change its user-configurable direction.')
-        self.preview.setPlaceholderText('The complete prompt used by the next reflection appears here.'); layout.addWidget(self.preview)
-        layout.addWidget(QLabel('Working agenda'))
+        self.preview.setPlaceholderText('The complete prompt used by the next reflection appears here.'); instructions.addWidget(self.preview)
+        instructions.addWidget(QLabel('Working agenda'))
         self.agenda = QTextEdit(); self.agenda.setAcceptRichText(False); self.agenda.setMaximumHeight(140)
-        self.agenda.setToolTip('Harley can revise this preference for future idle cycles. Revisions remain inspectable; capabilities and limits stay fixed.')
-        layout.addWidget(self.agenda)
+        self.agenda.setToolTip('The agent can revise this preference for future idle cycles. Revisions remain inspectable; capabilities and limits stay fixed.')
+        instructions.addWidget(self.agenda)
         agenda_actions = QHBoxLayout()
         save_agenda = QPushButton('Save agenda'); reset_agenda = QPushButton('Reset agenda')
         save_agenda.setToolTip('Save these agenda notes for future idle cycles; this does not send a chat prompt.')
@@ -114,18 +127,32 @@ class ReflectionPanel(QWidget):
         save_agenda.clicked.connect(lambda: self.action_requested.emit('reflection_agenda_save', {'text': self.agenda.toPlainText()}))
         reset_agenda.clicked.connect(lambda: self.action_requested.emit('reflection_agenda_reset', {}))
         agenda_actions.addWidget(save_agenda); agenda_actions.addWidget(reset_agenda); agenda_actions.addStretch()
-        layout.addLayout(agenda_actions)
+        instructions.addLayout(agenda_actions)
         self_adjustments = QHBoxLayout()
         self.reset_self_adjustments = self._button('Reset self adjustments', 'reflection_self_reset')
         self.reset_self_adjustments.setToolTip('Clear the supplemental self-selected persona style. Current ordinary slider values remain unchanged.')
         self_adjustments.addWidget(self.reset_self_adjustments); self_adjustments.addStretch()
-        layout.addLayout(self_adjustments)
+        instructions.addLayout(self_adjustments)
         self.apply_settings(defaults)
         for widget in self.findChildren(QWidget):
             if widget.toolTip():
                 widget.setToolTipDuration(15000)
         for checkbox in (self.enabled, self.images, self.knowledge, self.owner_email, self.learning, self.skills, self.autonomous_decisions):
             checkbox.toggled.connect(lambda _: self.action_requested.emit('reflection_policy_changed', self.settings()))
+
+    def _section(self, title):
+        """Keep each control single-owned when Memory places sections on its pages."""
+        card = QFrame()
+        card.setObjectName('card')
+        card.setMinimumWidth(0)
+        content = QVBoxLayout(card)
+        content.setContentsMargins(18, 16, 18, 16)
+        content.setSpacing(10)
+        label = QLabel(title)
+        label.setObjectName('section')
+        content.addWidget(label)
+        self._sections_layout.addWidget(card)
+        return card, content
 
     def _button(self, label, action):
         button = QPushButton(label)

@@ -6,12 +6,13 @@ MODEL_ID = 'qwen3-omni-30b-instruct'
 MODEL_LABEL = 'Qwen3-Omni 30B-A3B Instruct · experimental'
 PROFILE_NOTE = (
     'Experimental local Omni: Thinker handles reasoning and images; Talker produces speech. '
-    'RTX 3060 runs Thinker and GTX 1660 runs Talker. Microphone transcription defaults to the '
+    'This legacy hardware profile requires an RTX 3060 for Thinker and GTX 1660 for Talker; '
+    'it is not a general automatic device profile. Microphone transcription defaults to the '
     'previous cached Whisper on the speech GPU; Native Omni hearing remains selectable. '
     'Separate Kokoro and Studio voice models are not used. Their settings remain saved for switching back. '
-    'Native speech uses an Omni voice, not the trained Harley clone, and plays after the text reply finishes. '
+    'Native speech uses an Omni voice, not the saved Studio voice, and plays after the text reply finishes. '
     'The local trial passed reasoning, tool output, speech, transcription and image understanding, '
-    'but generation is slow on this hardware. This is image understanding, not image or video generation. '
+    'but speed depends on hardware. This is image understanding, not image or video generation. '
     'Loading checks the local cache; selecting or saving this profile never downloads weights.'
 )
 

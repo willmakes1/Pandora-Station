@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from asyncio import CancelledError as AsyncCancelledError
 from concurrent.futures import CancelledError as FutureCancelledError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import errno
 import http.client
 from urllib.error import HTTPError, URLError
@@ -42,6 +42,14 @@ def _causes(error):
 
 
 def classify_inference_failure(error, *, cancelled=False):
+    failure = _classify_inference_failure(error, cancelled=cancelled)
+    if failure.kind != 'cancelled' and any(
+            getattr(exc, 'failure_stage', None) == 'vision_observer' for exc in _causes(error)):
+        failure = replace(failure, operator_action='Vision observer: ' + failure.operator_action)
+    return failure
+
+
+def _classify_inference_failure(error, *, cancelled=False):
     """Use typed provider metadata and exception causes, never message matching.
 
     Providers may expose failure_kind (context/output_budget/configuration),
@@ -57,6 +65,14 @@ def classify_inference_failure(error, *, cancelled=False):
     if cancelled or any(isinstance(exc, CANCELLATION_ERRORS) for exc in chain) or set(reasons) & {
             'cancelled', 'canceled', 'aborted'}:
         return InferenceFailure('cancelled', False, 'Generation was cancelled.', reason)
+    if 'repetition' in kinds:
+        return InferenceFailure('repetition', False,
+            'Generation repeated identical output without completing a valid response. '
+            'No partial result was accepted. Review the selected model and generation settings before retrying.', reason)
+    if 'observer_response_format' in kinds:
+        return InferenceFailure('observer_response_format', False,
+            'The image description did not satisfy its observation schema. No decision or action was submitted. '
+            'Review the observer model and its reported validation error before retrying.', reason)
     if 'context' in kinds or set(reasons) & {
             'context_length_exceeded', 'context_window_exceeded', 'context_limit', 'context_exhausted'} or any(
             isinstance(getattr(exc, 'metrics', None), dict)
@@ -67,6 +83,9 @@ def classify_inference_failure(error, *, cancelled=False):
             'length', 'max_tokens', 'max_length', 'token_limit', 'max_output_tokens', 'output_limit'}:
         return InferenceFailure('output_budget', False,
             'The response exhausted its output budget. Review the generation budget before retrying.', reason)
+    if 'resource' in kinds:
+        return InferenceFailure('resource', False,
+            'Review the selected device and available memory before retrying; the same request was not retried automatically.', reason)
     if 'configuration' in kinds or set(reasons) & {'invalid_request', 'unsupported_schema', 'invalid_schema'}:
         return InferenceFailure('configuration', False,
             'The request or provider configuration must be corrected before retrying.', reason)

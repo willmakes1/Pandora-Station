@@ -60,23 +60,26 @@ def _hold(gate, cancel):
 
 
 def register(owner, gpu_uuid, park_context):
-    """Register only an owned, ready vision worker; call unregister on close.
+    """Register a ready vision reader or whole model worker on each owned GPU.
 
     Startup should hold vision_loading_lease before allocating GPU resources.
     The gate is reentrant so registration can finish within that startup scope.
+    A whole-worker callback takes its inference lease after this gate, waits for
+    the current turn, and releases all of that worker's GPU allocations.
     """
     key = _key(gpu_uuid)
     if not callable(park_context):
         raise TypeError('Vision parking requires a context-manager factory.')
     with _gate(key):
         with _registry_lock:
-            _entries[id(owner)] = (owner, key, park_context)
+            _entries[(id(owner), key)] = (owner, key, park_context)
 
 
 def unregister(owner):
     """Remove admission metadata only; the runtime owns process cleanup."""
     with _registry_lock:
-        _entries.pop(id(owner), None)
+        for key in [key for key, entry in _entries.items() if entry[0] is owner]:
+            _entries.pop(key, None)
 
 
 def register_image_worker(owner, gpu_uuid, release_idle):

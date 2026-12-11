@@ -24,6 +24,8 @@ class InstallationControllerMixin:
             if 'image_compute_mode' in patch:
                 self.active_image_compute_mode = patch['image_compute_mode']
             if 'agent_model' in patch:
+                if 'agent_provider' in patch:
+                    self.window.apply_settings({'agent_provider': patch['agent_provider']})
                 self.window.set_agent_models([patch['agent_model']])
             self.window.apply_settings(patch)
             if 'speech_models_enabled' in patch:

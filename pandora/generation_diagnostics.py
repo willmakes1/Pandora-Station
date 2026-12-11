@@ -3,6 +3,7 @@
 Progress events and persisted diagnostics still contain no reasoning text.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 import json
 import math
@@ -15,6 +16,17 @@ FAILURE_DIRECTORY = None  # Tests may isolate diagnostics; production uses user_
 FAILURE_HISTORY_LIMIT = 32
 FAILURE_HISTORY_BYTES = 64 * 1024
 _FAILURE_LOCK = threading.Lock()
+_PRIVATE_GENERATION = ContextVar('pandora_private_generation', default=False)
+
+
+@contextmanager
+def private_generation_scope():
+    """A private file conversation never enters shared display/history sinks."""
+    token = _PRIVATE_GENERATION.set(True)
+    try:
+        yield
+    finally:
+        _PRIVATE_GENERATION.reset(token)
 _LABEL_FIELDS = ('generation_id', 'model', 'provider', 'phase', 'generation_pass', 'action',
                  'operation', 'state', 'finish_reason', 'exception_type', 'failure_category',
                  'agent_reasoning_budget_scope', 'agent_argument_field', 'agent_argument_operation')
@@ -30,7 +42,7 @@ def _safe_failure(value):
     if not isinstance(value, dict):
         return {}
     result = {'version': 1}
-    if value.get('agent_failure_stage') in ('template_transport', 'thinking_prefix_mismatch'):
+    if value.get('agent_failure_stage') in ('template_transport', 'thinking_prefix_mismatch', 'vision_observer', 'reasoner'):
         result['agent_failure_stage'] = value['agent_failure_stage']
     for key in _LABEL_FIELDS:
         item = value.get(key)
@@ -53,6 +65,8 @@ def persist_failure(snapshot, metrics=None, *, provider=None, recoverable=None, 
     This is not a conversation journal: only measured counts, model/phase labels
     and termination codes are retained. No recording occurs while tokens stream.
     """
+    if _PRIVATE_GENERATION.get():
+        return True
     from pathlib import Path
     from .config import DATA, atomic_json
     try:
@@ -158,12 +172,13 @@ class GenerationTracker:
         self.state = 'running'
         self.reason = None
         self._failure_persisted = False
+        self.private = _PRIVATE_GENERATION.get()
         self.last_notification = -math.inf
         self.context = dict(getattr(client, 'generation_progress_context', None) or {})
         from .generation_repetition import SourceRepetitionGuard
         self.repetition = SourceRepetitionGuard(self.context)
         self.cancel = cancel
-        self.callback = getattr(client, 'generation_progress_callback', None)
+        self.callback = None if self.private else getattr(client, 'generation_progress_callback', None)
         self.publish(force=True)
 
     @property
@@ -174,7 +189,8 @@ class GenerationTracker:
         if not isinstance(text, str) or not text:
             return
         from .generation_stream import live_stream
-        live_stream.append(self.identifier, 'output', text)
+        if not self.private:
+            live_stream.append(self.identifier, 'output', text)
         self.parts.append(text)
         self.characters += len(text)
         self.activity = 'output'
@@ -196,7 +212,7 @@ class GenerationTracker:
         with self._progress_lock:
             if self.state != 'running':
                 return
-            if text:
+            if text and not self.private:
                 from .generation_stream import live_stream
                 live_stream.append(self.identifier, 'reasoning', text)
             self.reasoning_characters += characters
@@ -259,6 +275,8 @@ class GenerationTracker:
     def publish(self, *, force=False):
         with self._progress_lock:
             self.metrics()
+            if self.private:
+                return
             from .generation_stream import live_stream
             live_stream.status(self.identifier, model=self.model, phase=self.context.get('phase', 'generation'),
                                state=self.state, activity=self.activity)
@@ -282,6 +300,8 @@ class GenerationTracker:
                                     metrics=dict(self.metrics()), recoverable=recoverable)
 
     def record_failure(self, *, reason=None, recoverable=None, exception_type=None):
+        if self.private:
+            return
         if self._failure_persisted:
             return
         self.state = 'failed'
@@ -296,11 +316,11 @@ class GenerationTracker:
         with self._progress_lock:
             self.state = state
             self.reason = reason or self.reason or self.client.last_metrics.get('agent_finish_reason') or ('stop' if state == 'complete' else state)
-            self.client.last_generation_text = self.text
+            self.client.last_generation_text = '' if self.private else self.text
             self.client.last_generation_id = self.identifier
             self.publish(force=True)
 
-            if getattr(self.client, 'generation_metrics_enabled', False):
+            if not self.private and getattr(self.client, 'generation_metrics_enabled', False):
                 from .generation_metrics import persist_generation
                 if not persist_generation(self.snapshot(), self.metrics(), provider=type(self.client).__name__):
                     self.client.last_metrics['agent_metrics_record_unavailable'] = True
@@ -367,6 +387,7 @@ def progress_text(progress, elapsed_seconds=None):
     phase = {'route': 'Choosing a tool', 'arguments': 'Preparing tool', 'reply': 'Replying',
              'idle_planning': 'Self-assessment', 'idle_goal_assessment': 'Reviewing goals',
              'idle_agenda_arguments': 'Preparing agenda step', 'idle_capability_planning': 'Planning a capability',
+             'visual_decision': 'Choosing next action',
              'generation': 'Generating', 'execution': 'Running tool'}.get(progress.get('phase'), 'Working')
     if progress.get('generation_pass') == 'advisory':
         phase += ' advice'

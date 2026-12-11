@@ -224,7 +224,8 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
                  keyfile=None, secret=None, gpu_reserve_mib=1024, cpu_moe=False,
                  n_cpu_moe=None, empty_mcp_config=None, model_family='qwen4', env=None,
                  mtp=None, mtp_enabled=False, ple_mode='ram', run_directory=None,
-                 vision_gpu_device='cpu', prompt_cache=True):
+                 vision_gpu_device='cpu', prompt_cache=True,
+                 helper_gpu_device='cpu', helper_cache_mib=3072):
     """Prepare an owned loopback process; caller applies GPU selection and spawns."""
     if engine == 'strata':
         from .strata_runtime import build_launch as build_strata_launch
@@ -236,7 +237,7 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
             threads=threads, threads_batch=threads_batch, projector=projector, alias=alias,
             secret=secret, gpu_reserve_mib=gpu_reserve_mib, env=env, mtp=mtp,
             mtp_enabled=mtp_enabled, run_directory=run_directory, vision_gpu_device=vision_gpu_device,
-            prompt_cache=prompt_cache)
+            prompt_cache=prompt_cache, helper_gpu_device=helper_gpu_device, helper_cache_mib=helper_cache_mib)
     spec = require_capabilities(engine, model_family=model_family, vision=projector is not None)
     executable, model_path = _local_file(executable, 'Executable'), _local_file(model_path, 'Model')
     if executable.name != spec.executable and not (sys.platform == 'darwin' and engine == 'llama_cpp_qwen4'):

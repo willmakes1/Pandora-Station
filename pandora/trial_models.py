@@ -13,6 +13,7 @@ import hashlib
 import base64
 import json
 import time
+import threading
 from pathlib import Path
 
 from .conversation import LocalServiceError, OllamaClient, bounded_messages, conversation_budget
@@ -31,11 +32,16 @@ OBSERVER_SCHEMA = {'type': 'object', 'properties': {
     'uncertainties': {'type': 'array', 'items': {'type': 'string'}}},
     'required': ['description', 'elements', 'visible_text', 'uncertainties'], 'additionalProperties': False}
 OBSERVER_PROMPT = (
-    'Describe only the supplied image as structured visual evidence. Be concise and spatially precise. '
-    'Preserve visible positions, colors, shapes, repeated patterns, labels and text. '
+    'Describe only the supplied image as structured visual evidence. Use brief factual phrases, not a narrative. '
+    'Preserve visible geometry, colors, shapes, connections, labels and text. '
+    'For important distinct elements, give approximate image-relative positions or bounding boxes when estimable: '
+    'x left-to-right and y top-to-bottom, normalized 0 to 1; mark estimates and unclear boundaries. '
+    'Describe repeated structures once with their arrangement; do not enumerate identical prose or duplicate records. '
+    'Keep stable visual labels across the image, distinguish nearby elements, and report uncertainty instead of guessing. '
     'For a numbered contact sheet, identify the panel for each description. '
     'Separate uncertain interpretations from visible facts. Do not infer hidden state, rules, goals, '
-    'solutions, or recommend actions. Return the requested JSON object only.')
+    'solutions, or recommend actions. Use empty arrays when no text or uncertainty needs reporting. '
+    'Stop after one complete requested JSON object.')
 
 
 def trial_model_catalog(settings=None, *, include_ollama=True):
@@ -263,25 +269,94 @@ def _structured_text(client, model, messages, cancel, schema, *, thinking):
             client.last_metrics = dict(request.last_metrics)
 
 
-class ObserverReasonerClient:
-    """Explicit two-model visual system; cached observations remain unverified."""
-    supports_images = True
+class ImageObserver:
+    """Reusable perception step; never changes the reasoner's tool protocol."""
 
-    def __init__(self, reasoner, observer, *, model_id, observer_id):
-        self.reasoner, self.observer = reasoner, observer
-        self.model_id, self.observer_id = model_id, observer_id
-        self.sampling = dict(reasoner.sampling)
-        self.enable_thinking = reasoner.enable_thinking
-        self.last_metrics = {}
+    def __init__(self, observer, *, observer_id):
+        self.observer, self.observer_id = observer, observer_id
         self._observations = OrderedDict()
+        self.last_metrics = {}
 
-    def stream_structured_chat(self, model, messages, cancel, *, response_schema):
-        from jsonschema import Draft202012Validator
+    def _generate_evidence(self, part, cancel):
+        from .agent_runtime import planning_reasoning
+        from .observer_repetition import RepetitionDetector
         from .structured_json import parse_structured_json, StructuredJSONError
-        from jsonschema import ValidationError
-        if model != self.model_id:
-            raise ValueError('The selected reasoner differs from this composed system.')
+        from jsonschema import Draft202012Validator, ValidationError
+        started = time.perf_counter()
+        self.observer.last_metrics = {}
+        stream, chunks, detector = None, [], RepetitionDetector()
+        request = [{'role': 'system', 'content': OBSERVER_PROMPT}, {'role': 'user', 'content': [
+            {'type': 'text', 'text': 'Describe this image. Return structured visible evidence.'}, deepcopy(part)]}]
+        try:
+            # A reasoner's enclosing planning scope must never turn perception
+            # into a second reasoning pass. Restore it before the real decision.
+            with planning_reasoning(False):
+                stream = self.observer.stream_structured_chat(self.observer_id, request, cancel,
+                                                               response_schema=OBSERVER_SCHEMA)
+                try:
+                    for chunk in stream:
+                        if cancel.is_set():
+                            return None, {}, time.perf_counter() - started
+                        if not isinstance(chunk, str):
+                            raise LocalServiceError('Observer returned a non-text fragment.', failure_kind='observer_response_format')
+                        chunks.append(chunk)
+                        repeated = detector.feed(chunk)
+                        if repeated:
+                            error = LocalServiceError('Repeated identical visual evidence; the incomplete observation was discarded.',
+                                                      failure_kind='repetition')
+                            error.finish_reason = 'repetition'
+                            error.repetition_diagnostic = repeated
+                            raise error
+                finally:
+                    if callable(getattr(stream, 'close', None)):
+                        stream.close()
+            if cancel.is_set():
+                return None, {}, time.perf_counter() - started
+            try:
+                evidence = parse_structured_json(''.join(chunks)).value
+                Draft202012Validator(OBSERVER_SCHEMA).validate(evidence)
+            except (StructuredJSONError, ValidationError) as exc:
+                detail = {'validator': getattr(exc, 'validator', 'json'),
+                          'path': list(getattr(exc, 'absolute_path', []))}
+                # Do not echo image descriptions or an invalid instance value.
+                if isinstance(exc, ValidationError):
+                    detail['schema_path'] = list(exc.absolute_schema_path)
+                error = LocalServiceError('Observer did not return its required structured visual evidence. '
+                                          + json.dumps(detail, separators=(',', ':')),
+                                          failure_kind='observer_response_format')
+                error.schema_diagnostic = detail
+                raise error from exc
+            return evidence, dict(self.observer.last_metrics), time.perf_counter() - started
+        except Exception as exc:
+            kind = getattr(exc, 'failure_kind', None)
+            # Never send an observer's JSON to the reasoner's decision-repair
+            # pipeline: these are different contracts and different models.
+            if kind == 'response_format':
+                kind = 'observer_response_format'
+            failure = LocalServiceError(f"Vision observer {self.observer_id} failed: {exc}",
+                                        failure_kind=kind, status_code=getattr(exc, 'status_code', None))
+            failure.failure_stage = 'vision_observer'
+            failure.model_id = self.observer_id
+            failure.finish_reason = getattr(exc, 'finish_reason', '')
+            failure.metrics = dict(self.observer.last_metrics)
+            failure.metrics.update(agent_failure_stage='vision_observer', agent_failure_model=self.observer_id,
+                agent_vision_observer_thinking_enabled=False,
+                agent_vision_observer_call_seconds=time.perf_counter() - started,
+                agent_output_characters=sum(map(len, chunks)))
+            if hasattr(exc, 'schema_diagnostic'):
+                failure.metrics['agent_schema_diagnostic'] = exc.schema_diagnostic
+            if failure.finish_reason:
+                failure.metrics['agent_finish_reason'] = failure.finish_reason
+            if hasattr(exc, 'repetition_diagnostic'):
+                failure.metrics['agent_repetition_diagnostic'] = exc.repetition_diagnostic
+            raise failure from exc
+
+    def observe_messages(self, messages, cancel, *, sampling):
         transformed, observations, elapsed, cache_hits = [], [], 0., 0
+        self.last_metrics = dict(agent_vision_observer_model=self.observer_id,
+            agent_vision_observer_seconds=0., agent_vision_observer_cache_hits=0,
+            agent_vision_observer_receipts=[], agent_visual_system='observer_plus_reasoner',
+            agent_vision_observer_thinking_enabled=False)
         for row in messages:
             if not isinstance(row.get('content'), list):
                 transformed.append(deepcopy(row)); continue
@@ -300,20 +375,26 @@ class ObserverReasonerClient:
                     self._observations.move_to_end(digest)
                     cache_hits += 1
                 else:
-                    started = time.perf_counter()
-                    request = [{'role': 'system', 'content': OBSERVER_PROMPT}, {'role': 'user', 'content': [
-                        {'type': 'text', 'text': 'Describe this image. Return structured visible evidence.'}, deepcopy(part)]}]
-                    raw = ''.join(self.observer.stream_structured_chat(self.observer_id, request, cancel,
-                                                                       response_schema=OBSERVER_SCHEMA))
-                    if cancel.is_set():
-                        return
                     try:
-                        evidence = parse_structured_json(raw).value
-                        Draft202012Validator(OBSERVER_SCHEMA).validate(evidence)
-                    except (StructuredJSONError, ValidationError) as exc:
-                        raise LocalServiceError('The vision observer returned invalid structured evidence: ' + str(exc),
-                                                failure_kind='response_format') from exc
-                    elapsed += time.perf_counter() - started
+                        evidence, _, duration = self._generate_evidence(part, cancel)
+                    except LocalServiceError as exc:
+                        elapsed += exc.metrics.get('agent_vision_observer_call_seconds', 0.)
+                        self.last_metrics.update(exc.metrics)
+                        self.last_metrics.update(agent_vision_observer_seconds=elapsed,
+                            agent_total_seconds=elapsed, agent_vision_observer_cache_hits=cache_hits,
+                            agent_vision_observer_receipts=deepcopy(observations),
+                            agent_vision_observer_failed_image_sha256=digest)
+                        exc.metrics = dict(self.last_metrics)
+                        raise
+                    elapsed += duration
+                    if evidence is None or cancel.is_set():
+                        self.last_metrics.update(dict(self.observer.last_metrics))
+                        self.last_metrics.update(agent_failure_stage='vision_observer',
+                            agent_failure_model=self.observer_id, agent_finish_reason='cancelled',
+                            agent_total_seconds=elapsed, agent_vision_observer_seconds=elapsed,
+                            agent_vision_observer_cache_hits=cache_hits,
+                            agent_vision_observer_receipts=deepcopy(observations))
+                        return None, dict(self.last_metrics)
                     self._observations[digest] = deepcopy(evidence)
                     while len(self._observations) > 128:
                         self._observations.popitem(last=False)  # Re-creatable perception cache, not agent memory.
@@ -321,31 +402,133 @@ class ObserverReasonerClient:
                           'status': 'unverified_model_observation', 'evidence': evidence}
                 observations.append(record)
                 parts.append('IMAGE OBSERVATION (model interpretation, not direct pixels): ' + json.dumps(record, separators=(',', ':')))
-            transformed.append({'role': row['role'], 'content': '\n'.join(parts)})
-        if bounded_messages(transformed, **conversation_budget(self.sampling)) != transformed:
+            transformed.append({**deepcopy(row), 'content': '\n'.join(parts)})
+        self.last_metrics.update(agent_vision_observer_seconds=elapsed,
+            agent_vision_observer_cache_hits=cache_hits, agent_vision_observer_receipts=observations)
+        if bounded_messages(transformed, **conversation_budget(sampling)) != transformed:
             raise LocalServiceError('Observer evidence does not fit the reasoner context.', failure_kind='context')
-        wire_model = getattr(self.reasoner, 'model_id', model)
+        return transformed, dict(self.last_metrics)
+
+
+class ObserverReasonerClient:
+    """Explicit two-model visual system; cached observations remain unverified."""
+    supports_images = True
+
+    def __init__(self, reasoner, observer, *, model_id, observer_id):
+        self.reasoner, self.observer = reasoner, observer
+        self.model_id, self.observer_id = model_id, observer_id
+        self.sampling = dict(reasoner.sampling)
+        self.enable_thinking = reasoner.enable_thinking
+        self.last_metrics = {}
+        self.perception = ImageObserver(observer, observer_id=observer_id)
+
+    def stream_structured_chat(self, model, messages, cancel, *, response_schema):
+        self.last_metrics = {}
+        if model != self.model_id:
+            raise ValueError('The selected reasoner differs from this composed system.')
+        if self.model_id == self.observer_id and self.reasoner.supports_images:
+            self.reasoner.last_metrics = {}
+            try:
+                yield from self.reasoner.stream_structured_chat(model, messages, cancel, response_schema=response_schema)
+            finally:
+                self.last_metrics = dict(self.reasoner.last_metrics, agent_visual_system='native_vision')
+            return
+        started, reasoning_started = time.perf_counter(), False
+        observation_metrics = {}
+        failure_metrics = {}
         try:
+            transformed, observation_metrics = self.perception.observe_messages(messages, cancel, sampling=self.sampling)
+            if transformed is None or cancel.is_set():
+                return
+            wire_model = getattr(self.reasoner, 'model_id', model)
+            self.reasoner.last_metrics = {}
+            reasoning_started = True
             yield from _structured_text(self.reasoner, wire_model, transformed, cancel, response_schema,
                                         thinking=self.enable_thinking)
+        except Exception as exc:
+            if reasoning_started:
+                exc.failure_stage = 'reasoner'
+                exc.model_id = self.model_id
+                failure_metrics = dict(agent_failure_stage='reasoner', agent_failure_model=self.model_id)
+                if isinstance(getattr(exc, 'metrics', None), dict):
+                    exc.metrics.update(failure_metrics)
+            raise
         finally:
-            self.last_metrics = dict(self.reasoner.last_metrics)
-            self.last_metrics.update(agent_vision_observer_model=self.observer_id,
-                agent_vision_observer_seconds=elapsed, agent_vision_observer_cache_hits=cache_hits,
-                agent_vision_observer_receipts=observations, agent_visual_system='observer_plus_reasoner')
-            self.last_metrics['agent_total_seconds'] = self.last_metrics.get('agent_total_seconds', 0.) + elapsed
+            self.last_metrics = dict(self.reasoner.last_metrics) if reasoning_started else {}
+            self.last_metrics.update(observation_metrics or self.perception.last_metrics)
+            self.last_metrics.update(failure_metrics)
+            self.last_metrics['agent_total_seconds'] = time.perf_counter() - started
+
+
+class OwnedImageObserver:
+    """Keep the chat observer resident, separately owned from the main reasoner."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._resources = ExitStack()
+        self.identity = None
+        self.perception = None
+        self.active = False
+        self.reasoner_id = None
+
+    @property
+    def resident_gpu_device(self):
+        if self.identity is None:
+            return None
+        # The resolved selector is part of the owned launch profile, including
+        # the loading interval before the subprocess reports residency.
+        return self.identity[1] if self.identity[1] not in ('auto', 'cpu') else None
+
+    def prepare(self, settings, defaults, messages, cancel):
+        from .vision_defaults import vision_model_key, native_observer_is_redundant
+        observer_id = defaults.get('visual_observer_model', '')
+        if not observer_id or native_observer_is_redundant(settings, (vision_model_key(settings),), [], observer_id):
+            self.close()
+            return messages, {}
+        profile = dict(settings, **{key: defaults[key] for key in (
+            'visual_observer_model', 'visual_observer_device', 'visual_observer_context')})
+        if not observer_id.startswith('ollama:'):
+            from .gpu_devices import resolve_gpu
+            selector = profile['visual_observer_device']
+            if selector == 'auto':
+                selector = settings.get('image_gpu_device', 'auto')
+            selected = resolve_gpu(selector, role='image') if selector != 'cpu' else None
+            profile['visual_observer_device'] = selected['uuid'] if selected else 'cpu'
+        identity = (observer_id, profile['visual_observer_device'], profile['visual_observer_context'],
+                    profile.get('agent_native_threads', 8), profile.get('agent_max_tokens', 0),
+                    vision_model_key(settings))
+        with self._lock:
+            if identity != self.identity:
+                self.close()
+                observer = build_client(profile, observer_id, resources=self._resources, observer=True)
+                self.perception = ImageObserver(observer, observer_id=observer_id)
+                self.identity = identity
+                self.reasoner_id = vision_model_key(settings)
+            self.active = True
+            try:
+                return self.perception.observe_messages(messages, cancel, sampling=settings)
+            finally:
+                self.active = False
+
+    def close(self):
+        with self._lock:
+            self._resources.close()
+            self._resources = ExitStack()
+            self.identity = self.perception = self.reasoner_id = None
 
 
 def build_client(settings, model_id, *, resources, reasoning_client=None, server=None, observer=False, capabilities=None):
     """Return an owned local client. Ownership is explicit, with no eager loading."""
     profile = selected_profile(settings, model_id)
     if observer:
+        from .vision_defaults import OBSERVER_CONTEXT
         device = settings.get('visual_observer_device', settings.get('image_gpu_device', 'cpu'))
         if device == 'auto':
             device = settings.get('image_gpu_device', 'cpu')
         profile.update(reasoning_gpu_device=device, image_gpu_device=device, enable_thinking=False,
-                       agent_strata_vision_gpu_device=device, agent_qwen4_mtp=False,
-                       agent_context=settings.get('visual_observer_context', 8192), agent_temperature=0.)
+                       agent_strata_vision_gpu_device=device, agent_qwen4_mtp=False, agent_strata_helper_gpu_device='cpu',
+                       agent_context=settings.get('visual_observer_context', OBSERVER_CONTEXT), agent_temperature=0.)
+        profile['agent_strata_vision_devices'] = dict(profile.get('agent_strata_vision_devices') or {}, **{model_id: device})
     sampler = {'temperature': profile.get('agent_temperature', 0), 'top_p': profile.get('agent_top_p', .9),
                'top_k': profile.get('agent_top_k', 20), 'max_tokens': profile.get('agent_max_tokens', 0),
                'context_size': profile.get('agent_context', 65536)}
@@ -358,7 +541,8 @@ def build_client(settings, model_id, *, resources, reasoning_client=None, server
             reasoning_client(profile)
         client = OllamaTrialClient(profile.get('ollama_endpoint', 'http://127.0.0.1:11434'), model_id=model,
             native_vision=bool(capable.get('native_vision')), enable_thinking=bool(profile.get('enable_thinking')) and capable.get('thinking', False),
-            cpu_only=profile.get('reasoning_gpu_device') == 'cpu', num_threads=profile.get('agent_native_threads', 8), **sampler)
+            cpu_only=(profile.get('reasoning_gpu_device') == 'cpu' if observer else bool(profile.get('agent_cpu')) or profile.get('reasoning_gpu_device') == 'cpu'),
+            num_threads=profile.get('agent_native_threads', 8), **sampler)
         if not reasoning_client or observer:
             resources.callback(client.close)
         return AliasedClient(client, model_id)
@@ -368,7 +552,7 @@ def build_client(settings, model_id, *, resources, reasoning_client=None, server
             client = reasoning_client(profile)
         else:
             client = GemmaAgentClient(**sampler, num_threads=min(32, profile.get('agent_native_threads', 8)),
-                gpu=profile.get('image_gpu_device', 'cpu') != 'cpu', gpu_device=profile.get('image_gpu_device', 'cpu'))
+                gpu=profile.get('reasoning_gpu_device', 'auto') != 'cpu', gpu_device=profile.get('reasoning_gpu_device', 'auto'))
             resources.callback(client.close)
         return GemmaTrialClient(client)
     if reasoning_client and not observer:
@@ -386,10 +570,11 @@ def build_client(settings, model_id, *, resources, reasoning_client=None, server
 
 class TrialPlannerFactory:
     """Pin the exact catalog, observer and per-model engines for one batch."""
-    def __init__(self, settings, config, resources, *, reasoning_client=None, server=None, catalog=None):
+    def __init__(self, settings, config, resources, *, reasoning_client=None, server=None, catalog=None, progress=None):
         from .harness_templates import load_snapshot
         self.template_snapshot = load_snapshot()
         self.settings, self.config, self.resources = dict(settings), config, resources
+        self.progress = progress
         self.reasoning_client, self.server = reasoning_client, server
         self.catalog = validate_selection(catalog or trial_model_catalog(settings,
             include_ollama=any(x.startswith('ollama:') for x in (*config.model_ids, config.visual_observer_model))), config.model_ids,
@@ -406,10 +591,14 @@ class TrialPlannerFactory:
                     raise ValueError(f'{active_engine}: this installed runtime has no registered visual trial capability for {identifier}.')
         self.observer = None
 
+    def _observer_for(self, model_id):
+        observer = self.config.visual_observer_model
+        return '' if observer == model_id and self.catalog[model_id]['native_vision'] else observer
+
     def profile(self, model_id):
         from .benchmark_manifest import PROFILE_KEYS
         profile = selected_profile(self.settings, model_id, engine=self.config.model_engines.get(model_id))
-        observer = self.config.visual_observer_model
+        observer = self._observer_for(model_id)
         from .cached_llama import cached_runtime_options
         return {**{key: profile.get(key) for key in PROFILE_KEYS},
             'harness_templates': deepcopy(self.template_snapshot),
@@ -421,7 +610,7 @@ class TrialPlannerFactory:
             'observer': observer or None, 'observer_device': self.config.visual_observer_device if observer else None,
             'observer_capabilities': self.catalog.get(observer), 'observer_prompt': OBSERVER_PROMPT if observer else None,
             'observer_context': self.config.visual_observer_context if observer else None,
-            'observer_placement_policy': 'ollama_service_or_cpu' if observer.startswith('ollama:') else 'explicit_local_device',
+            'observer_placement_policy': ('ollama_service_or_cpu' if observer.startswith('ollama:') else 'explicit_local_device') if observer else None,
             'observer_cache_policy': 'exact-image-per-observer-session' if observer else None,
             'external_memory_input': False, 'observer_status': 'unverified_model_interpretation' if observer else None}}
 
@@ -430,7 +619,7 @@ class TrialPlannerFactory:
         settings = selected_profile(self.settings, model_id, engine=self.config.model_engines.get(model_id))
         client = build_client(settings, model_id, resources=self.resources,
             reasoning_client=self.reasoning_client, server=self.server, capabilities=self.catalog[model_id])
-        observer_id = self.config.visual_observer_model
+        observer_id = self._observer_for(model_id)
         if observer_id:
             if self.observer is None:
                 observer_settings = dict(self.settings, visual_observer_device=self.config.visual_observer_device,
@@ -443,8 +632,17 @@ class TrialPlannerFactory:
         snapshot = deepcopy(self.template_snapshot)
         def decide(*args, **kwargs):
             from .harness_templates import snapshot_scope
-            with snapshot_scope(snapshot):
-                return original_decide(*args, **kwargs)
+            from .generation_diagnostics import bind_progress
+            previous = getattr(client, 'runtime_status_callback', None)
+            with ExitStack() as scope:
+                scope.enter_context(snapshot_scope(snapshot))
+                if self.progress is not None:
+                    scope.enter_context(bind_progress(client, self.progress, 'visual_decision'))
+                    client.runtime_status_callback = lambda text: self.progress({'stage': text})
+                try:
+                    return original_decide(*args, **kwargs)
+                finally:
+                    client.runtime_status_callback = previous
         planner.decide = decide
         planner.template_snapshot = snapshot
         return planner
@@ -471,16 +669,18 @@ class AliasedClient:
 
 def build_visual_planner(settings, model_id=None, *, server=None, limits=None, reasoning_client=None):
     from .visual_trials import TrialConfig
+    from .vision_defaults import resolve_settings_vision, OBSERVER_CONTEXT
     selected_default = model_id is None
     model_id = model_id or settings.get('agent_model')
     if selected_default and settings.get('agent_provider') == 'ollama' and not model_id.startswith('ollama:'):
         model_id = 'ollama:' + model_id
     resources = ExitStack()
     try:
+        vision = resolve_settings_vision(settings, model_id=model_id)
         config = TrialConfig(model_ids=(model_id,), environment_ids=('generic',),
-            visual_observer_model=settings.get('visual_observer_model', ''),
-            visual_observer_device=settings.get('visual_observer_device', 'auto'),
-            visual_observer_context=settings.get('visual_observer_context', 8192))
+            visual_observer_model=vision.get('visual_observer_model', ''),
+            visual_observer_device=vision.get('visual_observer_device', 'auto'),
+            visual_observer_context=vision.get('visual_observer_context', OBSERVER_CONTEXT))
         factory = TrialPlannerFactory(settings, config, resources, server=server, reasoning_client=reasoning_client)
         planner = factory(model_id, limits=limits)
         planner.close = resources.close

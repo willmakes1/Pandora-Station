@@ -272,8 +272,13 @@ class GemmaAgentClient:
             if not self._process:
                 if selected:
                     free = memory_snapshot(selected['uuid'])['free']
-                    if free < sum(row[0] for row in MODEL_FILES.values()) + 1536 * 1024**2:
-                        raise LocalServiceError('The selected GPU lacks free memory for Gemma vision. Release its reasoning/image model or choose CPU; speech on a different GPU can stay loaded.')
+                    required = sum(row[0] for row in MODEL_FILES.values()) + 1536 * 1024**2
+                    if free < required:
+                        raise LocalServiceError(
+                            f"The selected GPU ({selected['name']}) lacks free memory for Gemma: "
+                            f'{free / 1024**3:.2f} GiB free; minimum startup reserve {required / 1024**3:.2f} GiB. '
+                            'Choose another inference GPU or CPU, or unload unused models on this GPU.',
+                            failure_kind='resource')
                 with socket.socket() as sock:
                     sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
                 secret = secrets.token_urlsafe(32)

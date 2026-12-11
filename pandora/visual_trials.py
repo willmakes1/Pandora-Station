@@ -19,6 +19,7 @@ import uuid
 
 from .arc_scoring import score_attempt, score_statistics, scorecards, METHODOLOGY_VERSION
 from .visual_level_stats import LevelTracker, compare_levels
+from .vision_defaults import OBSERVER_CONTEXT
 
 INFERENCE_RETRY_DELAYS = (1., 2.)
 RECOVERY_PAUSE_THRESHOLD = 3
@@ -39,7 +40,7 @@ class TrialConfig:
     competition_rehearsal: bool = False
     visual_observer_model: str = ''
     visual_observer_device: str = 'auto'
-    visual_observer_context: int = 8192
+    visual_observer_context: int = OBSERVER_CONTEXT
     model_engines: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -583,12 +584,14 @@ class TrialRunner:
         self._used = True
         self.folder.mkdir(parents=True, exist_ok=False)
         (self.folder / 'frames').mkdir()
+        self._event({'type': 'preparing', 'message': 'Recording model profiles and benchmark configuration'}, on_event)
         profiles = {model: self.profile_factory(model) for model in self.config.model_ids}
         harness = self._harness_identity()
         fingerprint = lambda value: hashlib.sha256(json.dumps(value, sort_keys=True,
             ensure_ascii=False, allow_nan=False).encode('utf8')).hexdigest()
         self._experience_harness_hash = fingerprint(harness)
         self._experience_profile_hashes = {model: fingerprint(profile) for model, profile in profiles.items()}
+        self._event({'type': 'preparing', 'message': 'Checking hardware and runtime versions for the benchmark'}, on_event)
         self._json(self.folder / 'config.json', {'version': 1, 'run_id': self.run_id,
             'config': asdict(self.config), 'profiles': profiles,
             'benchmark_manifest': self._benchmark_manifest(profiles),
@@ -612,6 +615,7 @@ class TrialRunner:
                 if cancel.is_set():
                     status = 'stopped'
                     break
+                self._event({'type': 'preparing', 'message': 'Preparing the selected decision model · ' + model}, on_event)
                 made = self.planner_factory(model)
                 planner, cleanup = made if isinstance(made, tuple) else (made, None)
                 try:
@@ -638,6 +642,8 @@ class TrialRunner:
                             native_runtime_diagnostics = []
                             inference_failure_kinds = {}
                             try:
+                                self._event({'type': 'preparing', **identity,
+                                    'message': 'Opening the trial environment and capturing its first observation'}, on_event)
                                 session = self.session_factory(
                                     self.environment_factory(environment, self.config.seed),
                                     planner, self.config.goal)
@@ -737,7 +743,7 @@ class TrialRunner:
                                             'error': str(exc), 'consecutive': bad,
                                             'recovery_kind': recovery_kind, 'retry_after_seconds': retry_delay,
                                             'inference_seconds':max(0., session.inference_seconds-inference_before),
-                                            **({'failure': failure, 'failure_stage':'planner', 'action_submitted':False}
+                                            **({'failure': failure, 'failure_stage':getattr(exc, 'failure_stage', 'planner'), 'action_submitted':False}
                                                if inference_failure else {}),
                                             'moves': session.moves, 'resets': session.resets,
                                             'sequence': session.state.get('sequence'), 'game_unchanged': True,
@@ -752,7 +758,7 @@ class TrialRunner:
                                             self._event({'type': 'recovery_paused', **identity,
                                                 'error': str(exc), 'consecutive': bad, 'recovery': True,
                                                 'recovery_kind': recovery_kind,
-                                                **({'failure': failure, 'failure_stage':'planner', 'action_submitted':False}
+                                                **({'failure': failure, 'failure_stage':getattr(exc, 'failure_stage', 'planner'), 'action_submitted':False}
                                                    if inference_failure else {}),
                                                 **({'native_runtime_diagnostic': diagnostic} if diagnostic else {}),
                                                 'moves': session.moves, 'resets': session.resets,

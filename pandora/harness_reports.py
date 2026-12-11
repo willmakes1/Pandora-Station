@@ -10,7 +10,7 @@ PROFILE_FIELDS = ('agent_model', 'agent_provider', 'runtime_engine', 'agent_qwen
     'agent_context', 'enable_thinking', 'agent_reasoning_budget', 'agent_max_tokens',
     'agent_temperature', 'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_native_threads',
     'agent_native_batch_threads', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device',
-    'agent_strata_prompt_cache', 'agent_gpu_layers', 'agent_reasoning_effort', 'agent_cpu',
+    'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_gpu_layers', 'agent_reasoning_effort', 'agent_cpu',
     'agent_qwen4_mtp', 'agent_model_variant', 'sampling_revision', 'context_budget_revision')
 PROTOCOL_FIELDS = ('model_ids', 'environment_ids', 'repetitions', 'carry_notes', 'competition_mode',
     'competition_rehearsal', 'seed', 'max_actions', 'visual_observer_model', 'visual_observer_device',

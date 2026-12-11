@@ -73,7 +73,10 @@ def runtime_tuning_manifest(settings, *, env=None):
     configured = {key: {'value': value, 'editable': True, 'setting': key} for key, value in values.items()}
     effective = {'requested_context_tokens': context, 'decode_threads': threads, 'prompt_batch_threads': batch_threads,
                  'reasoning_placement': _placement(settings.get('reasoning_gpu_device')),
-                 'vision_placement': _placement(settings.get('agent_strata_vision_gpu_device', 'cpu')) if engine == 'strata' else 'runtime_profile',
+                 'vision_placement': _placement((settings.get('agent_strata_vision_devices') or {}).get(
+                     settings.get('agent_model'), settings.get('agent_strata_vision_gpu_device', 'cpu'))) if engine == 'strata' else 'runtime_profile',
+                 'expert_helper_placement': _placement(settings.get('agent_strata_helper_gpu_device', 'cpu')) if engine == 'strata' else 'off',
+                 'expert_helper_cache_mib': settings.get('agent_strata_helper_cache_mib', 3072) if engine == 'strata' else None,
                  'thinking_default': values['enable_thinking'], 'sampling': {
                      key.removeprefix('agent_'): values[key] for key in ('agent_temperature', 'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_max_tokens')}}
     constraints = {'parallel_slots': _constraint(1, 'owned runtime launch'),
@@ -96,7 +99,7 @@ def runtime_tuning_manifest(settings, *, env=None):
             kv_dtype=_constraint('int8' if family == 'qwen4' else KV_FORMAT, 'pinned model-specific Strata recipe'),
             prefill_batch=_constraint(256 if family == 'qwen4' else 'auto', 'pinned model-specific Strata recipe'),
             vision_tokens=_constraint({'minimum': strata_runtime.VISION_MIN_TOKENS, 'maximum': strata_runtime.VISION_MAX_TOKENS}, 'strata_runtime'),
-            vision_device_constraint=_constraint('CPU or a separate compatible GPU with at least 2048 MiB free; startup may report CPU fallback.', 'strata_vision'),
+            vision_device_constraint=_constraint('Compatible GPU with at least 2048 MiB free. Qwen4 may share its primary with 2048 MiB extra reserved; shared placement must be confirmed on GPU at startup.', 'strata_vision'),
             mtp_enabled=_constraint(False, 'MTP is unsupported by the pinned Strata adapter'),
             fit_max_tokens=_constraint(False, 'Strata frontend config'),
             schema_enforcement=_constraint('Schema prompt plus complete host validation; raw GBNF unsupported.', 'strata_tools'))

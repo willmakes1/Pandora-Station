@@ -27,6 +27,20 @@ def provider_supports_images(provider, model=None):
     return False
 
 
+def settings_support_images(settings, *, vision_defaults=None):
+    """Native pixels or an explicitly configured local perception sidecar.
+
+    Views can pass their cached recommendation to avoid inventory I/O during
+    control refreshes. This is capability discovery, never a model load.
+    """
+    if provider_supports_images(settings.get('agent_provider'), settings.get('agent_model')):
+        return True
+    if vision_defaults is None:
+        from .vision_defaults import resolve_settings_vision
+        vision_defaults = resolve_settings_vision(settings)
+    return bool(vision_defaults.get('visual_observer_model'))
+
+
 def text_only_content(content):
     """Safe transcript/context preview; never stringify pixels or image URLs."""
     if not isinstance(content,list):

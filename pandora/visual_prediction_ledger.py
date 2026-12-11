@@ -1,5 +1,6 @@
 """Model-authored prediction provenance over public visual evidence only."""
 from copy import deepcopy
+from itertools import islice
 import re
 
 
@@ -10,6 +11,31 @@ class VisualPredictionLedgerMixin:
         self._prediction_adverse_reviews = {}
         self._prediction_adverse_by_start = {}
         self._prediction_review_beliefs = {}
+        self._unreviewed_predictions_by_start = {}
+
+    def _has_executed_prediction(self, decision_id):
+        target = self._rows['decisions'].get(decision_id) if isinstance(decision_id, str) else None
+        return target is not None and 'prediction' in target and bool(target['accepted_actions'])
+
+    def _reviewable_decision_ids(self):
+        return [key for key in self._prediction_decision_ids if self._has_executed_prediction(key)]
+
+    def _mark_prediction_executed(self, decision_id):
+        if self._has_executed_prediction(decision_id) and not self._prediction_reviews.get(decision_id):
+            decision = self._rows['decisions'][decision_id]
+            self._unreviewed_predictions_by_start.setdefault(decision['start_id'], {})[decision_id] = None
+
+    def unreviewed_prediction_summary(self, *, limit=4):
+        """Keep compact reminders after later actions, without inventing outcomes."""
+        if type(limit) is not int or limit < 1:
+            raise ValueError('limit must be a positive integer.')
+        pending = self._unreviewed_predictions_by_start.get(self._start_id, {})
+        ids = list(islice(pending, limit))
+        return {'count': len(pending), 'decision_ids': ids, 'omitted': len(pending) - len(ids),
+            'lookup': {'kind': 'decisions', 'ids': ids, 'limit': len(ids)} if ids else None,
+            'source': 'current_start_public_archive',
+            'meaning': 'Executed predictions with no model-authored outcome review. '
+                       'No outcome or obligation to change actions is inferred.'}
 
     def validate_prediction_review(self, *, belief_updates=(), prediction=None,
                                    outcome_review=None, planned_actions=0):
@@ -70,17 +96,21 @@ class VisualPredictionLedgerMixin:
                     'decision_id', 'outcome', 'observed', 'alternative', 'next_check'}
                     or outcome_review.get('outcome') not in ('matched', 'mismatched', 'uncertain')
                     or not isinstance(outcome_review.get('observed'), str) or not outcome_review['observed'].strip()
-                    or any(key in outcome_review and not isinstance(outcome_review[key], str)
+                    or any(outcome_review.get(key) is not None and not isinstance(outcome_review[key], str)
                            for key in ('alternative', 'next_check'))):
                 raise ValueError('An outcome review needs decision_id, matched/mismatched/uncertain outcome and nonempty observed text.')
             target_id = outcome_review.get('decision_id')
-            target = self._rows['decisions'].get(target_id) if isinstance(target_id, str) else None
-            if target is None or 'prediction' not in target or not target['accepted_actions']:
-                available = [key for key in self._prediction_decision_ids
-                             if self._rows['decisions'][key]['accepted_actions']]
+            if not self._has_executed_prediction(target_id):
+                available = self._reviewable_decision_ids()
                 raise EvidenceReferenceError('An outcome review must reference a prior decision with an executed prediction.',
                     path=['outcome_review', 'decision_id'], invalid=[target_id], available=available, kind='decisions')
             clean_review = deepcopy(outcome_review)
+            # Optional null text means no explanation/test was supplied. Keep
+            # the caller's public response intact and omit only these fields
+            # from stored memory; required text and all other types stay strict.
+            for key in ('alternative', 'next_check'):
+                if clean_review.get(key) is None:
+                    clean_review.pop(key, None)
         return clean_prediction, clean_review
 
     def _bind_prediction_review(self, decision, prediction, review, prepared, planned_actions):
@@ -118,6 +148,8 @@ class VisualPredictionLedgerMixin:
         if review is None:
             return
         target_id = review['decision_id']
+        target_start = self._rows['decisions'][target_id]['start_id']
+        self._unreviewed_predictions_by_start.get(target_start, {}).pop(target_id, None)
         self._prediction_reviews.setdefault(target_id, []).append(decision['id'])
         if review['outcome'] in ('mismatched', 'uncertain'):
             self._prediction_adverse_reviews[target_id] = decision['id']

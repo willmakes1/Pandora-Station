@@ -1,10 +1,10 @@
 """Kanban projection and navigation. No database or inference on the GUI thread."""
 from html import escape
 
-from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot, QMimeData, QTimer, QRect, QSize
+from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot, QMimeData, QTimer, QRect, QSize, QSignalBlocker
 from PyQt6.QtGui import QDrag
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QSplitter, QTabWidget, QListWidget, QListWidgetItem, QAbstractItemView,
+    QSplitter, QTabWidget, QTabBar, QListWidget, QListWidgetItem, QAbstractItemView,
     QTextBrowser, QPlainTextEdit, QLineEdit, QDialog, QDialogButtonBox, QFormLayout,
     QComboBox, QSpinBox, QCheckBox, QToolButton, QMenu, QLayout, QScrollArea, QSizePolicy)
 
@@ -131,11 +131,14 @@ class TaskDialog(QDialog):
         self.setWindowTitle('Task'); self.resize(560, 540)
         layout = QVBoxLayout(self); form = QFormLayout()
         self.title = QLineEdit(self.task.get('title', ''))
+        self.title.setToolTip('Short name for this saved task.')
         self.goal = QPlainTextEdit(self.task.get('goal', '')); self.goal.setMaximumHeight(130)
+        self.goal.setToolTip('Describe the desired result and how it should be verified. Saving a task does not run it.')
         self.status = QComboBox()
         for value in ('queued', 'in_progress', 'paused', 'blocked', 'completed', 'archived'):
             self.status.addItem(value.replace('_', ' ').title(), value)
         self.status.setCurrentIndex(max(0, self.status.findData(self.task.get('status', 'queued'))))
+        self.status.setToolTip('Saved task state. Changing this field does not cancel running work or execute a workflow.')
         self.priority = QSpinBox(); self.priority.setRange(-1000000, 1000000); self.priority.setValue(self.task.get('priority', 0))
         self.priority.setToolTip('Higher numbers appear first in the ready queue. Dependencies still apply.')
         self.dependencies = QListWidget(); self.dependencies.setMaximumHeight(110)
@@ -152,6 +155,7 @@ class TaskDialog(QDialog):
             item.setCheckState(Qt.CheckState.Checked if row['id'] in self.task.get('dependencies', []) else Qt.CheckState.Unchecked)
             self.dependencies.addItem(item)
         self.note = QLineEdit(self.task.get('completion_note', ''))
+        self.note.setToolTip('Evidence or a short note explaining completion. Owner verification remains separate from agent verification.')
         self.verified = QCheckBox('I reviewed the result'); self.verified.setChecked(self.task.get('owner_verified', False))
         self.verified.setToolTip('Owner verification is recorded separately from agent/tool verification. Archive work that is unfinished.')
         for title, widget in [('Title', self.title), ('Goal', self.goal), ('Status', self.status), ('Priority', self.priority),
@@ -177,28 +181,36 @@ class KanbanPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.snapshot = {}; self.selected = None; self._raw = ''; self._raw_page = 0; self._view_request = 0
-        self._board_initialized = False; self._board_height = 168
+        self._board_initialized = False; self._board_height = 210
         self.setObjectName('PandoraKanban')
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QVBoxLayout(self); layout.setContentsMargins(18, 14, 18, 12); layout.setSpacing(10)
         header = QHBoxLayout()
-        heading = QLabel('Work & Harness'); heading.setObjectName('KanbanTitle'); header.addWidget(heading)
+        heading = QLabel('Kanban'); heading.setObjectName('KanbanTitle'); header.addWidget(heading)
         self.board_count = QLabel('Saved tasks'); self.board_count.setObjectName('KanbanHint')
         self.board_count.setMinimumWidth(0)
         self.board_count.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.board_count)
-        self.board_toggle = QToolButton(); self.board_toggle.setText('Hide task board')
-        self.board_toggle.setCheckable(True); self.board_toggle.setChecked(True)
-        self.board_toggle.setToolTip('Give the Harness or prompt editor the full workspace. Your task selection and drafts stay open.')
+        self.board_toggle = QToolButton(); self.board_toggle.setText('Show tasks')
+        self.board_toggle.setCheckable(True); self.board_toggle.setChecked(False)
+        self.board_toggle.setToolTip('Show the task board above the Advanced editor. Hide it again for full-height editing. Task selection, node positions and unsaved drafts stay open.')
         header.addWidget(self.board_toggle)
         layout.addLayout(header)
+        self.detail_tabs = QTabBar()
+        self.detail_tabs.setExpanding(False)
+        self.detail_tabs.setDrawBase(False)
+        self.detail_tabs.setAccessibleName('Kanban detail level')
+        self.detail_tabs.addTab('Basic'); self.detail_tabs.addTab('Advanced')
+        self.detail_tabs.setTabToolTip(0, 'Tasks, saved workflows and run receipts with their details and actions.')
+        self.detail_tabs.setTabToolTip(1, 'Full-height node editor, Harness controls, prompts and schemas. Drafts are preserved when switching views.')
+        layout.addWidget(self.detail_tabs)
         self.toolbar = ActionFlow(); self.navigation_buttons = {}
         for title, command, help_text in (
             ('New task', 'new_task', 'Save a work item with dependencies and priority. This does not interrupt current work.'),
             ('New workflow', 'new_workflow', 'Build a reusable executable graph from existing sandbox operations.'),
-            ('Core Harness map', 'profile', 'Explore core stages and tune their controls. Use New workflow to create executable connections.'),
-            ('Import Harness', 'import_package', 'Review a Harness package before importing workflows, skills, prompt templates and supported tuning.'),
-            ('Export Harness', 'export_package', 'Export reusable workflows, skills, prompt templates and supported tuning without personal data or projects.')):
+            ('Core map', 'profile', 'Explore core Harness stages and tune their controls. Use New workflow to create executable connections.'),
+            ('Import…', 'import_package', 'Review a Harness package before importing workflows, skills, prompt templates and supported tuning.'),
+            ('Export…', 'export_package', 'Export reusable workflows, skills, prompt templates and supported tuning without personal data or projects.')):
             button = QPushButton(title); button.setToolTip(help_text)
             button.setObjectName('KanbanPrimary' if command == 'new_task' else 'KanbanAction')
             button.clicked.connect(lambda _, c=command: self.requested.emit(c, {}))
@@ -217,7 +229,7 @@ class KanbanPanel(QWidget):
         layout.addLayout(self.toolbar)
         self.status = QLabel('Loading saved work…'); self.status.setWordWrap(True)
         self.status.setObjectName('KanbanHint')
-        self.search = QLineEdit(); self.search.setPlaceholderText('Filter loaded tasks, workflows and runs…')
+        self.search = QLineEdit(); self.search.setPlaceholderText('Filter records…')
         self.search.setClearButtonEnabled(True)
         self.search.setToolTip('Filters records already loaded on this page. Use task pagination to browse more saved tasks.')
         self.search.textChanged.connect(self._filter)
@@ -254,14 +266,19 @@ class KanbanPanel(QWidget):
         pages.addWidget(self.task_previous); pages.addWidget(self.task_page); pages.addStretch(); pages.addWidget(self.task_next)
         board_layout.addLayout(pages)
         self.tabs.addTab(board, 'Board')
+        self.tabs.setTabToolTip(0, 'Queued, active and completed tasks. Dragging changes saved status through the existing task editor; it does not execute work.')
         self.workflows = RecordList('No saved workflows or skills\nUse New workflow to build an executable graph.')
         self.workflows.itemSelectionChanged.connect(self._selection_changed)
         self.workflows.itemDoubleClicked.connect(lambda _: self._command('edit'))
-        self.tabs.addTab(self.workflows, 'Workflows && skills')
+        self.tabs.addTab(self.workflows, 'Workflows')
+        self.tabs.setTabToolTip(1, 'Saved workflows and skills. Select a record to inspect it; Edit and Run remain separate actions.')
+        self.workflows.setToolTip('Saved workflow and skill definitions. Double-click to edit through their existing validation and revision checks.')
         self.runs = RecordList('No saved runs\nWorkflow runs, activity receipts and trials appear here.')
         self.runs.itemSelectionChanged.connect(self._selection_changed)
         self.runs.itemDoubleClicked.connect(lambda _: self._command('inspect_run'))
         self.tabs.addTab(self.runs, 'Runs')
+        self.tabs.setTabToolTip(2, 'Workflow runs, activity receipts and visual-trial records. Inspect saved results without starting inference.')
+        self.runs.setToolTip('Select a saved run or receipt to inspect its status and recorded evidence. Double-click opens its details.')
         splitter.addWidget(self.tabs)
         inspector = QWidget(); inspector.setMinimumWidth(270); side = QVBoxLayout(inspector)
         side.setContentsMargins(6, 0, 0, 0)
@@ -279,16 +296,22 @@ class KanbanPanel(QWidget):
         record_layout.addWidget(self.raw)
         paging = QHBoxLayout()
         self.raw_previous = QPushButton('Previous'); self.raw_next = QPushButton('Next'); self.raw_page_label = QLabel('No record')
+        self.raw_previous.setToolTip('Show the previous page of the selected read-only record.')
+        self.raw_next.setToolTip('Show the next page of the selected read-only record; the full saved record is retained.')
         self.raw_previous.clicked.connect(lambda: self._page_raw(-1)); self.raw_next.clicked.connect(lambda: self._page_raw(1))
         paging.addWidget(self.raw_previous); paging.addWidget(self.raw_page_label); paging.addWidget(self.raw_next)
         record_layout.addLayout(paging)
         self.inspector.addTab(self.summary, 'Overview'); self.inspector.addTab(record, 'Record')
+        self.inspector.setTabToolTip(0, 'Readable summary of the selected record, including its goal, status and evidence.')
+        self.inspector.setTabToolTip(1, 'Full stored record shown in pages. This view is read-only.')
+        self.summary.setToolTip('Summary of the selected task, workflow, skill or run. Use the actions below to edit or open it.')
+        self.raw.setToolTip('Read-only saved record, paginated for responsive display. Changing pages does not alter model context or memory.')
         side.addWidget(self.inspector)
         actions = ActionFlow(); self.action_buttons = {}
         for title, command, tip in [('Edit', 'edit', 'Edit the selected task or workflow in a versioned editor.'),
                                   ('Focus next', 'focus', 'Make this task the agenda preference for the next assessment. Current work is not interrupted.'),
-                                  ('Run workflow', 'execute', 'Execute this saved workflow through the normal sandbox dispatcher.'),
-                                  ('Open details', 'inspect_run', 'Open the selected saved run, activity receipt or trial.')]:
+                                  ('Run', 'execute', 'Execute the selected saved workflow or resume an eligible run through the normal sandbox dispatcher.'),
+                                  ('Open', 'inspect_run', 'Open the selected saved run, activity receipt or trial.')]:
             b = QPushButton(title); b.setToolTip(tip); b.clicked.connect(lambda _, c=command: self._command(c))
             actions.addWidget(b); self.action_buttons[command] = b
         side.addLayout(actions); splitter.addWidget(inspector); splitter.setSizes([860, 350])
@@ -298,7 +321,7 @@ class KanbanPanel(QWidget):
         self.workspace_tabs = QTabWidget(); self.workspace_tabs.setMinimumHeight(280)
         self.editor_widget = None; self.template_widget = None
         self._workspace_hosts = []; self._workspace_placeholders = []; self.workspace_scrolls = []
-        for title, message in [('Harness editor', 'Loading the core Harness map…'),
+        for title, message in [('Node editor', 'Loading the core Harness map…'),
                                ('Prompts && schemas', 'Select this tab to browse stage prompts and response schemas.')]:
             host = WorkspaceHost(); host_layout = QVBoxLayout(host); host_layout.setContentsMargins(0, 0, 0, 0)
             host.setMinimumSize(600, 420)
@@ -315,6 +338,8 @@ class KanbanPanel(QWidget):
         self.main_splitter.addWidget(self.workspace_tabs)
         self.main_splitter.setStretchFactor(0, 0); self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setSizes([168, 720]); layout.addWidget(self.main_splitter, 1)
+        self.detail_tabs.currentChanged.connect(self._detail_changed)
+        self._sync_detail_view()
         layout.addWidget(self.status)
         self.setStyleSheet('#PandoraKanban{background:#0f141c;color:#dce6f4;} QLabel{color:#c6d5e8;} '
             '#KanbanTitle{font-size:21px;font-weight:600;color:#eef3fb;} #KanbanHint{color:#91a4be;} '
@@ -361,29 +386,49 @@ class KanbanPanel(QWidget):
         if self._board_initialized:
             return
         self._board_initialized = True
-        if self.height() < 780:
-            self.board_toggle.setChecked(False)
-        else:
-            self.main_splitter.setSizes([self._board_height, max(440, self.main_splitter.height() - self._board_height)])
+        self._sync_detail_view()
+
+    def _sync_detail_view(self):
+        advanced = self.detail_tabs.currentIndex() == 1
+        board = not advanced or self.board_toggle.isChecked()
+        self.board_section.setVisible(board)
+        self.workspace_tabs.setVisible(advanced)
+        self.board_toggle.setVisible(advanced)
+        self.search.setVisible(board)
+        self.board_count.setVisible(board)
+        if advanced and board:
+            self.main_splitter.setSizes([self._board_height, max(280, self.main_splitter.height() - self._board_height)])
+
+    def _detail_changed(self, index):
+        self._sync_detail_view()
+        if index == 1:
+            self._request_workspace(self.workspace_tabs.currentIndex())
+
+    def show_editor(self, index=0):
+        """Reveal an already requested editor without dispatching a second load."""
+        with QSignalBlocker(self.detail_tabs), QSignalBlocker(self.workspace_tabs):
+            self.workspace_tabs.setCurrentIndex(index)
+            self.detail_tabs.setCurrentIndex(1)
+        self._sync_detail_view()
+
+    def open_records(self, index=0):
+        self.detail_tabs.setCurrentIndex(0)
+        self.tabs.setCurrentIndex(index)
 
     def _toggle_board(self, visible):
         self._board_initialized = True
-        if not visible:
+        if not visible and self.detail_tabs.currentIndex() == 1 and not self.board_section.isHidden():
             self._board_height = max(150, self.main_splitter.sizes()[0])
-        self.board_section.setVisible(visible)
-        self.search.setVisible(visible)
-        self.board_toggle.setText('Hide task board' if visible else 'Show task board')
-        if visible:
-            self.main_splitter.setSizes([self._board_height, max(280, self.main_splitter.height() - self._board_height)])
+        self.board_toggle.setText('Hide tasks' if visible else 'Show tasks')
+        self._sync_detail_view()
 
     def _request_workspace(self, index):
-        self.requested.emit('workspace_templates' if index == 1 else 'workspace_harness', {})
+        if self.detail_tabs.currentIndex() == 1:
+            self.requested.emit('workspace_templates' if index == 1 else 'workspace_harness', {})
 
     def open_workspace(self, index):
-        if self.workspace_tabs.currentIndex() == index:
-            self._request_workspace(index)
-        else:
-            self.workspace_tabs.setCurrentIndex(index)
+        self.show_editor(index)
+        self._request_workspace(index)
 
     def _embed_workspace(self, widget, index, activate):
         attribute = 'editor_widget' if index == 0 else 'template_widget'
@@ -399,7 +444,7 @@ class KanbanPanel(QWidget):
             widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
             host.layout().addWidget(widget); widget.show(); setattr(self, attribute, widget)
         if activate:
-            self.workspace_tabs.setCurrentIndex(index)
+            self.show_editor(index)
 
     def embed_harness_editor(self, widget, activate=False):
         """Mount an editor after its controller has handled draft/revision checks."""
@@ -422,7 +467,8 @@ class KanbanPanel(QWidget):
             self._select(widget.currentItem())
 
     def _tab_changed(self, index):
-        self.board_toggle.setChecked(True)
+        if self.board_section.isHidden():
+            self.detail_tabs.setCurrentIndex(0)
         self._clear_selection()
 
     def _clear_selection(self):
@@ -430,10 +476,7 @@ class KanbanPanel(QWidget):
             widget.clearSelection()
         self.selected = None; self._view_request += 1; self._raw = ''; self._raw_page = 0
         self._page_raw(0); self.inspector.setCurrentIndex(0); self.selection_label.setText('Details')
-        self.summary.setHtml('<h3>Select a card</h3><p>Its goal, saved status and available actions appear here.</p>'
-            '<p><b>Tasks</b><br>Plan work and choose what to focus on next.</p>'
-            '<p><b>New workflow</b><br>Build an executable graph of sandbox operations.</p>'
-            '<p><b>Core Harness map</b><br>Explore the built-in stages and tune their controls.</p>')
+        self.summary.setHtml('<h3>Select a record</h3><p>Its goal, status and available actions appear here.</p>')
         self._update_actions()
 
     def _update_actions(self):

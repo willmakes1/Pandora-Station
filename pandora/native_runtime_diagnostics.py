@@ -181,6 +181,9 @@ def diagnostic_tail(log, *, from_start=False, include_allocations=False):
             native_context = 0
             continue
         facts = [fact for phrase, fact in _ERROR_FACTS if phrase in lowered]
+        blas = re.fullmatch(r'\s*(?:prefill gemm:\s*)?cublasGemmEx(?: f16)?:\s*cuBLAS status (\d{1,3})\s*', line)
+        if blas:
+            facts.append('cuBLAS GEMM failure (status ' + blas.group(1) + ')')
         if include_allocations:
             layers = re.fullmatch(r'\s*load_tensors:\s*offloaded (\d+)/(\d+) layers to GPU\s*', line)
             if layers:

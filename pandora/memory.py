@@ -117,7 +117,10 @@ def _bounded_records(records, max_chars):
 
 
 class _Graph:
-    def __init__(self, path, buffer_pool_mib=256, *, ram_mode=False, checkpoint_seconds=60, storage=None, owned_data_root=None):
+    def __init__(self, path, buffer_pool_mib=256, *, ram_mode=False, checkpoint_seconds=60, storage=None, owned_data_root=None,
+                 startup_progress=None):
+        progress = startup_progress or (lambda text: None)
+        progress('Opening local knowledge graph')
         try:
             import kuzu
         except ImportError as exc:
@@ -137,12 +140,14 @@ class _Graph:
         if ram_mode:
             from .ram_memory import RamCheckpointStore
             self.ram = RamCheckpointStore(path, buffer_pool_mib=buffer_pool_mib,
-                                          interval_seconds=checkpoint_seconds, storage=storage)
+                                          interval_seconds=checkpoint_seconds, storage=storage,
+                                          startup_progress=startup_progress)
             self.lock = self.ram.lock
             self.db, self.connection = self.ram.db, self.ram.connection
         else:
             self.db = kuzu.Database(str(path), buffer_pool_size=buffer_pool_mib * 1024 * 1024, max_num_threads=2)
         try:
+            progress('Checking memory tables and saved skills')
             if self.ram is None:
                 self.connection = kuzu.Connection(self.db)
             for statement in SCHEMA + SEMANTIC_SCHEMA + SKILL_SCHEMA + TRASH_SCHEMA + SPEAKER_SCHEMA + APP_KNOWLEDGE_SCHEMA + CONFIG_ARTIFACT_SCHEMA + CODE_PROPOSAL_SCHEMA + SKILL_REPAIR_SCHEMA + QUESTION_SCHEMA + EXPERT_SCHEMA + HARNESS_SCHEMA:
@@ -161,6 +166,7 @@ class _Graph:
             from .expert_library import library_root, rebuild_projection
             data_root = owned_data_root or (path.parent.parent if path.parent.name == 'memory' else path.parent)
             self.library_projection_error = ''
+            progress('Restoring knowledge-library indexes')
             try:
                 rebuild_projection(self.connection, library_root(data_root=data_root))
             except Exception as exc:
@@ -211,6 +217,16 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
         self._closed = False
         self._checked_question_history = set()
         self._owned_data_root = Path(owned_data_root).absolute() if owned_data_root is not None else None
+        self._startup_progress = None
+
+    def prepare(self, progress=None):
+        """Open/restore on the caller's worker thread before any GUI queries."""
+        self._startup_progress = progress
+        try:
+            with self._operation():
+                pass
+        finally:
+            self._startup_progress = None
 
     @contextmanager
     def try_access(self):
@@ -239,7 +255,7 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
                 if graph is None:
                     graph = _Graph(self.path, self.buffer_pool_mib, ram_mode=self.ram_mode,
                                    checkpoint_seconds=self.checkpoint_seconds, storage=self._checkpoint_storage,
-                                   owned_data_root=self._owned_data_root)
+                                   owned_data_root=self._owned_data_root, startup_progress=self._startup_progress)
                     _REGISTRY[self._key] = graph
                 elif graph.ram_mode != self.ram_mode:
                     raise MemoryError('This graph is already open in a different persistence mode; close all stores before switching.')

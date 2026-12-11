@@ -61,6 +61,9 @@ class VisualTrialsControllerMixin:
             self.visual_trials_view.pause_requested.connect(self.pause_visual_trials)
             self.visual_trials_view.stop_requested.connect(self.stop_visual_trials)
             self.visual_trials_view.resume_projects_requested.connect(self.resume_projects_after_trials)
+            self.visual_trials_view.vision_defaults_changed.connect(self._save_trial_vision_defaults)
+        if self._visual_trial_token is None:
+            self.visual_trials_view.set_vision_settings(self.current())
         if not self._visual_catalog_loading and self._visual_trial_token is None:
             self._visual_catalog_loading = True
             def notice(**event):
@@ -89,6 +92,22 @@ class VisualTrialsControllerMixin:
         self.visual_trials_view.raise_()
         self.visual_trials_view.activateWindow()
 
+    def _save_trial_vision_defaults(self, overrides):
+        """Persist only editable per-model perception choices, never a live run."""
+        if self._visual_trial_token is not None:
+            return
+        from .vision_defaults import copy_overrides
+        try:
+            values = copy_overrides(overrides)
+            save_settings(load_settings() | {'visual_observer_overrides': values})
+        except (OSError, ValueError) as exc:
+            self.visual_trials_view.status.setText('Could not save vision preferences: ' + str(exc))
+            return
+        self.settings['visual_observer_overrides'] = values
+        sync = getattr(self.window, 'set_vision_observer_overrides', None)
+        if callable(sync):
+            sync(values)
+
     def _set_trial_hold(self, held):
         value = HOLD if held else ''
         existing = self.settings.get('operator_activity_hold', '')
@@ -115,6 +134,13 @@ class VisualTrialsControllerMixin:
         try:
             from .visual_trials import TrialConfig
             config = TrialConfig(**values)
+            # Canonicalize new-run metadata as well as the runtime route. Old
+            # recorded configurations remain unchanged evidence of their runs.
+            from .vision_defaults import native_observer_is_redundant
+            catalog = list(getattr(self.visual_trials_view, '_catalog_rows', {}).values())
+            if native_observer_is_redundant(self.current(), config.model_ids, catalog,
+                                           config.visual_observer_model):
+                config = replace(config, visual_observer_model='')
             if config.competition_mode and not os.environ.get('ARC_API_KEY', '').strip():
                 raise ValueError('Competition Mode needs ARC_API_KEY in Pandora\'s host environment. '
                                  'Set it before launching Pandora, then click Run trials again.')
@@ -132,6 +158,7 @@ class VisualTrialsControllerMixin:
         self.visual_trials_view.clear_results()
         self.visual_trials_view.set_running(True, draining=True)
         self.visual_trials_view.status.setText('Pausing project work · waiting for active workers to finish')
+        self.window.set_status('Starting trials · waiting for project workers to finish safely', ongoing=True)
         self.idle.interrupt('Operator started visual trials; project checkpoint retained.')
         if self.live_active:
             self.set_live_session(False, cancel_active=False)
@@ -164,9 +191,12 @@ class VisualTrialsControllerMixin:
                 from .visual_trials import TrialRunner
                 from .visual_experience import publish_experiences
                 from .trial_models import TrialPlannerFactory
+                self.emit('visual_trial_progress', token=token,
+                          stage='Checking cached trial models and vision routing')
                 with ExitStack() as resources:
                     factory = TrialPlannerFactory(settings, config, resources,
-                        reasoning_client=lambda selected: self.reasoning_client(selected))
+                        reasoning_client=lambda selected: self.reasoning_client(selected),
+                        progress=lambda row: self.emit('visual_trial_progress', token=token, generation=row))
                     run_config, arena = config, None
                     environment_factory = lambda game_id, seed: ArcEnvironment(game_id, seed)
                     if config.competition_mode:
@@ -196,6 +226,7 @@ class VisualTrialsControllerMixin:
         self._visual_trial_pending = None
         self._visual_trial_started = time.monotonic()
         if self.run(work, 'Starting local visual trials', kind='visual_trials'):
+            self.window.set_status('Starting local visual trials · checking runtime configuration', ongoing=True)
             self.visual_trials_view.set_running(True)
         else:
             self._visual_trial_token = None
@@ -253,8 +284,37 @@ class VisualTrialsControllerMixin:
         if event.get('token') != self._visual_trial_token:
             return
         view = self.visual_trials_view
+        generation = event.get('generation')
+        if isinstance(generation, dict):
+            if generation.get('stage'):
+                self.window.set_status(generation['stage'], ongoing=True)
+                if view is not None:
+                    view.status.setText(generation['stage'])
+            else:
+                self.window.set_generation_progress(generation, show_status=True)
+                if view is not None:
+                    from .generation_diagnostics import progress_text
+                    view.status.setText(progress_text(generation, generation.get('elapsed_seconds', 0)))
+            return
+        if event.get('stage'):
+            self.window.set_status(event['stage'], ongoing=True)
+            if view is not None:
+                view.status.setText(event['stage'])
+            return
         if event.get('trial_event') and view is not None:
             view.observe(event['trial_event'])
+        trial_event = event.get('trial_event') or {}
+        message = {
+            'preparing': trial_event.get('message'),
+            'deciding': 'Trial decision · preparing image, context and model response',
+            'invalid_decision': 'Checking response format · game unchanged; requesting correction',
+            'recovery_attempt': 'Retrying the response · same game state',
+            'decision': 'Applying the selected actions · waiting for the next observation',
+            'paused': 'Trial paused · game and model state preserved',
+            'recovery_paused': 'Trial recovery paused · review the error in Trials',
+        }.get(trial_event.get('type'))
+        if message:
+            self.window.set_status(message, ongoing=trial_event.get('type') not in ('paused', 'recovery_paused'))
         if event.get('terminal'):
             self.visual_trial_timer.stop()
             self._visual_trial_token = None
@@ -270,6 +330,7 @@ class VisualTrialsControllerMixin:
                     error = next((row.get('reason') for row in reversed(summary.get('results') or [])
                                   if row.get('outcome') == 'error' and row.get('reason')), None)
                 view.status.setText(str(error or f"Trial {summary.get('status', 'finished')} · projects remain paused"))
+            self.window.set_status('Trial ' + str(summary.get('status', 'finished')) + ' · review results in Trials')
 
     def resume_projects_after_trials(self):
         if self._visual_trial_token is not None or (self.job and self.job.is_alive()):

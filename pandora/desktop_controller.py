@@ -27,51 +27,12 @@ class DesktopControllerMixin:
         self.desktop_timer.timeout.connect(self._dispatch_desktop_task)
 
     def set_desktop_control(self, enabled):
-        if not enabled:
-            self.stop_desktop_control('Browser control stopped')
-            return
-        if self._recovery_blocked():
-            self.window.set_desktop_control(False)
-            return
-        if self.desktop_cleanup is not None and self.desktop_cleanup.is_alive():
-            self.window.set_desktop_control(False)
-            self.window.set_status('Finishing the previous browser session · try again shortly')
-            return
-        if self._desktop_mode:
-            return
-        try:
-            from .desktop_control import DesktopControl
-            from .desktop_agent import DesktopAgent, CachedGemmaDesktopPlanner
-            if self.desktop_control is None:
-                self.desktop_control = DesktopControl()
-                self.desktop_control.stopped.connect(self._desktop_stopped)
-                self.desktop_control.statusChanged.connect(self.window.set_status)
-            targets = self.desktop_control.list_targets()
-            if not targets:
-                raise RuntimeError('Open Chrome, Edge, or Firefox, then choose Control browser again.')
-            labels = [f"{row['browser']} · {row['title'][:150]}  [{row['id']}]" for row in targets]
-            chosen, accepted = QInputDialog.getItem(self.window, 'Control browser',
-                'Choose the browser window · Shift+Esc always stops control', labels, 0, False)
-            if not accepted:
-                self.window.set_desktop_control(False)
-                return
-            target = targets[labels.index(chosen)]
-            self.desktop_control.start('Waiting for a user instruction', target_id=target['id'])
-            settings = self.current()
-            if settings.get('agent_provider') == 'qwen3_omni':
-                planner = CachedGemmaDesktopPlanner(client=self.client(settings),
-                    model_id=settings['agent_model'], owns_client=False)
-            else:
-                planner = CachedGemmaDesktopPlanner(gpu=settings.get('image_gpu_device') != 'cpu',
-                                                    gpu_device=settings.get('image_gpu_device', 'auto'))
-            self.desktop_agent = DesktopAgent(self.desktop_control, planner=planner)
-            self._desktop_mode = True
-            self.window.set_desktop_control(True)
-            self.window.set_status('Browser control ready · type or say the task · Shift+Esc stops')
-            self.idle.user_activity()
-        except Exception as exc:
-            self.stop_desktop_control('Browser control unavailable')
-            self.window.set_status(str(exc))
+        # The public browser control entry now uses the isolated allowed-site
+        # browser. Legacy OS input cannot enforce its network boundary.
+        self.stop_desktop_control('Using the dedicated agent browser')
+        self.window.set_desktop_control(False)
+        if enabled and not self._recovery_blocked():
+            self.open_agent_browser()
 
     def _desktop_stopped(self, reason):
         # A queued old-session stop must not revoke a newly granted session.

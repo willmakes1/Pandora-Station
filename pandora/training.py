@@ -55,11 +55,11 @@ def _local(value, *, directory: bool) -> Path:
 
 def _group(portrayal: str) -> str:
     value = portrayal.casefold()
-    kaley = "kaley" in value
-    classic = "arleen sorkin" in value or bool(re.search(r"\bclassic\b", value))
-    if "tara" in value or kaley == classic:
+    primary = "primary" in value
+    classic = "secondary" in value or bool(re.search(r"\bclassic\b", value))
+    if "other" in value or primary == classic:
         return "other"
-    return "kaley" if kaley else "classic"
+    return "primary" if primary else "secondary"
 
 
 def _signature(value: dict) -> str:
@@ -107,7 +107,7 @@ class TrainingPlanner:
         import numpy as np
         import soundfile as sf
         if isinstance(classic_percent, bool) or not isinstance(classic_percent, (int, float)) or not math.isfinite(classic_percent) or not 0 <= classic_percent <= 100:
-            raise TrainingError("Classic sampling percentage must be between 0 and 100.")
+            raise TrainingError("Secondary sampling percentage must be between 0 and 100.")
         if device not in ("cpu", "cuda"):
             raise TrainingError("Select cpu or cuda explicitly; there is no automatic CPU fallback.")
         from .gpu_devices import validate_selector
@@ -220,17 +220,17 @@ class TrainingPlanner:
         if total > 200:
             errors.append("The selected clips exceed 200 seconds of unique source audio.")
         present = {clip["group"] for clip in clips}
-        proportions = {"kaley": 1 - float(classic_percent) / 100, "classic": float(classic_percent) / 100}
-        mix_note = "The requested Kaley/Classic sampling preference applies after every selected clip contributes once."
+        proportions = {"primary": 1 - float(classic_percent) / 100, "secondary": float(classic_percent) / 100}
+        mix_note = "The requested Primary/Secondary sampling preference applies after every selected clip contributes once."
         if "other" in present:
             proportions = {group: sum(clip["group"] == group for clip in clips) / len(clips)
-                           for group in ("kaley", "classic", "other")}
-            mix_note = "Other portrayal labels are selected, so subsequent draws are uniform across all selected clips; the Kaley/Classic preference is not applied."
+                           for group in ("primary", "secondary", "other")}
+            mix_note = "Other portrayal labels are selected, so subsequent draws are uniform across all selected clips; the Primary/Secondary preference is not applied."
         elif len(present) == 1:
             only = next(iter(present))
             proportions = {group: float(group == only) for group in proportions}
             mix_note = f"Only {only} clips are selected; effective sampling is 100% {only}."
-        effective_classic_percent = 100 * proportions.get("classic", 0.0)
+        effective_classic_percent = 100 * proportions.get("secondary", 0.0)
         groups = {}
         expected_seconds = 0.0
         for group, share in proportions.items():

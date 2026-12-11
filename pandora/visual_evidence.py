@@ -17,6 +17,7 @@ import re
 from typing import TypedDict
 
 from .visual_prediction_ledger import VisualPredictionLedgerMixin
+from .visual_repetition import VisualRepetitionLedgerMixin
 
 
 class PublicObservation(TypedDict):
@@ -34,7 +35,7 @@ class EvidenceReferenceError(ValueError):
         super().__init__(message + ' ' + json.dumps(self.diagnostic, ensure_ascii=False, separators=(',', ':')))
 
 
-class VisualEvidenceLedger(VisualPredictionLedgerMixin):
+class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMixin):
     def __init__(self):
         self._rows = {kind: {} for kind in ('frames', 'transitions', 'decisions', 'actions', 'starts',
                                           'beliefs', 'belief_revisions', 'observations')}
@@ -51,6 +52,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin):
         self._current_id = self._start_id = None
         self._observation_id = None
         self._init_predictions()
+        self._reset_repetition()
 
     def _observe(self, frame_id, *, transition_id=None):
         identifier = f'o{len(self._rows["observations"]) + 1}'
@@ -106,6 +108,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin):
         self._rows['frames'][frame_id]['seen_count'] += 1
         self._current_id = frame_id
         self._rows['starts'][self._start_id]['observation_id'] = self._observe(frame_id)
+        self._reset_repetition()
         return frame_id
 
     def validate_belief_updates(self, updates):
@@ -319,6 +322,8 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin):
         self._rows['frames'][after_id]['seen_count'] += 1
         self._rows['frames'][after_id]['last_transition_id'] = transition_id
         self._current_id = after_id
+        self._record_repetition(transition_id, action_id)
+        self._mark_prediction_executed(decision_id)
         return transition_id
 
     @staticmethod
@@ -454,6 +459,17 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin):
                 result['latest_' + kind] = latest
         result['beliefs_omitted'] = max(0, len(self._rows['beliefs']) - latest_beliefs)
         return deepcopy(result)
+
+    def reference_catalog(self):
+        """Detached IDs accepted by reference validators, without record content.
+
+        Include all retained public records in this caller-owned ledger, not
+        just the bounded recent-context selection. Earlier starts remain valid
+        references exactly as they do in validation; no external archive is read.
+        Uncommitted aliases and unexecuted predictions are never listed.
+        """
+        return {'belief_ids': list(self._rows['beliefs']),
+                'reviewable_decision_ids': self._reviewable_decision_ids()}
 
     def lookup(self, kind='transitions', *, offset=0, limit=20, ids=None, include_pixels=False,
                image_ids=None, image_offset=0, image_limit=2, query=None):

@@ -79,6 +79,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
     def __init__(self, window: MainWindow, *, memory_store=None, character_state=None, start_idle=True, recovery_service=None, storage_budget=None):
         self.window = window
         self._closed = False
+        self._private_analysis_active = False
+        self._private_analysis_request = None
         self._group_mode = 'awake'
         self.initialize_conversation_tools()
         self.initialize_image_queue()
@@ -246,6 +248,11 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         window.speech_models_enabled_requested.connect(self.set_speech_models_enabled)
         window.deactivate_harley_requested.connect(self.deactivate_harley)
         window.desktop_control_requested.connect(self.set_desktop_control)
+        if hasattr(window, 'agent_web_policy_changed'):
+            window.agent_web_policy_changed.connect(self.save_agent_web_policy)
+            window.agent_browser_requested.connect(self.open_agent_browser)
+        if hasattr(window, 'think_about_file_requested'):
+            window.think_about_file_requested.connect(self.open_private_files)
         if hasattr(window, "train_voice_requested"):
             window.train_voice_requested.connect(self.train_voice)
         if hasattr(window, "training_cancel_requested"):
@@ -283,13 +290,32 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.restore_image_queue()
         if self._memory_startup_pending:
             self.window.setEnabled(False)
-            self.window.set_status('Opening local memory · checking workspace storage…')
+            self.window.set_status('Checking workspace storage before opening memory', ongoing=True)
             self._poll_memory_status()
         else:
             self._finish_memory_startup()
 
     def _finish_memory_startup(self):
         """Open the graph only after its shared checkpoint budget is ready."""
+        if self._memory_startup_pending and not getattr(self, '_memory_prepared', False):
+            if getattr(self, '_memory_startup_worker', None) is None:
+                self.window.set_status('Opening local memory · preparing saved checkpoint', ongoing=True)
+                def progress(text):
+                    if not self._closed:
+                        self.emit('memory_startup_progress', text=text)
+                def prepare():
+                    error = ''
+                    try:
+                        self.memory.prepare(progress)
+                    except Exception as exc:
+                        error = str(exc)
+                    if not self._closed:
+                        self.emit('memory_prepared', error=error)
+                self._memory_startup_worker = threading.Thread(target=prepare,
+                    name='Pandora memory startup', daemon=True)
+                self._memory_startup_worker.start()
+            return
+        self.window.set_status('Restoring conversation and agent state', ongoing=True)
         if not self.initialize_memory():
             self._memory_startup_pending = True
             self._memory_startup_failed = True
@@ -300,6 +326,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         baseline_error = None
         if self._start_idle:
             try:
+                self.window.set_status('Checking the recovery baseline', ongoing=True)
                 self._get_recovery_service().ensure_baseline(self.current(), source='user')
             except (ValueError, RuntimeError, OSError) as exc:
                 baseline_error = str(exc)
@@ -309,6 +336,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if self._start_idle and baseline_error is None:
             self.idle.start_scheduler()
         self.idle.refresh()
+        self.window.set_status('Preparing tools and synchronizing configuration', ongoing=True)
         self.initialize_code_assist()
         self.initialize_configuration_capture()
         self.window.setEnabled(True)
@@ -316,6 +344,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             self.window.set_status('Automatic idle is paused: recovery baseline could not be saved. ' + baseline_error)
         elif self.memory.persistence_status().get('mode') == 'ram':
             self.window.set_status('Local RAM memory ready · disk checkpoints enabled')
+        else:
+            self.window.set_status('Local memory and tools ready')
         self._refresh_memory_persistence_status()
 
     def _refresh_memory_persistence_status(self):
@@ -333,6 +363,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             inventory = self.storage.snapshot()
             if inventory['known'] and not inventory['stale']:
                 self._finish_memory_startup()
+                if self._memory_startup_pending:
+                    return  # A background graph import must never be waited on by Qt.
             else:
                 self.window.memory_panel.persistence_status.setText(
                     'RAM memory · waiting for storage inventory: ' + str(inventory.get('error') or 'scanning'))
@@ -891,7 +923,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if mode == previous:
             self.window.apply_settings({"image_compute_mode": previous})
             return True
-        if (self._image_mode_switching or self.recording or (self.job and self.job.is_alive())
+        if (getattr(self, '_private_analysis_active', False) or self._image_mode_switching or self.recording or (self.job and self.job.is_alive())
                 or (self.image_job and self.image_job.is_alive()) or self.image_queue.snapshot()['active_count']
                 or self.external_training_path is not None):
             self.window.apply_settings({"image_compute_mode": previous})
@@ -1002,14 +1034,16 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         # standalone vision worker that should be evicted before its own turn.
         candidates = ([] if desktop_client is not None and desktop_client is getattr(self, 'omni_agent', None)
                       else [(desktop_client, True)])
-        if not keep_main:
-            candidates.append((getattr(self, 'gemma_agent', None), False))
+        candidates.append((getattr(self, 'gemma_agent', None), False))
+        chat_observer = getattr(self, '_chat_image_observer', None)
+        candidates.append((chat_observer, False))
         if not roles or not any(client is not None and (
                 isinstance(getattr(client, 'resident_gpu_device', None), str) or
                 is_desktop and desktop_busy and isinstance(getattr(client, 'options', None), dict)
                 and client.options.get('gpu')) for client, is_desktop in candidates):
             return
-        targets = set()
+        targets, main_targets, observer_targets = set(), set(), set()
+        from .vision_defaults import vision_model_key
         for role in roles:
             selector = settings.get(role + '_gpu_device', 'auto')
             if role == 'studio' and selector == 'auto':
@@ -1017,6 +1051,12 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             device = resolve_gpu(selector, role='speech' if role == 'studio' else role)
             if device:
                 targets.add(device['uuid'])
+                # Reusing the selected reasoner must not evict itself, but a
+                # speech/image worker on that same card still needs a handoff.
+                if not keep_main or role != 'reasoning':
+                    main_targets.add(device['uuid'])
+                if role != 'reasoning' or getattr(chat_observer, 'reasoner_id', None) != vision_model_key(settings):
+                    observer_targets.add(device['uuid'])
         if not targets:
             return
         # Check all active ownership before closing any idle client.
@@ -1031,9 +1071,12 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 if isinstance(options, dict) and options.get('gpu'):
                     loading = resolve_gpu(options.get('gpu_device', 'auto'), role='image')
                     actual = loading['uuid'] if loading else None
-            if actual in targets:
+            competing = observer_targets if client is chat_observer else targets if is_desktop else main_targets
+            if actual in competing:
                 if is_desktop and desktop_busy:
                     raise RuntimeError('Wait for the current desktop step to finish before reusing its GPU.')
+                if client is chat_observer and chat_observer.active:
+                    raise RuntimeError('Wait for the current image observation to finish before reusing its GPU.')
                 releases.append(client)
         for client in releases:
             client.close()
@@ -1044,6 +1087,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
 
     def _prepare_compute_for_task(self, kind, settings):
         """Keep conversation GPU workers resident during background CPU images."""
+        if getattr(self, '_private_analysis_active', False):
+            raise RuntimeError('Finish or clear the private file request before starting another model operation.')
         if not settings.get('speech_models_enabled', True):
             if kind in {'asr', 'live_asr', 'voice_preview', 'training'}:
                 raise RuntimeError('ASR and TTS are disabled. Enable Speech models to use them.')
@@ -1205,10 +1250,48 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.window.set_status("AI Agent settings saved locally · apply to the next reply")
         self.refresh()
 
+    def save_agent_web_policy(self, values):
+        from .agent_web_policy import normalize_sites
+        previous = load_settings()
+        try:
+            access = values.get('agent_web_access_enabled') is True
+            policy = {'agent_web_access_enabled': access,
+                'agent_web_interaction_enabled': access and values.get('agent_web_interaction_enabled') is True,
+                'agent_web_allowed_sites': normalize_sites(values.get('agent_web_allowed_sites', []))}
+            save_settings(previous | policy)
+            self.settings.update(policy)
+            from .agent_browser import get_browser_service
+            get_browser_service().policy_changed()
+            self.stop_desktop_control('Browser permissions changed')
+            self.window.set_status('Web permissions saved · existing browser actions revoked')
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.window.set_agent_web_settings(previous)
+            self.window.set_status('Could not update web permissions: ' + str(exc))
+
+    def open_agent_browser(self):
+        from .agent_web_ui import AgentBrowserView
+        dialog = getattr(self, '_agent_browser_view', None)
+        if dialog is None:
+            dialog = self._agent_browser_view = AgentBrowserView(self.window)
+        dialog.show()
+        dialog.raise_()
+
+    def open_private_files(self, paths):
+        from .private_file_ui import PrivateFileDialog
+        dialog = getattr(self, '_private_file_view', None)
+        if dialog is None:
+            dialog = self._private_file_view = PrivateFileDialog(self.window, controller=self)
+        dialog.show()
+        dialog.raise_()
+        dialog.add_files(paths)
+
     def emit(self, kind, **data):
         self.events.event.emit({"type": kind, '_generation': self._event_generation, **data})
 
     def run(self, task, status, *, kind="action"):
+        if getattr(self, '_private_analysis_active', False):
+            self.window.set_status('Finish or cancel private file analysis first.')
+            return False
         if self._recovery_blocked(): return False
         if hasattr(self, "idle") and self.idle.defer(lambda: self.run(task, status, kind=kind)):
             return False
@@ -1263,9 +1346,11 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             return self.omni_agent
         if settings.get('agent_provider') == 'gemma_local':
             from .gemma_runtime import GemmaAgentClient
+            from .compute_policy import reasoning_gpu_conflict
             options = dict(sampler, enable_thinking=False, num_threads=8,
-                           gpu=not self._image_priority_active() and settings.get('image_gpu_device') != 'cpu',
-                           gpu_device=settings.get('image_gpu_device', 'auto'))
+                           gpu=settings.get('reasoning_gpu_device') != 'cpu' and not reasoning_gpu_conflict(settings,
+                               image_priority=self._image_priority_active(), studio_active=getattr(self, '_studio_gpu_active', False)),
+                           gpu_device=settings.get('reasoning_gpu_device', 'auto'))
             if self.gemma_agent is None:
                 self.gemma_agent = GemmaAgentClient(**options)
             else:
@@ -1308,13 +1393,18 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                             model_id=settings.get("agent_model"),
                             enable_thinking=settings.get("enable_thinking", False),
                             cpu_only=settings.get("agent_cpu", False),
-                            num_threads=settings.get("agent_threads"),
+                            num_threads=settings.get("agent_native_threads", settings.get("agent_threads")),
                             keep_alive=-1, **sampler)
 
     def reasoning_client(self, settings):
         """Keep owned models resident until switching model/provider or quitting."""
         if self._uses_omni(settings):
             self._prepare_omni_compute(settings)
+        observer = getattr(self, '_chat_image_observer', None)
+        if observer is not None:
+            from .vision_defaults import vision_model_key
+            if observer.reasoner_id != vision_model_key(settings):
+                observer.close()
         client = self.client(settings)
         identity = (*self.reasoning_source(settings), settings.get("agent_model"))
         previous = self.resident_reasoning
@@ -1448,6 +1538,20 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             return
         if self._recovery is not None or event.get('_generation', self._event_generation) != self._event_generation:
             return
+        if event['type'] == 'memory_startup_progress':
+            if self._memory_startup_pending:
+                self.window.set_status(event['text'], ongoing=True)
+            return
+        if event['type'] == 'memory_prepared':
+            if event.get('error'):
+                self._memory_startup_failed = True
+                self.window.setEnabled(True)
+                self.window.memory_panel.status.setText('Local memory unavailable: ' + event['error'])
+                self.window.set_status('Local memory could not open · ' + event['error'])
+            else:
+                self._memory_prepared = True
+                self._finish_memory_startup()
+            return
         if event['type'] == 'design_image_queued':
             self.window.set_image_busy(True)
             self.window.set_image_progress('Project concept queued')
@@ -1485,6 +1589,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if not independent_image_event and event.get("epoch", self.chat_epoch) != self.chat_epoch:
             return
         kind = event["type"]
+        if kind == 'agent_browser_started':
+            self.open_agent_browser()
+            return
         if kind.startswith("live_"):
             self._handle_live(event)
             return
@@ -1495,7 +1602,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         elif kind == "message":
             self.window.append_message(event["role"], event["text"])
         elif kind == "status":
-            self.window.set_status(event["text"])
+            self.window.set_status(event["text"], ongoing=event.get('ongoing', False))
         elif kind == "metrics":
             self.window.set_metrics(event["metrics"])
         elif kind == "generation_progress":
@@ -1970,6 +2077,10 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
     def _begin_deactivation(self):
         state = self._deactivation
         state['phase'] = 'draining'
+        private_view = getattr(self, '_private_file_view', None)
+        private_drain = private_view.begin_shutdown() if private_view is not None else None
+        from .agent_browser import get_browser_service
+        get_browser_service().stop()
         self.request_visual_trials_shutdown()
         self.suspend_image_queue()
         self._event_generation += 1
@@ -2007,6 +2118,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         def stop_devices():
             # Native model shutdown can wait on pipe/driver locks. Keep Qt alive
             # while those workers stop, and leave Kuzu open for their final writes.
+            if private_drain is not None:
+                private_drain.wait()  # Private request owns its cache cleanup until drained.
             operations = []
             if recording:
                 operations.append(self.recorder.stop)  # Discard; never enqueue ASR.
@@ -2025,7 +2138,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     else:
                         client.unload(identity[2])
                 operations.append(unload)
-            for runtime in (self.native_agent, self.gemma_agent, getattr(self, 'omni_agent', None), self.image_runtime,
+            for runtime in (self.native_agent, self.gemma_agent, getattr(self, '_chat_image_observer', None),
+                            getattr(self, 'omni_agent', None), self.image_runtime,
                             self.cached_llama, self.ollama_service):
                 if runtime is not None:
                     operations.append(runtime.close)
@@ -2323,6 +2437,21 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 self.emit("status", text="Voice preview complete · generated locally")
         self.run(task, "Preparing smooth preview · first load and full generation can take time", kind="voice_preview")
 
+    def _prepare_chat_images(self, settings, messages, cancel):
+        """Interpret images once; keep normal reasoning/tools on their own client."""
+        from .vision_defaults import resolve_settings_vision
+        from .trial_models import OwnedImageObserver
+        defaults = resolve_settings_vision(settings)
+        observer = getattr(self, '_chat_image_observer', None)
+        if not defaults.get('visual_observer_model'):
+            if observer is not None:
+                observer.close()
+            return messages, {}
+        if observer is None:
+            observer = self._chat_image_observer = OwnedImageObserver()
+        self.emit('status', text='Reading attached images with the local vision observer…')
+        return observer.prepare(settings, defaults, messages, cancel)
+
     def chat(self, text, *, speaker_id=None, speaker_source=None, metadata=None):
         if is_deactivate_command(text):
             self.deactivate_harley()
@@ -2357,10 +2486,10 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if not isinstance(image_paths,(list,tuple)) or len(image_paths)>2:
             self.window.set_status('Attach at most two explicit local images.')
             return
-        from .vision_messages import provider_supports_images
+        from .vision_messages import settings_support_images
         current_settings = self.current()
-        if image_paths and not provider_supports_images(current_settings.get('agent_provider'), current_settings.get('agent_model')):
-            self.window.set_status('Select a local vision model to send images, or remove the attachment.')
+        if image_paths and not settings_support_images(current_settings):
+            self.window.set_status('Select a local vision model or a vision observer in Agent Config, or remove the attachment.')
             return
         from .wardrobe_intent import outfit_intent
         outfit = False if image_paths or self.current().get('conversation_tools_enabled', True) else outfit_intent(text)
@@ -2431,6 +2560,11 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 messages[-1] = image_message
             messages = bounded_messages(messages, **conversation_budget(settings), allow_images=image_message is not None,
                                         preserve_cache_boundary=settings.get('agent_provider') == 'native_steering')
+            if image_message is not None:
+                messages, observation_metrics = self._prepare_chat_images(settings, messages, cancel)
+                if messages is None or cancel.is_set():
+                    return
+                metrics.update(observation_metrics)
             self.emit("memory_context", text=self._context_preview(messages))
             user_message_id = (self._memory_call(self.memory.add_message, memory_session, "user", transcript_text, speaker_id=selected_speaker, speaker_source=selected_source or 'unknown')
                                if memory_session and settings.get("memory_history_enabled", True) and not turn_segments else None)
@@ -3292,7 +3426,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if self._closed or self._deactivation is not None:
             return True
         if self._memory_startup_pending:
-            self.window.set_status('Local memory is not ready; new work is paused.')
+            self.window.set_status('Loading (may take a few minutes)...')
             return True
         if getattr(self, '_group_mode', 'awake') in {'sleep', 'paused', 'stopped'}:
             self.window.set_status('Group activity is paused. Wake does not approve pending work.')
@@ -3584,6 +3718,17 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             raise
 
     def _close_resources(self):
+        from .agent_browser import get_browser_service
+        get_browser_service().close()
+        private_view = getattr(self, '_private_file_view', None)
+        if private_view is not None:
+            # Normal deactivation already drained off-thread; this also protects
+            # direct shutdown paths before model or observer resources close.
+            private_view.begin_shutdown().wait()
+        for name in ('_agent_browser_view', '_private_file_view'):
+            view = getattr(self, name, None)
+            if view is not None:
+                view.close()
         self.close_visual_trials()
         self.suspend_image_queue()
         if getattr(self.window, 'vm_files_dialog', None) is not None:
@@ -3627,6 +3772,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             self.native_agent.close()
         if self.gemma_agent is not None:
             self.gemma_agent.close()
+        if getattr(self, '_chat_image_observer', None) is not None:
+            self._chat_image_observer.close()
         if getattr(self, 'omni_agent', None) is not None:
             self.omni_agent.close()
         self.cached_llama.close()

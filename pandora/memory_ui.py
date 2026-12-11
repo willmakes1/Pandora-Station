@@ -5,10 +5,11 @@ from PyQt6.QtCore import Qt, QSignalBlocker, pyqtSignal
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
     QComboBox, QLineEdit, QTextEdit, QTableWidget, QTableWidgetItem,
-    QHeaderView, QAbstractItemView, QSlider, QScrollArea, QSpinBox,
+    QHeaderView, QAbstractItemView, QSlider, QSpinBox, QFrame,
 )
 from .reflection_ui import ReflectionPanel
 from .speaker_ui import SpeakerPanel
+from .settings_sections import SettingsSections
 
 
 class MemoryPanel(QWidget):
@@ -36,19 +37,13 @@ class MemoryPanel(QWidget):
             'Permanently delete active chats, prompts, notes, learned facts and speaker history in one click. '
             'Keeps startup prompts, configuration, persona and skills. Stops work and pauses idle/mic. '
             'Existing recovery archives and diagnostic logs remain; no new archive is created.')
-        header.addWidget(self.delete_memories)
         self.wipe_memory_button = QPushButton('Wipe Memory')
-        self.wipe_memory_button.setToolTip('Choose project files and work memories to delete. Keeps Harley’s identity and initialization; requires CONFIRM WIPE.')
+        self.wipe_memory_button.setToolTip('Choose project files and work memories to delete. Keeps agent identity and initialization; requires CONFIRM WIPE.')
         self.wipe_memory_button.clicked.connect(self._wipe_project_dialog)
-        header.addWidget(self.wipe_memory_button)
         layout.addLayout(header)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        body = QWidget()
-        content = QVBoxLayout(body)
-        content.setSpacing(12)
+        self.sections = SettingsSections()
+        layout.addWidget(self.sections, 1)
+        content = self._card('Memory use')
         self.history_enabled = QCheckBox("Save conversation history locally")
         self.history_enabled.setToolTip("Save new conversations in Pandora's local graph. Existing history remains available until you forget it.")
         self.history_enabled.setChecked(bool(defaults.get("memory_history_enabled", True)))
@@ -57,6 +52,23 @@ class MemoryPanel(QWidget):
         self.context_enabled.setChecked(bool(defaults.get("memory_context_enabled", True)))
         content.addWidget(self.history_enabled)
         content.addWidget(self.context_enabled)
+        self.status = QLabel('')
+        self.status.setObjectName('muted')
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        content.addWidget(self.status)
+        shortcuts = QHBoxLayout()
+        self.activity_shortcut = QPushButton('Activity')
+        self.activity_shortcut.setToolTip('Jump to current activity, saved results and pause/resume controls on this page.')
+        self.activity_shortcut.clicked.connect(lambda: self.sections.reveal(self.reflection.overview))
+        self.activity_settings = QPushButton('Activity settings…')
+        self.activity_settings.setToolTip('Open Advanced permissions, schedules, instructions and connected services.')
+        self.activity_settings.clicked.connect(lambda: self.sections.reveal(self.reflection.policy))
+        shortcuts.addWidget(self.activity_shortcut)
+        shortcuts.addWidget(self.activity_settings)
+        shortcuts.addStretch()
+        content.addLayout(shortcuts)
+        storage = self._card('Storage and checkpoints', advanced=True)
         persistence = QHBoxLayout()
         self.buffer_pool_mib = QSpinBox()
         self.buffer_pool_mib.setRange(64, 65536)
@@ -73,24 +85,24 @@ class MemoryPanel(QWidget):
         persistence.addWidget(QLabel('Save interval'))
         persistence.addWidget(self.checkpoint_seconds)
         persistence.addStretch()
-        content.addLayout(persistence)
+        storage.addLayout(persistence)
         self.persistence_status = QLabel('RAM memory · waiting to open')
         self.persistence_status.setTextFormat(Qt.TextFormat.PlainText)
         self.persistence_status.setWordWrap(True)
         self.persistence_status.setToolTip('RAM is the working graph; local disk checkpoints preserve it across restarts. The original disk graph is a migration backup. Switching back requires an explicit conversion, so no off switch is offered.')
-        content.addWidget(self.persistence_status)
-        self.status = QLabel("")
-        self.status.setObjectName("muted")
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.status.setWordWrap(True)
-        content.addWidget(self.status)
+        storage.addWidget(self.persistence_status)
         self.speakers = SpeakerPanel()
         self.speakers.action_requested.connect(self.action_requested.emit)
-        content.addWidget(self.speakers)
-        self.reflection = ReflectionPanel(defaults)
+        self._card('Speaker attribution', advanced=True).addWidget(self.speakers)
+        self.reflection = ReflectionPanel(defaults, self)
         self.reflection.action_requested.connect(self.action_requested.emit)
-        content.addWidget(self.reflection)
+        # Reuse the same widgets and signal owner; there are no mirrored settings.
+        self.reflection.hide()
+        for section in (self.reflection.policy, self.reflection.integrations,
+                        self.reflection.resources, self.reflection.instructions):
+            self.sections.add_card(section, advanced=True)
 
+        content = self._card('Conversations and knowledge')
         sessions = QHBoxLayout()
         self.sessions = QComboBox()
         self.sessions.setToolTip('Choose a saved conversation to view, resume or forget. Selecting it alone does not replace the current conversation.')
@@ -111,13 +123,16 @@ class MemoryPanel(QWidget):
         self.search.returnPressed.connect(self.search_button.click)
         search.addWidget(self.search_button)
         self.notes_button = self._button("Show notes", "list_notes")
-        search.addWidget(self.notes_button)
-        search.addWidget(self._button("Knowledge", "list_knowledge"))
+        content.addLayout(search)
+        browse = QHBoxLayout()
+        browse.addWidget(self.notes_button)
+        browse.addWidget(self._button("Knowledge", "list_knowledge"))
         libraries = self._button('Libraries', 'libraries')
         libraries.setToolTip('Reusable expertise, sources and learned procedures. Retained during project cleanup by default.')
-        search.addWidget(libraries)
-        search.addWidget(self._button("Types", "list_knowledge_types"))
-        content.addLayout(search)
+        browse.addWidget(libraries)
+        browse.addWidget(self._button("Types", "list_knowledge_types"))
+        browse.addStretch()
+        content.addLayout(browse)
         self.records = QTableWidget(0, 3)
         self.records.setToolTip('Select a saved record to inspect its full text and provenance below. Selecting a row does not change the active conversation.')
         self.records.setHorizontalHeaderLabels(["Kind / speaker", "Title or excerpt", "Recorded"])
@@ -132,6 +147,7 @@ class MemoryPanel(QWidget):
         self.records.setMaximumHeight(260)
         self.records.itemSelectionChanged.connect(self._selection_changed)
         content.addWidget(self.records)
+        content = self._card('Selected record and notes')
         self.provenance = QLabel("Select a record to inspect its text and source.")
         self.provenance.setWordWrap(True)
         self.provenance.setTextFormat(Qt.TextFormat.PlainText)
@@ -155,6 +171,17 @@ class MemoryPanel(QWidget):
             notes.addWidget(button)
         notes.addStretch()
         content.addLayout(notes)
+        self.sections.add_card(self.reflection.overview)
+        cleanup = self._card('Cleanup and recovery', advanced=True)
+        cleanup_hint = QLabel('Delete saved work or restore defaults. Review each action’s scope in its tooltip.')
+        cleanup_hint.setObjectName('muted')
+        cleanup_hint.setWordWrap(True)
+        cleanup.addWidget(cleanup_hint)
+        delete = QHBoxLayout()
+        delete.addWidget(self.delete_memories)
+        delete.addWidget(self.wipe_memory_button)
+        delete.addStretch()
+        cleanup.addLayout(delete)
         forget = QHBoxLayout()
         self.forget_session = self._button("Forget selected conversation", "forget_session", lambda: {"session_id": self.sessions.currentData()})
         self.forget_all = self._button("Forget all conversations", "forget_all")
@@ -162,7 +189,7 @@ class MemoryPanel(QWidget):
         for button in (self.forget_session, self.forget_all, self.clear_notes):
             forget.addWidget(button)
         forget.addStretch()
-        content.addLayout(forget)
+        cleanup.addLayout(forget)
 
         recovery = QHBoxLayout()
         self.restore_behavior = self._button('Restore behavior', 'recovery_behavior')
@@ -175,12 +202,12 @@ class MemoryPanel(QWidget):
             'generated images, settings, and original/current initialization records and raw startup prompts in Kuzu. '
             'You will review a confirmation before anything changes.')
         recovery.addWidget(self.restore_behavior); recovery.addWidget(self.reset_memories); recovery.addStretch()
-        content.addLayout(recovery)
+        cleanup.addLayout(recovery)
 
-        content.addWidget(QLabel("Character state · simulated presentation"))
+        content = self._card('Character state · simulated presentation', advanced=True)
         state_head = QHBoxLayout()
         self.mood = QComboBox()
-        self.mood.setToolTip('Select the simulated presentation mood, then Apply state. This affects character expression, not the truth of her answers.')
+        self.mood.setToolTip('Select the simulated presentation mood, then Apply state. This affects character expression, not the accuracy of answers.')
         for mood in ("calm", "bright", "playful", "focused", "concerned", "subdued"):
             self.mood.addItem(mood.capitalize(), mood)
         state_head.addWidget(self.mood)
@@ -233,7 +260,8 @@ class MemoryPanel(QWidget):
         self.state_note.setTextFormat(Qt.TextFormat.PlainText)
         content.addWidget(self.state_note)
 
-        content.addWidget(QLabel("Full memory instruction"))
+        content = self._card('Memory instruction and context', advanced=True)
+        content.addWidget(QLabel('Full memory instruction'))
         self.instruction = QTextEdit()
         self.instruction.setAcceptRichText(False)
         self.instruction.setPlainText(defaults.get("memory_instruction", ""))
@@ -252,12 +280,26 @@ class MemoryPanel(QWidget):
         self.context_preview.setMinimumHeight(180)
         self.context_preview.setMaximumHeight(320)
         content.addWidget(self.context_preview)
-        scroll.setWidget(body)
-        layout.addWidget(scroll, 1)
+        # Keep destructive operations last, away from everyday browsing controls.
+        cleanup_card = cleanup.parentWidget()
+        self.sections.advanced.removeWidget(cleanup_card)
+        self.sections.advanced.addWidget(cleanup_card)
         for widget in self.findChildren(QWidget):
             if widget.toolTip():
                 widget.setToolTipDuration(15000)
         self.set_busy(False)
+
+    def _card(self, title, *, advanced=False):
+        card = QFrame()
+        card.setObjectName('card')
+        content = QVBoxLayout(card)
+        content.setContentsMargins(18, 16, 18, 16)
+        content.setSpacing(10)
+        label = QLabel(title)
+        label.setObjectName('section')
+        content.addWidget(label)
+        self.sections.add_card(card, advanced=advanced)
+        return content
 
     def _wipe_project_dialog(self):
         from .project_cleanup_ui import ProjectCleanupDialog
@@ -275,7 +317,7 @@ class MemoryPanel(QWidget):
             'search': 'Find matching saved notes and conversation records.',
             'list_notes': 'List saved notes for reading, editing or deletion.',
             'list_knowledge': 'Browse saved knowledge and its recorded sources.',
-            'list_knowledge_types': 'Inspect the types used to organize Harley’s knowledge graph.',
+            'list_knowledge_types': 'Inspect the types used to organize the agent’s knowledge graph.',
             'add_note': 'Save the current title and text as a new local note.',
             'update_note': 'Update the selected note with the current title and text.',
             'delete_record': 'Delete the selected saved record. Inspect its source and text before proceeding.',

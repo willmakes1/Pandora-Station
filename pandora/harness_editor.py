@@ -400,10 +400,12 @@ class HarnessEditor(QDialog):
             layout.setSpacing(5)
         top = QHBoxLayout()
         self.title = QLineEdit(self._definition.get('title', 'Workflow'))
+        self.title.setMinimumWidth(80)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.title.setAccessibleName('Workflow title'); self.title.setToolTip('A short name for this saved workflow or harness profile.')
         self.title.setReadOnly(readonly or mode == 'profile'); top.addWidget(self.title, 1)
         if mode == 'profile' and self._definition.get('id') == 'core-harness':
-            templates = QPushButton('Stage prompts && schemas')
+            templates = QPushButton('Prompts…')
             self.templates_button = templates
             templates.setToolTip('Select the Prompts & Schemas pane for this stage. This graph draft stays open.')
             templates.clicked.connect(lambda: self.templates_requested.emit(
@@ -422,6 +424,15 @@ class HarnessEditor(QDialog):
             if embedded and label in {'−', '+'}:
                 button.setFixedWidth(30)
             top.addWidget(button)
+        self.palette_toggle = QToolButton(); self.palette_toggle.setText('Blocks')
+        self.palette_toggle.setCheckable(True); self.palette_toggle.setChecked(True)
+        self.palette_toggle.setVisible(mode == 'workflow')
+        self.palette_toggle.setToolTip('Show or hide the block library to give the canvas more room. Existing nodes and draft edits stay intact.')
+        top.addWidget(self.palette_toggle)
+        self.inspector_toggle = QToolButton(); self.inspector_toggle.setText('Details')
+        self.inspector_toggle.setCheckable(True); self.inspector_toggle.setChecked(True)
+        self.inspector_toggle.setToolTip('Show or hide the selected node’s editable properties. Hidden values and unsaved edits are retained.')
+        top.addWidget(self.inspector_toggle)
         layout.addLayout(top)
         self.description = QLineEdit(self._definition.get('description', ''))
         self.description.setPlaceholderText('What does this workflow accomplish?')
@@ -435,7 +446,9 @@ class HarnessEditor(QDialog):
                 if mode == 'workflow' else 'Select a stage to inspect or edit its declared controls. Connections show the core flow and cannot be rewired here.')
         if readonly:
             hint = 'Read-only snapshot. Select a node to inspect its saved properties.'
-        self.hint = QLabel(hint); self.hint.setWordWrap(True); layout.addWidget(self.hint)
+        short_hint = ('Read-only snapshot.' if readonly else 'Connect blocks; select a node to edit.' if mode == 'workflow'
+                      else 'Select a stage to inspect its controls. Core connections are fixed.')
+        self.hint = QLabel(short_hint); self.hint.setToolTip(hint); self.hint.setWordWrap(True); layout.addWidget(self.hint)
         self.legend = QLabel('  '.join(f'<span style="color:{COLORS[category]}">● {_label(category)}</span>'
                                       for category in ('core', 'settings', 'prompt', 'schema', 'tool', 'checkpoint', 'branch')))
         self.legend.setWordWrap(True)
@@ -450,12 +463,14 @@ class HarnessEditor(QDialog):
         search.setToolTip('Filter available sandbox operations. Double-click or drag an item to add it.')
         palette_layout.addWidget(search)
         self.palette = _Palette(); self.palette.setDragEnabled(self.can_rewire)
+        self.palette.setToolTip('Available operations and control blocks. Double-click or drag a block onto an editable workflow; hover over an entry for its purpose.')
         self.palette.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.palette.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.palette.setAccessibleName('Workflow block library'); palette_layout.addWidget(self.palette, 1)
         self._populate_palette(); search.textChanged.connect(self._filter_palette)
         self.palette.itemDoubleClicked.connect(lambda item: self.add_node(item.data(Qt.ItemDataRole.UserRole)))
         palette_box.setVisible(mode == 'workflow'); palette_box.setMinimumWidth(120 if embedded else 160); palette_box.setMaximumWidth(300)
+        self.palette_toggle.toggled.connect(palette_box.setVisible)
         split.addWidget(palette_box)
         self.scene = _Scene(self); self.canvas = _Canvas(self.scene, self); split.addWidget(self.canvas)
         inspector = QWidget(); ins_layout = QVBoxLayout(inspector); ins_layout.setContentsMargins(12, 0, 0, 0)
@@ -481,6 +496,8 @@ class HarnessEditor(QDialog):
         self.apply.clicked.connect(self._apply_form); self.apply.setEnabled(not readonly); ins_layout.addWidget(self.apply)
         self.apply.setVisible(not embedded)
         inspector.setMinimumWidth(220 if embedded else 270); split.addWidget(inspector)
+        self.inspector_toggle.toggled.connect(inspector.setVisible)
+        split.setToolTip('Drag the dividers to resize the block library, graph and properties. Blocks and Details can hide the side panes without changing the draft.')
         split.setStretchFactor(1, 1); split.setSizes([210, 730, 330])
         self.status = QLabel('Changes are drafts until saved.'); self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText); layout.addWidget(self.status)

@@ -9,7 +9,7 @@ import threading
 
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
@@ -44,6 +44,20 @@ class InstallationSetupDialog(QDialog):
         self.summary = QLabel('Checking local hardware and cached files…')
         self.summary.setWordWrap(True)
         self.content.addWidget(self.summary)
+        self.hardware_profile = QComboBox()
+        for title, value in (('Auto · detected hardware', 'auto'), ('CPU only', 'cpu'), ('Low memory', 'compact')):
+            self.hardware_profile.addItem(title, value)
+        self.hardware_profile.setToolTip('Recalculate a proposal only. CPU only requests CPU inference; Low memory recommends a compact model and short context. Apply recommended settings must be checked to save these changes.')
+        self.hardware_profile.currentIndexChanged.connect(self._profile_changed)
+        self.content.addWidget(self.hardware_profile)
+        self.external_model = QLabel()
+        self.external_model.setWordWrap(True)
+        self.external_model.setOpenExternalLinks(True)
+        self.content.addWidget(self.external_model)
+        self.external_command = QLineEdit()
+        self.external_command.setReadOnly(True)
+        self.external_command.setToolTip('Copy this command only after reviewing and approving the download size on the linked model page. Pandora does not run it automatically.')
+        self.content.addWidget(self.external_command)
         self.models_box = QVBoxLayout()
         self.content.addLayout(self.models_box)
         self.total = QLabel()
@@ -53,7 +67,7 @@ class InstallationSetupDialog(QDialog):
         self.apply_profile.setChecked(first_run)
         self.apply_profile.setToolTip(
             'Explicitly replace model/GPU choices and CPU/memory allocations with the detected profile. '
-            'Uses the displayed hardware-aware context; disables speech, automatic activity and specialist switching. '
+            'Uses a hardware-sized starting context; disables speech, automatic activity and specialist switching. '
             'Existing identity, prompts and memories are preserved. Restart to apply memory allocation changes.')
         self.content.addWidget(self.apply_profile)
         form = QFormLayout()
@@ -104,7 +118,7 @@ class InstallationSetupDialog(QDialog):
             def scan():
                 try:
                     from .portable_setup import installation_readiness
-                    plan = build_setup_plan(detect_hardware())
+                    plan = build_setup_plan(detect_hardware(), hardware_profile=prefs.get('hardware_profile', 'auto'))
                     readiness = installation_readiness(plan)
                     signal.finished.emit(plan, readiness)
                 except Exception as exc:
@@ -117,8 +131,24 @@ class InstallationSetupDialog(QDialog):
     def _scan_failed(self, message):
         self.summary.setText('Setup inventory unavailable: ' + message)
 
+    def _profile_changed(self, *_):
+        if self.plan is None:
+            return
+        from .portable_setup import installation_readiness
+        plan = build_setup_plan(self.plan['hardware'], vm_disk_gib=self.vm_disk.value(),
+                                hardware_profile=self.hardware_profile.currentData())
+        self._show_plan(plan, installation_readiness(plan))
+
     def _show_plan(self, plan, readiness):
         self.plan, self.readiness = plan, readiness
+        self.hardware_profile.blockSignals(True)
+        self.hardware_profile.setCurrentIndex(max(0, self.hardware_profile.findData(plan.get('hardware_profile', 'auto'))))
+        self.hardware_profile.blockSignals(False)
+        while self.models_box.count():
+            item = self.models_box.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.model_checks.clear()
         hardware = plan['hardware']
         ram = hardware.get('ram_bytes')
         ram_label = f'{ram / GIB:.1f} GiB RAM' if ram else 'RAM unknown'
@@ -126,12 +156,22 @@ class InstallationSetupDialog(QDialog):
         gpus = ', '.join(f"{g.get('name', 'GPU')} ({g['total_mib'] / 1024:.1f} GiB)"
                          for g in hardware.get('gpus', []) if g.get('total_mib')) or 'No NVIDIA GPU'
         if mac:
-            gpus = 'Apple Silicon · shared memory / Metal' if hardware.get('machine') in {'arm64', 'aarch64'} else 'Intel Mac · CPU profile'
-        self.summary.setText(f"{ram_label} · {hardware.get('cpu_logical_threads', '?')} CPU threads\n{gpus}\n"
-                             f"Recommended reasoner: {plan['recommended_reasoner']} · {plan['settings']['agent_context']:,} context")
+            gpus = 'Apple Silicon / Metal' if hardware.get('architecture', hardware.get('machine')) in {'arm64', 'aarch64'} else 'Intel Mac / local runtime'
+        platform_label = hardware.get('platform', 'Windows') + (' / WSL' if hardware.get('wsl') else '')
+        self.summary.setText(f"{platform_label} · {ram_label} · {hardware.get('cpu_logical_threads', '?')} CPU threads\n{gpus}\n"
+                             f"Recommended: {plan['recommended_reasoner']} · {plan['settings']['agent_context']:,} context")
+        external = plan.get('external_model')
+        self.external_model.setVisible(bool(external))
+        self.external_command.setVisible(bool(external))
+        if external:
+            self.external_model.setText(f"{external['device_policy']} · <a href=\"{external['review_url']}\">Review model size</a>. Install local Ollama, then approve/download the model yourself.")
+            self.external_command.setText(external['command'])
         states = {row['id']: row for row in readiness.get('models', [])}
+        self.prepare_cached.setEnabled(hardware.get('platform', 'Windows') == 'Windows' and not external and
+            all(states.get(key, {}).get('cached') for key in ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')))
         self.prepare_cached.setVisible(not mac)
-        self.prepare_cached.setEnabled(not mac and all(states.get(key, {}).get('cached') for key in ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')))
+        if not self.prepare_cached.isEnabled():
+            self.prepare_cached.setChecked(False)
         for row in plan['models']:
             cached = bool(states.get(row['id'], {}).get('cached'))
             size = f"{row['bytes'] / 1e9:.3f} GB" if row['bytes'] else 'size unknown'
@@ -141,7 +181,7 @@ class InstallationSetupDialog(QDialog):
             check = QCheckBox(label)
             # Do not offer approval of an incomplete download estimate.
             check.setChecked(bool(row['selected'] and (cached or row['bytes_complete'])))
-            check.setEnabled(cached or row['bytes_complete'])
+            check.setEnabled(hardware.get('platform', 'Windows') == 'Windows' and (cached or row['bytes_complete']))
             check.setToolTip(f"{row['repo']}\n{row['bytes'] or 'Unknown'} bytes · {row['byte_scope']}\n"
                              'Select files to cache here; choose the active reasoner on the AI Agent tab. '
                              'Software, conversion caches and temporary space are additional. '
@@ -191,6 +231,7 @@ class InstallationSetupDialog(QDialog):
             'version': 1, 'reviewed': True, 'vm_disk_gib': self.vm_disk.value(),
             'workspace_quota_bytes': DEFAULT_WORKSPACE_QUOTA_BYTES,
             'selected_models': self.selected_model_ids(),
+            'hardware_profile': self.hardware_profile.currentData(),
         }
         self.settings_patch = patch
         self.download_ids = [row['id'] for row in rows]

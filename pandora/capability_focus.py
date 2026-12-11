@@ -20,7 +20,7 @@ _FAMILIES = {
     'code': ('Sandbox source and execution',
              {'list', 'read', 'read_lines', 'write', 'append', 'edit', 'delete',
               'execute_code', 'replace_lines', 'replace_lines_and_run', 'run_python', 'run_script'}),
-    'web': ('Research and local website checks', {'web_search', 'read_web', 'browser_test', 'audit_project'}),
+    'web': ('Web research, visible browser and local website checks', {'web_search', 'read_web', 'browser_test', 'audit_project', 'browser_open', 'browser_observe', 'browser_action', 'browser_close', 'browser_login'}),
     'avatar': ('Avatar and wardrobe',
                {name for name in OPERATION_ROUTES.values() if name.startswith(('avatar_', 'wardrobe_'))}),
     'improvement': ('Measured self-improvement',

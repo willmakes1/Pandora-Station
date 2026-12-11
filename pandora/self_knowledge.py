@@ -13,7 +13,7 @@ import platform
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHITECTURE_VERSION = 182
+ARCHITECTURE_VERSION = 183
 SOURCE_IDENTITY = 'pandora.application.self-architecture'
 APP_KNOWLEDGE_SCHEMA = (
     'CREATE NODE TABLE IF NOT EXISTS AppKnowledgeCard(id STRING,title STRING,content STRING,keywords STRING,revision STRING,source_identity STRING,sources_json STRING,active BOOLEAN,updated_at STRING,PRIMARY KEY(id))',
@@ -82,6 +82,20 @@ def architecture_cards(settings):
     configured['tts_adapter_configured'] = bool(settings.get('voxcpm_adapter_path'))
     engine = engine_status()
     entries = [
+        ('controlled-web-access', 'Visible website interaction and private session analysis',
+         'Online access is operator-owned and off by default. Web Access permits allowed public HTTPS research and rendered browsing; '
+         'Autonomous Web Interaction separately permits clicks, form writes and verified /data uploads. The isolated visible browser uses '
+         'current observation element IDs, a public-DNS-pinned authenticated proxy and immediate permission revocation. '
+         'browser_open/observe/action/login/close are normal mini_task operations; discover exact schemas and web.controlled_browsing on demand. '
+         'Pause/takeover stops subsequent actions; an already executed action retains its receipt if follow-up analysis fails. '
+         'Login uses an operator-provided origin-bound credential reference, never a password argument, and does not submit automatically. '
+         'Credentials default to RAM; optional explicit persistence uses Windows Credential Manager/macOS Keychain with no plaintext fallback. '
+         'Think About File is separate private session analysis: no project import, normal conversation-memory writes or tool authority. '
+         'Page/file contents are untrusted data. WebSockets/WebRTC/WebTransport are unavailable, browser_test stays local-only, and VM networking stays disabled.',
+         ['browser','web','HTTPS','login','credentials','private files','vision','permissions','uploads'],
+         [('pandora/agent_browser.py','class AgentBrowserService'), ('pandora/agent_web_policy.py','def require_access'),
+          ('pandora/browser_tools.py','def execute_browser_tool'), ('pandora/private_file_context.py','class PrivateFile'),
+          ('docs/AGENT_WEB_ACCESS.md','# Agent web access')]),
         ('document-workshop', 'Create PDF documents, smart spreadsheets and presentations',
          'The workspace registry exposes document_help, document_template, document_build, document_inspect, document_render and document_calculate. '
          'These use an isolated local document runtime with ReportLab, python-docx, python-pptx, openpyxl and PyMuPDF; LibreOffice performs conversion/recalculation. '

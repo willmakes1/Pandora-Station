@@ -157,7 +157,8 @@ def rebind_backup_identity_after_restore(path):
 class RamCheckpointStore:
     """Own one in-memory database and its checkpoints; share ``lock`` with callers."""
     def __init__(self, path, *, buffer_pool_mib=16384, interval_seconds=60,
-                 status_callback=None, storage=None):
+                 status_callback=None, storage=None, startup_progress=None):
+        progress = startup_progress or (lambda text: None)
         import kuzu
         if type(buffer_pool_mib) is not int or not 64 <= buffer_pool_mib <= 65536:
             raise ValueError('RAM graph pool must be 64–65536 MiB.')
@@ -187,6 +188,7 @@ class RamCheckpointStore:
         self.db = self.connection = None
         self._status_cache = self._status_snapshot()
         try:
+            progress('Allocating the RAM knowledge graph')
             self._open_empty()
             pointer = self.root / 'current.json'
             if pointer.exists():
@@ -201,7 +203,9 @@ class RamCheckpointStore:
                     if not generation:
                         continue
                     try:
+                        progress('Verifying saved memory checkpoint' if index == 0 else 'Verifying the previous memory checkpoint')
                         folder = self._validate_generation(generation)
+                        progress('Loading saved knowledge and memories into RAM')
                         self._import(folder)
                         self._loaded = generation
                         self._document = document
@@ -217,6 +221,7 @@ class RamCheckpointStore:
                 if self._loaded is None:
                     raise RamCheckpointError('No valid RAM checkpoint: ' + '; '.join(failures))
             elif self.path.exists():
+                progress('Migrating disk memory to a protected RAM checkpoint')
                 # One read-only migration; preserve the original file exactly.
                 disk = kuzu.Database(str(self.path), buffer_pool_size=256*1024*1024,
                                      max_num_threads=2, read_only=True)
