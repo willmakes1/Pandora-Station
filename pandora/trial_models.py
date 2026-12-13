@@ -597,10 +597,13 @@ class TrialPlannerFactory:
 
     def profile(self, model_id):
         from .benchmark_manifest import PROFILE_KEYS
+        from .visual_workflow import workflow_metadata
         profile = selected_profile(self.settings, model_id, engine=self.config.model_engines.get(model_id))
+        profile['visual_trial_workflow'] = self.config.visual_workflow
         observer = self._observer_for(model_id)
         from .cached_llama import cached_runtime_options
         return {**{key: profile.get(key) for key in PROFILE_KEYS},
+            'visual_workflow': workflow_metadata(self.config.visual_workflow),
             'harness_templates': deepcopy(self.template_snapshot),
             'custom_harness_configuration': bool(self.template_snapshot['entries']),
             'cached_runtime_options': cached_runtime_options(profile) if profile['agent_provider'] == 'llama_cached' else None,
@@ -627,7 +630,7 @@ class TrialPlannerFactory:
                 self.observer = build_client(observer_settings, observer_id, resources=self.resources,
                     observer=True, capabilities=self.catalog[observer_id])
             client = ObserverReasonerClient(client, self.observer, model_id=model_id, observer_id=observer_id)
-        planner = CachedVisualDecisionAdapter(client, model_id, limits=limits)
+        planner = CachedVisualDecisionAdapter(client, model_id, limits=limits, workflow=self.config.visual_workflow)
         original_decide = planner.decide
         snapshot = deepcopy(self.template_snapshot)
         def decide(*args, **kwargs):
@@ -667,7 +670,7 @@ class AliasedClient:
             self.last_metrics = dict(request.last_metrics)
 
 
-def build_visual_planner(settings, model_id=None, *, server=None, limits=None, reasoning_client=None):
+def build_visual_planner(settings, model_id=None, *, server=None, limits=None, reasoning_client=None, workflow='standard'):
     from .visual_trials import TrialConfig
     from .vision_defaults import resolve_settings_vision, OBSERVER_CONTEXT
     selected_default = model_id is None
@@ -678,6 +681,7 @@ def build_visual_planner(settings, model_id=None, *, server=None, limits=None, r
     try:
         vision = resolve_settings_vision(settings, model_id=model_id)
         config = TrialConfig(model_ids=(model_id,), environment_ids=('generic',),
+            visual_workflow=workflow,
             visual_observer_model=vision.get('visual_observer_model', ''),
             visual_observer_device=vision.get('visual_observer_device', 'auto'),
             visual_observer_context=vision.get('visual_observer_context', OBSERVER_CONTEXT))

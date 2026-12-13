@@ -601,11 +601,15 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
                 if bound:
                     activity['harness_work_item_id'] = bound['id']
                     activity['harness_agenda_id'] = current[0]['id']
+                    if bound.get('project_id'):
+                        activity['project_id'] = bound['project_id']
+                from .work_eligibility import assert_work_eligible
+                assert_work_eligible(self, activity=activity, source_refs=[current[0]['id']], conn=conn)
             self._save_activity(conn, activity)
         return activity
 
     def transition_activity(self, identifier, *, now, run_token=None, status="running", step=None,
-                            result=None, plan=None, reason="", summary=None):
+                            result=None, plan=None, reason="", summary=None, character_limit_policy=None):
         """Compare the run token inside the same transaction as each checkpoint.
 
         Pausing invalidates the token; a late model/action result cannot revive or
@@ -613,13 +617,20 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
         """
         if status not in {"running", "paused", "completed", "failed", "cancelled"}:
             raise ValueError("Unknown activity status.")
+        if character_limit_policy is not None:
+            from .limits_policy import policy_settings
+            if plan is None or status != 'running':
+                raise ValueError('A character-limit snapshot belongs to an accepted running plan.')
+            character_limit_policy = policy_settings(character_limit_policy)
         if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
             raise ValueError("Activity time must be finite and nonnegative.")
         if step is not None and (type(step) is not int or not 0 <= step <= 32):
             raise ValueError("Step must be an integer between 0 and 32.")
         _text(reason, "activity reason", 500, empty=True)
         if summary is not None:
-            _text(summary, "reflection summary", 1200)
+            # Match the plan's serialization guard; descriptive verbosity must
+            # not turn a completed, valid action into a persistence failure.
+            _text(summary, "reflection summary", 128 * 1024**2)
         for label, value in (("result", result), ("plan", plan)):
                 _text(json.dumps(value, ensure_ascii=False, allow_nan=False), label, 128 * 1024**2)
         with self._operation(write=True) as conn:
@@ -627,6 +638,8 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
             if not rows:
                 raise ValueError("Unknown activity.")
             activity = json.loads(rows[0]["payload"])
+            if character_limit_policy is not None:
+                activity['character_limit_policy'] = character_limit_policy
             previous = activity["status"]
             if previous not in {"running", "paused"}:
                 raise ValueError("Activity is already terminal.")
@@ -645,6 +658,8 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
             if step is not None and step < activity["step"]:
                 raise ValueError("Activity progress cannot go backwards.")
             if resuming:
+                from .work_eligibility import assert_work_eligible
+                assert_work_eligible(self, activity=activity, conn=conn)
                 if _rows(conn, "MATCH (a:Activity {status:'running'}) RETURN a.id AS id LIMIT 1"):
                     raise ValueError("An activity is already running.")
                 activity["run_token"] = uuid.uuid4().hex
@@ -737,6 +752,7 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
         with self._operation() as conn:
             rows = _rows(conn, f"MATCH (g:AgendaRevision),(a:Activity) WHERE g.activity_id=a.id "
                          "AND a.payload CONTAINS $marker RETURN g.id AS id,g.text AS goal,g.seq AS revision,"
+                         "g.created_at AS created_at,g.activity_id AS activity_id,"
                          f"a.payload AS payload ORDER BY g.seq DESC LIMIT {limit}", {'marker': '"disposition"'})
         result = []
         for row in rows:
@@ -753,9 +769,14 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
 
     def record_goal_assessment(self, activity_id, run_token, assessment):
         """Store the model's bounded goal decision with the activity that actually made it."""
+        from .agenda_limits import validate_agenda_text
+        if not isinstance(assessment, dict):
+            raise ValueError('A goal assessment must be an object.')
+        validate_agenda_text(assessment.get('goal'))
+        validate_agenda_text(assessment.get('previous_goal'))
         _json = json.dumps(assessment, ensure_ascii=False, allow_nan=False)
-        from .goal_review import MAX_ASSESSMENT_JSON_CHARS
-        _text(_json, 'goal assessment', MAX_ASSESSMENT_JSON_CHARS)
+        from .goal_review import goal_json_limit
+        _text(_json, 'goal assessment', goal_json_limit(assessment=True))
         with self._operation(write=True) as conn:
             rows = _rows(conn, 'MATCH (a:Activity {id:$id}) RETURN a.payload AS payload', {'id': activity_id})
             activity = json.loads(rows[0]['payload']) if rows else None
@@ -769,13 +790,15 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
             self._save_activity(conn, activity)
 
     def update_agenda(self, text, source="user", activity_id=None, *, expected_agenda_id=None,
-                      disposition=None, reason='', evidence_ids=None, work_item_id='', work_item_revision=None):
+                      disposition=None, reason='', evidence_ids=None, work_item_id='', work_item_revision=None,
+                      reset_requests=False):
         """Append once per trusted activity id, including replay after a crash."""
-        _text(text, "agenda", 2000, empty=True)
+        from .agenda_limits import validate_agenda_text
+        validate_agenda_text(text)
         if source not in ("user", "reflection"):
             raise ValueError("Agenda source must be user or reflection.")
-        if any(ord(char) < 32 and char not in "\n\r\t" for char in text):
-            raise ValueError("Agenda contains an invalid control character.")
+        if type(reset_requests) is not bool or reset_requests and source != 'user':
+            raise ValueError('Only the user can reset historical request eligibility.')
         if disposition is not None:
             from .goal_review import validate_change
             validate_change(dict(text=text, disposition=disposition, reason=reason,
@@ -842,6 +865,13 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
                              "a.source AS source,a.provenance AS provenance,a.created_at AS created_at,a.activity_id AS activity_id ORDER BY a.seq DESC LIMIT 1")
             if expected_agenda_id is not None and (previous[0]['id'] if previous else '') != expected_agenda_id:
                 raise ValueError('The agenda changed before the planned update. Reassess the current work.')
+            self.harness_check_agenda_management(conn, previous[0] if previous else None,
+                focus_id=work_item_id, source='agent' if source == 'reflection' else 'user')
+            if source == 'reflection':
+                from .work_eligibility import assert_work_eligible, assert_goal_eligible, _snapshot
+                assert_work_eligible(self, activity=activity if activity_id else None, conn=conn)
+                if text.strip():
+                    assert_goal_eligible(text, _snapshot(conn))
             if disposition is not None:
                 prior = previous[0] if previous else {'id': '', 'text': '', 'source': 'none'}
                 if prior['text'] and prior['source'] not in {'reflection', 'user'}:
@@ -870,7 +900,11 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
                     activity['context']['goal_change_request'] = request
                     self._save_activity(conn, activity)
                 if work_item_id:
-                    self._sync_agenda_work_item(conn, prior, prior, focus_id=work_item_id)
+                    self._sync_agenda_work_item(conn, prior, prior, focus_id=work_item_id,
+                                               actor='agent' if source == 'reflection' else 'user')
+                if reset_requests:
+                    from .work_eligibility import record_work_reset
+                    record_work_reset(self, conn=conn, reason='user_agenda_reset')
                 return receipt
             if source == 'reflection' and previous and not text.strip() and disposition not in ('park', 'abandon'):
                 from .draft_followthrough import require_review_for_close
@@ -882,7 +916,11 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
                 _rows(conn, "MATCH (a:AgendaRevision {id:$id}),(p:AgendaRevision {id:$previous}) CREATE (a)-[:PREVIOUS_AGENDA]->(p)", {"id":row["id"], "previous":previous[0]["id"]})
                 consume_resumed(conn, text)
             self._sync_agenda_work_item(conn, row, previous[0] if previous else None,
-                                       disposition=disposition, focus_id=work_item_id)
+                                       disposition=disposition, focus_id=work_item_id,
+                                       actor='agent' if source == 'reflection' else 'user')
+            if reset_requests:
+                from .work_eligibility import record_work_reset
+                record_work_reset(self, conn=conn, reason='user_agenda_reset')
         if disposition is not None:
             row.update(disposition=disposition, previous_agenda_id=prior['id'], previous_goal=prior['text'],
                        reason=reason, evidence_ids=evidence_ids)
@@ -890,7 +928,7 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
 
     def reset_agenda(self, source="user"):
         """Append an empty revision; previous preferences remain recoverable."""
-        return self.update_agenda("", source=source)
+        return self.update_agenda("", source=source, reset_requests=source == 'user')
 
     def recover_activities(self, *, now=None):
         """Explicit startup recovery; merely reading history never changes status."""
@@ -931,6 +969,8 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
         purge_run_journals(self)
         with self._operation(write=True) as conn:
             purge_draft_exports(self)
+            from .work_eligibility import record_work_reset
+            record_work_reset(self, conn=conn, reason='user_memory_reset')
             reset_trash_memory(conn)
             counts = {}
             for table in ("KnowledgeClaim", "KnowledgeEntity", "KnowledgeType"):

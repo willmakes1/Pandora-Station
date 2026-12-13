@@ -152,7 +152,8 @@ class OmniClient(OllamaClient):
             if self._process and self._process.poll() is None and self._launch_key == key:
                 return
             self._stop_process()
-            env = dict(os.environ, CUDA_VISIBLE_DEVICES=','.join(key[1:3]),
+            from .config import profile_environment
+            env = dict(profile_environment(), CUDA_VISIBLE_DEVICES=','.join(key[1:3]),
                        CUDA_DEVICE_ORDER='PCI_BUS_ID', PYTHONUTF8='1', PYTHONUNBUFFERED='1',
                        HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_DATASETS_OFFLINE='1',
                        HF_HUB_DISABLE_TELEMETRY='1', TOKENIZERS_PARALLELISM='false',

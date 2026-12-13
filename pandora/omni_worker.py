@@ -22,7 +22,11 @@ import traceback
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / 'user_data'
+try:
+    from .agent_profiles import startup_paths
+except ImportError:
+    from agent_profiles import startup_paths
+DATA = startup_paths(ROOT)[0]
 MODEL_TYPE = 'qwen3_omni_moe'
 PINNED_TRANSFORMERS = '4.57.3'
 PINNED_RUNTIME = {'transformers': PINNED_TRANSFORMERS, 'torch': '2.7.1+cu118',

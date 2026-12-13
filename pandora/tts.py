@@ -27,6 +27,12 @@ class TTSSetupError(RuntimeError):
     """An actionable model, dependency, or local service setup failure."""
 
 
+def _speech_setup_hint():
+    return ('Run bash Pandora.command speech; select .venv-kokoro/bin/python and CPU speech.'
+            if sys.platform == 'darwin' else
+            'Run Pandora.cmd and choose Speech; select .venv-kokoro/Scripts/python.exe for live speech.')
+
+
 @dataclass(frozen=True)
 class AudioChunk:
     samples: np.ndarray
@@ -983,9 +989,9 @@ class KokoroEngine:
             from kokoro import KModel, KPipeline
             from misaki import en
         except ImportError as exc:
-            raise TTSSetupError("Kokoro's local runtime is missing. Run Pandora.cmd and choose Speech, then select .venv-kokoro/Scripts/python.exe for live speech.") from exc
+            raise TTSSetupError("Kokoro's local runtime is missing. " + _speech_setup_hint()) from exc
         if not spacy.util.is_package("en_core_web_sm"):
-            raise TTSSetupError("The local en_core_web_sm English package is missing. Run Pandora.cmd and choose Speech; inference never installs packages.")
+            raise TTSSetupError("The local en_core_web_sm English package is missing; inference never installs packages. " + _speech_setup_hint())
         self.torch, self.spacy, self.en, self.pipeline_class = torch, spacy, en, KPipeline
         self.device = _device(settings)
         self.model = KModel(repo_id="hexgrad/Kokoro-82M", config=str(config), model=str(weights)).to(self.device).eval()
@@ -999,7 +1005,7 @@ class KokoroEngine:
             # Misaki otherwise invokes pip for spaCy, or loads an extra Bart
             # model when eSpeak is unavailable. Neither is an inference action.
             def no_download(*args, **kwargs):
-                raise TTSSetupError("Kokoro's local English/eSpeak resources are incomplete. Run Pandora.cmd and choose Speech; automatic downloads are disabled.")
+                raise TTSSetupError("Kokoro's local English/eSpeak resources are incomplete; automatic downloads are disabled. " + _speech_setup_hint())
             original_download = self.spacy.cli.download
             original_fallback = self.en.FallbackNetwork
             self.spacy.cli.download = no_download

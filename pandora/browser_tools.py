@@ -138,7 +138,7 @@ def execute_browser_tool(params, *, activity_id, cancel, controller, authorize=N
     if png:
         result['screenshot'] = {'sha256': hashlib.sha256(png).hexdigest(), 'bytes': len(png),
                                 'stored': False, 'visible_in': 'Agent Browser'}
-        if not cancel.is_set() and params.get('analyze', operation == 'browser_open'):
+        if result.get('ok') is not False and not cancel.is_set() and params.get('analyze', operation == 'browser_open'):
             try:
                 result['visual_review'] = review_browser_image(png, params.get('goal', ''),
                     controller=controller, cancel=cancel, check=check)
@@ -150,7 +150,7 @@ def execute_browser_tool(params, *, activity_id, cancel, controller, authorize=N
                 result['visual_review'] = {'status': 'unavailable', 'error': str(exc), 'retry': 'browser_observe with analyze=true'}
     # The operation has already happened. A later cancellation or revoked
     # permission must not erase its receipt and invite a duplicate submission.
-    return dict(ok=True, operation=operation, result=result,
+    return dict(ok=result.get('ok') is not False, operation=operation, result=result,
         actor='harley-pc', request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
         session_id=service.snapshot().get('session_id') or str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:agent-browser')),
         execution_scope='operator_allowed_web_session', correctness_verified=False)

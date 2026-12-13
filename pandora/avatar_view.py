@@ -1,5 +1,6 @@
 """Offline character stage. Browser receives only bounded presentation data."""
 from __future__ import annotations
+from .config import DATA
 
 import json
 import mimetypes
@@ -54,15 +55,10 @@ def configure_avatar_renderer() -> None:
 
 
 def retire_webengine_view(view, page, profile):
-    """Retire native objects in order and report their completed destruction.
-
-    A parent's child-destruction order is independent of deleteLater ordering.
-    In particular, deleting AvatarWidget can otherwise destroy its profile
-    before the view/page, even after both have been scheduled for retirement.
-    """
+    """Retire native objects in order and report their completed destruction."""
     completed = threading.Event()
-    # setParent(None) transfers ownership back to Python. Keep the wrappers
-    # alive until the caller observes completion, even if AvatarWidget dies.
+    # Reparenting transfers ownership back to Python; retain the wrappers until
+    # the GUI observes completion, even if the avatar parent is deleted first.
     completed._webengine_owners = (view, page, profile)
     if profile is not None:
         profile.setParent(None)
@@ -194,12 +190,12 @@ class AvatarWidget(QWidget):
         self.popout = None
         self.desktop_overlay = None
         self.desktop_active = False
-        self.desktop_preferences = DesktopPreferences.load(ROOT / "user_data/avatar_desktop.json")
+        self.desktop_preferences = DesktopPreferences.load(DATA / "avatar_desktop.json")
         self.last_state = {}
         self.speaking = False
         self.outfit = DEFAULT_OUTFIT
         self.designed_revision = None
-        self.wardrobe_path = Path(appearance_path) if appearance_path is not None else ROOT / 'user_data/avatar_wardrobe.json'
+        self.wardrobe_path = Path(appearance_path) if appearance_path is not None else DATA / 'avatar_wardrobe.json'
         wardrobe = load_wardrobe(self.wardrobe_path)
         self.requested_outfit = selection_token(wardrobe['items'])
         self.palette_defaults = wardrobe['defaults']
@@ -399,7 +395,7 @@ class AvatarWidget(QWidget):
     @staticmethod
     def _load_motion_strength():
         try:
-            value = json.loads((ROOT / "user_data/avatar_motion.json").read_text()).get("strength", .55)
+            value = json.loads((DATA / "avatar_motion.json").read_text()).get("strength", .55)
             return round(max(0, min(1, float(value))) * 100)
         except (OSError, ValueError, TypeError, OverflowError):
             return 55
@@ -414,7 +410,7 @@ class AvatarWidget(QWidget):
         from .config import atomic_json
         context = getattr(self, '_motion_save_context', None) or appearance_provenance('avatar_motion_slider', self)
         with modification_context(**context):
-            atomic_json(ROOT / "user_data/avatar_motion.json", {"strength": self.physics.value() / 100})
+            atomic_json(DATA / "avatar_motion.json", {"strength": self.physics.value() / 100})
 
     def _desktop_preferences_changed(self, *_args):
         self._desktop_save_context = appearance_provenance('avatar_desktop_slider', self)
@@ -429,7 +425,7 @@ class AvatarWidget(QWidget):
     def _save_desktop_preferences(self):
         context = getattr(self, '_desktop_save_context', None) or appearance_provenance('avatar_desktop_slider', self)
         with modification_context(**context):
-            self.desktop_preferences.save(ROOT / "user_data/avatar_desktop.json")
+            self.desktop_preferences.save(DATA / "avatar_desktop.json")
 
     def _toggle_desktop(self, enabled):
         if enabled:

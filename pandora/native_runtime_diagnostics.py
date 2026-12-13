@@ -252,6 +252,14 @@ def persist_failure(metadata, log, *, event, exit_code=None, pid=None, error=Non
         record['exit_code_hex'] = f'0x{exit_code & 0xffffffff:08X}' if type(exit_code) is int else None
         if error is not None:
             record['exception_type'] = _label(type(error).__name__)
+            kind = getattr(error, 'failure_kind', None)
+            if isinstance(kind, str) and kind in {'response_format', 'configuration', 'context', 'transport', 'timeout'}:
+                record['failure_kind'] = kind
+            summary = getattr(error, 'response_validation_summary', None)
+            if isinstance(summary, dict):
+                from .generation_diagnostics import _validation_receipt
+                _validation_receipt({'agent_structured_validation': 'rejected',
+                                     'agent_response_validation_summary': summary}, record)
             cause = error
             for _ in range(5):
                 for key in ('errno', 'winerror'):

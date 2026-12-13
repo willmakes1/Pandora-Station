@@ -16,11 +16,11 @@ VERSION = 1
 MAX_PACKAGE_BYTES = 32 * 1024**2
 PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_enabled',
     'autonomous_decisions', 'reflection_allow_skills', 'reflection_allow_learning',
-    'reflection_allow_images', 'reflection_allow_knowledge', 'enable_thinking',
+    'reflection_allow_images', 'reflection_allow_knowledge', 'reflection_allow_research', 'enable_thinking',
     'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_temperature',
     'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_qwen4_engine', 'agent_strata_prompt_cache', 'agent_strata_helper_cache_mib',
-    'agent_qwen4_mtp', 'agent_reasoning_effort'})
-TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_evidence', 'structured_response',
+    'agent_qwen4_mtp', 'agent_reasoning_effort', 'visual_trial_workflow', 'character_limits', 'workspace_read_chars'})
+TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_workflow', 'visual_evidence', 'structured_response', 'schema_correction',
     'blender_scene_contract', 'design_contract', 'document_contract', 'fabrication_contract',
     'action_sequences', 'workspace_sequences', 'planning_reasoning', 'idle_evidence', 'prompt_layout'})
 _HASH = re.compile(r'[a-f0-9]{64}')
@@ -28,6 +28,9 @@ _BLOCKED_KEYS = frozenset({'agenda_id', 'project_id', 'session_id', 'speaker_id'
     'activity_ids', 'evidence_ids', 'reference_id', 'reference_ids', 'image_id', 'image_ids',
     'input_ref', 'from_test', 'from_tests', 'proposal_id', 'api_key', 'password', 'token',
     'access_token', 'private_key', 'wallet', 'wallet_address', 'ssh', 'credentials'})
+_BLOCKED_KEYS |= frozenset({'task_id', 'from_run_id', 'active_run_id', 'credential_id',
+                          'candidate_id', 'assessment_id', 'phase_state', 'run_inputs'})
+WORKFLOW_FEATURES = {'phase_guidance': 1, 'parameter_bindings': 1, 'workflow_lifecycle': 1}
 _PATH_KEYS = frozenset({'path', 'source_path', 'output_path', 'scene_input', 'reference_path',
     'scene_path', 'file', 'filename', 'required_files'})
 _PERSONAL_ACTIONS = frozenset({'update_agenda', 'update_knowledge', 'remove_knowledge', 'remove_artifact',
@@ -38,7 +41,7 @@ _PATTERNS = {
     'credential': re.compile(r'(?i)(?:\bsk-[A-Za-z0-9_-]{16,}|\b(?:ghp_|github_pat_|hf_)[A-Za-z0-9_]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[A-Z0-9]{16}\b|(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*[\"\x27][^\"\x27]{6,})'),
     'signed_token': re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'),
     'wallet_address': re.compile(r'\b(?:bc1[a-z0-9]{25,90}|0x[a-fA-F0-9]{40})\b'),
-    'personal_reference': re.compile(r'(?i)\b(?:(?:Mr|Mrs|Ms|Mx|Dr)\.?\s+[A-Z][A-Za-z\x27-]*|personal relationship|personal relationship)\b'),
+    'personal_reference': re.compile(r'(?i)\b(?:(?:Mr|Mrs|Ms|Mx|Dr)\.?\s+[A-Z][A-Za-z\x27-]*|boyfriend|girlfriend)\b'),
     'embedded_image_or_binary': re.compile(r'data:(?:image|audio|video|application)/[^;]+;base64,', re.I),
     'url_credentials': re.compile(r'https?://[^\s/:]+:[^\s/@]+@', re.I),
 }
@@ -72,6 +75,8 @@ def _scan(value, path=''):
                     if isinstance(embedded, (dict, list)):
                         visit(embedded, pointer + '/encoded_json')
         elif isinstance(item, dict):
+            if item.get('mode') in {'upsert', 'assess'} and item.get('records'):
+                issues.append({'code': 'embedded_research_records', 'path': pointer})
             if item.get('action') in _PERSONAL_ACTIONS:
                 issues.append({'code': 'personal_or_project_action', 'path': pointer + '/action'})
             for name, child in item.items():
@@ -91,6 +96,22 @@ def _templates():
 
 def _skill_def(row):
     return {key: deepcopy(row[key]) for key in ('id', 'name', 'description', 'steps', 'code') if key in row}
+
+
+def _workflow_def(row):
+    # Ownership, editor identities, local lineage and import receipts stay local.
+    value = {key: deepcopy(row[key]) for key in ('id', 'title', 'description', 'graph') if key in row}
+    value['lifecycle'] = row.get('lifecycle', 'active')
+    return value
+
+
+def _same_definition(prior, entry):
+    if prior['content_sha256'] == entry['content_sha256']:
+        return True
+    # Older packages omit lifecycle. Their meaning is active, not a conflict
+    # with an otherwise identical active local definition.
+    return (entry['kind'] == prior['kind'] == 'workflow'
+            and _workflow_def(prior['value']) == _workflow_def(entry['value']))
 
 
 def _all_skills(memory):
@@ -116,7 +137,7 @@ def inventory(memory, settings):
         add('skill', row['id'], _skill_def(row), row['revision'], row['name'])
     if memory._graph is not None or memory.path.exists():
         for row in memory.harness_all_records('workflows'):
-            add('workflow', row['id'], {key: deepcopy(row[key]) for key in ('id', 'title', 'description', 'graph') if key in row}, row['revision'], row['title'])
+            add('workflow', row['id'], _workflow_def(row), row['revision'], row['title'])
     for key, row in _templates().items():
         if row.get('override_revision', 0) > 0:
             add('template', key, {'id': key, 'value': deepcopy(row['value']), 'source_hash': row['source_hash']}, row['override_revision'], row['title'])
@@ -131,16 +152,23 @@ def inventory(memory, settings):
         'items': rows, 'default_selection': [row['id'] for row in rows if row['default_selected']],
         'warnings': ['Review all selected code and prompt text. Pattern scanning cannot guarantee anonymization or detect every secret.',
                      'Packages exclude agent persona, projects, memory, trial data, models and machine-specific device settings.',
-                     'Imported skills start disabled. Settings and template recommendations require the normal explicit application step.']}
+                     'Imported workflows start user-managed; grant agent editing per workflow in Settings if wanted. Imported skills start disabled. Settings and template recommendations require the normal explicit application step.']}
 
 
 def _requirements(items):
     from .workspace_registry import operation_schema
     from .capability_registry import parameter_schema
     operations, actions, javascript = set(), set(), False
+    workflow_features = {}
     for item in items:
         value = item['value']
         if item['kind'] == 'workflow':
+            if 'lifecycle' in value:
+                workflow_features['workflow_lifecycle'] = 1
+            if value['graph'].get('phase'):
+                workflow_features['phase_guidance'] = 1
+            if any(n.get('bindings') for n in value['graph']['nodes']):
+                workflow_features['parameter_bindings'] = 1
             operations.update(n['parameters']['operation'] for n in value['graph']['nodes'] if n['kind'] == 'operation')
         elif item['kind'] == 'skill':
             javascript |= 'code' in value
@@ -153,7 +181,8 @@ def _requirements(items):
             # declared unknown, never advertised as statically proven compatible.
             if 'code' in value:
                 operations.update(re.findall(r'[\"\x27]?operation[\"\x27]?\s*:\s*[\"\x27]([a-z_]+)[\"\x27]', value['code']))
-    return {'workspace_operations': {name: _hash(operation_schema(name)) for name in sorted(operations)},
+    return {**({'workflow_features': workflow_features} if workflow_features else {}),
+            'workspace_operations': {name: _hash(operation_schema(name)) for name in sorted(operations)},
             'primitive_actions': {name: _hash(parameter_schema(name)) for name in sorted(actions)},
             'sandbox_javascript': javascript, 'dynamic_javascript_actions_need_runtime_validation': javascript}
 
@@ -243,8 +272,10 @@ def _validate_entry(item, settings, templates):
     elif kind == 'workflow':
         from .harness_store import validate_workflow, identifier
         identifier(ident)
-        if not isinstance(value, dict) or set(value) - {'id', 'title', 'description', 'graph'} or value.get('id') != ident:
+        if not isinstance(value, dict) or set(value) - {'id', 'title', 'description', 'graph', 'lifecycle'} or value.get('id') != ident:
             raise ValueError('Workflow identity or fields are invalid.')
+        if value.get('lifecycle', 'active') not in ('draft', 'active', 'archived'):
+            raise ValueError('Workflow lifecycle must be draft, active or archived.')
         if not isinstance(value.get('title'), str) or not value['title'].strip() or not isinstance(value.get('description', ''), str):
             raise ValueError('Workflow title/description must be text.')
         validate_workflow(value.get('graph'))
@@ -284,9 +315,16 @@ def preview_import(memory, settings, path):
     templates = _templates()
     items, seen, incompatible, conflicts, policy, overrides = [], set(), [], [], {}, []
     required = package['requirements']
-    allowed_requirements = {'workspace_operations', 'primitive_actions', 'sandbox_javascript', 'dynamic_javascript_actions_need_runtime_validation', 'minimum_context'}
+    allowed_requirements = {'workspace_operations', 'primitive_actions', 'sandbox_javascript', 'dynamic_javascript_actions_need_runtime_validation', 'minimum_context', 'workflow_features'}
     if set(required) - allowed_requirements:
         raise ValueError('Unsupported package requirement fields.')
+    features = required.get('workflow_features', {})
+    if not isinstance(features, dict):
+        raise ValueError('Workflow features must map capability names to versions.')
+    for name, version in features.items():
+        if type(version) is not int or WORKFLOW_FEATURES.get(name) != version:
+            incompatible.append({'id': 'workflow_feature:' + name,
+                'reason': 'Required workflow capability/version is unavailable; update Pandora before importing.'})
     for key in ('sandbox_javascript', 'dynamic_javascript_actions_need_runtime_validation'):
         if type(required.get(key)) is not bool:
             raise ValueError('JavaScript requirements must be explicit booleans.')
@@ -315,7 +353,7 @@ def preview_import(memory, settings, path):
                 raise ValueError('Duplicate portable item identifier.')
             seen.add(entry['id'])
             prior = by_id.get(entry['id'])
-            status = 'new' if prior is None else 'identical' if prior['content_sha256'] == entry['content_sha256'] else 'conflict'
+            status = 'new' if prior is None else 'identical' if _same_definition(prior, entry) else 'conflict'
             if entry['kind'] == 'setting' and status != 'identical':
                 status = 'recommended'
                 policy[entry['id'].partition(':')[2]] = entry['value']
@@ -333,7 +371,8 @@ def preview_import(memory, settings, path):
         items.append(result)
     try:
         actual_requirements = _requirements([r for r in package['items'] if isinstance(r, dict)])
-        if any(actual_requirements.get(key) != required.get(key) for key in actual_requirements):
+        if (any(actual_requirements.get(key) != required.get(key) for key in actual_requirements)
+                or actual_requirements.get('workflow_features', {}) != features):
             incompatible.append({'id': 'manifest', 'reason': 'Declared requirements do not match the included definitions.'})
     except (KeyError, ValueError, TypeError):
         incompatible.append({'id': 'manifest', 'reason': 'Unable to validate required host contracts.'})
@@ -380,7 +419,10 @@ def import_package(memory, settings, path, *, expected_snapshot, expected_packag
                     imported.append({'id': item['id'], 'enabled': False, 'local_revision': saved['revision'],
                                      'source_revision': item['source_revision'], 'content_sha256': item['content_sha256']})
                 elif item['kind'] == 'workflow':
-                    saved = memory.save_harness_workflow(item['value'], expected_revision=0, source='user')
+                    saved = memory.save_harness_workflow(item['value'] | {'managed_by': 'user'}, expected_revision=0, source='user',
+                        provenance={'origin': 'imported', 'package': {
+                            'id': preview['package_sha256'], 'item_id': item['id'],
+                            'source_revision': item['source_revision'], 'content_sha256': item['content_sha256']}})
                     imported.append({'id': item['id'], 'executed': False, 'local_revision': saved['revision'],
                                      'source_revision': item['source_revision'], 'content_sha256': item['content_sha256']})
                 elif item['kind'] == 'setting':

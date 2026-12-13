@@ -1,4 +1,4 @@
-"""Owner-requested product interests and source-attributed printer constraints.
+"""Example product directions and source-attributed printer constraints.
 
 These are context and design checks, not permission to sell or operate hardware.
 """
@@ -9,7 +9,7 @@ import math
 PRINTER_PROFILE = {
     'id': 'elegoo-centauri-carbon',
     'model': 'ELEGOO Centauri Carbon (original model)',
-    'ownership_source': 'Example printer profile only; no printer ownership is assumed for this installation. Configure the actual printer before slicing.',
+    'ownership_source': 'Example printer profile only; configure the actual printer before slicing.',
     'technology': 'FDM',
     'build_volume_mm': [256.0, 256.0, 256.0],
     'max_nozzle_c': 320,

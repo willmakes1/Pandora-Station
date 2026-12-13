@@ -16,6 +16,7 @@ from .qwen_reasoned_tools import QwenReasonedToolClient
 from .harness_templates import compile_provider_request
 from .structured_json import StructuredJSONError, parse_structured_json
 from .structured_response import public_response_diagnostic, schema_diagnostics
+from .schema_presentation import compact_schema_for_prompt
 
 
 def _only_object_schema(schema):
@@ -50,19 +51,25 @@ def _schema_copy(schema):
     return schema
 
 
-def _schema_prompt_messages(messages, schema):
-    """Keep Strata 0.2.26's exact model-facing contract, validate on the host.
+def _schema_prompt_messages(messages, schema, *, metrics=None):
+    """Present an equivalent compact contract; validate the original on the host.
 
     Upstream structured_chunks drops invalid PUBLIC replies before sending
-    them, leaving repair blind. Moving only that final gate here preserves the
-    prompt while the ordinary SSE transport separates reasoning from content.
+    them, leaving repair blind. The ordinary SSE transport separates reasoning
+    from content. Shared object-branch rules are factored only for prompt text;
+    provider validation and native grammar schemas remain unchanged.
     Never yield executable output before _structured_json validates it.
     """
+    schema_text = json.dumps(compact_schema_for_prompt(schema), ensure_ascii=False,
+                             allow_nan=False, separators=(",", ":"))
+    if metrics is not None:
+        original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+        metrics['agent_schema_characters_saved'] = original_chars - len(schema_text)
     directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching the JSON Schema below. "
                  "No Markdown, headings, code fences, commentary, or text outside the JSON. "
                  "Use every required field, correct types, and only allowed fields. "
                  "Put all requested writing inside the appropriate JSON string fields.\nJSON Schema:\n" +
-                 json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+                 schema_text)
     messages = deepcopy(messages)
     if not messages:
         raise LocalServiceError('Structured Strata requests require messages.', failure_kind='configuration')
@@ -318,7 +325,7 @@ class StrataToolClient(QwenReasonedToolClient):
                 raise LocalServiceError('Unsupported Strata structured-output contract.', failure_kind='configuration')
             schema = _schema_copy(wrapper['schema'])
             before_schema = _text_characters(payload['messages'])
-            payload['messages'] = _schema_prompt_messages(payload['messages'], schema)
+            payload['messages'] = _schema_prompt_messages(payload['messages'], schema, metrics=self.last_metrics)
             _check_complete_request(payload['messages'], self.sampling, visual=self.supports_images)
             submitted = _text_characters(payload['messages'])
             self.last_metrics['agent_submitted_text_characters'] = submitted
@@ -376,6 +383,8 @@ class StrataToolClient(QwenReasonedToolClient):
                     failure.response_validation = _provider_validation(error.get('message'), kwargs['response_schema'])
                     self.last_metrics['agent_response_validation'] = deepcopy(failure.response_validation)
                     self.last_metrics['agent_structured_validation'] = 'rejected'
+                    from .generation_diagnostics import record_structured_result
+                    record_structured_result(self, error=failure, schema=kwargs['response_schema'])
                     # The chained provider exception can contain the entire
                     # rejected answer. Keep it out of persisted tracebacks.
                     raise failure from None
@@ -449,8 +458,12 @@ class StrataToolClient(QwenReasonedToolClient):
                 failure.public_response = raw
                 failure.response_validation = validation
                 self.last_metrics['agent_response_validation'] = deepcopy(failure.response_validation)
+                from .generation_diagnostics import record_structured_result
+                record_structured_result(self, error=failure, schema=schema)
                 raise failure from None
             self.last_metrics['agent_structured_validation'] = 'accepted'
+            from .generation_diagnostics import record_structured_result
+            record_structured_result(self)
             return value
         finally:
             self._active_cancel = None
@@ -531,6 +544,8 @@ class StrataToolClient(QwenReasonedToolClient):
         from .reflection_grammar import IDLE_PLAN_ACTIONS, IDLE_APPRAISAL_FIELDS, is_pinned_draft_correction
         from .reflection import validate_plan
         from .tool_grounding import validate_catalog, available_route_actions, validate_grounded_call
+        from .operation_routes import pinned_operation, validate_operation_binding
+        operation = pinned_operation(actions)
         catalog = validate_catalog(catalog)
         catalog.setdefault('test_suites', [])
         names = IDLE_PLAN_ACTIONS if actions is None else actions
@@ -545,13 +560,14 @@ class StrataToolClient(QwenReasonedToolClient):
             key: {'type': 'number', 'minimum': -.08, 'maximum': .08} for key in IDLE_APPRAISAL_FIELDS},
             'additionalProperties': False}
         schema = {'type': 'object', 'anyOf': [_object_schema(
-            intent={'type': 'string', 'minLength': 1, 'maxLength': 96 if pinned else 400},
+            intent={'type': 'string', 'minLength': 1, **({'maxLength': 96} if pinned else {})},
             action={'type': 'string', 'enum': [name]},
-            parameters=_grounded_parameters(name, catalog, idle=True), appraisal=appraisal,
-            summary={'type': 'string', 'minLength': 1, 'maxLength': 160 if pinned else 1200}) for name in names]}
+            parameters=_grounded_parameters(name, catalog, operation=operation, idle=True), appraisal=appraisal,
+            summary={'type': 'string', 'minLength': 1, **({'maxLength': 160} if pinned else {})}) for name in names]}
         value = self._structured_json(model, messages, cancel, schema)
         if value is not None and not cancel.is_set():
             value = validate_plan(value)
+            validate_operation_binding(value, operation)
             validate_grounded_call({'action': value['action'], 'parameters': value['parameters']}, catalog)
             yield json.dumps(value, ensure_ascii=False)
 

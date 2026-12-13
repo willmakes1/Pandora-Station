@@ -6,6 +6,7 @@ semantic validators; ordinary action fields are constrained for every adapter.
 """
 from copy import deepcopy
 from .workspace_registry import WORKSPACE_REGISTRY, operation_schema
+from .agenda_limits import MAX_AGENDA_CHARS
 
 S={'type':'string'}; I={'type':'integer','minimum':0}; B={'type':'boolean'}; N={'type':'number'}
 O={'type':'object'}
@@ -19,6 +20,7 @@ def variants(*rows):return {'anyOf':list(rows)}
 
 
 def parameter_schema(action, *, operation=None, catalog=None, idle=False):
+    from .limits_policy import limit_value
     from .self_inspection import SECTIONS
     from .avatar_commands import available_clips
     ident={'id':S,'revision':dict(I,minimum=1)}
@@ -27,7 +29,7 @@ def parameter_schema(action, *, operation=None, catalog=None, idle=False):
     skill={'id':S,'name':text(120),'description':text(1000),'expected_revision':I}
     schema={
       'mini_task':operation_schema(operation) if operation else variants(*(operation_schema(n) for n in WORKSPACE_REGISTRY)),
-      'read_self':obj({'section':enum(*sorted(SECTIONS))},{'query':text(300),'id':S,'offset':I,'limit':dict(I,minimum=1,maximum=10),'pointer':S,'compare_to':S,'view':enum('fields')}),
+      'read_self':obj({'section':enum(*sorted(SECTIONS))},{'query':text(limit_value('query_chars')),'id':S,'offset':I,'limit':dict(I,minimum=1,maximum=10),'pointer':S,'compare_to':S,'view':enum('fields','records'),'fields':dict(arr(text(100),1,20),uniqueItems=True)}),
       'read_skill':obj(ident),'run_skill':variants(obj(ident,{'input':O}),obj(dict(ident,input_ref=S))),
       'test_skill':tests,
       'update_skill':variants(obj(dict(skill,code=text(262144)),{'from_test':S}),obj(dict(skill,steps=arr(obj({'action':S,'parameters':O}),1,4)),{'from_test':S}),
@@ -40,14 +42,14 @@ def parameter_schema(action, *, operation=None, catalog=None, idle=False):
           obj({'operation':enum('compare'),'id':S,'activity_ids':arr(S,1,12)}),obj({'operation':enum('plan')},{'goal':S}),
           obj({'operation':enum('request','review'),'id':S,'revision':I,'goal':S}),obj({'operation':enum('consult'),'goal':S},{'draft_id':S}),
           obj({'operation':enum('inspect'),'id':S},{'offset':I}),obj({'operation':enum('cancel','delete'),'id':S})),
-      'update_agenda':variants(obj({'text':text(2000)}),obj({'text':text(2000),'disposition':enum('choose','revise','park','abandon'),'reason':S,'evidence_ids':arr(S,maximum=16),'expected_agenda_id':S})),
+      'update_agenda':variants(obj({'text':text(limit_value('agenda_chars'))}),obj({'text':text(limit_value('agenda_chars')),'disposition':enum('choose','revise','park','abandon'),'reason':S,'evidence_ids':arr(S,maximum=16),'expected_agenda_id':S})),
       'update_knowledge':obj({'patch':obj({'types':arr(O,maximum=6),'entities':arr(O,maximum=6),'claims':arr(O,maximum=6)})}),
-      'read_knowledge':obj({'query':S,'limit':dict(I,minimum=1,maximum=10)}),
-      'write_draft':variants(obj({'title':text(120),'text':text(262144)},{'revises':S}),obj({'title':text(120),'from_skill_result':S,'source_sha256':S},{'revises':S})),
+      'read_knowledge':obj({'query':text(limit_value('query_chars')),'limit':dict(I,minimum=1,maximum=10)}),
+      'write_draft':variants(obj({'title':text(120),'text':text(limit_value('draft_text_chars'))},{'revises':S}),obj({'title':text(120),'from_skill_result':S,'source_sha256':S},{'revises':S})),
       'export_draft':obj({'id':S}),'show_image':obj({'id':S}),'remove_artifact':obj({'id':S}),
       'remove_skill':obj({'id':S,'expected_revision':I}),'remove_knowledge':obj({'kind':enum('claim','entity','type'),'id':S}),
       'generate_image':obj({'prompt':text()},{'use_references':B}),'image_draft':obj({'prompt':text()}),
-      'journal':obj({'text':text(262144)}),'speak':obj({'text':text(400)}),'ask_user':obj({'text':text(400)},{'options':arr(S,1,12)}),
+      'journal':obj({'text':text(limit_value('draft_text_chars'))}),'speak':obj({'text':text(400)}),'ask_user':obj({'text':text(400)},{'options':arr(S,1,12)}),
         'wait':obj({'seconds':dict(N,minimum=1,maximum=300)}),'gesture':obj({'clip':enum(*available_clips()),'duration':dict(N,minimum=.25,maximum=2**31-1)}),
       'walk':obj({'x':dict(N,minimum=-2,maximum=2),'z':dict(N,minimum=-2,maximum=2),'duration':dict(N,minimum=.25,maximum=8)}),
       'change_outfit':variants(obj({'outfit':S}),obj({'top':S,'bottom':S})),

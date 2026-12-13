@@ -1,5 +1,10 @@
-"""No-model desktop smoke for a clean checkout; never load a user's settings."""
+"""Native desktop/profile check using only disposable data and no model weights.
+
+Run on Windows, Apple Silicon and Intel macOS. Real inference, microphone
+permissions and VM execution require separate platform evidence.
+"""
 from pathlib import Path
+import json
 import os
 import sys
 import tempfile
@@ -9,40 +14,65 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 
 def main():
-    import kuzu
-    import quickjs
-    from pandora.avatar_view import configure_avatar_renderer
-    configure_avatar_renderer()
-    from PyQt6.QtWidgets import QApplication
-    from pandora.gui import MainWindow
-    import pandora.app  # Import the full controller without starting autonomous work.
-    from pandora.portable_setup import build_setup_plan, detect_hardware
-    with tempfile.TemporaryDirectory(prefix='pandora-macos-smoke-') as temp:
-        db = kuzu.Database(str(Path(temp) / 'graph'), buffer_pool_size=64 * 1024**2)
+    with tempfile.TemporaryDirectory(prefix='pandora-desktop-smoke-') as temp:
+        root = Path(temp).resolve()
+        # Freeze the profile before importing any application module. Never
+        # monkeypatch DATA after consumers have bound their storage roots.
+        os.environ['PANDORA_STATION_HOME'] = str(root / 'station')
+        os.environ['PANDORA_AGENT_PROFILE'] = 'default'
+        import kuzu
+        import quickjs
+        from pandora import config
+        from pandora.agent_profiles import ProfileStore, ProfileLease
+        from pandora.agent_archive import export_archive, import_archive
+        from pandora.avatar_view import configure_avatar_renderer
+        from pandora.portable_setup import build_setup_plan, detect_hardware
+        assert config.PROFILE_ID == 'default'
+        assert config.DATA.is_relative_to(root)
+        store = ProfileStore()
+        original = store.create('Smoke source')
+        data = Path(original['data_root']); (data / 'memory').mkdir()
+        db = kuzu.Database(str(data / 'memory/pandora.kuzu'), buffer_pool_size=64 * 1024**2)
         conn = kuzu.Connection(db)
         result = conn.execute('RETURN 1 AS value')
         assert result.get_next()[0] == 1
-        result.close()
-        conn.close()
-        db.close()
+        result.close(); conn.close(); db.close()
+        (data / 'fixture.bin').write_bytes(bytes(range(256)))
+        archive = root / 'fixture.pandora-agent'
+        export_archive(store, original['id'], archive)
+        imported = import_archive(store, archive, 'Smoke restored')
+        restored = Path(imported['data_root'])
+        assert (restored / 'fixture.bin').read_bytes() == bytes(range(256))
+        assert store.selected_id() == 'default'
+        assert imported['restore_review_required'] and imported['sandbox_state'] == 'not_configured'
+        with ProfileLease(data):
+            try:
+                export_archive(store, original['id'], root / 'must-not-export.pandora-agent')
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('A profile in use was exported')
         assert quickjs.Context().eval('6 * 7') == 42
-        # Redirect settings before construction; no models, VM or app controller.
-        import pandora.config as config
-        import pandora.gui as gui
-        config.DATA = Path(temp)
-        if hasattr(gui, 'DATA'):
-            gui.DATA = Path(temp)
+        configure_avatar_renderer()
+        from PyQt6.QtWidgets import QApplication
+        from pandora.gui import MainWindow
+        from pandora.agent_profiles_ui import AgentProfilesDialog
+        import pandora.app  # Import controller, never activate it.
         application = QApplication.instance() or QApplication([])
-        window = MainWindow()
-        window.apply_settings(config.load_settings())
-        assert window.pages.count() >= 6
-        window.shutdown_avatar()
-        window.close_generated_image_viewer()
-        window.close()
+        window = MainWindow(); window.apply_settings(config.load_settings())
+        assert window.settings_workspace.tabs.count() == 3
+        dialog = AgentProfilesDialog(window, store=store, current_id='default')
+        assert dialog.profiles.count() >= 3
+        dialog.close()
+        window.shutdown_avatar(); window.close_generated_image_viewer(); window.close()
         application.processEvents()
         plan = build_setup_plan(detect_hardware())
         assert plan['download_approval_required']
-    print('PASS: app imports, Qt window/settings, Kuzu query, QuickJS, hardware plan; no inference or VM test.')
+        assert config.DATA.is_relative_to(root)
+    print(json.dumps({'passed': True, 'platform': sys.platform,
+        'checks': ['isolated_profile', 'archive_binary_roundtrip', 'writer_lock', 'kuzu', 'quickjs',
+                   'settings_ui', 'profile_manager', 'hardware_setup_plan'],
+        'model_inference': False, 'vm_execution': False}))
 
 
 if __name__ == '__main__':

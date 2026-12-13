@@ -33,12 +33,19 @@ def requested_tool_guide(request, actions):
     return name if name in TOOL_SCHEMAS else None
 
 
-def workspace_operation_manual(operation, actions):
+def workspace_operation_manual(operation, actions, *, policy=None, foreground=False):
     """Exact registry schema without copying the unrelated workspace manual."""
     from .workspace_registry import WORKSPACE_REGISTRY, operation_schema
     from .operation_routes import operation_argument_guide
     record = WORKSPACE_REGISTRY[operation]
     guide = operation_argument_guide(operation) or {}
+    operation_enabled = 'mini_task' in actions
+    if operation in {'web_search', 'browser_open'}:
+        from .public_web import search_discovery_note
+        guide = dict(guide, use_when=guide.get('use_when', record['purpose']) + ' ' + search_discovery_note())
+        if operation == 'web_search':
+            from .public_web import search_availability
+            operation_enabled = operation_enabled and bool(search_availability()['providers'])
     if operation == 'visual_interact':
         guide = {'use_when': 'Interact through image observations in a fixed local offline environment. '
                  'catalog discovers exact environment IDs; start(environment,goal?) creates a session; '
@@ -51,17 +58,67 @@ def workspace_operation_manual(operation, actions):
                  'verification': 'Actual environment state determines completion. A chosen action or a successful model response is not a win. '
                  'Only allowlisted offline environments are available; this does not control the desktop or grant network access.'}
     extra = {}
+    if operation in {'research', 'market_research'}:
+        from .research_tools import payload_schema, research_permissions
+        extra['payload_schema'] = payload_schema(operation)
+        extra['research_permissions'] = research_permissions(policy,
+            invocation_source='conversation' if foreground else 'autonomous')
+        guide = {'use_when': (
+            'Collect public Polymarket US data using explicit pages. Requires operator-enabled web access and the '
+            'gateway.polymarket.us allowed site. Capture saves a normalized page snapshot and provenance into an existing research workspace '
+            'and returns references, avoiding copied market text. Read detail for settlement rules and book for observed quotes; '
+            'headlines/display prices do not prove executable prices or complete coverage. No authentication or trading.'
+            if operation == 'market_research' else
+            'Maintain task-scoped sourced research. tool_help id=research lists modes; add mode=create (or another listed mode) for just its schema. '
+            'mode=read without task_id lists workspaces; mode=create with task and expected_revision=0 creates one. '
+            'Modes are payload fields, not separate tool IDs. Read the payload schema, then upsert actual '
+            'evidence and candidate records, save reasoned assessments, rank with explicit policy, verify and publish. '
+            'Use context(task_id, query?, focus?:[{kind,id}], known?:[{kind,id,revision}], '
+            'offset?, limit?, budget_chars?) for a narrow context view. The default 6000-character budget '
+            'bounds the delivered view, not the saved archive. Selected records include deduplicated dependencies; '
+            'unchanged known revisions use compact references. Cards retain their record roles: source observations '
+            'are distinct from authored assessments and calculated results. No summary is invented. '
+            'Inspect explicit omissions; expand a needed record with read(task_id,kind,id,revision?). '
+            'Use observed IDs/revisions and retrieve changed evidence instead of reloading the corpus. '
+            'Numerical tools: screen saved measurements; cost quantity OR all-in USD budget plus quantity_step using saved books/fees; '
+            'rank policy.budget checks the existing ranked prefix, without optimizing allocation or setting a profit floor; sensitivity on a saved ranking; '
+            'freeze forecast before its outcome, resolve with cited results, calibration scores frozen estimates. '
+            'Read workflow research.analytics for exact sequencing and reuse. '
+            'Binary-market ranking is a named calculation method, not a source of forecasts. '
+            'Permanent reusable expertise can be separately retained through the cited library tool.'),
+            'verification': 'Source capture, context selection and arithmetic checks do not verify a prediction. '
+                'An unchanged reference means the saved revision matches the caller’s known revision, not that its claims are verified. '
+                'A context omission does not establish that evidence is absent. Keep missing evidence, '
+                'fees, age, alternative settlement terms and uncertain estimates explicit. This tool never places trades, '
+                'adds an agenda, or enters a visual benchmark. Read research.phases in the workflow library for handoffs.'}
+        guide['verification'] = extra['research_permissions']['guidance'] + ' ' + guide['verification']
     if operation == 'harness':
         from .harness_workflows import harness_request_schema
+        from .harness_phases import workflow_phase_schema
+        from .harness_bindings import binding_schema
         extra['payload_schema'] = harness_request_schema()
+        extra['workflow_phase_schema'] = workflow_phase_schema()
+        extra['parameter_binding_schema'] = binding_schema()
         guide = {'use_when': 'Inspect or maintain saved work items and reusable node workflows. '
+                 'list kind=templates discovers optional phase starters; save a chosen definition before using it. '
                  'Use list for exact IDs/revisions; save_task/save_workflow require the observed expected_revision on edits. '
+                 'Origin and creator are host-recorded; last_editor changes on edits. Agent-created workflows are agent-editable; '
+                 'user/imported/built-in workflows are locked to agent edits unless the user grants shared/agent management. '
+                 'Only the user changes an existing management grant. Fork a locked workflow with fork_workflow to customize your own copy. '
+                 'Tasks remain shared by default; managed_by=user prevents agent edits. '
+                 'Use history for saved revisions and restore_revision for a new revision from earlier content; no execution evidence is restored. '
+                 'Archive tasks with status=archived and workflows with lifecycle=archived; drafts and archives cannot start new runs. '
+                 'Restore a task to queued or a workflow to active explicitly; existing runs keep their pinned definition. '
                  'focus_task selects an existing ready task for the next assessment using its real activity provenance. '
                  'run pins a saved workflow revision; continue resumes an observed run after its explicit checkpoint. '
+                 'Optional handoff saves a task phase with its goal, criteria, summary and references; it never starts work. '
+                 'Select phases only when useful within an ordinary decision, not through an extra router call. '
+                 'Run inputs and operation bindings pass actual JSON values from inputs or prior receipts; '
+                 'missing or invalid data stops before the operation. Graph phase guidance is advisory and portable. '
                  'Operation nodes call existing mini_task tools, branch nodes inspect real receipt fields, and checkpoint nodes yield. '
                  'Every loop must include a checkpoint; there is no imposed operation count or automatic replay after a crash. '
                  'Read full paged records through read_self sections work_items, harness_workflows and harness_runs. '
-                 'The user Kanban board and agent inspect the same saved records.',
+                 'The user Kanban board and agent inspect the same saved records. Saving or managing definitions never adds an agenda.',
                  'verification': 'Saved plans are not executed results. Task completion needs current evidence and the normal completion guard. '
                  'A stopped or failed run retains its cursor/receipts; inspect them before proceeding. '
                  'Existing cancellation, activity holds and tool permissions apply to every operation. '
@@ -78,8 +135,13 @@ def workspace_operation_manual(operation, actions):
     if operation == 'action_sequence':
         from .workspace_sequences import sequence_payload_schema
         extra['payload_schema'] = sequence_payload_schema()
+    if operation in {'browser_open', 'browser_observe', 'browser_action', 'browser_login', 'browser_close'}:
+        guide = dict(guide, use_when=guide.get('use_when', record['purpose']) +
+            ' For public Google Search and AI Mode follow-ups, read_self workflows id=research.google. '
+            'Start browser_open with analyze=false, inspect DOM text and current controls, and request visual review only when needed. '
+            'Existing Web Access, Autonomous Web Access and Allowed Sites checks apply; the guide grants no access.')
     return {'id': operation, 'action': 'mini_task', 'operation': operation, **extra,
-            'enabled': 'mini_task' in actions, 'scope': 'foreground_and_idle',
+            'enabled': operation_enabled, 'scope': 'foreground_and_idle',
             'parameters': operation_schema(operation),
             'use_when': guide.get('use_when', record['purpose']),
             'verification': guide.get('verification',
@@ -176,6 +238,7 @@ CONTRACTS = {
                   'code_job_installation': 'Exact ready ID: current head and bounded saved tests; no adoption provenance.',
                   'configuration_pointer': 'exact JSON id; /keys/indices; ~1=/, ~0=~; dots literal; completeness covers selected value only',
                   'activity_pointer': 'exact saved Activity id plus pointer (e.g. /result/stdout) selects original historical output without rerunning; view=fields discovers paths; next_offset pages only that value; full source is never implied by an excerpt',
+                  'saved_records': 'view=records +id +pointer: whole saved rows; optional fields selects direct object properties; offset/limit page rows. Omitted values retain exact pointers for lossless reads. Reuse saved data; refresh time-sensitive observations explicitly.',
                   'configuration_fields': 'view=fields +id: leaf paths/types, empty containers; query filters paths, row paging; no values/pointer/compare_to; field_index_complete=scan coverage',
                   'configuration_lookup_ids': 'permitted read targets, not proof of existence',
                   'configuration_compare': 'compare_to: two ids, same pointer, offset0/no query; serialized equality, not semantic; omitted values have read calls',
@@ -256,7 +319,7 @@ EXAMPLES = {
 NOTES = {
     'email_owner': ('Choose useful progress updates, finished work or a personal note for the owner when relevant. Sending is discretionary, not required after each output or idle cycle. For work/test reports, inspect current source, artifacts and receipts: an older agenda is not the result of this task. Distinguish model-authored claims, independent checks and unverified outcomes; do not invent a product description when evidence is missing. Inspect readiness with status (no ID); discover owned images/drafts through read_self or actual VM files through mini_task. VM attachments need their observed SHA256. Email owner checkbox is independent of Read external knowledge.',
         'Read the actual returned receipt. sent means SMTP accepted the message, not inbox delivery/read. queued/failed/unknown are not sent. Retain receipt_id and check status instead of resending after uncertainty. Exact repeated content reuses the durable key even from a new activity. Only images, text/Markdown/CSV/PDF and nonmacro Office documents are supported, up to8 files/10MB combined. inline:true embeds a supported image. No arbitrary host files, recipients, archives or renamed ZIPs. No code or document content executes. Receipts remain in Activities and local outbox metadata.'),
-    'mini_task': ('Inspect or work in the verified VM workspace on this PC using its existing file and Python/Blender executor.',
+    'mini_task': ('Use sandbox files/code/design, permitted public web/browser access, and structured research collection, analysis and reports.',
         'Start with list to inspect existing files. avatar_behaviors discovers motions, face controls and saved emotion/performance presets; avatar_behavior_save(id,content JSON string) adds or updates them, avatar_behavior_remove(id) removes them, avatar_perform(id) requests full-duration playback. Author new Actions and face shape keys via local Blender; discover blender.avatar_performance workflow. avatar_source copies the current full avatar with face/hair/motion design instructions; avatar_stage(path,expected_sha256) saves a compatible candidate, avatar_versions lists revisions, avatar_activate(id:staged_hash|original) changes/restores the avatar. Use references/import_asset and render contact sheets for review_artifact before activation. wardrobe_source copies the actual rigged avatar into the VM with clothing design instructions. wardrobe_install(path,expected_sha256) installs clothing-only GLB from /data into designed; check fit before claiming completion. Paths are relative to the fixed operator workspace, never PC host paths. '
         'For source repairs, read_lines(path,start_line?,limit?) returns one-based numbered lines, full content_sha256, actual start/end/total_lines and next_line. '
         'Pages contain up to200 whole lines and5000characters; follow next_call. A single oversized line supplies an existing read character cursor. '
@@ -366,9 +429,22 @@ def tool_manual(actions=(), *, foreground=False):
         if action == 'read_self':
             verify += (' Creative workflow library: section=workflows, optional query, then exact id. Guides are authored methods, '
                        'not installed learned skills or executed evidence; follow pagination for full source.')
+        if action == 'test_skill':
+            verify += (' cases.context is the complete run(context) argument. To test run_skill input, use '
+                       'context:{input:{...}}, not the input fields directly under context. Read the actual '
+                       'skill output contract: expected.text must match the entire returned string, including '
+                       'serialized JSON when the skill returns JSON text. Prefer saved cases for regression testing; '
+                       'an input-shape error does not establish an arithmetic or implementation defect.')
         if action == 'mini_task':
+            from .public_web import search_discovery_note
+            use += ' ' + search_discovery_note()
             from .blender_scene_contract import DISCOVERY_GUIDE
             verify += DISCOVERY_GUIDE
+            verify += (' For collection/research tasks, prefer structured source operations over reading raw JSON fragments: '
+                       'market_research mode=capture saves a public page and candidate records into an existing research workspace; '
+                       'research creates workspaces, stores evidence/assessments and retrieves compact context by ID. '
+                       'read_web supports whole-record JSON projection when no source-specific adapter fits. '
+                       'Discover these operation schemas on demand. Collection is not assessment or completion.')
             verify += (' audit_project checks saved source/assets in work or data without executing them. Its ok means the audit ran; '
                        'checks_passed covers structural checks only, and complete=false or next_offset requires more inspection. '
                        'Use run_script for actual tests, installed CAD/Blender checks for geometry, and review_artifact for fallible visual critique.')

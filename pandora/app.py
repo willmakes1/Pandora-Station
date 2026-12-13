@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import threading
+import uuid
 import time
 import webbrowser
 
@@ -17,7 +18,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QM
 
 from .audio import Player, Recorder, QueuedPlayback, AdaptiveChunkBuffer
 from .cache import ModelCache, CacheMissing
-from .config import ROOT, DATA, DEFAULTS, load_settings, save_settings, atomic_json
+from .config import ROOT, DATA, SHARED_DATA, PROFILE_ID, DEFAULTS, load_settings, save_settings, atomic_json, profile_environment
 from .conversation import OllamaClient, LlamaCppClient, LocalServiceError, SentenceChunker, bounded_messages, conversation_budget
 from .gui import MainWindow
 from .persona import build_system_prompt, voice_options
@@ -30,6 +31,7 @@ from .session_commands import is_deactivate_command, desktop_control_command
 from .image_dialog import ImageDialogMixin
 from .desktop_controller import DesktopControllerMixin
 from .conversation_controller import ConversationControllerMixin
+from .user_updates_controller import UserUpdatesControllerMixin
 from .image_queue import ImageQueueMixin
 from .data_cleanup_controller import DataCleanupMixin
 from .code_assist_controller import CodeAssistControllerMixin
@@ -38,7 +40,7 @@ from .visual_trials_controller import VisualTrialsControllerMixin
 from .installation_controller import InstallationControllerMixin
 from .platform_runtime import venv_python
 
-IMAGE_COMPUTE_MODES = {"auto", "cpu", "gpu_shared", "gpu_image_priority"}
+IMAGE_COMPUTE_MODES = {"auto", "cpu", "metal", "gpu_shared", "gpu_image_priority"}
 # Auto renders on the image GPU only when this much is already free there
 # (DreamShaper peaked near 3.1 GB total on the GTX 1660); nothing is unloaded for it.
 AUTO_IMAGE_GPU_FREE_MIB = 3584
@@ -75,7 +77,7 @@ class _SpeechCancellation:
         self.aborted.set()
 
 
-class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniControllerMixin, CodeAssistControllerMixin, DataCleanupMixin, ImageQueueMixin, ConversationControllerMixin, DesktopControllerMixin, ImageDialogMixin, CaptureControllerMixin):
+class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniControllerMixin, CodeAssistControllerMixin, DataCleanupMixin, ImageQueueMixin, UserUpdatesControllerMixin, ConversationControllerMixin, DesktopControllerMixin, ImageDialogMixin, CaptureControllerMixin):
     def __init__(self, window: MainWindow, *, memory_store=None, character_state=None, start_idle=True, recovery_service=None, storage_budget=None):
         self.window = window
         self._closed = False
@@ -128,7 +130,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         from .character_state import CharacterState
         self.memory = memory_store if memory_store is not None else MemoryStore()
         from .storage_budget import StorageBudget
-        self.storage = storage_budget if storage_budget is not None else StorageBudget(ROOT)
+        self.storage = storage_budget if storage_budget is not None else StorageBudget(ROOT if DATA.is_relative_to(ROOT) else DATA)
+        self.initialize_user_updates()
         window.attachment_storage = self.storage
         self.memory.set_persistence_storage(self.storage)
         self._memory_startup_pending = self.memory.persistence_status().get('mode') == 'ram'
@@ -213,6 +216,14 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         window.save_avatar_requested.connect(self.save_avatar)
         if hasattr(window, "save_agent_requested"):
             window.save_agent_requested.connect(self.save_agent)
+        if hasattr(window, 'save_workspace_requested'):
+            window.save_workspace_requested.connect(self.save_workspace_settings)
+        if hasattr(window, 'agent_profiles_requested'):
+            window.agent_profiles_requested.connect(self.open_agent_profiles)
+            from .agent_profiles import ProfileStore
+            profile = ProfileStore().get(PROFILE_ID)
+            window.profile_status.setText(profile['name'])
+            window.profile_status.setToolTip('Active profile: ' + profile['data_root'])
         if hasattr(window, "generate_image_requested"):
             window.generate_image_requested.connect(self.generate_image)
             window.saved_images_requested.connect(self.refresh_saved_images)
@@ -972,6 +983,16 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
     def _auto_image_gpu(self, settings):
         """Auto borrows the image GPU only when it is not the reasoner's card, no live voice,
         recording, Studio GPU voice or training needs it, and enough memory is already free."""
+        if sys.platform == 'darwin':
+            # Apple unified memory has no NVIDIA device UUID or NVML reservation.
+            # The native worker validates its own CPU/Metal build and allocation.
+            from .native_image_runtime import native_manifest, resolved_mode
+            if settings.get('image_gpu_device') == 'cpu' or self.external_training_path is not None:
+                return False
+            try:
+                return resolved_mode('auto') == 'metal' and bool(native_manifest(SHARED_DATA, mode='metal'))
+            except (OSError, ValueError, KeyError, TypeError):
+                return False
         from .compute_policy import devices_share_gpu
         from .gpu_devices import memory_snapshot, resolve_gpu
         from .image_runtime import GPU_RUNTIME_PATH
@@ -1207,7 +1228,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             except CacheMissing:
                 # Only this known sibling cache is inspected, and it is never written.
                 from .optional_integrations import external_cache_path
-                candidate = external_cache_path("models/asr/faster-whisper-medium", DATA / "models/asr/faster-whisper-medium")
+                candidate = external_cache_path("models/asr/faster-whisper-medium", SHARED_DATA / "models/asr/faster-whisper-medium")
                 if (candidate / "model.bin").is_file():
                     self.settings["asr_path"] = str(candidate)
 
@@ -1249,6 +1270,33 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.save(value)
         self.window.set_status("AI Agent settings saved locally · apply to the next reply")
         self.refresh()
+
+    def save_workspace_settings(self, value=None):
+        self.save(value)
+        self.idle.update_policy()
+        self.window.set_status('Settings saved · updated preferences apply to the next activity')
+
+    def open_agent_profiles(self):
+        from .agent_profiles_ui import AgentProfilesDialog
+        dialog = AgentProfilesDialog(self.window, current_id=PROFILE_ID,
+                                     after_close=self.export_profile_after_close)
+        dialog.exec()
+
+    def export_profile_after_close(self, identifier, destination):
+        # Existing shutdown drains work and checkpoints RAM. Export is launched
+        # only after that shutdown succeeds and the profile lease is released.
+        def approved():
+            self.window._harness_close_approved = True
+            self._profile_after_exit = [sys.executable, '-m', 'pandora.agent_profiles_ui',
+                                        '--export', identifier, '--destination', destination]
+            self.deactivate_harley()
+        # Cancelling the unsaved-editor dialog also cancels this export request;
+        # it must not linger and unexpectedly run on a later ordinary shutdown.
+        if (getattr(self, 'kanban', None) is not None and self._deactivation is None
+                and not getattr(self.window, '_harness_close_approved', False)):
+            self.kanban.confirm_close(approved)
+        else:
+            approved()
 
     def save_agent_web_policy(self, values):
         from .agent_web_policy import normalize_sites
@@ -1328,6 +1376,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 self.emit("finished", cancelled=cancel.is_set(), succeeded=succeeded, action_id=action_id)
         self.job = threading.Thread(target=work, daemon=True, name="Pandora action")
         self.job.start()
+        self.refresh_user_update_ui()
         return True
 
     def client(self, settings):
@@ -1603,6 +1652,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             self.window.append_message(event["role"], event["text"])
         elif kind == "status":
             self.window.set_status(event["text"], ongoing=event.get('ongoing', False))
+        elif kind == 'user_update_status':
+            self.window.set_user_update_status(event['text'])
         elif kind == "metrics":
             self.window.set_metrics(event["metrics"])
         elif kind == "generation_progress":
@@ -1649,6 +1700,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         elif kind == "finished":
             if event.get("action_id", self.action_id) != self.action_id:
                 return
+            if self.job_kind == 'chat':
+                self.finish_user_update_turn()
             if hasattr(self, "idle"):
                 self.idle.engine.note_user_activity()
             self.window.set_busy(False)
@@ -1757,8 +1810,11 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         request_started = time.perf_counter()
         settings = dict(settings_override or self.current())
         if settings['image_compute_mode'] == 'auto':
-            # Auto uses a free image GPU for this render only; otherwise it renders on CPU.
-            settings['image_compute_mode'] = 'auto' if self._auto_image_gpu(settings) else 'cpu'
+            # Native Metal has no NVIDIA ownership handoff. Resolve it before
+            # comparing workers so Auto can reuse the same installed runtime.
+            settings['image_compute_mode'] = (
+                ('metal' if sys.platform == 'darwin' else 'auto')
+                if self._auto_image_gpu(settings) else 'cpu')
         should_compose = bool(settings.get('image_use_agent_prompt', True) if compose_prompt is None else compose_prompt)
         if self.image_job and self.image_job.is_alive():
             self.window.set_status("An image is already rendering · use Stop image before starting another")
@@ -2298,6 +2354,18 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.window.set_activation_status(text, activating=self._activation is not None, detail=self.idle.status_text)
 
     def prepare_on_startup(self):
+        if not getattr(self, '_workspace_runtime_started', False):
+            self._workspace_runtime_started = True
+            def prepare_workspace():
+                try:
+                    from .sandbox_runtime_sync import ensure_local_runtime
+                    result = ensure_local_runtime()
+                    if result.get('status') == 'updated' and not self._closed:
+                        self.emit('status', text='Workspace tools updated · saved projects preserved')
+                except Exception as exc:
+                    if not self._closed:
+                        self.emit('status', text='Workspace tools need attention: ' + str(exc))
+            threading.Thread(target=prepare_workspace, name='Pandora workspace tools', daemon=True).start()
         if (self.current().get("live_speak") and not self.recording
                 and not (self.job and self.job.is_alive())):
             self.warmup_voice()
@@ -2473,6 +2541,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             self._turn_metadata = self._transcript_metadata = None
         if self.route_desktop_input(text, speaker_id=selected_speaker, speaker_source=selected_source):
             return
+        if self.queue_user_update_if_busy(text, metadata=metadata, speaker_id=selected_speaker,
+                                          speaker_source=selected_source):
+            return
         if hasattr(self, "idle") and self.idle.defer(lambda: self.chat(text, speaker_id=selected_speaker, speaker_source=selected_source, metadata=metadata)):
             return
         if self.recording or (self.job and self.job.is_alive()):
@@ -2532,6 +2603,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         memory_session = (metadata or {}).get('_memory_session_id') or self.memory_session_id
         self.chat_epoch += 1
         epoch = self.chat_epoch
+        self._chat_user_update_target = 'chat:' + uuid.uuid4().hex
+        user_update_target = self._chat_user_update_target
         self._active_turn = {'prompt_id': str(epoch), 'session_id': memory_session or '',
                              'text': transcript_text[:6000], 'truncated': len(transcript_text)>6000,
                              'user_message_id': None, 'assistant_message_id': None, 'completed': False}
@@ -2727,6 +2800,15 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 if not answer.strip() and not animation_count:
                     raise RuntimeError("The local model returned no answer. Check its model/template configuration.")
                 assistant_message_id = None
+                update_messages = []
+                for update in self._updates().records(user_update_target):
+                    if update['status'] not in {'included', 'completed'}:
+                        continue
+                    message_id = (self._memory_call(self.memory.add_message, memory_session, 'user', update['text'],
+                                  speaker_id=update['speaker_id'], speaker_source=update['speaker_source'])
+                                  if memory_session and settings.get('memory_history_enabled', True) else None)
+                    update_messages.append({'role': 'user', 'content': update['text'], 'id': message_id,
+                                            'speaker_id': update['speaker_id'], 'speaker_source': update['speaker_source']})
                 if memory_session and answer.strip() and settings.get("memory_history_enabled", True):
                     assistant_message_id = self._memory_call(self.memory.add_message, memory_session, "assistant", answer)
                 self._active_turn = dict(self._active_turn, assistant_message_id=assistant_message_id,
@@ -2740,6 +2822,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                                 [{"role": "user", "content": transcript_text, 'speaker_id': selected_speaker,
                                   'speaker_source': selected_source, 'id': user_message_id}])
                 if answer.strip():
+                    new_messages.extend(update_messages)
                     new_messages.append({"role": "assistant", "content": answer})
                 notify("history", history=(history + new_messages)[-conversation_budget(settings)['max_turns']:])
                 metrics["response_seconds"] = time.perf_counter() - started
@@ -2761,6 +2844,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 notify("status", text="Ready · text complete; voice unavailable" if voice_errors else "Ready · local response complete")
         if self.run(task, "Thinking · local reasoning model", kind="chat"):
             self.window.append_message("You", transcript_text)
+        else:
+            self.finish_user_update_turn()
 
     def set_live_session(self, active, *, cancel_active=True):
         if active and not self.current().get('speech_models_enabled', True):
@@ -3056,7 +3141,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
     def _download_model(self, model_id, cancel):
         # Acquisition gets an online environment; inference workers never do.
         proc = subprocess.Popen([sys.executable, "-u", "-m", "pandora.cli", "download", model_id],
-            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            cwd=ROOT, env=profile_environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
             errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         completed = threading.Event()
         def watch():
@@ -3419,6 +3504,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
 
     def legacy(self):
         subprocess.Popen([sys.executable, str(ROOT / "reference/persona_steering_lab/main.py")], cwd=ROOT,
+                         env=profile_environment(),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def _get_recovery_service(self):
@@ -3800,28 +3886,52 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
 
 
 def main():
-    arguments = list(sys.argv)
-    diagnostics = '--screenshot' in arguments
-    if diagnostics:
-        import faulthandler
-        faulthandler.enable()
+    from .agent_profiles import ProfileLease
+    after_exit = []
+    try:
+        lease = ProfileLease(DATA)
+    except (OSError, RuntimeError, ValueError) as exc:
+        app = QApplication.instance() or QApplication(sys.argv)
+        from .ui_theme import apply_theme
+        apply_theme(app)
+        QMessageBox.warning(None, 'Agent profile unavailable', str(exc))
+        return 1
+    try:
+        result = _run_application(after_exit)
+    finally:
+        lease.close()
+    if after_exit:
+        subprocess.Popen(after_exit, cwd=ROOT, env=profile_environment(),
+                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return result
 
-    def startup_stage(message):
-        if diagnostics:
-            print(f'Pandora startup: {message}', flush=True)
 
+def _run_application(after_exit):
     from .avatar_view import configure_avatar_renderer
     configure_avatar_renderer()
-    startup_stage('renderer configured')
+    arguments = list(sys.argv)
     first_run = not (DATA / 'settings.json').exists() or load_settings().get('installation_setup', {}).get('reviewed') is False
     app = QApplication(sys.argv)
+    from .ui_theme import apply_theme
+    apply_theme(app)
     window = MainWindow()
-    startup_stage('initializing controller')
     controller = Controller(window)
-    startup_stage('controller ready')
     from .harley_tray import install_controller_tray
     install_controller_tray(controller)
     app.aboutToQuit.connect(controller.close)
+    if '--screenshot' not in arguments:
+        def start_project_websites():
+            # This process reads saved records only; it never uses the model queue
+            # or opens live graph memory. Its lifetime follows this app process.
+            def prepare():
+                try:
+                    import os
+                    from .website_publisher import ensure_website_service
+                    ensure_website_service(owner_pid=os.getpid())
+                except Exception as exc:
+                    print('Local project websites unavailable: ' + str(exc), flush=True)
+            threading.Thread(target=prepare, name='Pandora website startup', daemon=True).start()
+        QTimer.singleShot(1000, start_project_websites)
     if "--page" in arguments:
         page_index = int(arguments[arguments.index("--page") + 1])
         if page_index == 7:  # Legacy Avatar route now opens the shared workspace.
@@ -3833,7 +3943,6 @@ def main():
         window._navigate(0)
         window._ensure_avatar()
     window.showMaximized()
-    startup_stage('window shown')
     def open_desktop_character():
         window._navigate(0)
         window._ensure_avatar()
@@ -3911,16 +4020,13 @@ def main():
     if "--screenshot" in arguments:
         target = Path(arguments[arguments.index("--screenshot") + 1]).resolve()
         def capture():
-            startup_stage('capturing window')
             target.parent.mkdir(parents=True, exist_ok=True)
             if not window.grab().save(str(target)):
-                raise RuntimeError(f'Could not save startup screenshot: {target}')
-            startup_stage('screenshot saved; closing')
-            # Exercise the same guarded drain/save path as closing the window.
-            # Direct quit can begin native WebEngine teardown before the
-            # asynchronous controller shutdown has finished.
+                raise RuntimeError('Could not save screenshot: ' + str(target))
+            # Use the normal drain/checkpoint/WebEngine retirement path.
             window.close()
         QTimer.singleShot(1800, capture)
     result = app.exec()
-    startup_stage('application event loop closed')
+    if controller._closed and getattr(controller, '_profile_after_exit', None):
+        after_exit.extend(controller._profile_after_exit)
     return result

@@ -8,34 +8,57 @@ from copy import deepcopy
 GROUPS = (
  ('conversation', 'Conversation', 'Receive a user request and compose the current persona and tools.',
   ('system_prompt_override_enabled', 'system_prompt_override', 'conversation_tool_instruction', 'conversation_tools_enabled')),
+ ('user_updates', 'User updates', 'Queue text for the active task without cancelling inference or an executing tool. '
+  'At a safe boundary, include updates in goal review and action planning with the original goal and completed receipts. '
+  'Pending updates persist locally; Updates opens their status and text. This host mechanism grants no permissions '
+  'and does not feed ARC trials. Its boundary order is code, not an editable scheduler.', ()),
  ('memory', 'Working memory', 'Retrieve relevant local evidence; full records remain searchable.',
   ('memory_context_enabled', 'memory_instruction', 'memory_buffer_pool_mib', 'memory_ram_enabled', 'memory_ram_checkpoint_seconds')),
  ('reasoning', 'Reasoning', 'The model proposes a decision. Requested ceilings can be reduced by available context.',
   ('enable_thinking', 'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_temperature', 'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads')),
+ ('limits', 'Limits & context', 'Shared optional character/page budgets for reads, context excerpts and tool prose. '
+  'Omitted keys use defaults, positive values customize a cap, and 0 removes that optional cap. '
+  'Model context, transport guards, identifiers and required fields remain validated. '
+  'Use Kanban More → Limits & context for labeled controls. This policy adds no inference stage.',
+  ('character_limits', 'workspace_read_chars')),
  ('runtime', 'Runtime and cache', 'Resident model routing and prefix reuse. Model/runtime changes apply on the next load; trials keep their snapshot.',
   ('agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
    'agent_qwen4_mtp', 'agent_reasoning_effort', 'agent_model_engines', 'agent_gpu_layers')),
  ('tools', 'Validate and execute', 'Validate arguments, preserve sandbox permissions, then record actual tool receipts.',
-  ('reflection_allow_skills', 'reflection_allow_learning', 'reflection_allow_images', 'reflection_allow_knowledge')),
- ('assessment', 'Self-assessment', 'Review saved goals and results and choose the next useful activity. A graph edit does not start a task.',
+  ('reflection_allow_skills', 'reflection_allow_learning', 'reflection_allow_research', 'reflection_allow_images', 'reflection_allow_knowledge')),
+ ('assessment', 'Self-assessment', 'Review saved goals and results and choose eligible work. User-parked or archived tasks require explicit reopening; reset retires older task requests while preserving knowledge. These lifecycle checks are code, not editable prompt permissions. A graph edit does not start a task.',
   ('reflection_enabled', 'autonomous_decisions', 'reflection_instruction', 'reflection_idle_seconds', 'reflection_interval_seconds', 'reflection_max_cycles_per_hour', 'reflection_max_images_per_hour')),
+ ('read_continuation', 'Continue a saved read',
+  'After a successful pinned public-source read, a compact model choice can request its next page without regenerating known arguments. '
+  'The agent may decline and return to normal planning. New user input, changed goals, errors, raw JSON fragments and unpinned sources use normal planning. '
+  'The original receipt and current agenda are checked again; schema, permissions and cancellation checks still apply. '
+  'On supported Qwen runtimes this narrow choice skips thinking; substantive research and edits retain configured reasoning. '
+  'Pinned responses remain in bounded RAM; after eviction/restart acquire a fresh snapshot explicitly. This is a code mechanism, not an editable scheduler.', ()),
  ('visual_frame', 'Frame / optional observer',
   'Capture the current public image and available controls. Native vision reads it directly; an explicitly selected observer can produce an unverified structured description for a text reasoner. '
   'Reference/before images are included only when selected by the visual workflow. Model selection, observer and trial configuration remain in Trials.', ()),
  ('visual_evidence', 'Scoped evidence and recall',
   'Read the current session ledger: observation identities, cited conclusions, belief dependencies, working memory and recent batch feedback. '
+  'Recent model-authored intent and its premises are prioritized alongside explicit references; the host does not decide which claims are true. '
+  'Automatic prediction-review references stay in separate status cards, so historical premises cannot evict the current focus. '
   'Explicit recall retrieves a selected page without moving the environment. Text conclusions can be reused without re-analyzing archived images. '
   'Fresh benchmark inputs stay isolated from unrelated Kuzu memories; trial outputs can be published through the separate output bridge.', ()),
  ('visual', 'Visual decision',
   'Compose the image/evidence request and the current action contract. The model selects a sequence, a recall request or belief revisions. '
-  'Routine continuation can use request-local thinking-off; otherwise configured reasoning applies. Trial model/settings/template snapshots are pinned for the batch.',
-  ('enable_thinking', 'agent_reasoning_budget')),
+  'Compact removes repeated instructions; Standard keeps the previous prompt layout. Both use the same action contract, model, reasoning policy and scoring. '
+  'Eligible unchanged-world memory follow-ups use a smaller packet and thinking off, retaining current images, working memory and the actual execution checkpoint. New observations, errors or relevant conflicts restore configured thinking. '
+  'Changes apply to new visual trial batches only; an existing batch keeps its saved snapshot.',
+  ('visual_trial_workflow', 'enable_thinking', 'agent_reasoning_budget')),
  ('visual_predict', 'Predict',
   'Optionally state the observable result expected from the selected actions and cite the beliefs it depends on. '
   'The host binds this public model prediction to the accepted decision and its evidence; it does not verify the expectation.', ()),
  ('visual_validation', 'Validate / format repair',
   'Check completed public JSON against its exact schema, then validate actions and evidence references semantically before execution. '
-  'Safe deterministic punctuation repairs run locally. Eligible remaining formatting failures can use a text-only thinking-off repair which must preserve all data values. '
+  'Strata presents supported schemas with shared rules factored out of repeated alternatives; the original full schema remains authoritative for validation. '
+  'Unambiguous response framing and safe punctuation repairs run locally without changing values. Eligible remaining formatting failures can use a text-only thinking-off repair which must preserve all data values. '
+  'Eligible enum mistakes can receive one isolated thinking-off correction of the reported fields; actions and references are protected and all checks run afterward. '
+  'Memory commits are atomic by default. An explicit independent declaration can defer invalid optional memory writes while unchanged, separately validated actions proceed. New aliases or revised-premise dependencies prevent splitting. '
+  'Deferred notes and writes remain uncommitted drafts in the decision archive; they are not facts, accepted notes or replay instructions. '
   'Missing decisions or unknown actions cannot be invented by the formatter; unresolved errors return diagnostics without moving the environment.', ()),
  ('visual_actions', 'Act / checkpoint / feedback',
   'Execute validated actions in order through the normal environment adapter. Keep actual results, executed-prefix counts and before/after evidence. '
@@ -60,22 +83,31 @@ GROUPS = (
   'Return the actual action receipt even if a subsequent visual review fails. Observe the changed page before choosing the next step.', ()),
 )
 STAGE_TEMPLATES = {'conversation': 'conversation', 'memory': 'memory', 'reasoning': 'reasoning',
-                   'runtime': 'strata', 'tools': 'schema', 'assessment': 'reflection',
+                   'runtime': 'strata', 'tools': 'schema', 'assessment': 'reflection', 'limits': 'limits_policy',
                    'visual_frame': 'trial_models', 'visual_evidence': 'visual_evidence',
                    'visual': 'visual_decision', 'visual_validation': 'structured_response',
                    'visual_actions': 'visual_interaction', 'visual_predict': 'visual_predictions',
                    'visual_compare': 'visual_predictions', 'visual_reconsider': 'visual_predictions',
                    'web_gate': 'agent_web_policy', 'web_observe': 'browser_tools', 'web_act': 'workspace_registry'}
 VISUAL_POSITIONS = {
+ 'conversation': [0, 0], 'user_updates': [-310, 0], 'memory': [310, 0], 'reasoning': [620, 0],
+ 'read_continuation': [-310, 230],
+ 'runtime': [0, 230], 'tools': [310, 230], 'assessment': [620, 230],
+ 'limits': [930, 230],
  'visual_frame': [0, 570], 'visual_evidence': [310, 570], 'visual_compare': [620, 570],
  'visual_reconsider': [930, 570], 'visual': [1240, 570],
  'visual_predict': [1240, 800], 'visual_validation': [930, 800], 'visual_actions': [620, 800],
  'web_gate': [0, 1080], 'web_observe': [310, 1080], 'web_act': [620, 1080],
 }
 DESCRIPTIONS = {
+ 'visual_trial_workflow': 'Prompt layout for new visual/ARC trial batches. Compact reduces repeated instructions; Standard preserves the previous layout. '
+                          'Neither changes the model, thinking policy, scoring, game rules or other agent workflows. No game hints are added.',
  'reflection_instruction': 'Existing editable self-assessment instruction. Applies at the next assessment; excluded from isolated visual trials.',
  'system_prompt_override': 'Existing editable persona system prompt, used only when exact override is enabled. Sandbox and tool validators remain authoritative.',
  'agent_context': 'Requested total context tokens shared by input, reasoning and final output. The selected model/runtime may impose a lower supported maximum.',
+ 'character_limits': 'Shared optional character caps. Omit a key for Default, set a positive integer for Custom, or 0 for Off. '
+                     'Model context, structural schemas and resource limits remain. Agent Config provides the same labeled editor.',
+ 'workspace_read_chars': 'Legacy workspace page default, retained for existing settings. An explicit workspace_read_chars entry inside character_limits takes precedence.',
  'agent_reasoning_budget': 'Requested thinking-token ceiling, not a target. The runtime can reduce it to preserve final-answer room.',
  'agent_max_tokens': 'Output-token ceiling. Zero uses the runtime remaining-context policy, not infinite memory.',
  'agent_strata_prompt_cache': 'Reuse matching prompt prefixes in Strata. Disabled means checkpoint spacing has no effect. Changing this requires the next worker load.',
@@ -87,7 +119,8 @@ DESCRIPTIONS = {
  'agent_gpu_layers': 'Native steering profile placement count, including output/control layers. This hardware-specific value does not control cached llama.cpp auto-fit and is not portable.',
 }
 ENUMS = {'agent_qwen4_engine': ['strata', 'llama_cpp_qwen4', 'rustingstrata'],
-         'agent_reasoning_effort': ['low', 'high', 'xhigh']}
+         'agent_reasoning_effort': ['low', 'high', 'xhigh'],
+         'visual_trial_workflow': ['compact', 'standard']}
 BOUNDS = {'agent_context': (1024, 262144), 'agent_reasoning_budget': (0, 131072),
           'agent_max_tokens': (0, 65536), 'agent_temperature': (0, 2), 'agent_top_p': (.01, 1),
           'agent_min_p': (0, 1), 'agent_top_k': (0, 100), 'agent_native_threads': (1, 256),
@@ -95,6 +128,7 @@ BOUNDS = {'agent_context': (1024, 262144), 'agent_reasoning_budget': (0, 131072)
           'memory_ram_checkpoint_seconds': (5, 86400), 'reflection_idle_seconds': (0, 3600),
           'reflection_interval_seconds': (0, 3600), 'reflection_max_cycles_per_hour': (0, 12),
           'reflection_max_images_per_hour': (0, 4), 'agent_gpu_layers': (0, 34)}
+BOUNDS['workspace_read_chars'] = (1, 2147483647)
 RESTART_SETTINGS = {'memory_ram_enabled', 'memory_buffer_pool_mib', 'memory_ram_checkpoint_seconds'}
 BOUNDS['agent_strata_helper_cache_mib'] = (256, 131072)
 WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib',
@@ -102,10 +136,12 @@ WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_s
                    'agent_qwen4_mtp', 'agent_model_engines', 'agent_gpu_layers'}
 FLOAT_SETTINGS = {'agent_temperature', 'agent_top_p', 'agent_min_p'}
 TEXT_SETTINGS = {'system_prompt_override', 'conversation_tool_instruction', 'memory_instruction',
-                 'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort'}
+                 'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort', 'visual_trial_workflow'}
 
 
 def setting_application(key):
+    if key == 'visual_trial_workflow':
+        return 'Next visual trial batch only; existing batches keep their saved workflow, even when resumed.'
     if key in RESTART_SETTINGS:
         return 'Full app restart required; the open knowledge graph stays unchanged until then.'
     if key in WORKER_SETTINGS:
@@ -123,8 +159,14 @@ def _field_schema(key, *, gpu_ids=()):
         rule.update(minimum=BOUNDS[key][0], maximum=BOUNDS[key][1])
     if key in ENUMS:
         rule['enum'] = ENUMS[key][:]
+    if key == 'visual_trial_workflow':
+        from .visual_workflow import WORKFLOW_LABELS
+        rule.update(title='Trial workflow', enum_titles=dict(WORKFLOW_LABELS))
     if key == 'agent_model_engines':
         rule.update(type='object', additionalProperties={'type': 'string', 'enum': ['auto', 'ollama', 'strata', 'llama_cpp_qwen4', 'rustingstrata']})
+    if key == 'character_limits':
+        from .limits_policy import overrides_schema
+        rule.update(overrides_schema())
     if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'}:
         rule['enum'] = list(dict.fromkeys(['auto', 'cpu', *gpu_ids]))
     return rule
@@ -290,13 +332,44 @@ def harness_profile(settings):
                       'attributes': values, 'attribute_schema': schemas,
                       'template_filter': STAGE_TEMPLATES.get(ident, ident), 'position': position})
     edges = [{'source': a, 'target': b, 'port': 'next'} for a, b in
-             [('conversation', 'memory'), ('memory', 'reasoning'), ('reasoning', 'tools'),
+             [('conversation', 'user_updates'), ('user_updates', 'memory'), ('memory', 'reasoning'), ('reasoning', 'tools'),
+              ('reasoning', 'user_updates'), ('tools', 'user_updates'),
               ('runtime', 'reasoning'), ('tools', 'assessment'), ('assessment', 'memory'),
+              ('limits', 'tools'),
+              ('assessment', 'read_continuation'), ('read_continuation', 'tools'), ('read_continuation', 'memory'),
               ('runtime', 'visual'), ('visual_frame', 'visual_evidence'), ('visual_evidence', 'visual_compare'),
               ('visual_compare', 'visual_reconsider'), ('visual_reconsider', 'visual'),
               ('visual', 'visual_predict'), ('visual_predict', 'visual_validation'), ('visual_validation', 'visual_actions'),
               ('visual_actions', 'visual_frame'), ('tools', 'web_gate'), ('web_gate', 'web_observe'),
               ('web_observe', 'web_act'), ('web_act', 'web_observe')]]
+    # Optional reviews are branches in the runtime, not mandatory inference
+    # stages. This is a read-only projection: no scheduler reads these edges.
+    conditions = {
+        ('assessment', 'read_continuation'): 'Only an unchanged assessed goal with an eligible successful pinned read.',
+        ('read_continuation', 'tools'): 'The model chose the next saved page; rebind the receipt and validate normally.',
+        ('read_continuation', 'memory'): 'The model declined paging or needs deeper planning; no action has run.',
+        ('reasoning', 'user_updates'): 'Only when an update arrives during inference; reconsider the unexecuted call.',
+        ('tools', 'user_updates'): 'An executing tool finishes first; retain its receipt for the next decision.',
+        ('reasoning', 'tools'): 'No queued update requires reconsideration; normal schema and permission checks still apply.',
+        ('limits', 'tools'): 'Shared request snapshot supplies optional text caps; this is configuration, not an inference stage.',
+        ('visual_evidence', 'visual_compare'): 'Only when a previous prediction needs review; included in the next decision.',
+        ('visual_compare', 'visual_reconsider'): 'Only when the model chooses to revisit uncertain or contradicted premises.',
+        ('visual_reconsider', 'visual'): 'Optional review returns to the same decision; no separate mandatory reasoning pass.',
+        ('visual', 'visual_predict'): 'Optional prediction field in the same decision response.',
+        ('visual_predict', 'visual_validation'): 'Prediction accompanies the action response; it does not add a model call.',
+    }
+    for edge in edges:
+        condition = conditions.get((edge['source'], edge['target']))
+        if condition:
+            edge['condition'] = condition
+    edges.extend([
+        {'source': 'visual_evidence', 'target': 'visual', 'port': 'next'},
+        {'source': 'visual', 'target': 'visual_validation', 'port': 'next'},
+        {'source': 'visual_validation', 'target': 'visual_evidence', 'port': 'next',
+         'condition': 'Only on an accepted explicit recall request. A recall-only response retrieves evidence without moving the environment; action-plus-recall waits for its execution checkpoint.'},
+        {'source': 'visual_validation', 'target': 'visual', 'port': 'next',
+         'condition': 'Only if local validation/format repair cannot resolve the response; report the error without executing actions.'},
+    ])
     return {'id': 'core-harness', 'title': 'Agent Harness', 'description':
             'Core stages follow application code. The lower route expands visual trials. Edit attributes here; connectors are explanatory and read-only. '
             'Create a sandbox workflow to author executable connections. Trial runs keep their original settings. '

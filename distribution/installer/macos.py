@@ -1,7 +1,8 @@
 """Native Mac setup/launch; software consent never authorizes model downloads.
 
 This file uses the standard library so first-run diagnostics work before pip.
-All mutable application data stays in this checkout's existing user_data.
+Agent data uses its selected profile. Existing installations retain user_data;
+model/runtime caches can be shared without transferring private agent state.
 """
 from __future__ import annotations
 
@@ -127,6 +128,10 @@ def runtime(args):
 
 
 def workspace(args):
+    try:
+        from profile_paths import workspace_setup_scope
+    except ImportError:
+        from distribution.installer.profile_paths import workspace_setup_scope
     python = validate_environment()
     entry = ROOT / 'distribution/installer/setup_workspace_macos.py'
     if not entry.is_file():
@@ -134,7 +139,9 @@ def workspace(args):
     print(f'Create/repair a Lima Linux sandbox: {args.work_disk_gib} GiB artifact disk '
           'plus VM OS/software space. Existing disks are not resized; no models are downloaded.')
     confirm('Install the sandbox and its Python/Blender/document software?', args.yes)
-    run([python, entry, '--app-root', ROOT, '--work-disk-gib', args.work_disk_gib, '--yes'])
+    with workspace_setup_scope(ROOT) as environment:
+        run([python, entry, '--app-root', ROOT, '--work-disk-gib', args.work_disk_gib, '--yes'],
+            env=environment)
 
 
 def arc(args):
@@ -145,6 +152,16 @@ def arc(args):
     run([python, ROOT / 'scripts/setup_arc_environment.py'])
     run([python, ROOT / 'scripts/setup_arc_competition.py'])
     print('ARC environment installed. Read docs/guide/ARC-Benchmarks.md before comparing results.')
+
+
+def creative(args):
+    python = validate_environment()
+    print('Install native image CPU/Metal software.' if args.action == 'images' else
+          'Install CPU Whisper/Kokoro software, including the 12.806 MB English NLP support package.')
+    print('Reasoning, image and speech inference weights remain separate, approved downloads in Models.')
+    confirm('Install this optional software?', args.yes)
+    run([python, ROOT / 'distribution/installer/setup_macos_creative.py', args.action,
+         '--app-root', ROOT, '--yes'])
 
 
 def doctor(args):
@@ -168,10 +185,16 @@ def launch(args):
     os.execv(str(python), [str(python), str(ROOT / 'main.py')])
 
 
+def profiles(args):
+    python = validate_environment()
+    os.chdir(ROOT)
+    os.execv(str(python), [str(python), '-m', 'pandora.agent_profiles_ui'])
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description='Pandora Station for macOS; setup never downloads model weights.')
     parser.add_argument('action', nargs='?', default='menu',
-                        choices=('menu', 'setup', 'launch', 'doctor', 'runtime', 'workspace', 'arc'))
+                        choices=('menu', 'setup', 'launch', 'profiles', 'doctor', 'runtime', 'workspace', 'arc', 'images', 'speech'))
     parser.add_argument('--yes', action='store_true', help='Approve only the selected software installation.')
     parser.add_argument('--work-disk-gib', type=int, default=32,
                         help='Fresh VM artifact disk capacity; does not resize existing disks (default:32).')
@@ -192,19 +215,22 @@ def main(argv=None):
         return 1
     if args.action == 'menu':
         print('Pandora Station\n1  Open\n2  Set up desktop\n3  Set up llama.cpp runtime\n'
-              '4  Set up Linux workspace\n5  Diagnose setup\n6  Set up optional ARC environment\n0  Exit')
+              '4  Set up Linux workspace\n5  Diagnose setup\n6  Set up optional ARC environment\n'
+              '7  Set up image generation\n8  Set up CPU speech\n9  Manage agents\n0  Exit')
         if not sys.stdin.isatty():
-            print('Choose an explicit action: setup, runtime, workspace, arc, doctor or launch.', file=sys.stderr)
+            print('Choose an explicit action: setup, runtime, workspace, arc, images, speech, profiles, doctor or launch.', file=sys.stderr)
             return 1
         action = input('Choose: ').strip()
         if action == '0':
             return 0
-        args.action = {'1':'launch', '2':'setup', '3':'runtime', '4':'workspace', '5':'doctor', '6':'arc'}.get(action, '')
+        args.action = {'1':'launch', '2':'setup', '3':'runtime', '4':'workspace', '5':'doctor', '6':'arc',
+                       '7':'images', '8':'speech', '9':'profiles'}.get(action, '')
         if not args.action:
             print('Choose one of the listed numbers.', file=sys.stderr)
             return 1
     try:
-        {'setup':setup, 'launch':launch, 'doctor':doctor, 'runtime':runtime, 'workspace':workspace, 'arc':arc}[args.action](args)
+        {'setup':setup, 'launch':launch, 'profiles':profiles, 'doctor':doctor, 'runtime':runtime, 'workspace':workspace, 'arc':arc,
+         'images':creative, 'speech':creative}[args.action](args)
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f'Pandora Station: {exc}', file=sys.stderr)
         return 1

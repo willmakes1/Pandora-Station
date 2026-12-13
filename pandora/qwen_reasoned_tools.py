@@ -113,6 +113,8 @@ class QwenReasonedToolClient(LlamaCppClient):
         context = getattr(self, 'generation_progress_context', None) or {}
         if context.get('phase') == 'idle_agenda_effect_review':
             return 'tool_confirmation'
+        if context.get('phase') == 'idle_read_continuation':
+            return 'read_continuation'
         if context.get('phase') not in {'arguments', 'idle_agenda_arguments'}:
             return None
         if context.get('action') in {'read_self', 'read_skill'}:

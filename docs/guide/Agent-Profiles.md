@@ -1,0 +1,111 @@
+# Agents, backups and shared capabilities
+
+Pandora Station is the application. An **agent profile** holds a particular
+agent's persona, settings and saved work. **Harness bundles** share selected
+capabilities without transferring that agent's memories or projects.
+
+This guide describes the profile-aware development version. Published v0.3.0
+downloads remain unchanged until the next release.
+
+## Choose the right package
+
+| Need | Use |
+| --- | --- |
+| A fresh agent or a clean first-run check | Create a clean profile |
+| Move or recover personal agent state | Private agent backup |
+| Give someone reusable workflows, prompts, schemas or skills | Kanban Harness export |
+| Change application code or add a built-in host tool | Install a compatible Pandora Station release |
+
+A private backup can contain sensitive conversations, research and documents.
+Do not upload it to a public repository. A Harness bundle is narrower, but its
+selected contents still need review before sharing. A prompt referring to a tool
+does not install that tool: recipients need the declared application and sandbox
+dependencies.
+
+## Profiles and storage
+
+Existing installations continue to use their existing `user_data` folder. It is
+not moved, emptied or automatically converted. New profiles have separate data
+roots and start without a connection to another agent's sandbox.
+
+New installations store profiles under the user's application-data folder:
+
+- Windows: `%LOCALAPPDATA%/PandoraStation/profiles`
+- macOS: `~/Library/Application Support/PandoraStation/profiles`
+- Linux: `${XDG_DATA_HOME:-~/.local/share}/PandoraStation/profiles`
+
+Model weights and reusable runtimes use shared storage so switching agents does
+not require another copy. Existing installations keep their existing shared
+cache. Device selection and runtime compatibility still depend on the machine.
+
+Storage accounting is separate from VM allocation. Existing installations keep
+their application-folder budget; new profiles account for their own data, while
+shared-cache acquisitions use separate accounting. These are application checks,
+not one combined disk quota across all profiles, models and VMs.
+
+Profile selection applies on the next application launch. Finish or stop work
+normally before restarting. A new profile does not inherit another profile's
+VM credentials, projects or permission to act online.
+
+Open **Settings → Workspace → Manage agents…**. Choose **New agent** for a clean profile or **Import
+backup…** to restore one. While the new profile is inactive, choose **Set up
+sandbox…**, review the disk size (32 GiB by default, 16–372 GiB in this dialog)
+and approve the software installation. This step downloads no AI model weights.
+After setup completes, choose **Use next launch** and restart. Reconnect accounts
+and explicitly resume work when ready. The existing agent's VM stays unchanged.
+
+Advanced installations can set `PANDORA_STATION_HOME` to a local data directory.
+`PANDORA_AGENT_PROFILE` explicitly selects a profile ID at startup and overrides
+the saved selection. These are operator settings, not agent tool arguments.
+
+## Private backup and restore
+
+Open **Settings → Workspace → Manage agents…**, select an agent and choose **Export backup…**. The
+`.pandora-agent` file includes the agent's saved host data and, when configured,
+its owned sandbox's durable files. Models and installed runtime binaries are
+excluded. Exporting the active agent requires it to close and save first; a
+running tool or unavailable workspace is an error, not permission to silently
+omit its files.
+
+Backups are currently **not encrypted**. Store them privately. Credentials and
+active browser login sessions are excluded; reconnect accounts after import.
+
+Choose **Import backup…** and give the restored agent a new name. Import verifies
+the archive and creates a separate inactive profile. It never overwrites an
+existing agent or starts saved tasks. Select the imported profile and use
+**Set up sandbox…** to provision its own workspace and restore the staged files.
+Review the disk size and software download approval first. Windows uses WSL2;
+macOS uses Lima. This step does not reuse another agent's running VM or execute
+the imported projects. Importing a backup alone does not recreate installed software.
+Database compatibility is checked, and unavailable dependencies must be installed
+before the restored agent can use them. Verify a restore before deleting any
+original data.
+
+## Release testing without erasing an agent
+
+1. Make a private backup and verify restoration into a separate profile.
+2. Create a clean profile for release checks; retain the original profile.
+3. Install and check the actual release package with that clean profile.
+4. Review the final package's contents and privacy report before sharing.
+5. Select the original profile and restart to return to its saved work.
+
+Do not use project wipe as a release-sanitization step. Wipe intentionally keeps
+some personal configuration and learned capabilities; it is not a fresh install.
+
+## Maintainers: one application source
+
+The source manifest selects distributable files. Canonical builds preserve
+application code and runtime assets byte-for-byte and produce `APPLICATION-SOURCE.json`, recording
+source hashes, packaged paths and local import coverage. Missing local modules,
+changed runtime code and release-only source overlays fail the parity check.
+
+Persona defaults belong in the application; personal overrides belong in agent
+profiles. Platform support must be integrated into the source before packaging.
+Do not merge a different macOS implementation into a verified release stage.
+
+Privacy scans remain a separate check. They reject private directories, agent
+archives and known secret markers. Exact, reviewed source files contain
+literal patterns for detecting or removing legacy personalization; keeping
+those patterns does not configure a personal relationship. Changing those files
+invalidates their narrow scan exception until reviewed again. Scanners are not
+a guarantee that every possible sensitive value has been detected.

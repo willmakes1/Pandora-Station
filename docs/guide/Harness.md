@@ -12,6 +12,24 @@ Use the board to follow work, the graph to inspect the agent's stages and build 
 
 Open a task to inspect its details, dependencies and verification requirements. Dragging it between columns changes its state; it does not execute a tool. Completed work still needs evidence. **Focus next** schedules a ready item at the next safe assessment boundary.
 
+## Shared authorship and management
+
+The user and agent read and edit the same saved task cards and executable workflow definitions. Agent-created work appears in Kanban without modifying the GUI. Creation, editing, archiving and importing do not start work or add an agenda.
+
+Origin badges distinguish **Built-in**, **Imported**, **User**, **Agent** and **Unknown**. The agent label follows its configured name. Origin stays fixed; the latest editor is recorded separately. Older records whose creator was not recorded remain Unknown rather than being attributed to their last editor.
+
+**Managed by** separates authorship from control: **Shared** allows both editors, **User** prevents agent edits, and **Agent** identifies agent-managed work while retaining user control. Only the user changes an existing item's management grant.
+
+Workflows created by the agent are agent-editable by default. User-created, imported, built-in and unknown-origin workflows default to user management. To let the agent revise one, open that workflow's **Settings…** and explicitly choose **Shared** or **Agent**. This grant applies only to the selected workflow; importing a package never grants agent editing. Task cards remain Shared by default.
+
+The agent can instead fork a locked workflow into its own draft copy; the parent ID and revision are preserved locally. Forking does not rewrite the original or run the copy. User-created copies remain user-managed unless explicitly shared.
+
+Workflow lifecycle is **Draft**, **Active** or **Archived**. Drafts and archives stay inspectable but cannot start new runs. Tasks retain their usual board statuses, including Archived. Use the archive view/filter to find and restore retained items. These controls do not permanently delete records or interrupt a running task.
+
+History shows saved revisions and their editors. Restoring earlier content saves a new revision after ordinary validation; it does not rewind run receipts, verification evidence or permissions. Running workflows retain their pinned definition, including after the library definition changes. The core harness map still describes installed code and is not a self-modifying scheduler.
+
+The agent accesses these same operations on demand through `mini_task` → `harness`: `list`, `save_task`, `save_workflow`, `history`, `fork_workflow` and `restore_revision`. Ownership metadata is stored by the host, not injected into every reasoning prompt. This adds capabilities without assigning the agent a workflow-building task.
+
 ## Read and edit the graph
 
 The core graph explains the installed conversation, memory, reasoning, tool and self-assessment stages. Its labels distinguish the categories below; color is an additional cue.
@@ -32,6 +50,26 @@ A workflow graph supports operation, branch and checkpoint nodes. Connect their 
 
 The visual loop includes **Predict**, **Compare** and **Reconsider**. These expose model-authored expectations and reviews against observed execution. They are not verified facts, and an interrupted sequence does not automatically count as a failed prediction.
 
+**Validate / format repair** also recognizes a completed strict JSON object inside a single final explicit JSON fence after plain prose, or followed by one surplus closing brace. Embedded quoted phrases are allowed in that prose; competing values, JSON member fragments and unfinished quotations are rejected. It never fills fields or chooses between competing payloads. Ambiguous or incomplete responses remain rejected; schema, action and evidence-reference checks still run before execution. Saved receipts identify any framing normalization.
+
+For an eligible enum error in a completed response, one short correction request receives only the rejected public response and relevant field constraints. Thinking is off for this request. It can replace only the reported enum values or decline; actions and reference IDs are protected. Missing structures, ambiguous schema branches and evidence-dependent repairs return to the main planner. The corrected object must pass the full effective schema and all ordinary reference checks. Receipts record correction time and outcome; an identical failed response/contract is not corrected repeatedly. The correction prompt is available from this node's **Prompts** view and in Harness export/import. Active batches keep their frozen prompt snapshot.
+
+Choose **Visual trials** above the graph to focus on the observation → decision → validation → execution → feedback loop. Solid paths show the main route; dashed paths show conditional recall, prediction/review and correction. This view changes only what is displayed.
+
+**Visual decision** uses Compact instructions by default for new trial batches. It consolidates repeated guidance without changing the action schema, evidence, reasoning policy or execution checks. Select that node to edit its supported settings, then **Prompts** to open the Compact instruction blocks in the prompt library. Saving a prompt or applying settings persists the change; running and saved batches retain their snapshots. Standard preserves the previous instruction layout as a fallback. Core connectors describe installed code rather than editable scheduling; separate custom workflow graphs remain editable as before.
+
+Compact instructions treat memory updates and reviews as optional support, and ask the model to maintain concise current understanding, uncertainties and intent. Working memory prioritizes recent model-authored intent and its premises alongside explicit references. This is selection of existing claims, not a host-authored summary or a judgment of their truth; the full archive remains available.
+
+Automatically attached prediction-review references use separate status cards. They cannot displace current focus items. Retired or contradicted claims remain identifiable as such, with links to the original records; an automatic reference does not make an old claim current again.
+
+Decisions commit atomically by default. The model can declare `memory_commit: independent` when its actions do not require the accompanying belief edits or review. If that optional memory group is invalid, the host can execute the unchanged actions only after the complete retained decision, action schemas and references pass validation. Dependencies on new aliases or beliefs being revised prevent this split. Proposed notes and the entire memory group are saved as an **uncommitted draft** in the decision archive; previous notes remain active. The next decision can inspect the draft or leave it pending, without automatically retrying inference or replaying actions. Incomplete or ambiguous output is never eligible.
+
+Eligible memory-only follow-ups in an unchanged environment use a smaller packet and thinking off. They retain current images, working notes, selected beliefs and the last execution checkpoint; archived detail omitted from the packet has retrieval links. Fresh observations, errors, explicit deep reasoning or relevant conflicts retain configured thinking. Receipts report the chosen mode and packet savings. This does not change the selected model, context, sampling settings, game actions or scoring.
+
+For supported schemas, Strata factors repeated alternatives into shared rules in the model-facing text. The original full schema and all action/reference checks still validate the response. Other decoder paths keep their existing schemas. This reduces repeated contract text; it does not guarantee valid generation or eliminate recovery.
+
+Benchmark summaries include moves per decision and inference seconds per move/decision, alongside outcomes. Completed, reset, failed and unfinished level visits remain separate; missing measurements are not reported as zero. These ratios describe work and latency, not reasoning quality or proof of improvement.
+
 ## Prompts and schemas
 
 Search by name, area or source file, or filter the categorized library. Each selection identifies its source and whether an override is editable. Prompt text, schema fields and JSON source have appropriate editor views. Generated context and storage definitions remain read-only.
@@ -42,12 +80,155 @@ Overrides remain bound to the source and saved revision they were created from. 
 
 Prompt changes affect future requests. Running trials retain their frozen template snapshot.
 
+## Saved results and browser recovery
+
+Large saved tool results include a compact `collections` index with exact record-page calls. Follow `next_read` to continue the same selection; a partial page is not a failed fetch or proof that data is absent. `read_self` with `view="fields"` accepts an optional JSON pointer to search within a saved subtree. Omitted values remain in the original record, and retrieval does not rerun the producing tool. Compact activity receipts retain the selection and continuation between turns.
+
+Opening the current browser URL observes the existing page without reloading. Duplicate detection follows meaningful page/control changes, not screenshot redraws. Explicit unusual-traffic, CAPTCHA and access-denied pages return a blocked result and prevent further agent requests to that origin. Handle the challenge manually in the live browser, then use **Resume** in the browser monitor to permit a recheck. Unresolved challenges block again; other permitted sources remain available. No challenge bypass is attempted.
+
+## Task phases and sourced research
+
+Use **Kanban → More → Phase starters…** to open a research, assessment, comparison or verification draft. Save it to make a reusable workflow. These starters are optional building blocks, not a new automatic agenda or an extra routing model. The existing visual benchmark loop is unchanged.
+
+In the node editor, **Phase…** edits the reusable guidance and completion criteria. Research nodes have mode selectors and schema-backed fields. **Inputs from prior steps** links a parameter to a JSON pointer in run inputs or a previous tool receipt; **JSON text** serializes an object for a payload field. Actual values pass the full tool contract before execution. No expressions execute. This lets tools pass saved records without having the model retype them.
+
+On a task, **Phase…** shows its goal, summary, reference IDs, unresolved questions, next step and selected workflow revision. Saving a handoff does not start work. An existing run must be at a safe checkpoint or completed; its old continuation cannot replay after handoff. Runs pin their workflow revision. A model can choose a phase in its normal turn through `mini_task` operation `harness`, mode `handoff`; ordinary work need not use phases.
+
+The six starter graphs each execute one supplied request and checkpoint. For **Run**, supply `inputs` as `{"request": {…the selected tool request…}}`. Edit the graph to chain useful operations and checkpoints. Discover the exact contract through `read_self` tools; `harness` mode `list`, kind `templates` exposes the same starters to the agent. The on-demand workflow guides are `research.phases` and `research.market_comparison`.
+
+Tool documentation puts usage and a mode index first. For example, `mini_task` with `operation="tool_help", id="research", mode="create"` reads just the creation contract. Omit `mode` for the full guide. Host documentation pages default to 12,000 characters and accept an explicit `limit` up to 24,000; follow the returned continuation to retain the same mode and snapshot. This is documentation, not execution or a permission grant.
+
+The working agenda prefers concise wording around 2,000 characters, but accepts and preserves up to 65,536. Keep full specifications in their existing source records and reference them when practical. Longer accepted goals are not clipped; incomplete overview cards never establish that all requirements were completed. The selected model's context and generation settings still apply.
+
+For public Google queries, open the [Google research workflow](../../pandora/creative_workflows.py) through `read_self`, section `workflows`, id `research.google`. It uses visible browser text and current controls for Search and optional AI Mode follow-ups, with visual review only when needed. Web Access, Autonomous Web Access for interaction, and explicit Allowed Sites remain required. AI answers are attributed leads; important claims are checked against their actual citations. Google documents [AI Mode follow-ups](https://support.google.com/websearch/answer/16011537) and [unusual-traffic challenges](https://support.google.com/websearch/answer/86640); availability, sign-in and challenges remain subject to the normal user-handled browser flow.
+
+The operation selector and tool guide check current search permissions. `web_search` uses allowed Bing/DuckDuckGo providers; Google uses the visible browser. With only Google allowed, the selector omits the unavailable `web_search` route and explains the browser option. Discovery never enables a site or launches a request; execution still checks current permissions.
+
+Public reads and browser navigation share source pacing and access holds. Repeated API calls are spaced;
+HTTP 429/server failures report a cooldown, and access challenges require operator review. Switching
+tools or query strings does not clear a hold. Holds persist across app restarts without storing query
+text, page contents or credentials. Existing cached observations retain their original timestamp and
+freshness rules; saved-data paging does not refetch the source. Search can use another independently
+allowed provider, but does not retry a blocked provider through its alternate endpoint.
+
+In the browser monitor, **Blocked hosts** shows source holds and retry timing. **Take control** pauses
+the agent for manual recovery; **Resume** clears manual holds after review while retaining server
+cooldowns. CAPTCHA checks are handled by the operator, never bypassed. Search-result links need their
+own Allowed Sites entries before the agent can read those pages. A blocked source remains an explicit
+research gap, not an empty dataset or evidence that the requested investigation is complete.
+
+`research` stores versioned candidates, cited evidence, assessments and reproducible ranking records. Full data stays in `research_workspaces` beside the local memory store; Kuzu holds incremental discovery/dependency metadata. Reads are paginated, changed evidence invalidates dependent assessments, and quote-only changes can reuse forecasts. Explicit publication writes a CSV and JSON audit locally; its returned `document_spec` can be linked to a normal sandbox `write` operation as JSON text, then built with `document_build`. Saved reports still need normal content and layout checks.
+
+Task research saves require **Adapt own memory** (`reflection_allow_learning`). Autonomous saves also require **Save task research** (`reflection_allow_research`, enabled by default); disabling either blocks autonomous writes while research reads remain available. **Read knowledge bridge** is a separate optional read-only source and is not required for task research. Saves requested in conversation or through Kanban Run can bypass the autonomous research switch, but never the learning master. The host carries this distinction through workflows and action sequences; model payloads cannot grant it, and saved runs do not retain user authority for future autonomous continuation. These controls do not enable broader knowledge or persona permissions. Cancellation, activity ownership and visual-trial isolation remain enforced. Tool guidance names the disabled setting instead of encouraging unchanged retries.
+
+For a working view, request `research` mode `context` for a task. Use a narrow `query`, or `focus` references with `kind` and `id`, to select relevant records. Optional `known` references also include the previously observed `revision`; unchanged records then use compact references. Selected records include their dependencies without repeating shared evidence. `offset` and `limit` page the selection. For example, the tool payload can be:
+
+```json
+{
+  "mode": "context",
+  "task_id": "observed-task-id",
+  "focus": [{"kind": "candidates", "id": "observed-candidate-id"}],
+  "known": [{"kind": "evidence", "id": "observed-evidence-id", "revision": 2}],
+  "budget_chars": 6000
+}
+```
+
+The default `budget_chars` is **6000 characters**. It bounds the delivered context view, not the saved archive, and makes no model call. Cards select existing saved fields and label source observations, authored assessments and calculated results separately; they do not invent summaries or turn estimates into verified facts. An unchanged reference means its saved revision matches the supplied revision.
+
+Cards may include saved authored summaries with their caveats, never a host-generated summary; pass the returned `workspace_revision` as `expected_revision` when continuing a context page to reject a changed workspace.
+
+Inspect the response’s explicit omissions before making a decision. Omitted detail is still available: use mode `read` with the observed `task_id`, `kind`, `id` and optional `revision` to expand an exact record. A budget omission does not mean evidence is absent. On later turns, reuse observed references and retrieve changed evidence or a specific unresolved question instead of loading the entire research archive. This view is requested only when useful; it adds no global prompt or automatic phase transition.
+
+`market_research` reads the **Polymarket US** public API. Capture mode saves normalized source observations directly, preserving existing candidate decisions and returning compact references. It requires operator-enabled web access and `gateway.polymarket.us` in Allowed Sites. It does not enable web access, use credentials, inspect account balances or place trades. Requested collection size does not establish complete coverage.
+
+The original flat-cost ranking method is `binary_contract_ev_v1`: unit binary payouts with author-supplied YES probabilities, uncertainty, observed quotes and fee assumptions. It reports expected/conservative value and missing or stale inputs. The quantity-aware alternative is described below. Neither method establishes forecast accuracy, performs portfolio optimization or guarantees profit. Other task domains can use the shared evidence/phase mechanisms and normal calculation/code tools; they must not reuse this payout model indiscriminately.
+
+### Numerical analysis and forecast evaluation
+
+The on-demand guide `research.analytics` describes the following `research` modes. They run calculations locally without an extra model call. Each save requires the current `expected_revision`; no mode creates an agenda, trades or changes model settings.
+
+| Mode | Purpose |
+| --- | --- |
+| `screen` | Apply explicit numeric bounds and declared units to saved candidate/source fields using JSON Pointers. Use `transform: "days_until"` with `unit: "days"` for dated deadlines. Results are pass, fail or unknown; missing values are never zero. |
+| `cost` | Simulate either `quantity` contracts or an all-in USD `budget` with explicit `quantity_step`, using saved book levels, outcome mapping and sourced fee assumptions. Depth and size constraints remain explicit. Budget sizing reports `sizing`, `budget` and `unspent_budget`. |
+| `sensitivity` | Recalculate a saved ranking under declared probability/cost changes, optionally for selected candidates. Return rank ranges and top-N stability instead of repeating every full ranking. |
+| `forecast` | Freeze an exact assessment revision before a future resolution cutoff, with one stable `event_key` per binary question. |
+| `resolve` | Record a sourced YES/NO outcome, void or unknown. Corrections use a new immutable ID and `supersedes`. |
+| `calibration` | Score frozen forecasts with Brier/log loss and probability bins; report sample size, duplicate/pending/void exclusions and limitations. |
+
+For quantity-based ranking, preserve the candidate's fields and attach the saved `cost_id`, then select `binary_quantity_ev_v2`. Its metrics are `expected_profit`, `conservative_profit`, `return_on_cost` or `conservative_return_on_cost`. Exact total cost includes the prices consumed from the book and supplied fees; spread and price impact are not subtracted a second time. Comparisons require comparable quantities or an explicit cost-normalized objective. Costs are simulations, not fills or certification of the venue's fee rules. Missing or stale data is excluded; the original flat-fee method remains available.
+
+Allocation is dollars committed; quantity is contracts. In this calculation model, a winning unit contract pays **$1**, while net profit is payout minus the all-in purchase cost. A **$1 allocation does not require $1 profit**. Supply either `quantity` or `budget` to `cost`; budget sizing also needs the permitted `quantity_step`. Reuse saved book and fee evidence for these calculations. A new research pass is needed only when relevant inputs are missing, stale or changed.
+
+Quantity ranking optionally accepts `policy.budget` with `total`, `max_positions` and optional `per_candidate`. Its `budget_check` sums the first `max_positions` ranked rows and reports `total_budget`, `total_cost`, `unspent_budget`, `over_budget_by`, `within_budget`, `selected_candidate_ids` and `per_candidate_exceeded`. This is an affordability check on the existing order: it neither optimizes nor reorders the list, chooses an allocation, or imposes a profit floor. Inspect violations before deciding whether to resize or revise a selection.
+
+Screening supports any sourced numeric subject. The supplied units and source interpretation remain assumptions. Sensitivity scenarios are alternatives, not measured probabilities; their frequency is not a confidence score. Calibration uses the original frozen YES estimate even if later assessments change. Changed question/rule sources or outcome evidence prevent silently scoring incompatible records. Distinct declared event keys do not establish statistical independence, and small/selected samples do not establish forecasting skill. Scores never automatically rewrite probabilities.
+
+Collection size and time horizon belong to the task, not global agent defaults. Set `task.expected_count` to the desired candidate count and inspect coverage; more fetched records may be needed after exclusions. A deadline screen can use `minimum: "0"` and the requested maximum days. This is a dated snapshot, so refresh it as time passes. Distinguish an event or trading deadline from expected settlement and funds availability. Earlier settlement can guide selection among otherwise comparable candidates, but the arithmetic ranking does not silently add a time bonus or annualize short-term estimates. Save timing evidence and explain any selection that differs from the numeric rank.
+
+Analyses, frozen forecasts and resolutions persist alongside existing research records and project-wipe rules. They are available through compact `context` references and normal `read` calls. Use `read(kind="analyses", id=..., revision=..., view="summary", offset=..., limit=...)` to page saved results without rerunning a calculation. `verify(kind="analyses", id=...)` replays pinned inputs and reports whether current inputs have changed. Existing ranking verification and local CSV/JSON publication also support the quantity method. No live workspace migration occurs until an authorized save.
+
+Exact record reads return a complete record when it fits the default 12,000-character page. Explicit `content_limit` values from 100 to 48,000 are supported; larger records retain lossless, revision-pinned continuations. The compact research context remains 6,000 characters by default, independently of these record-read sizes.
+
+These modes are editable in the existing Kanban research-node payload form. Phase starters expose the same schemas; Harness export/import carries definitions and compatibility requirements, not private research data or new host implementations. A receiving installation must support these modes.
+
+Project wipe removes task research and phase journals while retained expertise and reusable workflows follow the existing separate retention choices. History has no fixed revision-count cutoff; the current JSON workspace has a 32 MiB per-file safety bound and uses the application storage budget. Long-running large research needs separate task workspaces; it is not yet an unlimited event store.
+
+## Research reads and continuation
+
+Large completed tool results stay intact in their saved Activities. Automatic planning receives compact structural references, source identity and page progress instead of copying bulk arrays into each prompt. This applies to ordinary planning and resumed work. It does not summarize unseen claims or treat omitted data as inspected evidence.
+
+Use `read_self` with `section: "activities"`, the saved `id`, `pointer` and `view: "records"` to read whole records. Optional `fields` selects direct property names, and `offset`/`limit` page rows. Large omitted values retain exact pointer reads; omit `view` to retrieve a lossless character page. The returned hashes and timestamps identify the historical source. Existing research workspace revisions and raw reads remain unchanged.
+
+Public market pages now use the shared local fetch-cache mechanism. Identical authorized requests can reuse saved source data for 60 seconds for listings, 30 seconds for detail and 5 seconds for order books. `refresh: true` bypasses reuse. `expected_source_sha256` retrieves an available exact historical snapshot regardless of age; it is explicitly labeled historical. Continuity receipts retain observed page offsets, timestamps and next cursors. Changing page sizes never substitutes or skips requested pages, and changing filters/order/provider creates a separate scope. Reuse does not certify current quotes or complete market coverage. Prefer saved reads for ongoing analysis and fetch again when freshness matters.
+
+Cache snapshots are bounded separately (128 MiB / 512 snapshots) and use the existing application storage budget. At capacity, prior snapshots remain intact and new results can still be saved as normal Activity/research evidence; the cache reports that reuse storage was unavailable. No model, context, permission, research goal or agent decision is changed by this mechanism.
+
+Public `read_web` responses have a `snapshot_id`. Follow the returned cursor to read the same captured response, even after the normal URL cache expires. `refresh:true` explicitly acquires fresh data. Snapshots occupy bounded RAM (16 responses / 32 MiB); after eviction or an app restart, an unavailable snapshot fails clearly instead of silently combining old and new pages. Saved research snapshots and evidence remain in their task workspace.
+
+For JSON, `json_pointer` selects an array and `fields` selects record keys. Offsets then count whole records, with missing fields reported explicitly. This avoids reasoning through fragments of a large JSON document. Fractional numbers are returned as exact source strings. Existing structured adapters can capture normalized records directly into research; neither fetching nor saving establishes that a claim is true or a task is complete.
+
+The **Continue a saved read** node in Kanban shows a narrow optional branch: for an unchanged assessed goal, the model sees the last complete page and chooses its exact next page or returns to ordinary planning. The former avoids separate goal/tool/argument generations; supported Qwen runtimes disable thinking for this choice only. Changes, errors, user updates and unpinned reads retain normal planning. The host rebuilds and revalidates the cursor, rechecks the current agenda before dispatch, and preserves network permissions and cancellation. ARC trials do not use this branch. Its prompt is available in the Harness prompt editor as `idle_read_continuation:READ_CONTINUATION_PROMPT`.
+
+Design references: [RFC 6901 JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901.html) defines record selection syntax. [Building effective agents](https://www.anthropic.com/research/building-effective-agents) supports keeping tool interfaces explicit and workflow composition simple; actual eligibility and speed decisions here come from Pandora's measured activity receipts, not a claimed benchmark improvement.
+
+## User updates at execution boundaries
+
+### Parked work and fresh starts
+
+Ordinary routing passes a concise next-step description to the argument planner. Its shared schema, grammar and validator allow up to 32,000 characters; this is a ceiling, not a writing target. The JSON reader also allows escaped Unicode without a smaller hidden limit. This allowance does not change reasoning, code or document budgets, and the complete request must still fit the selected model context.
+
+User-paused or archived tasks are excluded from autonomous work, including saved continuations and workflow execution. Reopen the task explicitly to resume it. These holds are stored by task/project/source identity, independently of later metadata edits. A fresh user request can start new work; merely finding an old request in conversation history does not reopen its project.
+
+Resetting the agenda or using **Memory → Clear Project Work** retires earlier requests from automatic goal selection. Retired task receipts and workspace inspections are also excluded from automatically assembled planning context, including saved continuations. Conversation history, identity, skills and reusable knowledge remain available for explicit retrieval. Project cleanup keeps this eligibility boundary even when it removes the underlying task records. Queued user updates are included in goal reconsideration as well as ordinary planning; their delivery status does not claim that their requested work is finished.
+
+For a targeted restart, choose **Selected research** in the same cleanup dialog, check the saved workspace IDs to remove, and type `CONFIRM WIPE`. This deletes their structured research files, research graph records and directly attributed tool receipts. Linked agenda cards are archived and their pending updates retired. Shared conversations, logs, raw web caches and unowned VM files remain; this is a scoped project reset, not erasure of every historical mention. Cleanup leaves work paused and opens a blank working conversation for your next request.
+
+Research creation is linked to the host-recorded task or conversation handoff, not the model's proposed name. Repeating `create` resumes that workspace and returns its actual ID, revision and counts without overwriting it. `separate_workspace:true` explicitly creates another dataset and keeps the previous one. Ordinary edits still require the exact task ID and revision. A compact `active_research` receipt survives agenda revisions; selected data is retrieved on demand. Links live in `research_workspace_links.json`, follow project cleanup, and are not part of persona or shareable harness packages.
+
+Public-source failures distinguish local argument/JSON selection errors from website blocks. A selection failure retains its successful source snapshot and reports available array paths; correct the read without refetching. Planner failures also retain sanitized schema locations so the next turn can repair its response contract without repeating an uninformed retry. Schema and reference validation remain mandatory.
+
+The **User updates** node shows the host inbox used by ordinary conversations and background activities. It is a code mechanism, not an extra model or an editable scheduler. Queued text is scoped to the current conversation or agenda/activity and incorporated after inference/tool completion, before another proposed action executes. Original goals, evidence, tool budgets, validation and permission checks remain in force.
+
+Background planning also checks for updates before each new model stage, including nested goal,
+tool-selection, argument and draft-review stages. Active inference finishes normally; a pending
+update prevents another outdated stage from starting and returns to the normal scheduler to rebuild
+context. This check works with prompt previews disabled and does not create a failure or cancel work.
+
+The inbox records queued, included, waiting, completed and dismissed states. Included/completed describe delivery and turn lifecycle, not successful fulfillment. Interrupted or unrelated-task updates remain available in **Updates** for explicit recovery. An update arriving after a terminal handoff may remain waiting for review. ARC benchmark prompts and state do not consume this inbox. Empty checks stay in RAM; no additional inference or per-turn inbox disk write is required when no updates exist.
+
+## Share phase components
+
+The [research-phase starter package](../examples/research-phases.pandora-harness.json) contains the six editable definitions, their guidance and input bindings. Import through **Kanban → Import…**. Export your revisions through **Export…**. Compatibility checks cover required host tools, schemas and workflow features. A recipient needs a Pandora version with these host capabilities; a package cannot install Python implementations or grant network permissions.
+
+Phase state, run inputs, research records, credentials, project history, persona and model/device selections are not included in this starter package. Free-form custom instructions still require review for private text before sharing.
+
 ## Share a Harness package
 
 **Export Harness** and **Import Harness** use `.pandora-harness.json` packages. Review the selected workflows, skills, supported settings and eligible instruction/schema overrides before sharing.
 
 Packages exclude model weights, host implementations, device assignments, persona records, conversation/project memories and generated files. Custom code and instructions can still contain private text, so inspect them yourself.
 
-Import checks contracts, source hashes and compatibility. Conflicting existing definitions are preserved, and new learned skills start disabled. Importing does not execute workflows, download dependencies or start an agenda.
+Import checks contracts, source hashes and compatibility. Conflicting existing definitions are preserved, and new learned skills start disabled. Imported workflows retain the package hash, source revision and content hash locally, with Imported origin and User management. Grant agent editing per workflow in **Settings…** when wanted. Packages carry workflow lifecycle but not author identities, management authority or local lineage; an old package without lifecycle means Active. Re-exporting does not disclose local import receipts or creator metadata. Importing does not execute workflows, download dependencies or start an agenda.
 
 Related: [Using Pandora Station](Using-Pandora.md) · [ARC Benchmarks](ARC-Benchmarks.md).

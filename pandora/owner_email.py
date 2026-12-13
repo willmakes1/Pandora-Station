@@ -77,6 +77,12 @@ def bridge(request):
     if is_configured():
         from .email_transport import dispatch
         return dispatch(request)
+    from .config import PROFILE_ID
+    if PROFILE_ID != 'legacy':
+        if request.get('action') == 'setup':
+            from .email_settings import setup_status
+            return setup_status()
+        raise RuntimeError('Configure an email account in Email settings before sending.')
     from importlib import import_module
     private_name = __package__ + '.private_owner_email'
     try:

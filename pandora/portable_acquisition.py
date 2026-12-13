@@ -9,7 +9,7 @@ import threading
 from PyQt6.QtWidgets import QMessageBox
 
 from .cache import CacheMissing
-from .config import ROOT
+from .config import ROOT, profile_environment
 from .owned_process import OwnedProcessJob
 from .portable_setup import model_download_approval, model_download_entry
 
@@ -97,7 +97,7 @@ def prepare_local(controller, cancel):
         raise RuntimeError('Strata preparation is not supported by the macOS package. Use native llama.cpp.')
     controller.emit('status', text='Preparing local Strata cache · CPU conversion · no inference')
     process = subprocess.Popen([sys.executable, '-u', str(ROOT / 'tools/prepare_strata.py'),
-                                '--app-root', str(ROOT), '--yes'], cwd=ROOT,
+                                '--app-root', str(ROOT), '--yes'], cwd=ROOT, env=profile_environment(),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace',
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), start_new_session=os.name != 'nt')
     job = OwnedProcessJob(process)

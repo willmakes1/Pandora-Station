@@ -12,6 +12,22 @@ ROLE = Qt.ItemDataRole.UserRole
 MIME = 'application/x-pandora-work-item'
 
 
+def origin_label(row, agent_name='Agent'):
+    return {'agent': agent_name, 'user': 'User', 'imported': 'Imported',
+            'builtin': 'Built-in'}.get(row.get('origin'), 'Unknown origin')
+
+
+def manager_value(row, *, workflow=False):
+    workflow = workflow or row.get('record_type') == 'workflow'
+    default = ('agent' if row.get('origin') == 'agent' else 'user') if workflow else 'shared'
+    return row.get('managed_by', default)
+
+
+def provenance_text(row, agent_name='Agent', *, workflow=False):
+    manager = {'agent': agent_name, 'user': 'User', 'shared': 'Shared'}.get(manager_value(row, workflow=workflow), 'User')
+    return f'{origin_label(row, agent_name)} · managed by {manager}'
+
+
 class ActionFlow(QLayout):
     """Keep every primary action accessible when the panel gets narrower."""
     def __init__(self, parent=None):
@@ -125,7 +141,7 @@ class TaskColumn(RecordList):
 
 
 class TaskDialog(QDialog):
-    def __init__(self, task=None, tasks=(), parent=None):
+    def __init__(self, task=None, tasks=(), parent=None, *, agent_name='Agent'):
         super().__init__(parent)
         self.task = task or {}
         self.setWindowTitle('Task'); self.resize(560, 540)
@@ -139,6 +155,11 @@ class TaskDialog(QDialog):
             self.status.addItem(value.replace('_', ' ').title(), value)
         self.status.setCurrentIndex(max(0, self.status.findData(self.task.get('status', 'queued'))))
         self.status.setToolTip('Saved task state. Changing this field does not cancel running work or execute a workflow.')
+        self.managed_by = QComboBox()
+        for label, value in (('Shared', 'shared'), ('User', 'user'), (agent_name, 'agent')):
+            self.managed_by.addItem(label, value)
+        self.managed_by.setCurrentIndex(max(0, self.managed_by.findData(self.task.get('managed_by', 'shared'))))
+        self.managed_by.setToolTip('Shared: both can maintain this task. User: the agent cannot revise it. Agent: agent-managed; you can still edit or take over. This grants no tool permissions and does not start or stop work.')
         self.priority = QSpinBox(); self.priority.setRange(-1000000, 1000000); self.priority.setValue(self.task.get('priority', 0))
         self.priority.setToolTip('Higher numbers appear first in the ready queue. Dependencies still apply.')
         self.dependencies = QListWidget(); self.dependencies.setMaximumHeight(110)
@@ -158,7 +179,7 @@ class TaskDialog(QDialog):
         self.note.setToolTip('Evidence or a short note explaining completion. Owner verification remains separate from agent verification.')
         self.verified = QCheckBox('I reviewed the result'); self.verified.setChecked(self.task.get('owner_verified', False))
         self.verified.setToolTip('Owner verification is recorded separately from agent/tool verification. Archive work that is unfinished.')
-        for title, widget in [('Title', self.title), ('Goal', self.goal), ('Status', self.status), ('Priority', self.priority),
+        for title, widget in [('Title', self.title), ('Goal', self.goal), ('Status', self.status), ('Managed by', self.managed_by), ('Priority', self.priority),
                               ('Depends on', self.dependencies), ('Verification note', self.note), ('', self.verified)]:
             form.addRow(title, widget)
         layout.addLayout(form)
@@ -167,6 +188,7 @@ class TaskDialog(QDialog):
 
     def fields(self):
         value = {'title': self.title.text().strip(), 'goal': self.goal.toPlainText(), 'status': self.status.currentData(),
+                 'managed_by': self.managed_by.currentData(),
                  'priority': self.priority.value(), 'completion_note': self.note.text().strip(),
                  'owner_verified': self.verified.isChecked(), 'dependencies': [self.dependencies.item(i).data(ROLE)
                  for i in range(self.dependencies.count()) if self.dependencies.item(i).checkState() == Qt.CheckState.Checked]}
@@ -181,6 +203,7 @@ class KanbanPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.snapshot = {}; self.selected = None; self._raw = ''; self._raw_page = 0; self._view_request = 0
+        self.agent_name = 'Agent'
         self._board_initialized = False; self._board_height = 210
         self.setObjectName('PandoraKanban')
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -219,8 +242,10 @@ class KanbanPanel(QWidget):
         self.more.setToolTip('Tools, trials, pending changes and refresh')
         menu = QMenu(self.more)
         for title, command, help_text in (
+            ('Phase starters…', 'phase_starters', 'Open a reusable research or decision phase in the node editor. Save when ready; no task is started.'),
             ('Tools && skills', 'catalog', 'Inspect built-in tools and learned skills; edit learned definitions using their existing validation.'),
             ('Trials', 'trials', 'Open visual benchmarks and ARC controls. Runs retain their own settings and memory boundaries.'),
+            ('Limits && context', 'limits', 'Open the shared text/page budgets in Agent Config. Required fields, references and model context remain protected.'),
             ('Pending changes', 'pending', 'Review saved changes, their timing and any conflicts; discard a pending request without interrupting work.'),
             ('Refresh', 'refresh', 'Refresh this view without changing model context or performing inference.')):
             action = menu.addAction(title, lambda checked=False, c=command: self.requested.emit(c, {}))
@@ -239,6 +264,21 @@ class KanbanPanel(QWidget):
         self.main_splitter.setToolTip('Drag the divider to resize the task board and editing workspace.')
         self.board_section = QWidget(); board_section_layout = QVBoxLayout(self.board_section)
         board_section_layout.setContentsMargins(0, 0, 0, 0); board_section_layout.setSpacing(4)
+        filters = QHBoxLayout()
+        self.origin_filter = QComboBox(); self.origin_filter.setAccessibleName('Record origin')
+        for title, value in (('All origins', ''), ('Built-in', 'builtin'), ('User', 'user'),
+                             ('Imported', 'imported'), ('Agent', 'agent'), ('Unknown origin', 'unknown')):
+            self.origin_filter.addItem(title, value)
+        self.origin_filter.setToolTip('Filter loaded records by original source. Editing does not change the origin. Older records without provenance are marked Unknown.')
+        self.origin_filter.currentIndexChanged.connect(lambda: self._filter(self.search.text()))
+        filters.addWidget(self.origin_filter)
+        self.manager_filter = QComboBox(); self.manager_filter.setAccessibleName('Record manager')
+        for title, value in (('All managers', ''), ('Shared', 'shared'), ('User', 'user'), ('Agent', 'agent')):
+            self.manager_filter.addItem(title, value)
+        self.manager_filter.setToolTip('Who maintains the task or workflow, independently of who originally created it.')
+        self.manager_filter.currentIndexChanged.connect(lambda: self._filter(self.search.text()))
+        filters.addWidget(self.manager_filter); filters.addStretch()
+        board_section_layout.addLayout(filters)
         splitter = self.board_splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False); splitter.setHandleWidth(8); splitter.setMinimumHeight(120)
         self.tabs = QTabWidget(); self.tabs.setMinimumWidth(380)
@@ -279,6 +319,11 @@ class KanbanPanel(QWidget):
         self.tabs.addTab(self.runs, 'Runs')
         self.tabs.setTabToolTip(2, 'Workflow runs, activity receipts and visual-trial records. Inspect saved results without starting inference.')
         self.runs.setToolTip('Select a saved run or receipt to inspect its status and recorded evidence. Double-click opens its details.')
+        self.archived = RecordList('No archived tasks or workflows on this page')
+        self.archived.itemSelectionChanged.connect(self._selection_changed)
+        self.archived.itemDoubleClicked.connect(lambda _: self._command('edit'))
+        self.tabs.addTab(self.archived, 'Archive')
+        self.tabs.setTabToolTip(3, 'Archived tasks and workflows are retained with history. Edit to restore them; nothing runs automatically.')
         splitter.addWidget(self.tabs)
         inspector = QWidget(); inspector.setMinimumWidth(270); side = QVBoxLayout(inspector)
         side.setContentsMargins(6, 0, 0, 0)
@@ -309,8 +354,11 @@ class KanbanPanel(QWidget):
         side.addWidget(self.inspector)
         actions = ActionFlow(); self.action_buttons = {}
         for title, command, tip in [('Edit', 'edit', 'Edit the selected task or workflow in a versioned editor.'),
+                                  ('Phase…', 'phase', 'Inspect or save this task’s phase, criteria, evidence references and open questions at a checkpoint. Does not start work.'),
                                   ('Focus next', 'focus', 'Make this task the agenda preference for the next assessment. Current work is not interrupted.'),
                                   ('Run', 'execute', 'Execute the selected saved workflow or resume an eligible run through the normal sandbox dispatcher.'),
+                                  ('History…', 'history', 'Review revisions and changes, verification notes and related run receipts. Restore as a new draft or paused task.'),
+                                  ('Make copy', 'fork', 'Create a linked draft copy of this workflow. The original and existing runs are preserved.'),
                                   ('Open', 'inspect_run', 'Open the selected saved run, activity receipt or trial.')]:
             b = QPushButton(title); b.setToolTip(tip); b.clicked.connect(lambda _, c=command: self._command(c))
             actions.addWidget(b); self.action_buttons[command] = b
@@ -348,7 +396,7 @@ class KanbanPanel(QWidget):
             'QPushButton:disabled,QToolButton:disabled{color:#6d7a8d;background:#1c2330;border-color:#293444;} '
             '#KanbanPrimary{background:#713345;border-color:#a14e65;color:#fff;} #KanbanPrimary:hover{background:#8b4057;} '
             'QToolButton::menu-indicator{width:8px;} '
-            'QLineEdit{background:#111923;color:#dce6f4;border:1px solid #34445b;border-radius:6px;padding:8px;} '
+            'QLineEdit,QComboBox{background:#111923;color:#dce6f4;border:1px solid #34445b;border-radius:6px;padding:8px;} '
             'QTextBrowser,QPlainTextEdit{background:#111923;color:#dce6f4;border:1px solid #293444;border-radius:7px;} '
             'QTabWidget::pane{border:1px solid #293444;background:#0f141c;} '
             'QTabBar::tab{background:#182231;color:#c6d5e8;padding:7px 12px;border:1px solid #293444;} '
@@ -472,7 +520,7 @@ class KanbanPanel(QWidget):
         self._clear_selection()
 
     def _clear_selection(self):
-        for widget in [*self.columns.values(), self.workflows, self.runs]:
+        for widget in [*self.columns.values(), self.workflows, self.runs, self.archived]:
             widget.clearSelection()
         self.selected = None; self._view_request += 1; self._raw = ''; self._raw_page = 0
         self._page_raw(0); self.inspector.setCurrentIndex(0); self.selection_label.setText('Details')
@@ -483,13 +531,18 @@ class KanbanPanel(QWidget):
         row = self.selected or {}; kind = row.get('record_type'); state = row.get('status')
         allowed = {
             'edit': kind in {'task', 'workflow', 'skill'},
+            'phase': kind == 'task' and state not in {'completed', 'archived'},
             'focus': kind == 'task' and state not in {'completed', 'archived'},
-            'execute': row.get('revision') is not None and (kind == 'workflow' or
+            'execute': row.get('revision') is not None and ((kind == 'workflow' and row.get('lifecycle', 'active') == 'active') or
                 (kind == 'run' and state in {'ready', 'checkpoint', 'paused'})),
+            'history': kind in {'task', 'workflow'},
+            'fork': kind == 'workflow',
             'inspect_run': kind in {'run', 'activity', 'trial', 'agenda'},
         }
         visible = {'edit': kind in {None, 'task', 'workflow', 'skill'}, 'focus': kind == 'task',
-                   'execute': kind in {'workflow', 'run'}, 'inspect_run': allowed['inspect_run']}
+                   'phase': kind == 'task',
+                   'execute': kind in {'workflow', 'run'}, 'inspect_run': allowed['inspect_run'],
+                   'history': allowed['history'], 'fork': allowed['fork']}
         for command, button in self.action_buttons.items():
             button.setEnabled(allowed[command]); button.setVisible(visible[command])
         self.action_buttons['edit'].setText('Edit workflow' if kind == 'workflow' else 'Edit skill' if kind == 'skill' else 'Edit task' if kind == 'task' else 'Edit')
@@ -504,7 +557,7 @@ class KanbanPanel(QWidget):
         previous = self.selected or {}
         self.selected = item.data(ROLE)
         row = self.selected
-        for widget in [*self.columns.values(), self.workflows, self.runs]:
+        for widget in [*self.columns.values(), self.workflows, self.runs, self.archived]:
             if widget is not item.listWidget():
                 widget.clearSelection()
         if (previous.get('record_type'), previous.get('id')) != (row.get('record_type'), row.get('id')):
@@ -521,8 +574,18 @@ class KanbanPanel(QWidget):
             meta.append(f"Priority {row.get('priority', 0)}")
         if row.get('revision') is not None:
             meta.append(f"Revision {row['revision']}")
+        if kind in {'task', 'workflow'}:
+            meta.append(provenance_text(row, self.agent_name))
+        if kind == 'workflow':
+            meta.append(row.get('lifecycle', 'active').capitalize())
         if meta:
             lines.append('<p style="color:#a8c1e0">' + ' · '.join(escape(part) for part in meta) + '</p>')
+        if kind in {'task', 'workflow'}:
+            creator = row.get('created_by', 'unknown'); editor = row.get('last_editor', row.get('source', 'unknown'))
+            label = lambda value: self.agent_name if value == 'agent' else str(value).replace('_', ' ').capitalize()
+            lines.append('<p><b>Created by:</b> ' + escape(label(creator)) + ' · <b>Last edit:</b> ' + escape(label(editor)) + '</p>')
+            if row.get('forked_from'):
+                lines.append('<p><b>Based on:</b> ' + escape(str(row['forked_from'])) + '</p>')
         for key in ('goal', 'description', 'completion_note', 'reason', 'error'):
             if row.get(key) not in (None, '', []):
                 value = row[key]
@@ -533,11 +596,24 @@ class KanbanPanel(QWidget):
                 lines.append(f'<p><b>{escape(key.replace("_", " ").title())}</b><br>{escape(shown).replace(chr(10), "<br>")}</p>')
         if kind == 'workflow':
             graph = row.get('graph') or {}
+            phase = graph.get('phase') or {}
+            if phase:
+                lines.append('<p><b>Phase</b><br>' + escape(phase.get('title') or phase['id']) +
+                    '<br>' + escape(phase.get('guidance', '')).replace('\n', '<br>') + '</p>')
             lines.append(f'<p><b>Executable graph</b><br>{len(graph.get("nodes", []))} nodes · {len(graph.get("edges", []))} connections</p>'
                 '<p>Edit workflow opens the node graph. Run workflow executes the saved revision.</p>')
         if row.get('dependencies'):
             names = {r['id']: r['title'] for r in self.snapshot.get('tasks', [])}
             lines.append('<p><b>Dependencies</b><br>' + '<br>'.join(escape(names.get(d, d)) for d in row['dependencies']) + '</p>')
+        phase = row.get('phase_state') or {}
+        if phase:
+            lines.append('<p><b>Current phase</b><br>' + escape(str(phase.get('phase_id', ''))) +
+                         ' · revision ' + escape(str(phase.get('revision', ''))) + '</p>')
+            for key in ('summary', 'next_step', 'completion_criteria', 'unresolved_questions', 'reference_ids', 'active_run_id'):
+                value = phase.get(key)
+                if value:
+                    text = '\n'.join(map(str, value)) if isinstance(value, list) else str(value)
+                    lines.append('<p><b>' + escape(key.replace('_', ' ').title()) + '</b><br>' + escape(text[:3000]).replace('\n', '<br>') + '</p>')
         if row.get('workflow_revision') is not None:
             lines.append(f'<p><b>Pinned workflow revision</b><br>{escape(str(row["workflow_revision"]))}</p>')
         if row.get('verification_source'):
@@ -570,20 +646,24 @@ class KanbanPanel(QWidget):
 
     def set_snapshot(self, snapshot):
         self.snapshot = snapshot
+        self.agent_name = str(snapshot.get('agent_name') or self.agent_name or 'Agent')
+        self.origin_filter.setItemText(self.origin_filter.findData('agent'), self.agent_name)
+        self.manager_filter.setItemText(self.manager_filter.findData('agent'), self.agent_name)
         selected = ((self.selected or {}).get('record_type'), (self.selected or {}).get('id'))
         old_selection = self.selected
-        widgets = [*self.columns.values(), self.workflows, self.runs]
+        widgets = [*self.columns.values(), self.workflows, self.runs, self.archived]
         for widget in widgets:
             widget.blockSignals(True)
             widget.clear()
         for row in snapshot.get('tasks', []):
-            if row['status'] == 'archived':
-                continue
             lane = 'completed' if row['status'] == 'completed' else 'queued' if row['status'] == 'queued' else 'in_progress'
             badge = row['status'].replace('_', ' ')
-            item = QListWidgetItem(f"{row['title']}\n{badge.capitalize()} · priority {row['priority']}")
-            item.setToolTip(row.get('goal') or row['title'])
-            item.setData(ROLE, row | {'record_type': 'task'}); self.columns[lane].addItem(item)
+            if row.get('phase_state', {}).get('phase_id'):
+                badge += ' · ' + row['phase_state']['phase_id']
+            item = QListWidgetItem(f"{row['title']}\n{badge.capitalize()} · priority {row['priority']} · {origin_label(row, self.agent_name)}")
+            item.setToolTip(provenance_text(row, self.agent_name) + '\n' + (row.get('goal') or row['title']))
+            item.setData(ROLE, row | {'record_type': 'task'})
+            (self.archived if row['status'] == 'archived' else self.columns[lane]).addItem(item)
         agenda = snapshot.get('agenda') or {}
         if agenda.get('text', '').strip() and not any(row.get('agenda_id') == agenda.get('id') for row in snapshot.get('tasks', [])):
             # Existing installations may have a prose agenda predating work cards.
@@ -593,8 +673,11 @@ class KanbanPanel(QWidget):
             item.setData(ROLE, row); self.columns['in_progress'].addItem(item)
         for kind in ('workflows', 'skills'):
             for row in snapshot.get(kind, []):
-                item = QListWidgetItem(f"{row.get('title', row.get('name', row['id']))}\n{'Workflow' if kind == 'workflows' else 'Learned skill'} · revision {row.get('revision', '?')}")
-                item.setData(ROLE, row | {'record_type': 'workflow' if kind == 'workflows' else 'skill'}); self.workflows.addItem(item)
+                metadata = f"{row.get('lifecycle', 'active').capitalize()} · {origin_label(row, self.agent_name)}" if kind == 'workflows' else 'Learned skill'
+                item = QListWidgetItem(f"{row.get('title', row.get('name', row['id']))}\n{metadata} · revision {row.get('revision', '?')}")
+                item.setToolTip(provenance_text(row, self.agent_name, workflow=True) if kind == 'workflows' else 'Learned skill; edit through existing skill validation.')
+                item.setData(ROLE, row | {'record_type': 'workflow' if kind == 'workflows' else 'skill'})
+                (self.archived if kind == 'workflows' and row.get('lifecycle') == 'archived' else self.workflows).addItem(item)
         for kind in ('runs', 'activities', 'trials'):
             for row in snapshot.get(kind, []):
                 title = row.get('title') or (row.get('plan') or {}).get('summary') or (row.get('plan') or {}).get('action') or row['id']
@@ -623,15 +706,20 @@ class KanbanPanel(QWidget):
 
     def _filter(self, text):
         needle = text.casefold()
+        origin = self.origin_filter.currentData(); manager = self.manager_filter.currentData()
+        filtered = bool(needle or origin or manager)
         hidden_selection = False
-        for widget in [*self.columns.values(), self.workflows, self.runs]:
+        for widget in [*self.columns.values(), self.workflows, self.runs, self.archived]:
             for i in range(widget.count()):
-                item = widget.item(i); item.setHidden(needle not in item.text().casefold())
+                item = widget.item(i); row = item.data(ROLE)
+                item.setHidden(needle not in item.text().casefold()
+                    or bool(origin and row.get('origin', 'unknown') != origin)
+                    or bool(manager and manager_value(row) != manager))
                 if item.isHidden() and item.data(ROLE) == self.selected:
                     hidden_selection = True
-            visible = widget.update_empty(bool(needle))
+            visible = widget.update_empty(filtered)
             if isinstance(widget, TaskColumn):
-                count = f'{visible}/{widget.count()}' if needle else str(widget.count())
+                count = f'{visible}/{widget.count()}' if filtered else str(widget.count())
                 self.column_headings[widget.status].setText(self.column_titles[widget.status] + ' · ' + count)
         if hidden_selection:
             self._clear_selection()

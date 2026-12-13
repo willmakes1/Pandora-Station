@@ -23,6 +23,8 @@ Model inference stays local in all three modes. The online environment service i
 
 Fresh attempts clear working evidence between full attempts. **Carry notes + feedback** retains the agent's own experience within the same model/game batch; it is a learning experiment, not independent repetition. Memory remains isolated across models and environments. Trials pin their configuration and template snapshot. Project work pauses during trials and resumes only when requested.
 
+New batches use **Compact** instructions to reduce repeated request text. The model, action contract, evidence, thinking policy and scoring rules are unchanged. **Set up → Advanced → Workflow** retains Standard as a fallback. Kanban's **Visual trials** graph shows the loop; select **Visual decision** to edit the workflow setting and its prompts. These edits apply to new batches. Historical runs without a recorded workflow retain Standard, and results record the selected workflow for comparison. Compact does not guarantee fewer reasoning tokens or better scores; compare measured results.
+
 On Windows, install the game environment in the private workspace using its supported setup. On Mac, create the Lima workspace and run `bash Pandora.command arc` after reviewing its download prompt; see [macOS setup](macOS.md#optional-arc-environment). The app's general web-access switches are separate from the selected trial protocol.
 
 ![Visual trial setup with demonstration data](../../assets/docs/arc-trials.png)

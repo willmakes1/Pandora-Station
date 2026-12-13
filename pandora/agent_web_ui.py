@@ -415,7 +415,9 @@ class AgentBrowserView(QDialog):
         controls = QHBoxLayout()
         self.pause_button = QPushButton('Pause')
         self.resume_button = QPushButton('Resume')
+        self.resume_button.setToolTip('Resume after checking access problems. Clears manual source holds; server cooldowns still apply.')
         self.take_control_button = QPushButton('Take control')
+        self.take_control_button.setToolTip('Pause agent actions so you can handle login or an access check in the live browser. Allowed sites still apply.')
         self.stop_button = QPushButton('Stop')
         for button, operation in ((self.pause_button, 'pause'), (self.resume_button, 'resume'),
                                   (self.take_control_button, 'takeover'), (self.stop_button, 'stop')):
@@ -525,7 +527,14 @@ class AgentBrowserView(QDialog):
         self.action_log.setPlainText('\n'.join(
             ' · '.join(str(row.get(key, ''))[:500] for key in ('time', 'kind', 'message'))
             for row in events[-150:] if isinstance(row, dict)))
-        self.blocked_hosts.setPlainText('\n'.join(str(host)[:255] for host in snapshot.get('blocked_hosts', [])[:150]))
+        lines = [str(host)[:255] for host in snapshot.get('blocked_hosts', [])[:150]]
+        for block in snapshot.get('access_blocks', []):
+            if not isinstance(block, dict):
+                continue
+            timing = block.get('retry_after_seconds')
+            detail = ('retry after ' + str(int(timing)) + 's') if isinstance(timing, (int, float)) else 'operator review needed'
+            lines.append(str(block.get('origin', '')) + ' · ' + str(block.get('reason', 'blocked')) + ' · ' + detail)
+        self.blocked_hosts.setPlainText('\n'.join(lines))
         png = snapshot.get('screenshot_png')
         if isinstance(png, str) and len(png) <= 16 * 1024 * 1024:
             try:

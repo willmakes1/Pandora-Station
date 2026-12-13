@@ -2,17 +2,20 @@
 import json
 
 
-def cold_start_recall(memory, *, topic, session_id, speaker_id):
+def cold_start_recall(memory, *, topic, session_id, speaker_id, eligibility=None):
     # Unknown speakers, including controllers without a selector, have no
     # cross-session identity. Explicitly global curated notes remain shared.
     scope = {'speaker_id': speaker_id or ''}
     if not speaker_id:
         scope['session_id'] = session_id
     matches = memory.search(topic, limit=5, max_chars=3000, **scope)
+    from .work_eligibility import filter_goal_request_records
+    matches = filter_goal_request_records(memory, matches, eligibility=eligibility)
     note = next((r for r in matches if r['kind'] == 'note'), None)
     message = next((r for r in matches if r['kind'] == 'message' and r['role'] == 'user'), None)
     if not message and speaker_id:
         history = memory.speaker_history(speaker_id, limit=5, max_chars=3000)
+        history = filter_goal_request_records(memory, history, eligibility=eligibility)
         message = next((r for r in reversed(history) if r['role'] == 'user'), None)
 
     records = []
@@ -20,6 +23,7 @@ def cold_start_recall(memory, *, topic, session_id, speaker_id):
         if row:
             records.append({'kind': kind, 'id': row['id'], 'speaker_id': row['speaker_id'],
                             'provenance': row['provenance'], 'excerpt': row['content'][:300],
+                            'created_at': row.get('created_at', row.get('timestamp', '')),
                             'truncated': bool(row.get('truncated')) or len(row['content']) > 300,
                             **({'session_id': row['session_id']} if kind == 'message' else {})})
     return records

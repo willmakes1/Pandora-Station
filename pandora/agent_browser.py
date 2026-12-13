@@ -9,6 +9,7 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
+import json
 import os
 from pathlib import Path
 import queue
@@ -55,12 +56,29 @@ def redact_source(text):
     return text
 
 
-def page_text(text, offset=0, limit=4000):
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 16000:
-        raise ValueError('Use offset >= 0 and a page limit from 1 to 16000.')
-    stop = min(len(text), offset + limit)
+def page_text(text, offset=0, limit=None):
+    from .limits_policy import page_limit_schema
+    bounds = page_limit_schema('browser_read_chars', default=4000, maximum=16000)
+    limit = bounds.get('default') if limit is None else limit
+    if (type(offset) is not int or offset < 0 or limit is not None and
+            (type(limit) is not int or limit < 1 or 'maximum' in bounds and limit > bounds['maximum'])):
+        raise ValueError('Use offset >= 0 and a positive page size within the configured browser limit.')
+    stop = len(text) if limit is None else min(len(text), offset + limit)
     return {'text': text[offset:stop], 'offset': offset, 'total_characters': len(text),
             'next_offset': stop if stop < len(text) else None}
+
+
+from .web_access_guard import get_guard, WebAccessBlocked, challenge_reason as access_challenge
+
+
+def _origin(url):
+    parts = urlsplit(url)
+    host = parts.hostname or ''
+    if ':' in host:
+        host = '[' + host + ']'
+    if parts.port is not None and parts.port != 443:
+        host += ':' + str(parts.port)
+    return urlunsplit((parts.scheme.lower(), host.lower(), '', '', ''))
 
 
 @dataclass
@@ -72,6 +90,7 @@ class _Job:
     future: Future
     uploads: tuple = ()
     credentials: tuple = field(default=(), repr=False)
+    character_policy: dict = field(default_factory=dict, repr=False)
 
 
 _ELEMENTS = """({offset,limit}) => {
@@ -89,7 +108,13 @@ _ELEMENTS = """({offset,limit}) => {
       bounds:{x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)},
       options:e.tagName==='SELECT'?Array.from(e.options).map(o=>({label:o.text,value:o.value})):undefined};
   });
-  return {nodes,metadata:{rows,total:all.length,text:document.body?.innerText||'',title:document.title}};
+  const visible=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'};
+  const headings=Array.from(document.querySelectorAll('h1,h2')).filter(visible).slice(0,6).map(e=>e.innerText);
+  const challenge_widget=Array.from(document.querySelectorAll('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare.com"],.g-recaptcha,.h-captcha')).some(visible);
+  const controls=all.map(e=>[e.tagName,e.type||e.getAttribute('role')||'',e.getAttribute('aria-label')||e.labels?.[0]?.innerText||e.innerText||e.getAttribute('placeholder')||'',!!e.disabled,e.getAttribute('href'),e.getAttribute('aria-expanded'),e.getAttribute('aria-checked')]);
+  const images=Array.from(document.images).filter(visible).map(e=>[e.currentSrc,e.alt]);
+  return {nodes,metadata:{rows,total:all.length,text:document.body?.innerText||'',title:document.title,
+    headings,challenge_widget,state:{controls,images,scroll:[scrollX,scrollY],viewport:[innerWidth,innerHeight]}}};
 }"""
 
 _SAFE_HTML = """() => {
@@ -139,6 +164,40 @@ class AgentBrowserService:
         self._console = deque(maxlen=30)
         self._last_capture = 0.
         self._redactions = set()
+        self._access_blocks = {}
+        self._operator_control = False
+        self._document_response = None
+        self._snapshot.update(state_token='', operator_generation=0, element_tokens={})
+
+    def _blocked_outcome(self, url):
+        if urlsplit(url).scheme.lower() != 'https':
+            return None
+        try:
+            get_guard().check(url)
+        except WebAccessBlocked as exc:
+            blocked = exc.details
+        else:
+            return None
+        with self._lock:
+            return {'ok': False, 'status': blocked.get('status', 'blocked'), 'url': display_url(url),
+                    'access_block': dict(blocked), 'retry_action': False,
+                    'requires_operator': blocked.get('requires_operator', True),
+                    'session_id': self._snapshot['session_id'], 'revision': self._snapshot['revision'],
+                    'next_step': ('Wait for the reported cooldown or use another permitted source.'
+                                 if blocked.get('status') == 'cooldown' else
+                                 'Do not retry this source. Use another permitted source or report the block. '
+                                 'For manual recovery the operator can choose Take control, then Resume.')}
+
+    def _remember_access_block(self, url, reason, http_status=None, retry_after_seconds=None):
+        origin = _origin(url)
+        with self._lock:
+            prior = self._access_blocks.get(origin)
+            fresh = prior is None or (prior.get('reason'), prior.get('http_status')) != (reason, http_status)
+            self._access_blocks[origin] = {'origin': origin, 'reason': reason, 'http_status': http_status}
+            self._snapshot['status'] = 'blocked'
+        if fresh:
+            get_guard().block(url, reason, http_status=http_status, retry_after_seconds=retry_after_seconds)
+            self._event('access_blocked', 'Source access blocked or rate-limited; automatic retries are held.')
 
     def _event(self, kind, message):
         with self._lock:
@@ -154,7 +213,8 @@ class AgentBrowserService:
         with self._lock:
             result = deepcopy(self._snapshot)
             result.update(events=list(self._events), blocked_hosts=sorted(self._blocked),
-                          action_log=list(self._events), paused=self._paused)
+                          action_log=list(self._events), paused=self._paused,
+                          access_blocks=get_guard().snapshot())
             return result
 
     def _ensure_thread(self):
@@ -166,10 +226,11 @@ class AgentBrowserService:
                 self._thread.start()
 
     def _submit(self, params, cancel, check, uploads=(), credentials=()):
+        from .limits_policy import policy_settings
         self._ensure_thread()
         with self._lock:
             job = _Job(deepcopy(params), cancel or threading.Event(), check, self._epoch, Future(),
-                       tuple(uploads), tuple(credentials))
+                       tuple(uploads), tuple(credentials), policy_settings())
         self._jobs.put(job)
         interrupted = False
         while True:
@@ -253,12 +314,18 @@ class AgentBrowserService:
 
     def takeover(self):
         self.pause()
+        with self._lock:
+            self._operator_control = True
         self._event('takeover', 'User took control. Resume explicitly to allow further agent actions.')
 
     def resume(self):
         self.require_access()
+        get_guard().clear()
         with self._lock:
             self._paused = False
+            self._operator_control = False
+            self._access_blocks.clear()
+            self._snapshot['operator_generation'] += 1
             self._snapshot['status'] = 'ready' if self._browser is not None else 'closed'
         self._event('resumed', 'Agent browser actions may resume within current permissions.')
 
@@ -309,7 +376,9 @@ class AgentBrowserService:
                 self._job = job
                 try:
                     self._check(interaction=job.params['operation'] in {'browser_action', '_upload', '_login'})
-                    result = self._execute_owned(job.params)
+                    from .limits_policy import limit_scope
+                    with limit_scope(job.character_policy):
+                        result = self._execute_owned(job.params)
                     if not job.future.done():
                         job.future.set_result(result)
                 except Exception as exc:
@@ -336,6 +405,9 @@ class AgentBrowserService:
             # Playwright sync callbacks need a running owner-thread event loop.
             self._page.wait_for_timeout(40)
             if time.monotonic() - self._last_capture > 1:
+                metadata = self._page.evaluate('params => (' + _ELEMENTS + ')(params).metadata',
+                                               {'offset': 0, 'limit': 0})
+                self._record_page_state(metadata)
                 self._capture()
         except PermissionError:
             self._close_owned()
@@ -408,6 +480,10 @@ class AgentBrowserService:
             interaction = request.method not in {'GET', 'HEAD'}
             self._check(interaction=interaction)
             self.check_url(request.url, interaction=interaction)
+            # Delayed JavaScript is still agent traffic after a tool returns.
+            # Only explicit operator takeover enables manual gate recovery.
+            if not (self._operator_control and self._job is None) and self._blocked_outcome(request.url):
+                raise PermissionError('This origin requires operator recheck.')
             if request.resource_type in {'websocket'}:
                 raise PermissionError('WebSockets are disabled.')
             route.continue_()
@@ -424,7 +500,7 @@ class AgentBrowserService:
         page.on('pageerror', lambda _error: self._console.append('Page JavaScript error (details omitted to protect form data).'))
         page.on('console', lambda msg: self._console.append('Browser console error.') if msg.type == 'error' else None)
         page.on('framenavigated', lambda frame: self._navigated(page, frame))
-        page.on('response', self._record_resource)
+        page.on('response', self._record_response)
 
     def _navigated(self, page, frame):
         if frame != page.main_frame:
@@ -443,6 +519,29 @@ class AgentBrowserService:
         with self._lock:
             self._snapshot.update(url=display_url(url))
             self._snapshot['revision'] += 1
+
+    def _record_response(self, response):
+        if (response.request.resource_type == 'document' and self._page is not None
+                and response.frame == self._page.main_frame):
+            self._document_response = (response.url, response.status)
+            with self._lock:
+                self._access_blocks.pop(_origin(response.url), None)
+            if response.status in {403, 429} or response.status >= 500:
+                from .public_web import _retry_after_seconds
+                headers = getattr(response, 'headers', {})
+                retry = _retry_after_seconds(headers.get('retry-after')) if isinstance(headers, dict) else None
+                reason = ('rate_limited' if response.status == 429 else
+                          'source_unavailable' if response.status >= 500 else 'access_denied')
+                self._remember_access_block(response.url, reason, response.status, retry)
+        elif response.status == 429 or response.status >= 500:
+            # A web app may poll its API after the model's browser call ends.
+            # Its background requests must honor the same server cooldowns.
+            from .public_web import _retry_after_seconds
+            headers = getattr(response, 'headers', {})
+            retry = _retry_after_seconds(headers.get('retry-after')) if isinstance(headers, dict) else None
+            get_guard().block(response.url, 'rate_limited' if response.status == 429 else 'source_unavailable',
+                              http_status=response.status, retry_after_seconds=retry)
+        self._record_resource(response)
 
     def _record_resource(self, response):
         if response.request.resource_type not in {'script', 'stylesheet'} or response.status != 200:
@@ -495,6 +594,26 @@ class AgentBrowserService:
         self._last_capture = time.monotonic()
         return screenshot
 
+    def _record_page_state(self, metadata):
+        page = self._page
+        response = self._document_response
+        http_status = response[1] if response is not None and response[0] == page.url else None
+        reason = access_challenge(metadata['title'], metadata['text'],
+            headings=metadata.get('headings', ()), challenge_widget=metadata.get('challenge_widget', False),
+            http_status=http_status)
+        if reason:
+            self._remember_access_block(page.url, reason, http_status)
+        # Event logging, screenshot animation and observation IDs are not page
+        # progress. Refresh this state during idle pumping too, so an async
+        # answer becoming available permits a fresh observation.
+        state = [page.url, self._redact_known(metadata['text']), metadata.get('state', {}),
+                 self._blocked_outcome(page.url) is not None]
+        token = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        with self._lock:
+            self._snapshot['state_token'] = token
+            if not self._paused and self._snapshot['status'] not in {'stopped', 'permission_revoked'}:
+                self._snapshot['status'] = 'blocked' if state[-1] else 'ready'
+
     def _observe(self, params):
         self._check()
         if self._page is None or self._page.is_closed():
@@ -515,6 +634,7 @@ class AgentBrowserService:
         nodes = bundle.get_property('nodes')
         metadata_handle = bundle.get_property('metadata')
         metadata = metadata_handle.json_value()
+        self._record_page_state(metadata)
         handles = nodes.get_properties()
         self._handles.extend([bundle, nodes, metadata_handle, *handles.values()])
         elements = []
@@ -547,11 +667,15 @@ class AgentBrowserService:
                 raise ValueError('source_kind must be html, css or js.')
             text = redact_source(text)
         text = self._redact_known(text)
+        with self._lock:
+            self._snapshot.update(element_tokens={row['element_id']: hashlib.sha256(json.dumps(
+                    [offset + index, {key: value for key, value in row.items() if key not in {'element_id', 'bounds'}}],
+                    sort_keys=True, ensure_ascii=False).encode()).hexdigest() for index, row in enumerate(elements)})
         self._check()
         screenshot = self._capture()
         result = {'ok': True, 'status': 'observed', 'observation_id': 'o' + str(self._observation),
                   'url': self._redact_known(display_url(page.url)), 'title': self._redact_known(metadata['title']),
-                  **page_text(text, params.get('offset', 0), params.get('limit', 4000)),
+                  **page_text(text, params.get('offset', 0), params.get('limit')),
                   'source': source, 'source_kind': source_kind if source else None,
                   'elements': elements, 'element_offset': offset, 'total_elements': metadata['total'],
                   'next_element_offset': offset + len(elements) if offset + len(elements) < metadata['total'] else None,
@@ -561,6 +685,9 @@ class AgentBrowserService:
                   'screenshot_sha256': hashlib.sha256(screenshot).hexdigest() if screenshot else None,
                   'content_sha256': hashlib.sha256(text.encode()).hexdigest(),
                   'untrusted_page_content': True, 'websockets_enabled': False}
+        blocked = self._blocked_outcome(page.url)
+        if blocked:
+            result.update(blocked)
         self._event('observed', f'Observed browser page; {len(elements)} visible controls supplied.')
         with self._lock:
             result.update(session_id=self._snapshot['session_id'], revision=self._snapshot['revision'])
@@ -579,6 +706,9 @@ class AgentBrowserService:
         if self._page is None:
             raise BrowserSessionError('Open and observe the browser first.')
         self.check_url(self._page.url, interaction=True)
+        blocked = self._blocked_outcome(self._page.url)
+        if blocked:
+            return blocked
         kind, value = params.get('kind'), params.get('value')
         if uploads:
             element = self._element(params.get('element_id'))
@@ -640,6 +770,9 @@ class AgentBrowserService:
         self._check(interaction=True)
         if self._page is None:
             raise BrowserSessionError('Open and observe the login page first.')
+        blocked = self._blocked_outcome(self._page.url)
+        if blocked:
+            return blocked
         username, password, expected = self._job.credentials
         def same_origin():
             self._check(interaction=True)
@@ -671,8 +804,18 @@ class AgentBrowserService:
             url = params.get('url')
             if url:
                 url = self.check_url(url)
+                blocked = self._blocked_outcome(url)
+                if blocked:
+                    return blocked
             self._open_owned()
-            if url:
+            # Reopening the current URL is an observation, never an implicit
+            # refresh. Intentional reload/recheck belongs to the live operator.
+            if url and self._page.url != url:
+                try:
+                    get_guard().wait(url, cancel=self._job.cancel if self._job else None,
+                                     check=lambda: (self._check(), self.check_url(url)))
+                except WebAccessBlocked:
+                    return self._blocked_outcome(url)
                 self._page.goto(url, wait_until='domcontentloaded')
             self._page.bring_to_front()
             return self._observe({})
@@ -699,6 +842,7 @@ class AgentBrowserService:
                 except Exception:
                     pass
         self._context = self._browser = self._page = None
+        self._document_response = None
         if self._playwright is not None:
             try:
                 self._playwright.stop()
@@ -710,6 +854,7 @@ class AgentBrowserService:
             self._proxy = None
         with self._lock:
             self._snapshot.update(status='closed', url='', title='', screenshot_png=None)
+            self._snapshot.update(state_token='', element_tokens={})
             self._snapshot['revision'] += 1
             self._redactions.clear()
 

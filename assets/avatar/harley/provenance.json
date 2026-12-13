@@ -14,7 +14,7 @@
     "scripts/avatar/stylized_outfits.py"
   ],
   "glb_sha256": "0688d64b6464ab65a9ca1eeb44d4b15dad2751a2e32638eb731d42b080845a4a",
-  "retained": "MakeHuman-derived topology and rig; release animation set: idle, talk, walk, wave.",
+  "retained": "MakeHuman-derived topology and rig; common built-in animation set: idle, talk, walk, wave.",
   "glb_bytes": 10218600,
   "animation_clips": [
     "idle",

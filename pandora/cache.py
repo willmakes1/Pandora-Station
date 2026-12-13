@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 import os
 
-from .config import DATA, atomic_json, read_json
+from .config import DATA, SHARED_DATA, atomic_json, read_json
 from .omni_cache import MODEL_ID as OMNI_ID, REPOSITORY as OMNI_REPO, REVISION as OMNI_REVISION, FILES as OMNI_FILES, MARKER as OMNI_MARKER
 
 
@@ -158,7 +158,7 @@ class CacheMissing(RuntimeError):
 
 
 class ModelCache:
-    def __init__(self, root: Path = DATA / "models", manifest: Path | None = None,
+    def __init__(self, root: Path = SHARED_DATA / "models", manifest: Path | None = None,
                  shared_hub: Path | None = None):
         self.root = Path(root).resolve()
         self.manifest = manifest or self.root / "manifest.json"

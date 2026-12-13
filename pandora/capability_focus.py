@@ -10,6 +10,7 @@ from .operation_routes import OPERATION_ROUTES, route_menu
 
 
 _FAMILIES = {
+    'research': ('Structured evidence, comparison and reports', {'research', 'market_research', 'harness'}),
     'execution': ('Action sequences and checkpoints', {'action_sequence'}),
     'interaction': ('Offline visual interaction', {'visual_interact'}),
     'design': ('Project references and visual comparison',
@@ -27,6 +28,7 @@ _FAMILIES = {
                     {name for name in OPERATION_ROUTES.values() if name.startswith('improvement_')}),
 }
 _REQUEST_TERMS = {
+    'research': r'\b(?:research|candidates?|rank(?:ing)?|markets?|screening|forecasts?|data (?:comparison|collection))\b',
     'execution': r'\b(?:action sequences?|execution checkpoints?|batch operations?|sequence of (?:actions|operations)|action_sequence)\b',
     'interaction': r'\b(?:play|game|games|arc[- ]agi|visual trial|interactive environment)\b',
     'design': r'\b(?:concept|multi[- ]?view|render|renders|silhouette|visual|design histor(?:y|ies)|reference images?|image references?)\b',
@@ -93,6 +95,22 @@ def visual_navigation(actions, focus, *, operation_choices=False):
             'These are available capabilities, not mandatory steps or evidence of completion.'
             + (' Full method: read_self workflows id=design.visual_iteration.' if 'read_self' in actions else '')
             + scene_navigation)
+
+
+def research_navigation(actions, focus, *, operation_choices=False):
+    """Make existing storage/structured paths visible only for relevant requests."""
+    if 'mini_task' not in actions or 'research' not in focus:
+        return ''
+    name = lambda operation: ('vm_' if operation_choices else 'mini_task operation=') + operation
+    return ('\nResearch navigation (optional): ' + name('research')
+            + ' stores sourced records once and retrieves compact context by observed IDs. '
+            + name('market_research')
+            + ' can capture public Polymarket US pages into that workspace with candidate skeletons. '
+            'Prefer an available structured adapter for collections; otherwise read_web can project whole JSON records. '
+            'Do not read a large JSON listing through character fragments or retype it as prose when structured reads fit. '
+            'Retain source dates/hashes, assess unknowns explicitly, and verify saved deliverables. '
+            'These tools never choose a ranking, grant web access or establish completion.'
+            + (' Method: read_self workflows id=research.phases.' if 'read_self' in actions else ''))
 
 
 _WORDS = re.compile(r'[a-z][a-z0-9_.-]{2,}', re.I)

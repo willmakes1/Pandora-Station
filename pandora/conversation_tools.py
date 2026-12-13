@@ -50,7 +50,7 @@ def conversation_policy(settings):
         autonomous_decisions=settings.get('autonomous_decisions', True),
         allow_owner_email=settings.get('owner_email_enabled', False), **{
         key: settings.get('reflection_' + key, getattr(policy, key))
-        for key in ('allow_knowledge', 'allow_learning', 'allow_skills', 'max_activity_seconds')})
+        for key in ('allow_knowledge', 'allow_learning', 'allow_research', 'allow_skills', 'max_activity_seconds')})
 
 
 def conversation_action_names(settings):
@@ -59,13 +59,13 @@ def conversation_action_names(settings):
 
 TOOL_SCHEMAS = {
     'email_owner': '{operation:"send",subject:string<=160,body:string<=20000,attachments?:[{source:"image|draft",id:observed_owned_id,inline?:boolean} OR {source:"vm",area:"work|data",path:observed_relative_path,sha256:observed_hash,inline?:boolean}]} OR {operation:"status",receipt_id?:observed_receipt_id}. Sends only to the configured owner, no recipient fields. Status without ID checks readiness. Max8 files/10MB combined, supported images/text/PDF/Office documents only; no archives or renamed archives. VM files require their inspected SHA256. sent means SMTP acceptance, not read/delivery confirmation; queued/failed/unknown are not sent. Repeated identical messages reuse receipts. Choose useful or personal messages at your discretion, not automatically for every output.', 
-    'mini_task': '{operation:"list|blender_help",offset?:integer,limit?:integer} OR {operation:"read",path,offset?:integer,limit?:integer} OR {operation:"write|append",path,content:string} OR {operation:"edit",path,old:unique_exact_text,new:string} OR {operation:"delete",path} OR {operation:"run_python|run_blender",path:saved_relative_py_path,args?:string[],timeout_seconds?:positive_integer} OR {operation:"list_artifacts",path?:data_directory,offset?:integer,limit?:integer} OR {operation:"inspect_artifact",path:data_file,offset?:integer,limit?:integer} OR {operation:"review_artifact",path:data_image,goal:string} OR {operation:"import_asset",source:"reference|image",id:observed_top_level_reference_or_generated_image_id}. avatar_source copies the current full avatar and design guide. avatar_stage(path,expected_sha256) stages a complete rig-compatible GLB; avatar_versions lists revisions; avatar_activate(id:staged_hash|original) changes/restores appearance. wardrobe_source copies the actual rigged avatar into the VM with clothing design instructions. wardrobe_install(path,expected_sha256) installs clothing-only GLB from /data into designed; check fit before claiming completion. Paths are relative. Text /work holds16MiB; append builds larger files. Read/help pages<=5000characters; follow next_offset. Keep each request minimal, asking only for the data this step needs: a result over about 120000 characters is cut and the rest is not shown, so use list_artifacts limit<=15, inspect a known file path directly, and follow next_offset. Inspect hashes actual /data bytes; review uses local vision on a saved image, with fallible visual judgment. Import copies verified original bytes to /data/imports/<sha>/<name> without extracting or executing; read_self references/artifacts supplies IDs. /data files<=4GiB. For Blender use guide, write script (import harley_blender as h for tested import_mesh/split_parts/fit/stl/glb/render calls; no bare except-pass), run_blender, inspect outputs. Preserve tests. Fixed VM execution only, no host commands/network; exit0 is not correctness.',
+    'mini_task': '{operation:"list|blender_help",offset?:integer,limit?:integer} OR {operation:"read",path,offset?:integer,limit?:integer} OR {operation:"write|append",path,content:string} OR {operation:"edit",path,old:unique_exact_text,new:string} OR {operation:"delete",path} OR {operation:"run_python|run_blender",path:saved_relative_py_path,args?:string[],timeout_seconds?:positive_integer} OR {operation:"list_artifacts",path?:data_directory,offset?:integer,limit?:integer} OR {operation:"inspect_artifact",path:data_file,offset?:integer,limit?:integer} OR {operation:"review_artifact",path:data_image,goal:string} OR {operation:"import_asset",source:"reference|image",id:observed_top_level_reference_or_generated_image_id}. avatar_source copies the current full avatar and design guide. avatar_stage(path,expected_sha256) stages a complete rig-compatible GLB; avatar_versions lists revisions; avatar_activate(id:staged_hash|original) changes/restores appearance. wardrobe_source copies the actual rigged avatar into the VM with clothing design instructions. wardrobe_install(path,expected_sha256) installs clothing-only GLB from /data into designed; check fit before claiming completion. Paths are relative. Text /work holds16MiB; append builds larger files. Workspace file and guide pages use their configured limits; inspect the operation schema and follow next_offset. host tool_help uses12k by default, up to24k explicitly, and optional mode selects only its payload schema. Follow next_offset. Keep each request minimal. Inspect known paths directly and use paging; result visibility metadata reports any shortened content and how to retrieve it. Inspect hashes actual /data bytes; review uses local vision on a saved image, with fallible visual judgment. Import copies verified original bytes to /data/imports/<sha>/<name> without extracting or executing; read_self references/artifacts supplies IDs. /data files<=4GiB. For Blender use guide, write script (import harley_blender as h for tested import_mesh/split_parts/fit/stl/glb/render calls; no bare except-pass), run_blender, inspect outputs. Preserve tests. Fixed VM execution only, no host commands/network; exit0 is not correctness.',
     'compare_plan': '{id:observed_completed_planning_job_id,activity_ids:[1..12 distinct observed Activity IDs]} (compare saved results against proposed steps; return matched/pending evidence without inference or execution; not overall task-completion proof)',
     'repair_skill': '{operation:"request",id:enabled_skill_id,revision:integer>=1,goal:string<=16384,from_test:original_saved_test_id} queues automatic coding/testing/save-on-pass; OR {operation:"status|cancel|delete",id:observed_repair_id}; status gives complete progress/test/save summary. Detailed record only: {operation:"inspect",id:observed_repair_id,offset?:integer}.',
     'adopt_skill': '{id:observed_skill_id,expected_revision:current_integer,proposal_id:observed_ready_code_job_id,from_test?:observed_test_activity_id}. Test and install that exact saved proposal; no source rewriting. Existing skill: unchanged enabled revision and saved regressions. New creation: expected_revision=0 uses its captured cases, omit from_test; name must remain unused. Failed tests install nothing.',
     'code_assist': '{operation:"create",id:new_skill_id,name:string<=120,description:string<=1000,goal:string<=16384,cases:[1..8 context/expected pairs, <=2500 UTF8 bytes total]} queues an uninstalled reusable JavaScript skill against fixed tests; Actual Blender/Python execution uses mini_task execute_code with complete Python source. Imports select Blender/CAD automatically; omit runtime. code_assist does not execute that source. {operation:"inspect",id:observed_job_id,offset?:integer} reads a stored job. {operation:"compare",id:completed_plan_id,activity_ids:[1..12 observed activity IDs]} compares saved receipts without inference/execution. {operation:"request|review",id:saved_skill_id,revision:current_integer,goal:string<=16384} queues code/advice. {operation:"consult",goal:string<=16384,draft_id?:observed_draft_id} queues advice. {operation:"plan",goal?:string<=16384} queues a task plan: chat captures original request, optional goal is subordinate focus; idle requires goal. {operation:"cancel|delete",id:observed_job_id}. No automatic execution/installation.',
-    'read_self': '{section:"capabilities|tools|workflows|schema|entities|claims|skills|skill_tests|code_jobs|repairs|activities|drafts|references|libraries|approved_facts|configuration|architecture|state|persona|history|agenda|work_items|harness_workflows|harness_runs|artifacts|tasks",query?:string,id?:string,offset?:integer,limit?:1..10,pointer?:string,compare_to?:string,view?:"fields"} (configuration: view=fields lists paths/types for exact id, query filters paths, no pointer/compare_to; omit view to read values using actual JSON keys/indices in pointer; compare_to=second id reads both versions, same pointer, offset0/no query)',
-    'read_knowledge': '{query:string<=300,limit:1..5} (external knowledge read-only)',
+    'read_self': '{section:"capabilities|tools|workflows|schema|entities|claims|skills|skill_tests|code_jobs|repairs|activities|drafts|references|libraries|approved_facts|configuration|architecture|state|persona|history|agenda|work_items|harness_workflows|harness_runs|artifacts|tasks",query?:string,id?:string,offset?:integer,limit?:1..10,pointer?:string,compare_to?:string,view?:"fields|records",fields?:[string]} (configuration: view=fields lists paths/types for exact id, query filters paths, no pointer/compare_to; omit view to read values using actual JSON keys/indices in pointer; compare_to=second id reads both versions, same pointer, offset0/no query; activities: view=records pages whole saved rows at pointer, fields optionally selects direct properties)',
+    'read_knowledge': '{query:string,limit:1..5} (external knowledge read-only)',
     'adjust_self': '{persona?:{exposed_trait:0..100},voice?:{exposed_slider:0..100},appearance?:{physics:0..100,speed:0.25..2,blend:0.05..2,height:180..720}} (1ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“6 exposed numeric controls; inspect persona/capabilities for names)',
     'gesture': '{clip:exact_available_clip_name,duration:0.25..2147483647}',
     'walk': '{x:-2..2,z:-2..2,duration:0.25..8}',
@@ -77,10 +77,10 @@ TOOL_SCHEMAS = {
     'ask_user': '{text:string<=400,options?:string[1..12]} (include the actual choices when proposing alternatives)',
     'speak': '{text:string<=400} (local speech when enabled)',
     'wait': '{seconds:1..300} (doing nothing is valid)',
-    'journal': '{text:string<=262144}',
-    'write_draft': '{title:string<=120,(text:string<=262144 OR from_skill_result:completed_run_skill_activity_id+source_sha256:observed_hash),revises?:existing_draft_id}',
+    'journal': '{text:string}',
+    'write_draft': '{title:string<=120,(text:string OR from_skill_result:completed_run_skill_activity_id+source_sha256:observed_hash),revises?:existing_draft_id}',
     'export_draft': '{id:observed_completed_draft_id} (export an existing standalone text/image-prompt draft as .txt in Pandora; no path, overwrite or publication)',
-    'update_agenda': '{text:string<=2000} (empty resets agenda)',
+    'update_agenda': '{text:string} (prefer a concise goal with full-requirement references; complete text within the configured agenda limit is retained; empty resets agenda)',
     'update_knowledge': '{patch:{types:[],entities:[],claims:[]}} (all three lists required, at most6 records/list, at least one record; owned graph only; read_self schema for exact record fields and attribution rules)',
     'read_skill': '{id:saved_skill_id,revision:integer>=1}',
     'run_skill': '{id:enabled_saved_skill_id,revision:integer>=1,input?:JSON_object<=3000_UTF8_bytes_depth8_512_values(JS_only;context.input),input_ref?:current_user_JSON_reference(use_instead_of_input)}',
@@ -128,8 +128,10 @@ TOOL_SCHEMAS['mini_task'] += (' Optional major-project visual development: desig
     'These use project IDs, not arbitrary host paths. Read workflow design.visual_iteration or exact operation schemas. '
     'Keep concepts separate from actual renders and verified CAD; update the two local websites at meaningful milestones.')
 TOOL_SCHEMAS['read_self'] += (' Activities also accept pointer with an exact saved id: /result/stdout, /result/stderr, '
-    '/result/scene_tool/objects/0, or another returned pointer. view=fields discovers paths/types; '
-    'next_offset pages only the selected value. Use saved_field read calls to recover omitted details without '
+    '/result/scene_tool/objects/0, or another returned pointer. view=fields discovers paths/types, optionally under pointer; '
+    'view=records with pointer pages whole array/object records; optional fields selects exact direct property names. '
+    'Read omitted rows/fields through their saved pointers before relying on them. Raw stored data stays unchanged. '
+    'collections links directly to saved lists; next_read continues that selection. Use saved_field read calls to recover omitted details without '
     'rerunning an unchanged tool. A selected value is historical data, not current-file verification.')
 TOOL_SCHEMAS['read_self'] += (' Local task handoffs are Activity records: section=activities, id=handoff_id, '
     'pointer=/result/original_request reads saved requirements. read_knowledge searches the external knowledge bridge, not these local records.')
@@ -156,7 +158,7 @@ TOOL_SCHEMAS['mini_task'] += (
     'read_self workflows id=web.controlled_browsing gives the optional method; browser_test remains local-only.')
 TOOL_SCHEMAS['mini_task'] += (
     ' Source-aware operations: {operation:"read_lines",path,start_line?:positive_integer,limit?:integer_1_to_200} '
-    'returns numbered whole lines (up to5000characters), full content_sha256 and next_line; line numbers start at1. '
+    'returns numbered whole lines within the configured file page budget, full content_sha256 and next_line; line numbers start at1. '
     '{operation:"replace_lines",path,expected_sha256:observed_content_sha256,start_line:positive_integer,end_line:positive_integer,replacement:string} '
     'replaces an inclusive range at that exact source version; 1..total_lines replaces the whole file. '
     'A missing replacement newline is added only before an untouched following line. Stale hashes and unchanged edits fail without mutation. '
@@ -468,6 +470,10 @@ class ToolCallBudget:
         self._read_generation += 1
         self._vm_read_generation += 1
 
+    def update_input_sources(self, sources):
+        """Accept new literal user data without resetting used calls or replay guards."""
+        self._input_sources = sources or {}
+
     def consume(self, call):
         if self.max_calls is not None and self.used >= self.max_calls:
             raise ConversationToolError('The conversation tool-call limit was reached.')
@@ -489,11 +495,29 @@ class ToolCallBudget:
             if operation in {'browser_open', 'browser_observe', 'browser_action', 'browser_login', 'browser_close'}:
                 from .agent_browser import get_browser_service
                 snapshot = get_browser_service().snapshot()
-                # Repeated scroll/back/observe can be useful after the page
-                # changes. Never replay the same call against the same receipt.
-                key = (key, snapshot.get('session_id'), snapshot.get('revision', 0))
+                # Observation events and screenshot updates do not authorize
+                # replay. Bind calls to semantic page state and operator Resume.
+                # Fresh observation IDs for the same control are not new work.
+                params = dict(call.get('parameters', {}))
+                tokens = snapshot.get('element_tokens', {})
+                for field in ('element_id', 'username_element_id', 'password_element_id'):
+                    if field in params:
+                        params[field] = tokens.get(params[field], params[field])
+                if operation == 'browser_open':
+                    params.pop('goal', None)
+                    params.pop('analyze', None)
+                key = (json.dumps(dict(call, parameters=params), sort_keys=True, ensure_ascii=False),
+                       snapshot.get('session_id'), snapshot.get('state_token', ''),
+                       snapshot.get('operator_generation', 0))
             elif operation in {'list', 'read', 'read_lines', 'blender_help', 'blender_api', 'cad_help', 'cad_api', 'list_artifacts', 'inspect_artifact', 'review_artifact', 'web_search', 'read_web', 'improvement_list'}:
                 key = (key, self._vm_read_generation)
+            elif operation == 'research':
+                request = json.loads(call['parameters']['payload'])
+                if request.get('mode') in {'read', 'context', 'verify'}:
+                    key = (key, self._vm_read_generation)
+            elif operation == 'market_research':
+                if json.loads(call['parameters']['payload']).get('mode') in {'markets', 'detail', 'book'}:
+                    key = (key, self._vm_read_generation)
             elif operation in RUN_OPERATIONS - COMBINED_RUN_OPERATIONS:
                 key = (key, self._vm_generation)
             from .self_inspection import validate_self_read, inspection_call
@@ -519,6 +543,10 @@ class ToolCallBudget:
         if operation in {'write', 'append', 'edit', 'replace_lines', 'delete', 'import_asset', 'improvement_decide'} | COMBINED_RUN_OPERATIONS:
             self._vm_generation += 1
         if operation in {'write', 'append', 'edit', 'replace_lines', 'delete', 'import_asset', 'improvement_begin', 'improvement_evaluate', 'improvement_decide', 'browser_open', 'browser_action', 'browser_close', 'browser_login'} | RUN_OPERATIONS:
+            self._vm_read_generation += 1
+        if operation == 'research' and json.loads(call['parameters']['payload']).get('mode') in {'create', 'upsert', 'assess', 'rank', 'publish', 'cost', 'screen', 'sensitivity', 'forecast', 'resolve', 'calibration'}:
+            self._vm_read_generation += 1
+        if operation == 'market_research' and json.loads(call['parameters']['payload']).get('mode') == 'capture':
             self._vm_read_generation += 1
         if (reading is None and not (call.get('action') == 'repair_skill' and call.get('parameters', {}).get('operation') == 'status')
                 and not (call.get('action') == 'code_assist' and call.get('parameters', {}).get('operation') == 'compare')
@@ -559,13 +587,20 @@ def documentation_loop_report(messages):
             'so no further work was done.')
 
 
-def tool_result_message(call, result=None, *, error=None, failure_kind=None, max_chars=MAX_RESULT_CHARS, previous_messages=()):
+def tool_result_message(call, result=None, *, error=None, failure_kind=None, max_chars=None, previous_messages=()):
     """A bounded untrusted data turn accepted by all current local chat clients."""
     # A VM source page can contain 6000 characters before JSON escaping and
     # cursor metadata. Other tool observations retain their existing bound.
-    maximum = WORKSPACE_RESULT_CHARS if isinstance(call, dict) and call.get('action') == 'mini_task' else MAX_RESULT_CHARS
-    if type(max_chars) is not int or not 512 <= max_chars <= maximum:
-        raise ValueError(f'Tool-result limit must be from 512 to {maximum} characters.')
+    from .limits_policy import limit_value
+    maximum = limit_value('workspace_result_chars' if isinstance(call, dict) and call.get('action') == 'mini_task' else 'tool_result_chars')
+    # None means the configured default; zero explicitly removes the optional
+    # presentation cap. The complete conversation still must fit model context.
+    if max_chars is None:
+        max_chars = maximum or 0
+    if type(max_chars) is not int or max_chars < 0 or 0 < max_chars < 512:
+        raise ValueError('Tool-result limit must be zero (off) or at least 512 characters.')
+    if max_chars == 0:
+        max_chars = MAX_PLAN_CHARS  # Finite serialization guard, not a prompt target.
     if (not isinstance(call, dict) or not isinstance(call.get('action'), str)
             or call['action'] not in CONVERSATION_ACTIONS):
         raise ConversationToolError('Tool result needs a known action.')
@@ -577,6 +612,7 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
         payload['failure_kind'] = failure_kind
         if failure_kind in {'budget_rejected', 'duplicate_rejected'}:payload['execution_started']=False
     presentation_truncated = False
+    saved_projection = None
     from .self_inspection import inspection_call
     if error is None and inspection_call(call) is not None and previous_messages:
         from .source_assembly import assemble_conversation_source
@@ -612,6 +648,9 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
             # This optimistic visibility is included in the size calculation;
             # clipping below replaces it with a same-page retry, never a skip.
             outcome['read_progress']['visible_complete'] = True
+        if isinstance(outcome.get('research'), dict):
+            from .research_tools import research_read_visibility
+            research_read_visibility(call, outcome, complete=True)
         payload['outcome'] = outcome
     if call['action'] == 'read_skill' and error is None:
         # Keep this scope visible even when the detailed source needs a preview.
@@ -632,6 +671,8 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
                          else prompt_inspection_evidence(call, result))
             from .workspace_progress import prompt_workspace_evidence
             displayed = prompt_workspace_evidence(call, displayed)
+            saved_projection = (displayed.get('result', displayed).get('automatic_context_projection')
+                if isinstance(displayed, dict) and isinstance(displayed.get('result', displayed), dict) else None)
             encoded = json.dumps(displayed, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         except (TypeError, ValueError, RecursionError) as exc:
             raise ConversationToolError('Tool result must be finite JSON data.') from exc
@@ -651,8 +692,29 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
     while len(content) > max_chars and 'error' in payload:
         payload['error'] = payload['error'][:len(payload['error']) // 2]
         content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    visible_complete = 'result' in payload and not presentation_truncated
-    if outcome is not None and isinstance(outcome.get('read_progress'), dict) and not visible_complete:
+    visible_complete = 'result' in payload and not presentation_truncated and not saved_projection
+    if saved_projection:
+        payload['read_saved'] = saved_projection['read_saved']
+        for key in ('research', 'read_progress'):
+            progress = (outcome or {}).get(key)
+            if isinstance(progress, dict):
+                progress.update(visible_complete=False, source_complete=False, content_paged=True,
+                    read_saved=saved_projection['read_saved'],
+                    coverage_note='Bulk values remain unread in the saved Activity. Read the saved data before advancing its source cursor; do not refetch it to recover omitted output.')
+                if 'next_call' in progress:
+                    progress['next_source_call'] = progress.pop('next_call')
+                if 'next_read' in progress:
+                    progress['next_source_read'] = progress['next_read']
+                    progress['next_read'] = saved_projection['read_saved']
+        content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    clipped_research = (not visible_complete and isinstance((outcome or {}).get('research'), dict)
+                        and not saved_projection
+                        and outcome.get('operation') == 'research'
+                        and outcome['research'].get('mode') in {'read', 'context'})
+    if clipped_research:
+        from .research_tools import research_read_visibility
+        research_read_visibility(call, outcome, complete=False)
+    if outcome is not None and isinstance(outcome.get('read_progress'), dict) and not visible_complete and not saved_projection:
         progress = outcome['read_progress']
         received_characters = progress['characters_read']
         if progress.get('offset_unit') == 'lines':
@@ -663,14 +725,25 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
                 retry = dict(call['parameters'], start_line=progress['start_line'],
                              limit=max(1, progress['lines_read'] // 2))
             progress.update(received_lines=progress['lines_read'], lines_read=0, end_line=progress['start_line']-1)
+        elif progress.get('offset_unit') == 'records':
+            retry = dict(call['parameters'], offset=progress['offset'],
+                         limit=max(1, progress['records_read'] // 2))
+            progress.update(received_records=progress['records_read'], records_read=0)
         else:
             retry = dict(call['parameters'], offset=progress['offset'],
                          limit=max(1, received_characters // 2))
+        if progress.get('operation') == 'read_web' and progress.get('snapshot_id'):
+            retry['snapshot_id'] = progress['snapshot_id']
+            retry.pop('refresh', None)
         progress.update(status='partial', visible_complete=False,
                         received_characters=received_characters, characters_read=0,
                         page_reaches_source_end=False, whole_source_in_page=False,
                         next_offset=progress['offset'],
                         next_read={'action': 'mini_task', 'parameters': retry})
+        if progress.get('offset_unit') == 'records' and progress['received_records'] <= 1:
+            progress.update(status='projection_required', next_read=None,
+                            note='One whole JSON record exceeds the visible result budget. Select fewer/smaller fields; repeating this record limit cannot expose more data.')
+    if saved_projection or clipped_research or outcome is not None and isinstance(outcome.get('read_progress'), dict) and not visible_complete:
         # The new retry metadata can be larger than the original end-of-source
         # cursor. Fit the preview again while retaining the corrected outcome.
         content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
@@ -679,6 +752,19 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
             content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         if len(content) > max_chars and 'result' in payload:
             payload.pop('result')
+            content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        if clipped_research and len(content) > max_chars:
+            progress = outcome['research']
+            outcome['research'] = {key: progress[key] for key in
+                ('mode', 'visible_complete', 'source_complete') if key in progress}
+            outcome['research']['retry_same_page'] = True
+            content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        if saved_projection and len(content) > max_chars:
+            for key in ('research', 'read_progress'):
+                progress = (outcome or {}).get(key)
+                if isinstance(progress, dict):
+                    outcome[key] = {name: progress[name] for name in
+                        ('mode', 'visible_complete', 'source_complete', 'content_paged') if name in progress}
             content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     from .tool_outcomes import inspection_outcome
     inspection = inspection_outcome(call, observed, visible_complete=visible_complete) if error is None else None

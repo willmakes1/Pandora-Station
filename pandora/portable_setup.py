@@ -144,7 +144,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     secondary = gpus[1] if len(gpus) > 1 and gpus[1]['total_mib'] >= 4096 else None
     ram = _positive_integer(hardware.get('ram_bytes'), 0)
     system = hardware.get('platform', 'Windows')
-    apple = system == 'Darwin' and str(hardware.get('architecture', hardware.get('machine', ''))).lower() in {'arm64', 'aarch64'}
+    apple = system == 'Darwin' and str(hardware.get('architecture', '')).lower() in {'arm64', 'aarch64'}
     portable = system != 'Windows' or hardware_profile != 'auto' or not primary or primary['total_mib'] < 8192 or ram < 16 * GIB
     large = bool(primary and primary['total_mib'] >= 12288 and ram >= 64 * GIB)
     reasoner = 'qwen4-35b-a3b-q4' if large else 'qwen35-9b-q4'
@@ -204,8 +204,8 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         cpu_only = hardware_profile == 'cpu'
         settings.update(agent_provider='ollama', agent_model=reasoner, agent_cpu=cpu_only,
             agent_context=context, agent_reasoning_budget=max(1024, context // 2),
-            reasoning_gpu_device='cpu' if cpu_only else 'auto', image_gpu_device='cpu',
-            image_compute_mode='cpu', agent_strata_vision_gpu_device='cpu',
+            reasoning_gpu_device='cpu' if cpu_only else 'auto', image_gpu_device='auto' if apple and not cpu_only else 'cpu',
+            image_compute_mode='auto' if apple and not cpu_only else 'cpu', agent_strata_vision_gpu_device='cpu',
             memory_ram_enabled=bool(ram >= 16 * GIB))
         external_model = {'id': reasoner, 'runtime': 'Ollama', 'command': 'ollama pull ' + reasoner,
             'review_url': 'https://ollama.com/library/qwen3.5:' + size,
@@ -251,7 +251,6 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         'download_approval_required': True, 'speech_optional': True,
         'storage': {'vm_disk_gib': vm_disk_gib, 'vm_disk_bytes': vm_disk_gib * GIB,
                     'vm_disk_kind': 'private artifact ext4 volume',
-                    'backend': 'lima' if system == 'Darwin' else 'wsl2' if system == 'Windows' else 'external',
                     'workspace_quota_bytes': workspace_quota_bytes,
                     'host_wsl_vhd_capacity_bytes': None},
         'settings': settings, 'warnings': warnings,
@@ -295,7 +294,8 @@ def installation_readiness(plan, *, project_root=None, cache=None):
     from .model_runtimes import runtime_engine_for
 
     root = Path(project_root or Path(__file__).resolve().parents[1]).resolve()
-    data = root / 'user_data'
+    from .agent_profiles import startup_paths
+    profile_data, data, _ = startup_paths(root)
     cache = cache if cache is not None else ModelCache(data / 'models')
     selected = [row for row in plan['models'] if row.get('selected')]
     models = []
@@ -319,6 +319,7 @@ def installation_readiness(plan, *, project_root=None, cache=None):
                        else 'Required local files are not installed.')})
 
     windows = plan['hardware'].get('platform', 'Windows') == 'Windows'
+    mac = plan['hardware'].get('platform') == 'Darwin'
     files_status('python', 'Pandora Python environment', [root / ('.venv/Scripts/python.exe' if windows else '.venv/bin/python')])
     settings = plan['settings']
     try:
@@ -329,6 +330,11 @@ def installation_readiness(plan, *, project_root=None, cache=None):
         components.append({'id': 'reasoning', 'name': 'Local Ollama',
             'status': 'present' if shutil.which('ollama') else 'not found on PATH',
             'detail': 'Service and model cache are checked on Refresh in Agent Config; no model was started.'})
+    elif mac:
+        from .platform_runtime import native_llama_server
+        server = native_llama_server(data)
+        files_status('reasoning', 'Native llama.cpp (Metal/CPU)', [server],
+                     external=not server.is_relative_to(data))
     elif engine == 'strata':
         from .strata_runtime import VERSION
         folder = data / 'runtime/alternative/strata' / VERSION
@@ -356,10 +362,20 @@ def installation_readiness(plan, *, project_root=None, cache=None):
                            'detail': 'This setup inventory does not cover the selected runtime.'})
     if windows:
         files_status('image_cpu', 'Image runtime (base)', [data / 'runtime/image-cpu/sd-server.exe'])
+    elif mac:
+        from .native_image_runtime import native_manifest, resolved_mode
+        try:
+            mode = 'cpu' if settings.get('image_gpu_device') == 'cpu' else resolved_mode(settings.get('image_compute_mode', 'auto'))
+            native_manifest(data, mode=mode)
+            components.append({'id': 'image_native', 'name': 'Native image runtime', 'status': 'present',
+                'detail': 'Verified local CPU/Metal runtime receipt; inference was not started.'})
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            components.append({'id': 'image_native', 'name': 'Native image runtime', 'status': 'missing',
+                'detail': 'Run bash Pandora.command images. ' + str(exc)})
     else:
         components.append({'id': 'image_cpu', 'name': 'Image generation', 'status': 'optional',
             'detail': 'Use the platform-specific image runtime; Windows binaries are not compatible.'})
-    if settings.get('image_compute_mode') != 'cpu':
+    if windows and settings.get('image_compute_mode') != 'cpu':
         files_status('image_gpu', 'Image runtime (GPU)',
                      [data / 'runtime/image-vulkan/bin/sd-server.exe', data / 'runtime/image-vulkan/profile.json'])
     if any(row['id'] == 'hunyuan3d-2mv' for row in selected):
@@ -371,17 +387,16 @@ def installation_readiness(plan, *, project_root=None, cache=None):
         components.append({'id': 'wsl', 'name': 'WSL launcher',
                            'status': 'present' if wsl_present else 'missing',
                            'detail': 'Launcher only; distribution and Windows features were not started or checked.'})
-    mac = plan['hardware'].get('platform') == 'Darwin'
     if mac:
         lima = shutil.which('limactl') or next((p for p in (
             '/opt/homebrew/bin/limactl', '/usr/local/bin/limactl') if Path(p).is_file()), '')
         components.append({'id': 'lima', 'name': 'Lima VM launcher',
             'status': 'present' if lima else 'missing',
-            'detail': 'Run Pandora.command workspace to provision the isolated tool environment.'})
-    config = _small_mapping(data / 'local_vm/config.json')
-    local = bool(config and config.get('location') == 'this_pc' and (
-        (windows and config.get('backend') == 'wsl2' and config.get('distro')) or
-        (mac and config.get('backend') == 'lima' and config.get('distro'))))
+            'detail': 'Run bash Pandora.command workspace to provision an isolated tool environment.'})
+    config = _small_mapping(profile_data / 'local_vm/config.json')
+    local = bool(config and config.get('location') == 'this_pc' and config.get('distro') and (
+        (windows and config.get('backend') == 'wsl2') or
+        (mac and config.get('backend') == 'lima')))
     components.append({'id': 'vm', 'name': 'Local VM configuration',
         'status': 'configured' if local else 'not configured',
         'detail': 'Local configuration found; live VM status has not been probed.' if local

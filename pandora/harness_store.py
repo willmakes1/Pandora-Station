@@ -13,8 +13,12 @@ HARNESS_SCHEMA = (
     'CREATE NODE TABLE IF NOT EXISTS HarnessWorkflow(id STRING, payload STRING, PRIMARY KEY(id))',
     'CREATE NODE TABLE IF NOT EXISTS HarnessRevision(id STRING, owner_id STRING, kind STRING, payload STRING, PRIMARY KEY(id))',
     'CREATE NODE TABLE IF NOT EXISTS HarnessRun(id STRING, payload STRING, PRIMARY KEY(id))',
+    'CREATE NODE TABLE IF NOT EXISTS WorkEligibility(id STRING, payload STRING, PRIMARY KEY(id))',
 )
 STATUSES = ('queued', 'in_progress', 'paused', 'blocked', 'completed', 'archived')
+WORKFLOW_LIFECYCLES = ('draft', 'active', 'archived')
+MANAGERS = ('user', 'agent', 'shared')
+ORIGINS = ('user', 'agent', 'imported', 'builtin', 'unknown')
 _IDENT = re.compile(r'[A-Za-z0-9_-]{1,96}')
 
 
@@ -26,6 +30,60 @@ def identifier(value):
 
 def _copy(value):
     return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+
+
+def record_metadata(row, *, workflow=False):
+    """Read-only compatibility projection; a legacy last writer is not its creator."""
+    value = _copy(row)
+    value.setdefault('origin', 'unknown')
+    value.setdefault('created_by', 'unknown')
+    value.setdefault('last_editor', value.get('source', 'unknown'))
+    value.setdefault('managed_by', 'user' if workflow else 'shared')
+    if workflow:
+        value.setdefault('lifecycle', 'active')
+    return value
+
+
+def assert_editable(row, source, *, workflow=False):
+    if source not in {'user', 'agent'}:
+        raise ValueError('Unknown harness author.')
+    if source != 'agent' or not row:
+        return
+    if row.get('managed_by', 'user' if workflow else 'shared') == 'user':
+        raise ValueError('This item is user-managed; choose shared work or fork the workflow.')
+
+
+def _authored(old, source, fields, *, workflow=False, provenance=None):
+    assert_editable(old, source, workflow=workflow)
+    previous = record_metadata(old, workflow=workflow) if old else {}
+    origin = provenance.get('origin', source) if isinstance(provenance, dict) else source
+    default_manager = ('agent' if origin == 'agent' else 'user') if workflow else 'shared'
+    previous_manager = previous.get('managed_by', default_manager)
+    manager = fields.get('managed_by', previous_manager)
+    if manager not in MANAGERS:
+        raise ValueError('Managed by must be user, agent or shared.')
+    if source == 'agent' and manager != previous_manager:
+        if old or manager == 'user':
+            raise ValueError('Only the user can change management of an existing item.')
+    if provenance is not None:
+        if old or not isinstance(provenance, dict) or set(provenance) - {'origin', 'package', 'forked_from'}:
+            raise ValueError('Provenance is host-stamped only when creating a record.')
+        if provenance.get('origin', source) not in ORIGINS:
+            raise ValueError('Unknown provenance origin.')
+        if 'package' in provenance and not isinstance(provenance['package'], dict):
+            raise ValueError('Package provenance must be an object.')
+        if 'forked_from' in provenance:
+            parent = provenance['forked_from']
+            if (not isinstance(parent, dict) or set(parent) != {'id', 'revision'}
+                    or type(parent['revision']) is not int or parent['revision'] < 1):
+                raise ValueError('Fork provenance needs a saved ID and revision.')
+            identifier(parent['id'])
+    metadata = {key: previous[key] for key in ('origin', 'created_by', 'package', 'forked_from') if key in previous}
+    if not old:
+        metadata.update(origin=source, created_by=source)
+        metadata.update(_copy(provenance or {}))
+    metadata.update(last_editor=source, managed_by=manager)
+    return metadata
 
 
 def _load(conn, table, ident):
@@ -49,6 +107,30 @@ def _revision(conn, table, value):
           {'id': revision_id, 'owner': value['id'], 'kind': table})
 
 
+def _agenda_title(text):
+    return text.splitlines()[0][:120] if text else ''
+
+
+def _agenda_manages_title(conn, row):
+    """Only generated labels follow agenda edits; authored titles stay authored."""
+    if not row or not row.get('title'):
+        return True
+    if row.get('title_origin'):
+        return row['title_origin'] == 'agenda'
+    # Older cards kept their original generated title forever. Recognize them
+    # from their own creation/history, not from similar text in other projects.
+    first = _load(conn, 'HarnessRevision', f"WorkItem:{row['id']}:1")
+    if (not first or not first.get('agenda_id')
+            or first['agenda_id'] not in (first.get('work_provenance') or {}).get('agenda_ids', [])
+            or first.get('title') != _agenda_title(first.get('goal', ''))
+            or row['title'] != first['title']):
+        return False
+    from .memory import _rows
+    history = _rows(conn, "MATCH(n:HarnessRevision {owner_id:$id,kind:'WorkItem'}) RETURN n.payload AS payload",
+                    {'id': row['id']})
+    return all(json.loads(item['payload']).get('title') == first['title'] for item in history)
+
+
 def purge_run_journals(memory):
     """Only the fixed owned workflow journal tree; callers have stopped workers."""
     from .owner_facts import catalog_root
@@ -69,6 +151,12 @@ def validate_workflow(value):
     value = _copy(value)
     if not isinstance(value, dict) or not isinstance(value.get('nodes'), list) or not isinstance(value.get('edges'), list):
         raise ValueError('A workflow needs nodes and edges arrays.')
+    if 'phase' in value:
+        from jsonschema import Draft202012Validator
+        from .harness_phases import workflow_phase_schema
+        error = next(Draft202012Validator(workflow_phase_schema()).iter_errors(value['phase']), None)
+        if error:
+            raise ValueError('Workflow phase: ' + error.message)
     nodes = value['nodes']
     if not nodes:
         raise ValueError('Add at least one operation or checkpoint.')
@@ -114,6 +202,11 @@ def validate_workflow(value):
         outgoing[edge['source'], port] = edge['target']
         edge['port'] = port
     for nid, node in index.items():
+        if node['kind'] == 'operation':
+            from .harness_bindings import validate_bindings
+            validate_bindings(node, index)
+        elif 'bindings' in node:
+            raise ValueError(f'{nid}: only operation nodes accept bindings.')
         if node['kind'] == 'branch':
             if any((nid, port) not in outgoing for port in ('true', 'false')):
                 raise ValueError(f'{nid}: connect both true and false outputs.')
@@ -128,6 +221,18 @@ def validate_workflow(value):
         stack.extend(target for (source, _), target in outgoing.items() if source == nid)
     if reachable != set(index):
         raise ValueError('Disconnected nodes: ' + ', '.join(sorted(set(index) - reachable)))
+    for nid, node in index.items():
+        sources = {binding['node'] for binding in node.get('bindings', {}).values() if binding['source'] == 'receipt'}
+        if sources:
+            before, pending = set(), [start]
+            while pending:
+                current = pending.pop()
+                if current == nid or current in before:
+                    continue
+                before.add(current)
+                pending.extend(target for (source, _), target in outgoing.items() if source == current)
+            if sources - before:
+                raise ValueError(f'{nid}: receipt bindings must reference operations that can execute earlier.')
     # A cycle must include an explicit checkpoint so the GUI/model regains control.
     visiting, visited = set(), set()
     def cycle(nid):
@@ -147,7 +252,7 @@ def validate_workflow(value):
 
 
 class HarnessStoreMixin:
-    def harness_records(self, kind='tasks', *, ident='', offset=0, limit=100):
+    def harness_records(self, kind='tasks', *, ident='', offset=0, limit=100, include_phase=True):
         from .memory import _rows
         tables = {'tasks': 'WorkItem', 'workflows': 'HarnessWorkflow', 'runs': 'HarnessRun'}
         if kind not in tables:
@@ -184,15 +289,39 @@ class HarnessStoreMixin:
         with self._operation() as conn:
             if ident:
                 row = _load(conn, table, identifier(ident))
-                return [row] if row else []
-            rows = _rows(conn, f'MATCH(n:{table}) RETURN n.payload AS payload ORDER BY n.id SKIP {offset} LIMIT {limit}')
-        return [json.loads(row['payload']) for row in rows]
+                records = [row] if row else []
+            else:
+                rows = _rows(conn, f'MATCH(n:{table}) RETURN n.payload AS payload ORDER BY n.id SKIP {offset} LIMIT {limit}')
+                records = [json.loads(row['payload']) for row in rows]
+        records = [record_metadata(row, workflow=kind == 'workflows') for row in records]
+        if kind == 'tasks' and include_phase:
+            from .harness_phases import read_phase
+            for row in records:
+                phase = read_phase(self, row['id'])
+                if phase:
+                    row['phase_state'] = phase
+        return records
 
-    def save_work_item(self, fields, *, expected_revision=0, source='user'):
+    def harness_workflow_version(self, ident, revision):
+        """Read an explicitly pinned saved revision without executing it."""
+        identifier(ident)
+        if type(revision) is not int or revision < 1:
+            raise ValueError('Workflow revision must be a positive integer.')
+        with self._operation() as conn:
+            row = _load(conn, 'HarnessWorkflow', ident)
+            if row and row['revision'] == revision:
+                return record_metadata(row, workflow=True)
+            row = _load(conn, 'HarnessRevision', f'HarnessWorkflow:{ident}:{revision}')
+        if row:
+            row = dict(row, id=ident)
+            row.pop('owner_id', None); row.pop('kind', None)
+        return record_metadata(row, workflow=True) if row else None
+
+    def save_work_item(self, fields, *, expected_revision=0, source='user', restored_from=None, source_message_id=None):
         from .memory import _now, _rows
         if source not in {'user', 'agent'} or not isinstance(fields, dict):
             raise ValueError('Invalid work-item source or fields.')
-        allowed = {'id', 'title', 'goal', 'status', 'priority', 'dependencies', 'project_id', 'workflow_id', 'activity_ids', 'completion_note', 'owner_verified', 'agenda_id'}
+        allowed = {'id', 'title', 'goal', 'status', 'priority', 'dependencies', 'project_id', 'workflow_id', 'activity_ids', 'completion_note', 'owner_verified', 'agenda_id', 'managed_by'}
         if set(fields) - allowed:
             raise ValueError('Unknown work-item fields: ' + ', '.join(sorted(set(fields) - allowed)))
         ident = identifier(fields.get('id', uuid.uuid4().hex))
@@ -200,9 +329,12 @@ class HarnessStoreMixin:
             old = _load(conn, 'WorkItem', ident)
             if type(expected_revision) is not int or expected_revision != (old or {}).get('revision', 0):
                 raise ValueError('This task changed; refresh before editing.')
+            metadata = _authored(old, source, fields)
             row = dict(old or {'id': ident, 'status': 'queued', 'priority': 0, 'dependencies': [], 'activity_ids': [], 'created_at': _now()}, **_copy(fields))
             if not isinstance(row.get('title'), str) or not row['title'].strip() or not isinstance(row.get('goal', ''), str):
                 raise ValueError('Provide a title and text goal.')
+            if not old or 'title' in fields and fields['title'] != old.get('title'):
+                row['title_origin'] = 'explicit'
             if row['status'] not in STATUSES or type(row['priority']) is not int:
                 raise ValueError('Unknown status or invalid priority.')
             for key in ('dependencies', 'activity_ids'):
@@ -213,6 +345,13 @@ class HarnessStoreMixin:
             for key in ('project_id', 'workflow_id', 'agenda_id', 'completion_note'):
                 if key in row and not isinstance(row[key], str):
                     raise ValueError(f'{key} must be text.')
+            from .work_eligibility import assert_work_eligible, hold_work, release_work
+            if source == 'agent':
+                # Metadata edits are permitted, but cannot release an owner hold.
+                if not old or row['status'] != old['status'] or row.get('project_id') != old.get('project_id'):
+                    assert_work_eligible(self, work_item_id=ident, project_id=row.get('project_id', ''), conn=conn)
+                elif old.get('status') in {'paused', 'archived'} and old.get('last_editor', old.get('source')) == 'user':
+                    hold_work(conn, old)
             if 'owner_verified' in fields and type(fields['owner_verified']) is not bool:
                 raise ValueError('owner_verified must be boolean.')
             if source == 'agent':
@@ -259,9 +398,38 @@ class HarnessStoreMixin:
                     raise ValueError('Complete or remove outstanding dependencies first.')
             elif row['status'] != (old or {}).get('status') or any(key in fields for key in ('goal', 'workflow_id', 'dependencies')):
                 row['owner_verified'] = False
+                row.pop('verification_source', None)
+            row.update(metadata)
+            if source_message_id is not None:
+                from .work_eligibility import bind_source_message
+                bind_source_message(conn, row, source_message_id)
             row.update(id=ident, revision=expected_revision + 1, updated_at=_now(), source=source)
+            if restored_from is not None:
+                if type(restored_from) is not int or restored_from < 1:
+                    raise ValueError('Restored revision must be a positive integer.')
+                row['restored_from_revision'] = restored_from
+            else:
+                row.pop('restored_from_revision', None)
             _save(conn, 'WorkItem', row); _revision(conn, 'WorkItem', row)
+            if source == 'user':
+                if row['status'] in {'paused', 'archived'}:
+                    hold_work(conn, row)
+                    self._detach_held_agenda(conn, row)
+                elif 'status' in fields or not old:
+                    release_work(conn, row)
         return deepcopy(row)
+
+    def _detach_held_agenda(self, conn, row):
+        """An owner-held card stops being the active agenda, retaining its lineage."""
+        from .memory import _now, _rows
+        current = _rows(conn, 'MATCH(a:AgendaRevision) RETURN a.id AS id,a.seq AS revision ORDER BY a.seq DESC LIMIT 1')
+        if not current or current[0]['id'] != row.get('agenda_id'):
+            return
+        ident = uuid.uuid4().hex
+        _rows(conn, "CREATE (:AgendaRevision {id:$id,text:'',source:'user',provenance:'user_preference',created_at:$now,seq:$seq,activity_id:''})",
+              {'id': ident, 'now': _now(), 'seq': current[0]['revision'] + 1})
+        _rows(conn, 'MATCH(a:AgendaRevision {id:$id}),(p:AgendaRevision {id:$previous}) CREATE(a)-[:PREVIOUS_AGENDA]->(p)',
+              {'id': ident, 'previous': current[0]['id']})
 
     def harness_run_write(self, value, *, expected_revision=0):
         from .memory import _now
@@ -306,58 +474,181 @@ class HarnessStoreMixin:
                 task.update(revision=task['revision'] + 1, updated_at=_now())
                 _save(conn, 'WorkItem', task); _revision(conn, 'WorkItem', task)
 
-    def save_harness_workflow(self, fields, *, expected_revision=0, source='user'):
+    def save_harness_workflow(self, fields, *, expected_revision=0, source='user', provenance=None, restored_from=None):
         from .memory import _now
         if source not in {'user', 'agent'} or not isinstance(fields, dict):
             raise ValueError('Unknown workflow author.')
-        if set(fields) - {'id', 'title', 'description', 'graph'} or not isinstance(fields.get('description', ''), str):
-            raise ValueError('Workflow fields are id, title, description and graph.')
+        if set(fields) - {'id', 'title', 'description', 'graph', 'managed_by', 'lifecycle'}:
+            raise ValueError('Workflow fields are id, title, description, graph, managed_by and lifecycle.')
         ident = identifier(fields.get('id', uuid.uuid4().hex))
-        graph = validate_workflow(fields.get('graph'))
-        if not isinstance(fields.get('title'), str) or not fields['title'].strip():
-            raise ValueError('A workflow needs a title.')
         with self._operation(write=True) as conn:
             old = _load(conn, 'HarnessWorkflow', ident)
             if type(expected_revision) is not int or expected_revision != (old or {}).get('revision', 0):
                 raise ValueError('This workflow changed; refresh before saving.')
-            row = dict(id=ident, title=fields['title'], description=fields.get('description', ''), graph=graph,
-                       revision=expected_revision + 1, source=source, updated_at=_now())
+            metadata = _authored(old, source, fields, workflow=True, provenance=provenance)
+            row = dict(old or {'id': ident, 'description': '', 'lifecycle': 'active', 'created_at': _now()}, **_copy(fields))
+            if not isinstance(row.get('title'), str) or not row['title'].strip():
+                raise ValueError('A workflow needs a title.')
+            if not isinstance(row.get('description'), str):
+                raise ValueError('A workflow description must be text.')
+            if row.get('lifecycle', 'active') not in WORKFLOW_LIFECYCLES:
+                raise ValueError('Workflow lifecycle must be draft, active or archived.')
+            row['graph'] = validate_workflow(row.get('graph'))
+            row.setdefault('lifecycle', 'active')
+            row.setdefault('created_at', row.get('updated_at', _now()))
+            row.update(metadata)
+            row.update(revision=expected_revision + 1, source=source, updated_at=_now())
+            if restored_from is not None:
+                if type(restored_from) is not int or restored_from < 1:
+                    raise ValueError('Restored revision must be a positive integer.')
+                row['restored_from_revision'] = restored_from
+            else:
+                row.pop('restored_from_revision', None)
             _save(conn, 'HarnessWorkflow', row); _revision(conn, 'HarnessWorkflow', row)
         return deepcopy(row)
+
+    def harness_history(self, kind, ident, *, offset=0, limit=100):
+        """Explicit revision lookup, kept out of routine planning context."""
+        from .memory import _rows
+        tables = {'tasks': 'WorkItem', 'workflows': 'HarnessWorkflow'}
+        if kind not in tables:
+            raise ValueError('History is available for tasks or workflows.')
+        identifier(ident)
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError('Use a nonnegative offset and a page size from 1 to 500.')
+        with self._operation() as conn:
+            rows = [json.loads(item['payload']) for item in _rows(conn,
+                'MATCH(n:HarnessRevision {owner_id:$id,kind:$kind}) RETURN n.payload AS payload',
+                {'id': ident, 'kind': tables[kind]})]
+        rows.sort(key=lambda row: row['revision'])
+        previous = {}
+        for row in rows:
+            row['id'] = ident
+            row.pop('owner_id', None); row.pop('kind', None)
+            changed = sorted(key for key in set(row) | set(previous)
+                             if key not in {'id', 'revision', 'updated_at', 'source', 'last_editor'}
+                             and row.get(key) != previous.get(key))
+            previous = _copy(row)
+            row.update(record_metadata(row, workflow=kind == 'workflows'))
+            row['changed_fields'] = changed
+        return list(reversed(rows))[offset:offset + limit]
+
+    def fork_harness_workflow(self, ident, revision, *, source='user', title=None):
+        """Copy an observed immutable definition without changing or executing it."""
+        original = self.harness_workflow_version(ident, revision)
+        if original is None:
+            raise ValueError('The selected workflow revision does not exist.')
+        return self.save_harness_workflow({
+            'title': title if title is not None else original['title'] + ' (copy)',
+            'description': original.get('description', ''), 'graph': original['graph'],
+            'lifecycle': 'draft',
+        }, source=source, provenance={'origin': source, 'forked_from': {'id': ident, 'revision': revision}})
+
+    def restore_harness_revision(self, kind, ident, revision, *, expected_revision, source='user'):
+        """Restore editable content as a new revision; never restore verification or run state."""
+        if kind not in {'tasks', 'workflows'} or type(revision) is not int or revision < 1:
+            raise ValueError('Choose a task or workflow and a positive saved revision.')
+        identifier(ident)
+        table = 'WorkItem' if kind == 'tasks' else 'HarnessWorkflow'
+        with self._operation() as conn:
+            current = _load(conn, table, ident)
+            old = _load(conn, 'HarnessRevision', f'{table}:{ident}:{revision}')
+        if not current or current['revision'] != expected_revision:
+            raise ValueError('This item changed; refresh before restoring a revision.')
+        if not old:
+            raise ValueError('The selected saved revision does not exist.')
+        assert_editable(current, source, workflow=kind == 'workflows')
+        if kind == 'workflows':
+            return self.save_harness_workflow({'id': ident, 'title': old['title'],
+                'description': old.get('description', ''), 'graph': old['graph'], 'lifecycle': 'draft'},
+                expected_revision=expected_revision, source=source, restored_from=revision)
+        fields = {key: old[key] for key in ('title', 'goal', 'priority', 'dependencies', 'project_id', 'workflow_id') if key in old}
+        fields.update(id=ident, status='paused', activity_ids=[], completion_note='', owner_verified=False)
+        return self.save_work_item(fields, expected_revision=expected_revision, source=source, restored_from=revision)
+
+    def harness_check_agenda_management(self, conn, previous, *, focus_id='', source='user'):
+        """Check before agenda writes so focusing or rewriting cannot bypass ownership."""
+        from .memory import _rows
+        if source == 'user':
+            return
+        from .work_eligibility import assert_work_eligible
+        if focus_id:
+            assert_editable(_load(conn, 'WorkItem', identifier(focus_id)), source)
+            assert_work_eligible(self, work_item_id=focus_id, conn=conn)
+        if previous:
+            rows = [json.loads(r['payload']) for r in _rows(conn, 'MATCH(n:WorkItem) RETURN n.payload AS payload')]
+            for row in rows:
+                if row.get('agenda_id') == previous.get('id'):
+                    assert_editable(row, source)
+                    assert_work_eligible(self, work_item_id=row['id'], project_id=row.get('project_id', ''), conn=conn)
 
     def harness_work_queue(self):
         if self._graph is None and not self.path.exists() and not self._closed:
             return []
-        rows = self.harness_all_records()
+        rows = self.harness_all_records(include_phase=False)
+        from .work_eligibility import _snapshot, assert_goal_eligible
+        with self._operation() as conn:
+            eligibility = _snapshot(conn)
+        eligible = []
+        for row in rows:
+            try:
+                assert_goal_eligible(dict(row, work_item_id=row['id']), eligibility)
+            except ValueError:
+                continue
+            eligible.append(row)
         by_id = {r['id']: r for r in rows}
-        ready = [r for r in rows if r['status'] in {'queued', 'in_progress'} and all(by_id.get(d, {}).get('status') == 'completed' for d in r['dependencies'])]
+        ready = [r for r in eligible if r['status'] in {'queued', 'in_progress'} and r.get('managed_by', 'shared') != 'user'
+                 and all(by_id.get(d, {}).get('status') == 'completed' for d in r['dependencies'])]
         ready.sort(key=lambda r: (-r['priority'], r['created_at']))
         return [{'id': r['id'], 'revision': r['revision'], 'title': r['title'][:120], 'goal': r.get('goal', '')[:240],
                  'detail': {'section': 'work_items', 'id': r['id']},
                  'status': r['status'], 'workflow_id': r.get('workflow_id', ''), 'priority': r['priority']} for r in ready[:8]]
 
-    def harness_all_records(self, kind='tasks'):
+    def harness_all_records(self, kind='tasks', *, include_phase=True):
         rows, offset = [], 0
         while True:
-            page = self.harness_records(kind, offset=offset, limit=500)
+            page = self.harness_records(kind, offset=offset, limit=500, include_phase=include_phase)
             rows.extend(page)
             if len(page) < 500:
                 return rows
             offset += len(page)
 
-    def _sync_agenda_work_item(self, conn, agenda, previous, *, disposition=None, focus_id=''):
+    def _sync_agenda_work_item(self, conn, agenda, previous, *, disposition=None, focus_id='', actor=None):
         """One card per authored agenda, never guessed subtasks from prose."""
         from .memory import _rows, _now
+        from .work_eligibility import hold_work, release_work, assert_work_eligible, bind_accepted_request
+        source = actor if actor is not None else 'agent' if agenda['source'] == 'reflection' else 'user'
+        if source not in {'user', 'agent'}:
+            raise ValueError('Unknown agenda editor.')
         items = [json.loads(r['payload']) for r in _rows(conn, 'MATCH(n:WorkItem) RETURN n.payload AS payload')]
         old = next((r for r in items if r.get('agenda_id') == (previous or {}).get('id') and r['status'] not in {'completed', 'archived'}), None)
         selected = _load(conn, 'WorkItem', focus_id) if focus_id else old
+        if source == 'agent' and selected:
+            assert_work_eligible(self, work_item_id=selected['id'], project_id=selected.get('project_id', ''), conn=conn)
         if old and (not agenda['text'].strip() or focus_id and old['id'] != focus_id):
-            old.update(status='archived' if disposition == 'abandon' else 'paused', revision=old['revision'] + 1, updated_at=_now())
+            old.update(record_metadata(old))
+            old.update(status='archived' if disposition == 'abandon' else 'paused', revision=old['revision'] + 1, updated_at=_now(),
+                       source=source, last_editor=source)
             _save(conn, 'WorkItem', old); _revision(conn, 'WorkItem', old)
+            if source == 'user':
+                hold_work(conn, old, reason='user_agenda_change')
         if not agenda['text'].strip():
             return
         row = dict(selected or {'id': uuid.uuid4().hex, 'priority': 0, 'dependencies': [], 'activity_ids': [], 'created_at': _now()})
-        row.update(title=row.get('title') or agenda['text'].splitlines()[0][:120], goal=agenda['text'],
+        generated_title = _agenda_manages_title(conn, selected)
+        row.update(_authored(selected, source, {}))
+        provenance = dict(row.get('work_provenance') or {})
+        provenance['agenda_ids'] = sorted(set(provenance.get('agenda_ids', [])) | {agenda['id']})
+        row['work_provenance'] = provenance
+        bind_accepted_request(conn, row, agenda.get('activity_id', ''))
+        if source == 'agent':
+            assert_work_eligible(self, work_item_id=row['id'], project_id=row.get('project_id', ''),
+                                 source_refs=row['work_provenance'].get('source_message_ids', []), conn=conn)
+        row.update(title=_agenda_title(agenda['text']) if generated_title else row['title'],
+                   title_origin='agenda' if generated_title else 'explicit', goal=agenda['text'],
                    status='in_progress', agenda_id=agenda['id'], revision=row.get('revision', 0) + 1,
-                   updated_at=_now(), source='agent' if agenda['source'] == 'reflection' else 'user', owner_verified=False)
+                   updated_at=_now(), source=source, owner_verified=False)
+        row.pop('verification_source', None)
         _save(conn, 'WorkItem', row); _revision(conn, 'WorkItem', row)
+        if source == 'user':
+            release_work(conn, row)

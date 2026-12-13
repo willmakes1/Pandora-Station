@@ -162,12 +162,17 @@ class MiniHarleyWorker:
                 "output_token_limit": output_limit, "hit_output_limit": hit_limit,
                 "model": result.get("model", self.config["model_id"])}
 
-    def _executor(self):
+    def _executor(self, *, read_chars=None, legacy_read_defaults=False):
         try:
             from .mini_task_executor import MiniTaskExecutor
+            from .workspace_registry import DEFAULT_FILE_READ_CHARS
         except ImportError:
             from mini_task_executor import MiniTaskExecutor
-        return MiniTaskExecutor(self.root / 'tasks', enabled=self.work_enabled, data_mount=self.config.get('data_mount'))
+            from workspace_registry import DEFAULT_FILE_READ_CHARS
+        return MiniTaskExecutor(self.root / 'tasks', enabled=self.work_enabled,
+                                data_mount=self.config.get('data_mount'),
+                                read_chars=DEFAULT_FILE_READ_CHARS if read_chars is None else read_chars,
+                                legacy_read_defaults=legacy_read_defaults)
 
     def _active_work(self):
         row = self.db.execute("SELECT value FROM work_admission WHERE key='active_session'").fetchone()
@@ -444,7 +449,24 @@ class MiniHarleyWorker:
             actor = request['actor']
             if actor not in (self.node, self.peer):
                 raise ValueError('Unknown work actor')
-            return self._executor().execute(task, actor=actor)
+            try:
+                from .workspace_registry import DEFAULT_FILE_READ_CHARS, MIN_FILE_READ_CHARS, MAX_FILE_READ_CHARS
+            except ImportError:
+                from workspace_registry import DEFAULT_FILE_READ_CHARS, MIN_FILE_READ_CHARS, MAX_FILE_READ_CHARS
+            # Older running hosts expect 3000-character default pages and a
+            # 5000-character ceiling. Preserve their receipts during upgrades.
+            legacy_reads = 'workspace_read_chars' not in request
+            read_chars = request.get('workspace_read_chars', 5000)
+            if type(read_chars) is not int or read_chars < 0:
+                raise ValueError('Workspace read size must be a nonnegative integer.')
+            try:
+                from .limits_policy import limit_scope
+            except ImportError:
+                from limits_policy import limit_scope
+            # No guest settings fallback: this host-authorized snapshot is part
+            # of the request, never model-supplied task parameters.
+            with limit_scope(request.get('character_policy', {})):
+                return self._executor(read_chars=read_chars, legacy_read_defaults=legacy_reads).execute(task, actor=actor)
         if operation == 'task_status':
             if request.get('request_id'):
                 return self._executor().receipt(request['session_id'],request['request_id'])

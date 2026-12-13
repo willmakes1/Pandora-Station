@@ -25,7 +25,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
-from .config import DATA, atomic_json
+from .config import DATA, SHARED_DATA, atomic_json
 from .cache import CacheMissing, ModelCache, SPECS
 from .conversation import _NoRedirect, LocalServiceError
 from .gpu_devices import GPUSelectionError, validate_selector
@@ -35,14 +35,14 @@ class ImageCancelled(RuntimeError):
     pass
 
 
-PROFILE_PATH = DATA / "models" / "image" / "flux2-klein-4b-q4" / "profile.json"
+PROFILE_PATH = SHARED_DATA / "models" / "image" / "flux2-klein-4b-q4" / "profile.json"
 MODEL_PROFILES = {"flux2-klein-4b-q4": PROFILE_PATH,
-                  "flux2-klein-4b-huihui-q4": DATA / "models/image/flux2-klein-4b-huihui-q4/profile.json"}
+                  "flux2-klein-4b-huihui-q4": SHARED_DATA / "models/image/flux2-klein-4b-huihui-q4/profile.json"}
 CHECKPOINTS = {"sdxl-turbo-fp16", "dreamshaper-8"}
-MODEL_PROFILES.update({name: DATA / "models/image" / name / "profile.json" for name in CHECKPOINTS})
+MODEL_PROFILES.update({name: SHARED_DATA / "models/image" / name / "profile.json" for name in CHECKPOINTS})
 OUTPUT_DIR = DATA / "generated_images"
-GPU_RUNTIME_PATH = DATA / "runtime/image-vulkan/profile.json"
-COMPUTE_MODES = {"cpu", "gpu_shared", "gpu_image_priority", "auto"}
+GPU_RUNTIME_PATH = SHARED_DATA / "runtime/image-vulkan/profile.json"
+COMPUTE_MODES = {"cpu", "gpu_shared", "gpu_image_priority", "auto", "metal"}
 _MIB = 1024 * 1024
 
 
@@ -215,12 +215,20 @@ class ImageRuntime:
         self.model_id = model_id
         if compute_mode not in COMPUTE_MODES:
             raise ValueError("Unknown image compute mode.")
+        self._native_mac = sys.platform == 'darwin'
+        if self._native_mac:
+            from .native_image_runtime import resolved_mode
+            if gpu_device not in {'auto', 'cpu'}:
+                raise ValueError('Choose Auto or CPU for the image device on Mac; NVIDIA device IDs are not portable.')
+            compute_mode = resolved_mode('cpu' if gpu_device == 'cpu' else compute_mode)
+        elif compute_mode == 'metal':
+            raise ValueError('Metal image generation requires an Apple silicon Mac.')
         self.compute_mode = compute_mode
         self.gpu_device = validate_selector(gpu_device)
         self.speech_gpu_device = validate_selector(speech_gpu_device)
         self.studio_gpu_device = validate_selector(studio_gpu_device)
         self._gpu_identity = None
-        self.gpu_vae = compute_mode in {"auto", "gpu_image_priority"} if gpu_vae is None else bool(gpu_vae)
+        self.gpu_vae = compute_mode in {"auto", "gpu_image_priority", "metal"} if gpu_vae is None else bool(gpu_vae)
         self._gpu_budget_mib = None
         self._threads = 12
         self._gpu_peak_mib = 0
@@ -237,6 +245,7 @@ class ImageRuntime:
         self._profile = None
         self._ready = False
         self._log = None
+        self._log_path = None
         self._active_job = None
         self._pending_cancel_job = None
         self._lock = threading.Lock()
@@ -269,7 +278,7 @@ class ImageRuntime:
             raise LocalServiceError(f"Cached GPU runtime is unavailable. Run scripts/acquire_image_gpu_runtime.py explicitly; no download was attempted. {exc}") from exc
 
     def _check_gpu_headroom(self):
-        if self.compute_mode == "cpu":
+        if self.compute_mode == "cpu" or self._native_mac:
             return
         memory = self._gpu_memory()
         self._gpu_peak_mib = max(self._gpu_peak_mib, memory["used"] // _MIB)
@@ -289,7 +298,7 @@ class ImageRuntime:
         return bool(image and any(voice and image['uuid'] == voice['uuid'] for voice in (speech, studio)))
 
     def _register_gpu_worker(self):
-        if self.compute_mode == 'cpu':
+        if self.compute_mode == 'cpu' or self._native_mac:
             return
         from .gpu_devices import resolve_gpu
         from .gpu_resource_leases import register_image_worker
@@ -309,7 +318,7 @@ class ImageRuntime:
     @contextmanager
     def _shared_gpu_resources(self, cancel, on_progress=None):
         """Borrow vision VRAM only when the existing generation preflight fails."""
-        if self.compute_mode == 'cpu':
+        if self.compute_mode == 'cpu' or self._native_mac:
             yield
             return
         from .gpu_devices import resolve_gpu
@@ -347,19 +356,24 @@ class ImageRuntime:
             raise ImageCancelled(str(exc)) from exc
 
     def _read_profile(self, *, verify=False) -> dict:
-        if sys.platform == 'darwin':
-            raise LocalServiceError('Image generation is not yet packaged for macOS. Imported images, vision and Blender renders remain available; the bundled image server currently requires Windows.')
         try:
+            native = None
+            if self._native_mac:
+                from .native_image_runtime import native_manifest
+                native = native_manifest(SHARED_DATA, mode=self.compute_mode, verify=verify)
+                self._runtime_manifest = native
             if self.model_id in CHECKPOINTS and not self._explicit_profile:
                 spec = SPECS[self.model_id]
                 path = ModelCache().resolve(self.model_id) / spec.required[0]
-                server = DATA / "runtime/image-cpu/sd-server.exe"
+                server = Path(native['files']['server']['path']) if native else SHARED_DATA / "runtime/image-cpu/sd-server.exe"
                 profile = {"id": self.model_id, "files": {"diffusion": {"path": str(path),
                     "size_bytes": spec.file_bytes, "mtime_ns": path.stat().st_mtime_ns, "sha256": spec.sha256},
                     "server": {"path": str(server), "size_bytes": 1583616, "mtime_ns": server.stat().st_mtime_ns,
                                "sha256": "78dcf736c233ac7d6ca5e785dd988a1efbb5d9cde06baa41e0224c25def5d205"}}}
             else:
                 profile = json.loads(self.profile_path.read_text(encoding="utf-8"))
+            if native:
+                profile['files']['server'] = native['files']['server']
             if not self._explicit_profile and profile.get("id") != self.model_id:
                 raise ValueError("Cached image profile does not match the selected model.")
             files = profile["files"]
@@ -380,7 +394,7 @@ class ImageRuntime:
     def status(self) -> dict:
         try:
             self._read_profile()
-            if self.compute_mode != "cpu":
+            if self.compute_mode != "cpu" and not self._native_mac:
                 self._gpu_runtime()
                 if self.compute_mode == "gpu_shared" and not self._ready:
                     _gpu_plan(self.compute_mode, self._gpu_memory(), reserve_speech=self._reserve_speech())
@@ -421,7 +435,7 @@ class ImageRuntime:
     def _ensure_server(self, cancel: threading.Event, on_progress=None) -> dict:
         if cancel.is_set() or self._closing.is_set():
             raise ImageCancelled("Image generation cancelled.")
-        if self.compute_mode != 'cpu' and self._process is not None and self._process.poll() is None:
+        if self.compute_mode != 'cpu' and not self._native_mac and self._process is not None and self._process.poll() is None:
             # Another resident model can claim VRAM between requests. A prior
             # budget is not a reservation; never submit with that stale budget.
             available = _gpu_plan(self.compute_mode, self._gpu_memory(), reserve_speech=self._reserve_speech())
@@ -438,7 +452,12 @@ class ImageRuntime:
             server = Path(files["server"]["path"])
             backend_args = ["--backend", "cpu", "--params-backend", "cpu"]
             environment = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", GGML_VK_REUSE_BUFFERS="0")
-            if self.compute_mode != "cpu":
+            if self._native_mac and self.compute_mode == 'metal':
+                vae_backend = 'metal' if self.gpu_vae else 'cpu'
+                backend_args = ['--backend', f'diffusion=metal,te=cpu,vae={vae_backend}',
+                                '--params-backend', 'cpu']
+                self._gpu_identity = {'name': 'Apple Metal', 'uuid': None}
+            elif self.compute_mode != "cpu":
                 self._runtime_manifest = self._gpu_runtime(verify=True)
                 server = Path(self._runtime_manifest["files"]["server"]["path"])
                 self._gpu_identity, environment = _gpu_binding(server, self.gpu_device)
@@ -447,7 +466,6 @@ class ImageRuntime:
                 backend_args = ["--backend", f"diffusion=vulkan0,te=cpu,vae={vae_backend}", "--params-backend", "cpu",
                                 "--max-vram", f"vulkan0={self._gpu_budget_mib / 1024:.4f}",
                                 "--flash-attn", "auto", "--conv-direct", "auto"]
-            self.profile_path.parent.mkdir(parents=True, exist_ok=True)
             weights = (["--model", files["diffusion"]["path"]] if self.model_id in CHECKPOINTS else
                        ["--diffusion-model", files["diffusion"]["path"], "--vae", files["vae"]["path"], "--llm", files["encoder"]["path"]])
             command = [str(server), "--listen-ip", "127.0.0.1", "--listen-port", str(port),
@@ -459,15 +477,19 @@ class ImageRuntime:
                     raise ImageCancelled("Image runtime closed before startup.")
                 if self._log:
                     self._log.close()
-                log_name = "server.log" if self.compute_mode == "cpu" else "server-vulkan.log"
-                self._log = (self.profile_path.parent / log_name).open("ab")
+                log_name = ('server-metal.log' if self.compute_mode == 'metal' else
+                            "server.log" if self.compute_mode == "cpu" else "server-vulkan.log")
+                self._log_path = DATA / 'runtime_sessions' / 'image' / self.model_id / log_name
+                self._log_path.parent.mkdir(parents=True, exist_ok=True)
+                self._log = self._log_path.open("ab")
                 self._process = subprocess.Popen(command, cwd=server.parent,
                     stdin=subprocess.DEVNULL, stdout=self._log, stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     env=environment)
                 self._profile = profile
             if on_progress:
-                on_progress("Loading cached images on CPU…" if self.compute_mode == "cpu" else
+                on_progress("Loading cached images on Apple Metal…" if self.compute_mode == 'metal' else
+                            "Loading cached images on CPU…" if self.compute_mode == "cpu" else
                             f"Loading cached images · GPU diffusion{'/VAE' if self.gpu_vae else ''} · {self._gpu_budget_mib} MiB budget…")
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:
@@ -478,8 +500,7 @@ class ImageRuntime:
             if process is None:
                 raise ImageCancelled("Image runtime closed during startup.")
             if process.poll() is not None:
-                log_name = "server.log" if self.compute_mode == "cpu" else "server-vulkan.log"
-                raise LocalServiceError(f"The local image server exited. See {self.profile_path.parent / log_name}")
+                raise LocalServiceError(f"The local image server exited. See {self._log_path}")
             try:
                 state = self._json("/sdcpp/v1/models/status", timeout=2)
             except LocalServiceError:
@@ -647,7 +668,7 @@ class ImageRuntime:
             raise LocalServiceError("Generated image filename already exists; retry to create a new result.")
         metadata = {"prompt": prompt, "elapsed_seconds": elapsed, **options,
                     "model": profile.get("id", "flux2-klein-4b-q4"),
-                    "runtime": "stable-diffusion.cpp " + ("CPU" if self.compute_mode == "cpu" else
+                    "runtime": "stable-diffusion.cpp " + ('Metal / CPU encoder' if self.compute_mode == 'metal' else "CPU" if self.compute_mode == "cpu" else
                         "Vulkan GPU diffusion" + ("+VAE / CPU encoder" if self.gpu_vae else " / CPU encoder+VAE")),
                     "gpu_vae": self.gpu_vae if self.compute_mode != "cpu" else False,
                     "vae_tiled": bool(vae_tiled),

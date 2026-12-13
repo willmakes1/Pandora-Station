@@ -22,6 +22,27 @@ Pandora Station brings local models, persistent knowledge, sandboxed tools and a
 
 **Pandora Station is the platform. HarleyQwen is the starter agent**, shown as **Harley** in the interface. Customize her name, persona and supported models to build your own setup. Optional independent activity and self-assessment support experiments in recursive self-improvement; they are not a claim of reliable autonomous improvement.
 
+## Development candidate
+
+The current source includes these additions for the next release. **Published v0.3.0 downloads are unchanged**; this candidate has not been published as a new release.
+
+- **Separate agent profiles and private backups.** Keep identity, memory and projects together while reusing installed models from a shared cache. Share reusable capabilities separately through Harness bundles.
+- **Consolidated Settings.** Activity, Connections and Workspace group autonomy, permissions, email, credentials and profile controls; Basic/Advanced retains the detailed settings.
+- **Richer automatic project sites.** Explore saved tables, charts and supported artifacts in matched Progress and Profile views, without extra HTML-writing turns. Themes are selectable; Blueprint remains the default.
+
+[**Getting started with this source candidate →**](docs/guide/Getting-Started.md) · [Profiles and private backups](docs/guide/Agent-Profiles.md)
+
+<details>
+<summary><strong>See the candidate Settings and profile manager</strong></summary>
+
+![Settings groups web permissions, allowed sites, email and knowledge connections](assets/docs/settings-connections.png)
+
+![Agent profiles keep private work separate while sharing installed models](assets/docs/agent-profiles.png)
+
+*Actual widgets with empty, synthetic demonstration profiles. No personal data, completed agent work or benchmark results are shown.*
+
+</details>
+
 ## Why Pandora Station
 
 Its strength is the combination of **local execution, visible agent behavior and editable workflows** in one desktop workspace:
@@ -55,6 +76,8 @@ Capabilities depend on the installed tools and model. A completed task label is 
 | **Developers** | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-Source-v0.3.0.zip) | Platform launchers and dependencies; [source guide](docs/guide/Agent-Guide.md). GitHub's automatic source archive is not the Windows installer. |
 
 Then open **Models → Setup**, review the hardware profile and model sizes, and approve the downloads you want. Select an installed model in **Agent Config**, open your agent's workspace and click **Activate**. Internet is needed for initial downloads; model inference is local.
+
+In the current source version, **Settings** groups Activity, Connections and Workspace controls. Use **Settings → Workspace → Manage agents…** to create a clean profile or back up an existing agent. [Profiles and private backups →](docs/guide/Agent-Profiles.md)
 
 The private workspace disk defaults to **32 GiB**; model storage is separate. No model weights are bundled. Speech and independent activity start disabled. [Installation, disk sizing and troubleshooting →](docs/guide/Installation.md)
 
@@ -122,6 +145,7 @@ Local practice, offline rehearsal and the online competition protocol are distin
 
 | Start here | Go deeper |
 | --- | --- |
+| [First steps in the source candidate](docs/guide/Getting-Started.md) | [Profiles, private backups and shared models](docs/guide/Agent-Profiles.md) |
 | [Install and choose models](docs/guide/Installation.md) | [Edit workflows, prompts and schemas](docs/guide/Harness.md) |
 | [Install on macOS](docs/guide/macOS.md) | [Configure browsing and private inputs](docs/guide/Using-Pandora.md#optional-browser-and-private-inputs) |
 | [Use the workspace and inspect outputs](docs/guide/Using-Pandora.md) | [Run and compare ARC trials](docs/guide/ARC-Benchmarks.md) |

@@ -1,7 +1,6 @@
 """Graph workflows over existing sandbox operations; no new execution authority."""
-from copy import deepcopy
+from contextlib import nullcontext
 import json
-import re
 import uuid
 
 from .harness_store import validate_workflow
@@ -17,23 +16,43 @@ def harness_request_schema():
     task_fields.update(id=ident, status={'enum': list(STATUSES)}, priority={'type': 'integer'},
                        dependencies={'type': 'array', 'uniqueItems': True, 'items': ident},
                        activity_ids={'type': 'array', 'uniqueItems': True, 'items': ident},
-                       owner_verified={'type': 'boolean'})
+                       owner_verified={'type': 'boolean'},
+                       managed_by={'enum': ['user', 'agent', 'shared'],
+                                   'description': 'Only the user can change management of an existing item.'})
     variants = []
     def mode(name, required=(), **properties):
         variants.append({'type': 'object', 'properties': {'mode': {'const': name}, **properties},
                          'required': ['mode', *required], 'additionalProperties': False})
-    mode('list', kind={'enum': ['tasks', 'workflows', 'runs']}, id=ident,
+    mode('list', kind={'enum': ['tasks', 'workflows', 'runs', 'templates']}, id=ident,
          offset={'type': 'integer', 'minimum': 0}, limit={'type': 'integer', 'minimum': 1, 'maximum': 500})
+    mode('history', ('kind', 'id'), kind={'enum': ['tasks', 'workflows']}, id=ident,
+         offset={'type': 'integer', 'minimum': 0}, limit={'type': 'integer', 'minimum': 1, 'maximum': 500})
+    mode('fork_workflow', ('id', 'revision'), id=ident, revision={'type': 'integer', 'minimum': 1},
+         title={'type': 'string', 'minLength': 1})
+    mode('restore_revision', ('kind', 'id', 'revision', 'expected_revision'),
+         kind={'enum': ['tasks', 'workflows']}, id=ident, revision={'type': 'integer', 'minimum': 1},
+         expected_revision={'type': 'integer', 'minimum': 1})
     mode('save_task', ('fields', 'expected_revision'), expected_revision=revision,
          fields={'type': 'object', 'properties': task_fields, 'additionalProperties': False})
+    from .harness_phases import workflow_phase_schema
+    from .harness_bindings import binding_schema
     mode('save_workflow', ('fields', 'expected_revision'), expected_revision=revision,
-         fields={'type': 'object', 'required': ['title', 'graph'], 'additionalProperties': False,
+         fields={'type': 'object', 'anyOf': [{'required': ['id']}, {'required': ['title', 'graph']}],
+                 'additionalProperties': False,
                  'properties': {'id': ident, 'title': {'type': 'string', 'minLength': 1},
+                     'managed_by': task_fields['managed_by'],
+                     'lifecycle': {'enum': ['draft', 'active', 'archived']},
                      'description': {'type': 'string'}, 'graph': {'type': 'object', 'required': ['nodes', 'edges'],
-                         'properties': {'start': ident, 'nodes': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}},
+                         'properties': {'start': ident, 'phase': workflow_phase_schema(), 'nodes': {'type': 'array', 'minItems': 1,
+                            'items': {'type': 'object', 'properties': {'bindings': {'type': 'object', 'additionalProperties': binding_schema()}}}},
                                         'edges': {'type': 'array', 'items': {'type': 'object'}}}}}})
     mode('focus_task', ('id', 'expected_revision'), id=ident, expected_revision=revision)
-    mode('run', ('id', 'revision'), id=ident, revision=revision, task_id=ident)
+    from .harness_phases import phase_fields_schema
+    mode('handoff', ('task_id', 'expected_revision', 'fields'), task_id=ident,
+         expected_revision=revision, fields=phase_fields_schema(),
+         from_run_id=ident, from_run_revision=revision)
+    mode('run', ('id', 'revision'), id=ident, revision=revision, task_id=ident,
+         inputs={'type': 'object'})
     mode('continue', ('id', 'revision'), id=ident, revision=revision)
     return {'oneOf': variants}
 
@@ -43,15 +62,19 @@ def validate_request(request):
         raise ValueError('Harness payload must be a JSON object.')
     fields = {
         'list': ({'mode'}, {'kind', 'id', 'offset', 'limit'}),
+        'history': ({'mode', 'kind', 'id'}, {'offset', 'limit'}),
+        'fork_workflow': ({'mode', 'id', 'revision'}, {'title'}),
+        'restore_revision': ({'mode', 'kind', 'id', 'revision', 'expected_revision'}, set()),
         'save_task': ({'mode', 'fields', 'expected_revision'}, set()),
         'save_workflow': ({'mode', 'fields', 'expected_revision'}, set()),
         'focus_task': ({'mode', 'id', 'expected_revision'}, set()),
-        'run': ({'mode', 'id', 'revision'}, {'task_id'}),
+        'handoff': ({'mode', 'task_id', 'expected_revision', 'fields'}, {'from_run_id', 'from_run_revision'}),
+        'run': ({'mode', 'id', 'revision'}, {'task_id', 'inputs'}),
         'continue': ({'mode', 'id', 'revision'}, set()),
     }
     mode = request.get('mode')
     if mode not in fields:
-        raise ValueError('Harness mode: list, save_task, save_workflow, focus_task, run or continue.')
+        raise ValueError('Harness mode: ' + ', '.join(fields) + '.')
     required, optional = fields[mode]
     if not required <= set(request) <= required | optional:
         raise ValueError(f'{mode}: required fields {sorted(required)}, optional fields {sorted(optional)}.')
@@ -62,35 +85,23 @@ def validate_request(request):
         error = errors[0]
         pointer = ''.join('/' + str(v).replace('~', '~0').replace('/', '~1') for v in error.path)
         raise ValueError(f'Harness {pointer or "/"}: {error.message}')
-    for name in ('revision', 'expected_revision'):
+    for name in ('revision', 'expected_revision', 'from_run_revision'):
         if name in request and (type(request[name]) is not int or request[name] < 0):
             raise ValueError(f'{name} must be a nonnegative integer.')
-    for name in ('id', 'task_id'):
+    for name in ('id', 'task_id', 'from_run_id'):
         if name in request:
             from .harness_store import identifier
             identifier(request[name])
     if mode in {'save_task', 'save_workflow'} and not isinstance(request['fields'], dict):
         raise ValueError('Saved fields must be an object.')
-    if mode == 'save_workflow':
-        validate_workflow(request['fields'].get('graph'))
+    if mode == 'save_workflow' and 'graph' in request['fields']:
+        validate_workflow(request['fields']['graph'])
     return request
 
 
 def _pointer(value, path):
-    if not path:
-        return True, value
-    try:
-        for part in path[1:].split('/'):
-            part = part.replace('~1', '/').replace('~0', '~')
-            if isinstance(value, list):
-                if not re.fullmatch(r'0|[1-9][0-9]*', part):
-                    return False, None
-                value = value[int(part)]
-            else:
-                value = value[part]
-        return True, value
-    except (KeyError, TypeError, IndexError, ValueError):
-        return False, None
+    from .harness_bindings import json_pointer
+    return json_pointer(value, path)
 
 
 def _branch(node, receipts):
@@ -110,6 +121,13 @@ def _branch(node, receipts):
     return 'true' if result else 'false'
 
 
+def _same_run_request(prior, request):
+    if (prior['workflow_id'] != request['id'] or prior['workflow_revision'] != request['revision']
+            or prior.get('task_id', '') != request.get('task_id', '')
+            or prior.get('inputs', {}) != request.get('inputs', {})):
+        raise ValueError('This invocation already started different work; inspect its saved run.')
+
+
 def run_workflow(memory, request, *, dispatch, cancel, invocation_id):
     """Serialize actual execution; tiny fsynced journals survive RAM graph loss."""
     from .owner_facts import catalog_root
@@ -121,7 +139,12 @@ def run_workflow(memory, request, *, dispatch, cancel, invocation_id):
     folder = _safe(catalog_root(memory) / 'harness_runs' / ident)
     folder.mkdir(parents=True, exist_ok=True)
     storage = getattr(memory, '_checkpoint_storage', None)
-    with _exclusive(folder, storage):
+    task_id = request.get('task_id', '')
+    if request['mode'] == 'continue':
+        found = memory.harness_records('runs', ident=ident)
+        task_id = found[0].get('task_id', '') if found else ''
+    from .harness_phases import task_session_lock
+    with task_session_lock(memory, task_id) if task_id else nullcontext(), _exclusive(folder, storage):
         journal = _safe(folder / 'state.json')
         if journal.exists():
             prior = _read(journal)
@@ -129,9 +152,7 @@ def run_workflow(memory, request, *, dispatch, cancel, invocation_id):
                 raise ValueError('Workflow journal identity mismatch.')
             memory.harness_restore_run(prior)
             if request['mode'] == 'run':
-                if (prior['workflow_id'] != request['id'] or prior['workflow_revision'] != request['revision']
-                        or prior.get('task_id', '') != request.get('task_id', '')):
-                    raise ValueError('This invocation already started different work; inspect its saved run.')
+                _same_run_request(prior, request)
                 return dict(prior, deduplicated=True)
         return _run_workflow(memory, request, dispatch=dispatch, cancel=cancel,
                              invocation_id=invocation_id, journal=journal, storage=storage)
@@ -144,29 +165,54 @@ def _run_workflow(memory, request, *, dispatch, cancel, invocation_id, journal, 
     execute that node twice. Checkpoints yield to the caller, never add delays.
     """
     if request['mode'] == 'run':
-        found = memory.harness_records('workflows', ident=request['id'])
-        if not found or found[0]['revision'] != request['revision']:
-            raise ValueError('Workflow revision changed; refresh before running.')
         ident = uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:harness:' + invocation_id).hex
         previous = memory.harness_records('runs', ident=ident)
         if previous:
+            _same_run_request(previous[0], request)
             return dict(previous[0], deduplicated=True)
-        definition = found[0]
+        from .harness_phases import read_phase, register_run
+        phase = read_phase(memory, request['task_id']) if request.get('task_id') else None
+        if phase:
+            if (phase['workflow_id'], phase['workflow_revision']) != (request['id'], request['revision']):
+                raise ValueError('Run the workflow revision selected by this task handoff.')
+            definition = memory.harness_workflow_version(request['id'], request['revision'])
+        else:
+            found = memory.harness_records('workflows', ident=request['id'])
+            definition = found[0] if found and found[0]['revision'] == request['revision'] else None
+        if not definition:
+            raise ValueError('Workflow revision changed; refresh before running.')
+        current = memory.harness_records('workflows', ident=request['id'])
+        if (not current or current[0].get('lifecycle', 'active') != 'active'
+                or definition.get('lifecycle', 'active') != 'active'):
+            raise ValueError('Activate the saved workflow before starting a new run; existing runs keep their pinned revision.')
         graph = validate_workflow(definition['graph'])
+        inputs = json.loads(json.dumps(request.get('inputs', {}), ensure_ascii=False, allow_nan=False))
+        from .harness_bindings import validate_run_inputs
+        # All input bindings are knowable now, including nodes after checkpoints.
+        validate_run_inputs(graph, inputs)
         if request.get('task_id'):
             tasks = memory.harness_records('tasks', ident=request['task_id'])
+            from .work_eligibility import assert_work_eligible
+            assert_work_eligible(memory, work_item_id=request['task_id'],
+                                 project_id=tasks[0].get('project_id', '') if tasks else '')
             if not tasks or tasks[0]['status'] != 'in_progress' or tasks[0].get('agenda_id') != memory.current_agenda().get('id'):
                 raise ValueError('Focus the selected task before running its workflow.')
+        if phase:
+            phase = register_run(memory, phase, ident)
         state = memory.harness_run_write({'id': ident, 'title': definition['title'],
             'workflow_id': definition['id'], 'workflow_revision': definition['revision'], 'graph': graph,
             'status': 'ready', 'phase': 'ready', 'cursor': graph['start'], 'step': 0,
-            'receipts': {}, 'history': [], 'task_id': request.get('task_id', ''),
+            'receipts': {}, 'history': [], 'task_id': request.get('task_id', ''), 'inputs': inputs,
+            'task_phase_revision': phase['revision'] if phase else 0,
             'verification': 'Execution receipts only; the completed design/task still needs verification.'})
     else:
         found = memory.harness_records('runs', ident=request['id'])
         if not found or found[0]['revision'] != request['revision']:
             raise ValueError('Workflow run changed; refresh before continuing.')
         state = found[0]
+        if state.get('task_id'):
+            from .harness_phases import check_run_phase
+            check_run_phase(memory, state)
         if state['phase'] == 'inflight' or state['status'] in {'failed', 'uncertain'}:
             raise ValueError('Inspect the failed/uncertain effect before creating a revised run; nothing was replayed.')
         if state['status'] == 'completed':
@@ -186,6 +232,15 @@ def _run_workflow(memory, request, *, dispatch, cancel, invocation_id, journal, 
         if cancel.is_set():
             commit(status='paused', phase='ready')
             return state
+        if state.get('task_id'):
+            from .harness_phases import check_run_phase
+            try:
+                check_run_phase(memory, state)
+            except ValueError as exc:
+                # A newly parked task stops before its next effect. Its prior
+                # receipt stays committed and can resume after an owner reopen.
+                commit(status='paused', phase='ready', error=str(exc))
+                raise
         node = index[state['cursor']]
         next_node = edges.get((node['id'], 'next'), '')
         if node['kind'] == 'checkpoint':
@@ -197,9 +252,11 @@ def _run_workflow(memory, request, *, dispatch, cancel, invocation_id, journal, 
                 commit(cursor=edges[node['id'], port], status='running', phase='ready',
                        history=state['history'] + [{'node': node['id'], 'branch': port, 'step': state['step']}])
                 continue
+            from .harness_bindings import bound_parameters
+            parameters = bound_parameters(node, state.get('inputs', {}), state['receipts'])
             commit(status='running', phase='inflight')
             child = uuid.uuid5(uuid.NAMESPACE_URL, f"pandora:harness:{state['id']}:{state['step']}:{node['id']}").hex
-            receipt = dispatch(deepcopy(node['parameters']), child)
+            receipt = dispatch(parameters, child)
             receipt = json.loads(json.dumps(receipt, ensure_ascii=False, allow_nan=False))
             from .workspace_sequences import _failure
             failed = bool(_failure(receipt))
@@ -222,6 +279,12 @@ def execute_harness(memory, request, *, dispatch=None, cancel=None, invocation_i
     request = validate_request(request)
     mode = request['mode']
     if mode == 'list':
+        if request.get('kind') == 'templates':
+            from .research_workflows import phase_starters
+            rows = phase_starters(request.get('id', ''))
+            offset, limit = request.get('offset', 0), request.get('limit', 20)
+            return {'records': rows[offset:offset + limit], 'total': len(rows),
+                    'meaning': 'Inert reusable starters. Save a definition before running. No agenda or permission is changed.'}
         return {'records': memory.harness_records(request.get('kind', 'tasks'), ident=request.get('id', ''),
             offset=request.get('offset', 0), limit=request.get('limit', 20)),
             'meaning': 'Saved task/workflow/run data. Saving never executes. Run requires a pinned workflow revision.'}
@@ -229,11 +292,27 @@ def execute_harness(memory, request, *, dispatch=None, cancel=None, invocation_i
         return memory.save_work_item(request['fields'], expected_revision=request['expected_revision'], source=source)
     if mode == 'save_workflow':
         return memory.save_harness_workflow(request['fields'], expected_revision=request['expected_revision'], source=source)
+    if mode == 'history':
+        offset, limit = request.get('offset', 0), request.get('limit', 20)
+        rows = memory.harness_history(request['kind'], request['id'], offset=offset, limit=limit)
+        return {'records': rows, 'offset': offset,
+                'next_offset': offset + len(rows) if len(rows) == limit else None,
+                'meaning': 'Saved revisions, not proof of successful execution. Restoring creates a new revision.'}
+    if mode == 'fork_workflow':
+        return memory.fork_harness_workflow(request['id'], request['revision'], source=source, title=request.get('title'))
+    if mode == 'restore_revision':
+        return memory.restore_harness_revision(request['kind'], request['id'], request['revision'],
+            expected_revision=request['expected_revision'], source=source)
+    if mode == 'handoff':
+        from .harness_phases import save_handoff
+        return save_handoff(memory, request, source=source)
     if mode == 'focus_task':
         rows = memory.harness_records(ident=request['id'])
         if not rows or rows[0]['revision'] != request['expected_revision']:
             raise ValueError('Task changed; refresh before selecting it.')
         row = rows[0]
+        from .harness_store import assert_editable
+        assert_editable(row, source)
         current = memory.current_agenda()
         memory.update_agenda(row.get('goal') or row['title'], expected_agenda_id=current.get('id', ''),
             source='reflection' if source == 'agent' else 'user', activity_id=(activity_id or invocation_id) if source == 'agent' else None,

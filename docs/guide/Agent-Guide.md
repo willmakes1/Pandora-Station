@@ -8,7 +8,7 @@ Use this guide when maintaining or extending an existing Pandora Station install
 - `.venv` contains this installation's core Python dependencies from `requirements.txt`.
 - `distribution/installer` contains setup recipes. The complete installer also requires its release payloads.
 - `Pandora.cmd` is the Windows entry point; `Pandora.command` provides the macOS setup, launch, runtime, workspace and diagnostic commands.
-- `user_data` contains local configuration, memory, model caches and generated work. Treat it as user data, not distributable source.
+- Existing installations keep `user_data`. New agents use separate profile directories; `config.DATA` identifies the active agent and `config.SHARED_DATA` identifies shared models/runtimes. Neither belongs in distributable source. See [Agent profiles](Agent-Profiles.md).
 - Runtime tool guides in `pandora/` and `docs/DOCUMENT_WORKSHOP.md` are functional agent resources. Preserve them when reorganizing documentation.
 
 Use the current installation's environment and settings. Do not point tests or experiments at another person's data. Keep optional voice and mesh dependency environments separate from the desktop environment.
@@ -29,7 +29,7 @@ The dedicated agent browser has separate web/interaction permissions and an allo
 
 Public packages exclude local projects, generated files and images, conversations, memories, credentials, trial histories, model weights and private environments. Keep `.env`, `user_data`, caches and credentials out of commits and shared archives. A release's clean starting configuration must not be produced by wiping the working installation.
 
-Pandora Station has its own local Kuzu graph. Developer-private adapters are excluded from public builds. Email starts disabled and requires the installation owner to configure their own SMTP account and fixed recipient. Nonsecret account settings live under user_data/private_integrations; credentials use Windows Credential Manager. Neither is included in memory, Harness exports or release packages. Never copy private adapters or local integration files into public commits.
+Pandora Station has its own local Kuzu graph. Developer-private adapters are excluded from public builds. Email starts disabled; configure your SMTP account and fixed recipient in **Settings → Connections**. Nonsecret account settings live under the active profile's `private_integrations`; credentials use Windows Credential Manager or macOS Keychain. Neither is included in memory, Harness exports or release packages. Never copy private adapters or local integration files into public commits.
 
 Repair uses the existing launcher and is intended to preserve local data. Inspect the error before changing settings. Do not delete memories, caches or the work disk as a routine troubleshooting step. Back up important work before deliberate memory or project cleanup.
 

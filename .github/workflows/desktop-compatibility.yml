@@ -1,0 +1,202 @@
+name: Desktop compatibility
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      lima_restore:
+        description: Provision one disposable Intel Mac Lima VM and verify synthetic backup restoration (software only)
+        type: boolean
+        default: false
+      native_runtimes:
+        description: Build native Mac image and CPU speech software (no inference weights; includes English language support)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: '3.13'
+          - os: macos-15
+            python: '3.12'
+          - os: macos-15-intel
+            python: '3.12'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PANDORA_AVATAR_RENDERER: software
+      PANDORA_AGENT_PROFILE: default
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Select an isolated CI profile
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as env:
+              env.write('PANDORA_STATION_HOME=' + str(Path(os.environ['RUNNER_TEMP']) / 'pandora-station-ci') + '\n')
+      - name: Check source installation completeness
+        run: python scripts/check_source_layout.py
+      - name: Install core software without model weights
+        run: python -m pip install -r requirements.txt
+      - name: Compile application and installers
+        run: python -m compileall -q pandora distribution/installer scripts/macos_smoke.py
+      - name: Check macOS launcher
+        if: runner.os == 'macOS'
+        run: bash -n Pandora.command
+      - name: Check profiles, backups, settings UI and runtime planning
+        run: python scripts/macos_smoke.py
+      - name: Create a synthetic Windows archive for portability checks
+        if: runner.os == 'Windows'
+        run: python tools/check_profile_portability.py --create-fixture "${{ runner.temp }}/portability/fixture.pandora-agent"
+      - name: Share synthetic portability evidence
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-profile-fixture
+          path: ${{ runner.temp }}/portability/fixture.*
+          retention-days: 3
+          if-no-files-found: error
+      - name: Start and close a clean application
+        timeout-minutes: 4
+        run: python main.py --screenshot "${{ runner.temp }}/pandora-ci-desktop.png"
+      - name: Check native Cocoa and WebEngine
+        if: runner.os == 'macOS'
+        timeout-minutes: 4
+        env:
+          QT_QPA_PLATFORM: cocoa
+          PANDORA_AVATAR_RENDERER: auto
+        run: python main.py --screenshot "${{ runner.temp }}/pandora-ci-cocoa.png"
+      - name: Preserve desktop evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/pandora-ci-*.png
+          if-no-files-found: warn
+# These checks exercise native desktop, profiles and host libraries. They do not
+# claim model inference, GPU performance, microphone permission or VM execution.
+# Publishing is a separate reviewed operation; this workflow has read permission only.
+
+  archive-portability:
+    needs: desktop
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install graph library only
+        run: python -m pip install kuzu==0.11.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-profile-fixture
+          path: ${{ runner.temp }}/portability
+      - name: Import and verify Windows graph, work and inactive sandbox data
+        run: python tools/check_profile_portability.py --check-fixture "${{ runner.temp }}/portability/fixture.pandora-agent"
+
+  native-runtimes:
+    if: (github.event_name == 'workflow_dispatch' && inputs.native_runtimes) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac-runtimes'))
+    needs: desktop
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PANDORA_AGENT_PROFILE: default
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Isolate runtime installation
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as env:
+              env.write('PANDORA_STATION_HOME=' + str(Path(os.environ['RUNNER_TEMP']) / 'pandora-runtime-ci') + '\n')
+      - name: Set up native application environment
+        run: bash Pandora.command setup --yes
+      - name: Build image server and verify native devices
+        run: bash Pandora.command images --yes
+      - name: Install and import CPU speech libraries
+        run: bash Pandora.command speech --yes
+      - name: Verify image runtime receipt
+        run: |
+          .venv/bin/python -c "from pandora.config import SHARED_DATA; from pandora.native_image_runtime import native_manifest,resolved_mode; print(native_manifest(SHARED_DATA,mode=resolved_mode('auto'),verify=True)['backends'])"
+# Native-runtime checks above build code and import libraries only. Representative
+# image/speech inference and Lima guest execution still need separate evidence.
+
+  lima-restore:
+    if: (github.event_name == 'workflow_dispatch' && inputs.lima_restore) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac-restore'))
+    needs: desktop
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      PANDORA_AGENT_PROFILE: default
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Check host virtualization and disk
+        run: |
+          uname -m
+          sw_vers
+          sysctl kern.hv_support
+          df -h .
+      - name: Install Lima software
+        run: |
+          if ! command -v limactl >/dev/null 2>&1; then brew install lima; fi
+          limactl --version
+      - name: Isolate core setup
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as env:
+              env.write('PANDORA_STATION_HOME=' + str(Path(os.environ['RUNNER_TEMP']) / 'pandora-lima-core-ci') + '\n')
+      - name: Set up application software without inference weights
+        run: bash Pandora.command setup --yes
+      - name: Verify disposable graph and binary workspace restore
+        run: .venv/bin/python -u scripts/macos_workspace_smoke.py --approve-software --output "${{ runner.temp }}/pandora-lima-restore.json"
+      - name: Preserve restore evidence or blocker
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lima-restore-intel
+          path: ${{ runner.temp }}/pandora-lima-restore.json
+          if-no-files-found: warn
+# Hosted Apple Silicon does not expose nested virtualization. This Intel VZ job
+# remains a real integration test: a host/storage blocker is a failure, never a
+# fabricated pass. Native Apple Silicon guest coverage requires a suitable host.

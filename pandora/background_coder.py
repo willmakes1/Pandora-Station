@@ -13,16 +13,16 @@ import subprocess
 import threading
 import time
 
-from .config import ROOT, DATA
+from .config import ROOT, DATA, SHARED_DATA
 from .optional_integrations import external_cache_path
 from .conversation import LlamaCppClient, bounded_messages, conversation_budget
 from .coding_proposals import proposal_prompt
 from .owned_process import OwnedProcessJob
 from .platform_runtime import native_llama_server
 
-CACHE = external_cache_path('', DATA)
-SERVER = (external_cache_path('tools/llama.cpp/llama-server.exe', DATA / 'runtime/llama.cpp/llama-server.exe')
-          if os.name == 'nt' else native_llama_server(DATA))
+CACHE = external_cache_path('', SHARED_DATA)
+SERVER = (external_cache_path('tools/llama.cpp/llama-server.exe', SHARED_DATA / 'runtime/llama.cpp/llama-server.exe')
+          if os.name == 'nt' else native_llama_server(SHARED_DATA))
 MODEL = CACHE / 'models/llama-cpp/Nemotron-3-Super-120B-GGUF/Nemotron-3-Super-120B-Q4_K.gguf'
 MODEL_BYTES = 69_910_021_216
 MODEL_ID = 'pandora-background-code-super'

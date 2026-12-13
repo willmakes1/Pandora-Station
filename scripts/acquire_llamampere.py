@@ -14,7 +14,7 @@ from filelock import FileLock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from pandora.cache import ModelCache
-from pandora.config import atomic_json
+from pandora.config import SHARED_DATA, atomic_json
 from pandora.llamampere_runtime import (MODEL_ID, SIDECAR_ID, RUNTIME_DIR, VERSION,
     ARCHIVE_NAME, ARCHIVE_BYTES, ARCHIVE_SHA256, ARCHIVE_URL)
 from pandora.storage_budget import StorageBudget
@@ -61,7 +61,7 @@ def cache_archive(archive):
 
 
 def install_runtime():
-    folder = ROOT / "user_data/maintenance/llamampere_20261126"
+    folder = DATA / "maintenance/llamampere_20261126"
     folder.mkdir(parents=True, exist_ok=True)
     cache = ModelCache()
     marker = RUNTIME_DIR / 'verified.json'
@@ -104,10 +104,10 @@ def install_runtime():
 
 
 def main():
-    folder = ROOT / 'user_data/maintenance/llamampere_20261126'
+    folder = DATA / 'maintenance/llamampere_20261126'
     folder.mkdir(parents=True, exist_ok=True)
     cache = ModelCache()
-    budget = StorageBudget(ROOT)
+    budget = StorageBudget(ROOT if SHARED_DATA.is_relative_to(ROOT) else SHARED_DATA)
     budget.scan_now()
     reservation = budget.reserve(11250540544 + ARCHIVE_BYTES + 4 * 1024**3)
     before = budget.snapshot()['used_bytes']

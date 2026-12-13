@@ -215,12 +215,13 @@ def selected_tool_grammar(action, catalog=None, *, ground_read_lookups=True, ope
             fields=_field('section',_literal(json.dumps(section))+' ws')
             for name,kind in (('query','string'),('id',id_rule),('offset','integer'),('limit','integer')):
                 fields+=' ("," ws '+_field(name,kind)+')?'
-            if section in {'configuration', 'activities'}:
+            if section in {'configuration', 'activities', 'work_items', 'harness_workflows', 'harness_runs'}:
                 fields+=' ("," ws '+_field('pointer','string')+')?'
             if section == 'configuration':
                 fields+=' ("," ws '+_field('compare_to',id_rule)+')?'
-            if section in {'configuration', 'activities'}:
-                fields+=' ("," ws '+_field('view',_literal('"fields"')+' ws')+')?'
+            if section in {'configuration', 'activities', 'work_items', 'harness_workflows', 'harness_runs'}:
+                fields+=' ("," ws '+_field('view','('+_literal('"fields"')+' | '+_literal('"records"')+') ws')+')?'
+                fields+=' ("," ws '+_field('fields','"[" ws string ("," ws string)* "]" ws')+')?'
             variants.append('"{" ws '+fields+' "}" ws')
         selected=[line for line in selected if not line.startswith('params-read-self ::=')]
         selected.append('params-read-self ::= '+' | '.join(variants))

@@ -10,6 +10,7 @@ import uuid
 
 
 from .mini_task_contract import OPERATIONS, RUN_OPERATIONS, COMBINED_RUN_OPERATIONS, validate_mini_task, validate_recorded_mini_task, workspace_file_location, installed_helper_documentation
+from .workspace_registry import DEFAULT_FILE_READ_CHARS, MAX_FILE_READ_CHARS
 
 
 def checkpoint_before_workspace_effect(memory, operation):
@@ -51,9 +52,11 @@ def available():
 
 
 def execute_mini_task(params, *, activity_id, cancel, controller=None, client=None, store=None, config_path=None,
-                      authorize=None, on_sequence_step=None, parent_activity_id=None):
+                      authorize=None, on_sequence_step=None, parent_activity_id=None, invocation_source='autonomous'):
     """Called from an existing action worker; remote identity is host-injected."""
     params = validate_mini_task(params)
+    if invocation_source not in ('autonomous', 'conversation', 'user'):
+        raise ValueError('Unknown workspace invocation source.')
     if not isinstance(activity_id, str) or not 1 <= len(activity_id) <= 140:
         raise ValueError('Tasks need the host activity identity.')
     if authorize is not None:
@@ -62,6 +65,23 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         authorize()
     if on_sequence_step is not None and not callable(on_sequence_step):
         raise ValueError('The sequence observation callback must be callable.')
+    if params['operation'] == 'tool_help':
+        from .tool_documentation import uses_host_documentation
+        if uses_host_documentation(params['id'], params.get('mode')):
+            from .tool_documentation import documentation_page
+            if cancel.is_set() or controller is not None and getattr(controller, '_closed', False):
+                raise RuntimeError('Tool documentation read interrupted.')
+            page = documentation_page(params, controller=controller,
+                                      foreground=invocation_source != 'autonomous')
+            return dict(page, ok=True, operation='tool_help', actor='harley-pc',
+                request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
+                session_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:action-documentation')),
+                execution_scope='read_only_host_tool_documentation', correctness_verified=False)
+    if params['operation'] in {'research', 'market_research'}:
+        from .research_tools import execute_research_tool
+        return execute_research_tool(params, activity_id=activity_id, cancel=cancel, controller=controller,
+                                     store=store, authorize=authorize, invocation_source=invocation_source,
+                                     parent_activity_id=parent_activity_id)
     if params['operation'] in {'browser_open', 'browser_observe', 'browser_action', 'browser_close', 'browser_login'}:
         from .browser_tools import execute_browser_tool
         return execute_browser_tool(params, activity_id=activity_id, cancel=cancel, controller=controller,
@@ -97,7 +117,8 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
                 raise PermissionError('Learning and task changes are disabled by the activity policy.')
         def harness_dispatch(step, child_id):
             result = execute_mini_task(step, activity_id=child_id, cancel=cancel, controller=controller,
-                client=client, store=store, config_path=config_path, authorize=authorize)
+                client=client, store=store, config_path=config_path, authorize=authorize,
+                invocation_source=invocation_source, parent_activity_id=parent_activity_id or activity_id)
             from .sequence_activity import record_sequence_step
             return record_sequence_step(memory, child_id, step, result, parent_request_activity_id=activity_id)
         result = execute_harness(memory, request, dispatch=harness_dispatch,
@@ -115,7 +136,8 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
             # cancellation, source/revision checks and effect recording above.
             result = execute_mini_task(step, activity_id=child_activity_id, cancel=cancel,
                 controller=controller, client=client, store=store, config_path=config_path,
-                authorize=authorize)
+                authorize=authorize, invocation_source=invocation_source,
+                parent_activity_id=parent_activity_id or activity_id)
             from .sequence_activity import record_sequence_step
             result = record_sequence_step(getattr(controller, 'memory', None), child_activity_id,
                 step, result, parent_request_activity_id=activity_id)
@@ -283,8 +305,14 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         receipt = import_asset(params, controller=controller, files=VMFileClient(sandbox=client),
                                session_id=session_id, request_id=request_id, cancel=cancel, check=check)
     else:
+        from .limits_policy import limit_value, policy_settings, has_limit_scope
+        settings = (controller.current() if not has_limit_scope() and
+                    callable(getattr(controller, 'current', None)) else None)
+        read_options = {'character_policy': policy_settings(settings)}
+        if params['operation'] in {'read', 'read_lines', 'inspect_artifact'}:
+            read_options['workspace_read_chars'] = limit_value('workspace_read_chars', settings) or 0
         receipt = client.invoke(params, cancel=cancel, request_id=request_id,
-                                actor='harley-pc', session_id=session_id)
+                                actor='harley-pc', session_id=session_id, **read_options)
     if (not isinstance(receipt, dict) or type(receipt.get('ok')) is not bool
             or receipt.get('request_id') != request_id or receipt.get('session_id') != session_id
             or receipt.get('actor') != 'harley-pc' or receipt.get('operation') != params['operation']):
@@ -435,19 +463,33 @@ def _text_read_progress(call, observed):
     if observed.get('ok') is not True:
         return None
     try:
-        params = validate_mini_task(call.get('parameters'))
+        params = validate_recorded_mini_task(call.get('parameters'))
     except (TypeError, ValueError):
         return None
     operation = params['operation']
     if operation not in {'read', 'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api'} or observed.get('operation') != operation:
         return None
-    if operation == 'tool_help' and observed.get('documentation_id') != params['id']:
-        return None
+    if operation == 'tool_help':
+        if (observed.get('documentation_id') != params['id']
+                or observed.get('documentation_mode') != params.get('mode')):
+            return None
     if operation == 'read' and (observed.get('path') != params['path'] or not _read_location_matches(params, observed)):
         return None
     if operation in {'cad_api', 'blender_api'} and observed.get('symbol') != params['symbol']:
         return None
     offset, limit = params.get('offset', 0), params.get('limit', 3000)
+    if 'page_limit' in observed:
+        limit = observed['page_limit']
+        requested = params.get('limit')
+        if (type(limit) is not int or limit < 1
+                or requested is not None and limit > requested):
+            return None
+    host_documentation = False
+    if operation == 'tool_help':
+        from .tool_documentation import DEFAULT_PAGE_CHARS, uses_host_documentation
+        host_documentation = uses_host_documentation(params['id'], params.get('mode'))
+        if host_documentation and 'page_limit' not in observed:
+            limit = params.get('limit', DEFAULT_PAGE_CHARS)
     content, total = observed.get('content'), observed.get('total_characters')
     digest = observed.get('content_sha256')
     if (observed.get('offset_unit') != 'characters'
@@ -463,7 +505,7 @@ def _text_read_progress(call, observed):
             or (next_offset is None and observed_next is not None)
             or (next_offset is not None and (type(observed_next) is not int or observed_next != next_offset))):
         return None
-    next_parameters = dict(params, offset=next_offset, limit=5000)
+    next_parameters = dict(params, offset=next_offset, limit=limit if host_documentation or operation == 'read' or 'page_limit' in observed else 5000)
     return {
         'status': 'partial' if next_offset is not None else 'end_of_source',
         'operation': operation, 'documentation_only': operation in {'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api'},
@@ -486,11 +528,18 @@ def _web_read_progress(call, observed):
             or observed.get('found') is False):
         return None
     try:
-        params = validate_mini_task(call.get('parameters'))
+        params = validate_recorded_mini_task(call.get('parameters'))
     except (TypeError, ValueError):
         return None
     if params['operation'] != 'read_web' or observed.get('requested_url') != params['url']:
         return None
+    snapshot = observed.get('snapshot_id')
+    if snapshot is not None and (not isinstance(snapshot, str) or re.fullmatch(r'[a-f0-9]{64}', snapshot) is None):
+        return None
+    if params.get('snapshot_id') is not None and params['snapshot_id'] != snapshot:
+        return None
+    if 'json_pointer' in params:
+        return _web_record_progress(params, observed, snapshot)
     offset, total = observed.get('offset'), observed.get('total_characters')
     content, digest = observed.get('content'), observed.get('content_sha256')
     if (observed.get('offset_unit') != 'characters' or type(offset) is not int or type(total) is not int
@@ -504,10 +553,13 @@ def _web_read_progress(call, observed):
             or next_offset is not None and type(observed['next_offset']) is not int):
         return None
     # Reconstruct from the validated call, not an executable-looking page link.
-    continuation = {k: v for k, v in params.items() if k != 'find'}
+    continuation = {k: v for k, v in params.items() if k not in {'find', 'refresh'}}
     continuation.update(offset=next_offset, limit=params.get('limit', 4000))
+    if snapshot is not None:
+        continuation['snapshot_id'] = snapshot
     return {'status': 'partial' if next_offset is not None else 'end_of_source',
             'operation': 'read_web', 'documentation_only': True, 'source_kind': 'untrusted_public_web',
+            'snapshot_id': snapshot,
             'offset': offset, 'offset_unit': 'characters', 'characters_read': len(content),
             'total_characters': total, 'source_sha256': digest,
             'page_reaches_source_end': end == total, 'whole_source_in_page': offset == 0 and end == total,
@@ -516,11 +568,46 @@ def _web_read_progress(call, observed):
             'code_executed': False, 'artifact_created': False}
 
 
+def _web_record_progress(params, observed, snapshot):
+    """Rebuild record cursors only from checked request/provenance metadata."""
+    offset, total = observed.get('offset'), observed.get('total_records')
+    rows, count, digest = observed.get('records'), observed.get('record_count'), observed.get('content_sha256')
+    if (snapshot is None or observed.get('offset_unit') != 'records' or type(offset) is not int
+            or type(total) is not int or not 0 <= offset <= total <= 2**63-1
+            or offset != params.get('offset', 0) or not isinstance(rows, list) or type(count) is not int
+            or count != len(rows) or not 0 <= count <= min(params.get('limit', 50), total-offset)
+            or count == 0 and offset < total or observed.get('json_pointer') != params['json_pointer']
+            or observed.get('fields') != params.get('fields') or not isinstance(digest, str)
+            or re.fullmatch(r'[a-f0-9]{64}', digest) is None):
+        return None
+    try:
+        characters = len(json.dumps(rows, ensure_ascii=False, separators=(',', ':'), allow_nan=False))
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if observed.get('characters_read') != characters:
+        return None
+    end = offset + count
+    next_offset = end if end < total else None
+    if ('next_offset' not in observed or observed['next_offset'] != next_offset
+            or next_offset is not None and type(observed['next_offset']) is not int):
+        return None
+    continuation = {key: value for key, value in params.items() if key != 'refresh'}
+    continuation.update(snapshot_id=snapshot, offset=next_offset, limit=params.get('limit', 50))
+    return {'status': 'partial' if next_offset is not None else 'end_of_source',
+            'operation': 'read_web', 'documentation_only': True, 'source_kind': 'untrusted_public_web',
+            'snapshot_id': snapshot, 'source_sha256': digest, 'json_pointer': params['json_pointer'],
+            'offset': offset, 'offset_unit': 'records', 'records_read': count, 'total_records': total,
+            'characters_read': characters, 'page_reaches_source_end': end == total,
+            'whole_source_in_page': offset == 0 and end == total, 'next_offset': next_offset,
+            'next_read': {'action': 'mini_task', 'parameters': continuation} if next_offset is not None else None,
+            'code_executed': False, 'artifact_created': False}
+
+
 def _line_read_progress(call, observed):
     if observed.get('ok') is not True or observed.get('operation') != 'read_lines':
         return None
     try:
-        params = validate_mini_task(call.get('parameters'))
+        params = validate_recorded_mini_task(call.get('parameters'))
     except (TypeError, ValueError):
         return None
     if (params['operation'] != 'read_lines' or observed.get('path') != params['path']
@@ -544,8 +631,11 @@ def _line_read_progress(call, observed):
         return None
     end = start+len(rows)-1
     characters = sum(len(row['text']) for row in rows)
+    character_limit = observed.get('page_character_limit', 5000)
+    if type(character_limit) is not int or character_limit < 0:
+        return None
     next_line = end+1 if end < total else None
-    if (end > total or (not rows and start <= total) or characters > 5000
+    if (end > total or (not rows and start <= total) or character_limit and characters > character_limit
             or type(observed.get('end_line')) is not int or observed['end_line'] != end
             or type(observed.get('characters_read')) is not int or observed['characters_read'] != characters
             or 'next_line' not in observed or (next_line is None and observed['next_line'] is not None)
@@ -757,6 +847,11 @@ def _object_brief(index, obj):
 def task_outcome(call, observed):
     if not isinstance(call, dict) or call.get('action') != 'mini_task' or not isinstance(observed, dict):
         return None
+    if (call.get('parameters') or {}).get('operation') in {'research', 'market_research'}:
+        from .research_tools import research_outcome
+        outcome = research_outcome(call, observed)
+        if outcome is not None:
+            return outcome
     from .design_prerequisites import prerequisite_outcome
     prerequisite = prerequisite_outcome(call, observed)
     if prerequisite is not None:
@@ -905,6 +1000,15 @@ def task_outcome(call, observed):
         outcome.update(scope='public_web_read', source_trust='untrusted_public_web',
                        source_url=observed.get('url'), source_sha256=observed.get('source_sha256'),
                        retrieved_at=observed.get('fetched_at'))
+        if failed:
+            if isinstance(observed.get('web_error'), dict):
+                outcome['web_error'] = dict(observed['web_error'])
+                if observed.get('snapshot_id'):
+                    outcome['snapshot_id'] = observed['snapshot_id']
+            if observed.get('status') in {'blocked', 'cooldown'}:
+                outcome['web_access'] = {key: observed[key] for key in (
+                    'status', 'reason', 'origin', 'http_status', 'retry_after_seconds',
+                    'requires_operator', 'retry_action') if key in observed}
     elif observed.get('operation') in {'cad_api', 'blender_api'}:
         params = call.get('parameters') or {}
         api_operation = observed['operation']

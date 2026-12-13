@@ -9,7 +9,7 @@ the unsteered graph. Coefficient changes clear context state, not model weights.
 from __future__ import annotations
 
 import codecs
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 import ctypes
 import json
@@ -23,19 +23,19 @@ import threading
 import time
 from typing import Iterator
 
-from .config import DATA
+from .config import DATA, SHARED_DATA, profile_environment
 from .conversation import LocalServiceError, bounded_messages, conversation_budget, MAX_CONTEXT
 from .generation_diagnostics import tracked_generation
 from .gpu_devices import memory_snapshot, validate_selector, worker_gpu_environment
 
 PROFILE_ID = "qwen35-4b-neurons-v1"
 HUIHUI_PROFILE_ID = "qwen35-4b-huihui-v1"
-DEFAULT_BASE = DATA / "models" / "agent-steering" / "qwen35-4b-851bf6e"
-QUANTIZED_BASE = DATA / "models" / "agent-steering" / "qwen35-4b-851bf6e-q4_k_m"
-HUIHUI_BASE = DATA / "models" / "agent-steering" / "qwen35-4b-huihui-q4_k_m"
+DEFAULT_BASE = SHARED_DATA / "models" / "agent-steering" / "qwen35-4b-851bf6e"
+QUANTIZED_BASE = SHARED_DATA / "models" / "agent-steering" / "qwen35-4b-851bf6e-q4_k_m"
+HUIHUI_BASE = SHARED_DATA / "models" / "agent-steering" / "qwen35-4b-huihui-q4_k_m"
 MODEL_VARIANTS = {"bf16": DEFAULT_BASE, "q4_k_m": QUANTIZED_BASE, "huihui_q4_k_m": HUIHUI_BASE}
 MODEL_PROFILE_IDS = {"bf16": PROFILE_ID, "q4_k_m": PROFILE_ID, "huihui_q4_k_m": HUIHUI_PROFILE_ID}
-DEFAULT_RUNTIME = DATA / "runtime" / "agent-native"
+DEFAULT_RUNTIME = SHARED_DATA / "runtime" / "agent-native"
 MAX_GPU_LAYERS = 34  # 32 main blocks + optional retained MTP block + output placement.
 _MIB = 1024 * 1024
 
@@ -274,6 +274,7 @@ class NativeAgentClient:
                  gpu_reserve_mib=5984, gpu_min_free_mib=512, num_threads_batch=None, gpu_device='auto'):
         self._base_override = Path(base_path).resolve() if base_path is not None else None
         self.runtime_path = Path(runtime_path or DEFAULT_RUNTIME).resolve()
+        self.log_path = DATA / 'runtime_sessions' / 'agent-native' / 'worker.log'
         self.timeout = timeout
         self.options = _checked_options(dict(
             enable_thinking=enable_thinking, cpu_only=cpu_only,
@@ -365,7 +366,7 @@ class NativeAgentClient:
                 process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
                 process.stdin.flush()
             except (BrokenPipeError, OSError) as exc:
-                raise LocalServiceError("The private native worker exited; inspect user_data/runtime/agent-native/worker.log.") from exc
+                raise LocalServiceError(f"The private native worker exited; inspect {self.log_path}.") from exc
 
     def _start(self, base_path: Path | None = None, *, options=None) -> None:
         if self._process and self._process.poll() is None:
@@ -374,8 +375,9 @@ class NativeAgentClient:
             raise LocalServiceError("Native runtime is missing. Run tools/setup_agent_native.py once.")
         self._queue = queue.Queue()
         self._loaded_shape = None
-        self._log = (self.runtime_path / "worker.log").open("ab")
-        env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_DATASETS_OFFLINE="1",
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._log = self.log_path.open("ab")
+        env = dict(profile_environment(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_DATASETS_OFFLINE="1",
                    PYTHONIOENCODING="utf-8")
         selected_options = self.options if options is None else options
         env = worker_gpu_environment(selected_options['gpu_device'] if selected_options['gpu_layers'] else 'cpu',
@@ -442,7 +444,9 @@ class NativeAgentClient:
             self._request_id += 1
             request_id = self._request_id
             self._active_id = request_id
-            self._send({"command": command, "id": request_id, "options": options, **payload})
+            from .limits_policy import policy_settings
+            self._send({"command": command, "id": request_id, "options": options, **payload,
+                        'character_limit_policy': policy_settings()})
             cancelled = False
             completed = False
             deadline = time.monotonic() + self.timeout
@@ -560,6 +564,7 @@ class NativeAgentClient:
     def stream_grounded_plan(self, model, messages, cancel, *, catalog, actions=None):
         from .tool_grounding import validate_catalog
         from .reflection_grammar import grounded_idle_grammar
+        from .operation_routes import pinned_operation
         if model != self.model_id:
             raise LocalServiceError("Choose the locally prepared profile matching the selected model variant.")
         catalog = validate_catalog(catalog)
@@ -567,7 +572,9 @@ class NativeAgentClient:
         self.last_metrics = {}
         history = bounded_messages(messages, **conversation_budget(self.options), preserve_cache_boundary=True)
         yield from self._request('chat', cancel, messages=history, output_format='idle_plan',
-                                 argument_catalog=catalog, enabled_actions=actions)
+                                 argument_catalog=catalog, enabled_actions=actions,
+                                 **({'selected_operation': pinned_operation(actions)}
+                                    if pinned_operation(actions) is not None else {}))
 
     def _stream_draft_editor(self, model, messages, cancel, output_format, **arguments):
         if model != self.model_id:
@@ -922,7 +929,13 @@ def _worker(base_path: Path, runtime_path: Path) -> None:
             started = time.perf_counter()
             metrics = {}
             options = None
+            request_scope = ExitStack()
             try:
+                # ContextVars do not cross process boundaries. Reconstruct this
+                # request's allowlisted snapshot before building any grammar;
+                # a later settings edit must not change an in-flight contract.
+                from .limits_policy import limit_scope
+                request_scope.enter_context(limit_scope(request.get('character_limit_policy', {})))
                 options = _checked_options(request["options"])
                 output_format = request.get('output_format')
                 if output_format not in (None, 'idle_plan', 'draft_goal_review', 'draft_target_edits', 'draft_edit_operation', 'draft_remove_groups', 'goal_assessment', 'conversation_tool', 'conversation_route',
@@ -943,9 +956,14 @@ def _worker(base_path: Path, runtime_path: Path) -> None:
                     elif output_format == 'draft_remove_groups':
                         options = dict(options, max_tokens=960, temperature=0.)
                     elif output_format == 'goal_assessment':
-                        options = dict(options, max_tokens=2560, temperature=0.)
+                        # Respect the configured generation/context budget. A
+                        # goal-only output cap could cut otherwise valid text.
+                        options = dict(options, temperature=0.)
                     elif output_format == 'conversation_route_summary':
-                        options = dict(options, max_tokens=800, temperature=0.)
+                        # The shared handoff contract sets its text allowance.
+                        # Respect configured output/context budgets rather than
+                        # silently truncating a valid longer description.
+                        options = dict(options, temperature=0.)
                     elif output_format == 'conversation_route_function':
                         options = dict(options, max_tokens=320, temperature=0.)
                     elif output_format == 'conversation_requirements':
@@ -1135,7 +1153,8 @@ def _worker(base_path: Path, runtime_path: Path) -> None:
                         from .reflection_grammar import IDLE_PLAN_GRAMMAR as grammar
                         if request.get('argument_catalog') is not None:
                             from .reflection_grammar import grounded_idle_grammar
-                            grammar = grounded_idle_grammar(request['argument_catalog'], request.get('enabled_actions'))
+                            grammar = grounded_idle_grammar(request['argument_catalog'], request.get('enabled_actions'),
+                                                            operation=request.get('selected_operation'))
                     else:
                         from .conversation_grammar import CONVERSATION_TOOL_GRAMMAR as grammar
                     if think_before_action:
@@ -1222,6 +1241,7 @@ def _worker(base_path: Path, runtime_path: Path) -> None:
                      finish_reason=('length' if isinstance(exc, NativeOutputLimitError) else
                                     'context_capacity' if isinstance(exc, NativeContextBudgetError) else 'worker_error'))
             finally:
+                request_scope.close()
                 cancelled_ids.discard(request_id)
                 active["id"] = None
     finally:

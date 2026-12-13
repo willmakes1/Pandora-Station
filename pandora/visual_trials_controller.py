@@ -62,8 +62,10 @@ class VisualTrialsControllerMixin:
             self.visual_trials_view.stop_requested.connect(self.stop_visual_trials)
             self.visual_trials_view.resume_projects_requested.connect(self.resume_projects_after_trials)
             self.visual_trials_view.vision_defaults_changed.connect(self._save_trial_vision_defaults)
+            self.visual_trials_view.workflow_changed.connect(self._save_trial_workflow)
         if self._visual_trial_token is None:
             self.visual_trials_view.set_vision_settings(self.current())
+            self.visual_trials_view.set_workflow_settings(self.current())
         if not self._visual_catalog_loading and self._visual_trial_token is None:
             self._visual_catalog_loading = True
             def notice(**event):
@@ -91,6 +93,19 @@ class VisualTrialsControllerMixin:
         self.visual_trials_view.show()
         self.visual_trials_view.raise_()
         self.visual_trials_view.activateWindow()
+
+    def _save_trial_workflow(self, workflow):
+        """Persist the next trial's workflow without modifying an active batch."""
+        if self._visual_trial_token is not None:
+            return
+        from .visual_workflow import validate_workflow
+        try:
+            value = validate_workflow(workflow)
+            save_settings(load_settings() | {'visual_trial_workflow': value})
+        except (OSError, ValueError) as exc:
+            self.visual_trials_view.status.setText('Could not save trial workflow: ' + str(exc))
+            return
+        self.settings['visual_trial_workflow'] = value
 
     def _save_trial_vision_defaults(self, overrides):
         """Persist only editable per-model perception choices, never a live run."""
@@ -154,7 +169,7 @@ class VisualTrialsControllerMixin:
             return
         self._visual_trial_token = uuid.uuid4().hex
         self._visual_trial_pause.clear()
-        self._visual_trial_pending = (config, self.current().copy())
+        self._visual_trial_pending = (config, self.current() | {'visual_trial_workflow': config.visual_workflow})
         self.visual_trials_view.clear_results()
         self.visual_trials_view.set_running(True, draining=True)
         self.visual_trials_view.status.setText('Pausing project work · waiting for active workers to finish')

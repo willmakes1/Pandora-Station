@@ -11,9 +11,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from .config import DATA
+from .config import DATA, SHARED_DATA
 
-CUSTOM_ROOT = DATA / 'models' / 'custom'
+CUSTOM_ROOT = SHARED_DATA / 'models' / 'custom'
 # This list is deliberately separate from each alternative engine's capabilities.
 # An unknown architecture remains visible as unavailable rather than being loaded.
 LLAMA_ARCHITECTURES = frozenset({

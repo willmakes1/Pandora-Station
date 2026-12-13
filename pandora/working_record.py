@@ -186,7 +186,10 @@ def compact_planner_messages(messages):
         if not isinstance(data, dict):
             result.append(message)
             continue
-        changed = False
+        from .activity_context import compact_saved_observations
+        projected = compact_saved_observations(data)
+        changed = projected is not data
+        data = projected
         required_rewrite = False
         # Older resume envelopes duplicated the complete latest inspection
         # outside work_evidence. Keep its canonical copy, not a second alias.

@@ -8,14 +8,15 @@ HASH = re.compile(r'[a-f0-9]{64}')
 
 
 def validate_write_draft(params):
+    from .limits_policy import limit_value
     if not isinstance(params, dict): raise ValueError('Draft parameters must be an object.')
     keys = set(params) - {'revises'}
     if keys not in ({'title','text'}, {'title','from_skill_result','source_sha256'}):
         raise ValueError('Use title with exactly text OR from_skill_result and source_sha256.')
-    for key, maximum in (('title',120), ('text',262144)):
+    for key, maximum in (('title',120), ('text',limit_value('draft_text_chars'))):
         if key in params:
             value = params[key]
-            if not isinstance(value,str) or not value.strip() or len(value)>maximum:
+            if not isinstance(value,str) or not value.strip() or maximum is not None and len(value)>maximum:
                 raise ValueError(f'{key} requires 1 to {maximum} characters.')
             value.encode('utf-8')
     for key, pattern in (('revises',ID), ('from_skill_result',ID), ('source_sha256',HASH)):
@@ -31,7 +32,7 @@ def skill_output_record(activity):
     if not isinstance(plan,dict) or not isinstance(result,dict) or plan.get('action')!='run_skill': return None
     identifier=activity.get('id'); params=plan.get('parameters') or {}; text=result.get('code_text')
     if (not isinstance(identifier,str) or not ID.fullmatch(identifier) or not isinstance(params,dict)
-            or not isinstance(text,str) or not text.strip() or len(text)>262144
+            or not isinstance(text,str) or not text.strip() or len(text)>128 * 1024 * 1024
             or result.get('resolved_steps')!=[] or result.get('results')!=[]
             or type(result.get('next_step')) is not int or result['next_step']!=0
             or type(result.get('revision')) is not int

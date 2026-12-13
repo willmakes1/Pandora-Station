@@ -1,4 +1,4 @@
-"""User-managed mail settings; passwords stay in the Windows credential vault.
+"""User-managed mail settings; passwords stay in the OS credential vault.
 
 This module is not an agent tool. Account configuration is deliberately separate
 from persona/config mirrors, knowledge, workflows and portable Harness exports.
@@ -11,6 +11,7 @@ from email.headerregistry import Address
 import json
 import os
 import re
+import sys
 import uuid
 
 from . import config
@@ -94,7 +95,56 @@ class WindowsCredentialStore:
             raise RuntimeError('Windows could not remove the email credential.')
 
 
-_vault = WindowsCredentialStore()
+class MacOSCredentialStore:
+    """Use only the explicit Keychain backend; no environment/plaintext fallback."""
+    def __init__(self):
+        self._backend = None
+        if sys.platform == 'darwin':
+            try:
+                from keyring.backends.macOS import Keyring
+                self._backend = Keyring()
+            except ImportError:
+                pass
+        self.service = ('PandoraStation/Email' if config.PROFILE_ID == 'legacy' else
+                        'PandoraStation/Profiles/' + config.PROFILE_ID + '/Email')
+
+    @property
+    def available(self):
+        return self._backend is not None
+
+    def _require(self, identifier):
+        if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
+            raise ValueError('Invalid email credential identifier.')
+        if self._backend is None:
+            raise RuntimeError('The macOS Keychain backend is unavailable; rerun desktop setup.')
+        return self._backend
+
+    def get(self, identifier):
+        backend = self._require(identifier)
+        try:
+            return backend.get_password(self.service, identifier)
+        except Exception as exc:
+            raise RuntimeError('macOS Keychain could not read the email credential.') from exc
+
+    def set(self, identifier, password):
+        if not isinstance(password, str) or not password or len(password.encode('utf-8')) > 8192:
+            raise ValueError('The email credential is empty or too long for the local vault.')
+        backend = self._require(identifier)
+        try:
+            backend.set_password(self.service, identifier, password)
+        except Exception as exc:
+            raise RuntimeError('macOS Keychain could not save the email credential.') from exc
+
+    def delete(self, identifier):
+        backend = self._require(identifier)
+        try:
+            if backend.get_password(self.service, identifier) is not None:
+                backend.delete_password(self.service, identifier)
+        except Exception as exc:
+            raise RuntimeError('macOS Keychain could not remove the email credential.') from exc
+
+
+_vault = MacOSCredentialStore() if sys.platform == 'darwin' else WindowsCredentialStore()
 
 
 def _address(value):

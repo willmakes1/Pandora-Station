@@ -43,7 +43,7 @@ def _draft(record):
         return None
     text = result.get('text' if action == 'write_draft' else 'prompt')
     title = result.get('title', 'Image prompt')
-    if not isinstance(text, str) or not 1 <= len(text) <= 262144 or not isinstance(title, str) or len(title) > 120:
+    if not isinstance(text, str) or not 1 <= len(text) <= 128 * 1024 * 1024 or not isinstance(title, str) or len(title) > 120:
         return None
     revision = revision_fields(plan.get('parameters') or {}, result)
     if revision is None or revision.get('revises') == record['id']: return None
@@ -76,8 +76,10 @@ def list_drafts(memory, *, query='', offset=0, limit=10):
     from .memory import _rows
     if type(offset) is not int or not 0 <= offset <= 1_000_000 or type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError('Invalid draft page.')
-    if not isinstance(query, str) or len(query) > 300:
-        raise ValueError('Draft search is limited to 300 characters.')
+    from .limits_policy import limit_value
+    maximum = limit_value("query_chars")
+    if not isinstance(query, str) or maximum is not None and len(query) > maximum:
+        raise ValueError('Draft search exceeds its configured query limit.')
     with memory._operation() as conn:
         candidates = _rows(conn, "MATCH (a:Activity {status:'completed'}) RETURN a.payload AS payload "
             f'ORDER BY a.updated_epoch DESC,a.id SKIP {offset} LIMIT {limit + 1}')
@@ -186,7 +188,7 @@ def draft_outcome(call, observed):
         text = observed.get('text')
         if (not isinstance(identifier, str) or not re.fullmatch(r'[a-f0-9]{32}', identifier) or
                 observed.get('stored_as') != 'activity_result' or source is None or not isinstance(text,str) or
-                not 1 <= len(text) <= 262144 or (not source and text != params.get('text')) or observed.get('title') != params.get('title')):
+                not 1 <= len(text) <= 128 * 1024 * 1024 or (not source and text != params.get('text')) or observed.get('title') != params.get('title')):
             return unavailable
         revision = revision_fields(params, observed)
         if revision is None or revision.get('revises') == identifier: return unavailable

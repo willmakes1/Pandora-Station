@@ -72,6 +72,81 @@ def _strict_loads(text):
                       parse_float=_finite_float, parse_constant=_nonfinite)
 
 
+def _unambiguous_preamble(prefix):
+    """Allow embedded quoted prose, not competing values or partial structures."""
+    if not prefix.strip() or any(char in prefix for char in '{}[]`<>'):
+        return False
+    quoted = escaped = False
+    for index, char in enumerate(prefix):
+        if quoted:
+            if char in '\r\n':
+                return False
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == '"':
+                quoted = False
+                after = index + 1
+                while after < len(prefix) and prefix[after].isspace():
+                    after += 1
+                if after < len(prefix) and prefix[after] == ':':
+                    return False  # A JSON member fragment, even across lines.
+        elif char == '"':
+            quoted = True
+    if quoted:
+        return False
+    for line in prefix.splitlines():
+        try:
+            # Keep scalar detection on the original text: masking quoted prose
+            # could hide a competing string value. Detection is permissive;
+            # actual payload decoding remains strict.
+            json.JSONDecoder().raw_decode(line.lstrip())
+        except (ValueError, RecursionError):
+            continue
+        return False
+    return True
+
+
+def _framed_object(raw):
+    """Recognize one explicit object frame, never search for plausible answers.
+
+    New frames require an already strict object: they do not combine with
+    punctuation repair. Prefix prose cannot contain another structured candidate,
+    markup or a standalone JSON value. Anything after a fence remains ambiguous.
+    """
+    text = raw.strip(' \t\r\n')
+    if text.startswith('{') and text.endswith('}'):
+        candidate = text[:-1].rstrip(' \t\r\n')
+        try:
+            value = _strict_loads(candidate)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            if isinstance(value, dict):
+                return candidate, value, 'surplus_closing_brace'
+
+    # An explicit JSON fence must be the sole block and the final output.
+    # Whole-response fences (including unlabelled ones) keep the legacy path.
+    if '```' not in text:
+        return None
+    fence = re.fullmatch(r'([\s\S]+?\n)[ \t]*```json[ \t]*\r?\n'
+                         r'([\s\S]*?)\r?\n[ \t]*```', text, flags=re.IGNORECASE)
+    if fence is None:
+        return None
+    prefix, candidate = fence.groups()
+    if not _unambiguous_preamble(prefix):
+        return None
+    candidate = candidate.strip(' \t\r\n')
+    try:
+        value = _strict_loads(candidate)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(value, dict):
+        return candidate, value, 'prose_json_fence'
+    return None
+
+
 def _without_trailing_commas(text):
     """Remove only commas following a value and preceding a close delimiter.
 
@@ -106,12 +181,14 @@ def _without_trailing_commas(text):
 
 
 def parse_structured_json(raw):
-    """Decode one document, optionally removing three exact syntax wrappers.
+    """Decode one document with bounded, value-preserving framing repairs.
 
-    Repairs, applied at most once each, are an enclosing JSON/unlabelled fence,
-    one redundant enclosing brace pair around an object, and trailing commas
-    outside strings. Strict input is returned unchanged. Prose, candidates,
-    duplicate keys, nonfinite numbers and incomplete output always fail closed.
+    A strict object may have one surplus closing brace or a final explicit JSON
+    fence after plain prose. Neither frame combines with punctuation repair.
+    Existing repairs remain an enclosing JSON/unlabelled fence, one redundant
+    enclosing brace pair and trailing commas outside strings. Strict input is
+    unchanged. Ambiguous candidates, duplicate keys, nonfinite numbers and
+    incomplete output fail closed; no field, value or missing delimiter is added.
     Audit data contains hashes and fixed categories, never response content.
     """
     if not isinstance(raw, str):
@@ -126,6 +203,12 @@ def parse_structured_json(raw):
         raise StructuredJSONError(audit) from None
     else:
         audit.update(normalized_sha256=audit['original_sha256'], syntax_status='strict')
+        return StructuredJSONResult(value, audit)
+
+    framed = _framed_object(raw)
+    if framed is not None:
+        candidate, value, kind = framed
+        audit.update(normalized_sha256=_sha256(candidate), syntax_status='repaired', repair_kinds=[kind])
         return StructuredJSONResult(value, audit)
 
     candidate = raw.strip(' \t\r\n')

@@ -15,9 +15,11 @@ from .settings_sections import SettingsSections
 class MemoryPanel(QWidget):
     action_requested = pyqtSignal(str, dict)
     save_requested = pyqtSignal()
+    settings_requested = pyqtSignal(str, bool)
 
-    def __init__(self, defaults, parent=None):
+    def __init__(self, defaults, parent=None, *, external_settings=False):
         super().__init__(parent)
+        self._external_settings = external_settings
         self._records = []
         self._state = {}
         self._busy = False
@@ -27,8 +29,8 @@ class MemoryPanel(QWidget):
         title = QLabel("Memory")
         title.setObjectName("title")
         header.addWidget(title, 1)
-        save = QPushButton("Save memory settings")
-        save.setToolTip('Save memory and idle-activity settings, including their editable instructions. RAM budget and checkpoint interval take effect after restart.')
+        save = QPushButton("Save settings")
+        save.setToolTip('Save memory preferences and instructions. RAM budget and checkpoint interval take effect after restart. Activity and connections are managed in Settings.')
         save.setObjectName("primary")
         save.clicked.connect(self.save_requested.emit)
         header.addWidget(save)
@@ -37,8 +39,8 @@ class MemoryPanel(QWidget):
             'Permanently delete active chats, prompts, notes, learned facts and speaker history in one click. '
             'Keeps startup prompts, configuration, persona and skills. Stops work and pauses idle/mic. '
             'Existing recovery archives and diagnostic logs remain; no new archive is created.')
-        self.wipe_memory_button = QPushButton('Wipe Memory')
-        self.wipe_memory_button.setToolTip('Choose project files and work memories to delete. Keeps agent identity and initialization; requires CONFIRM WIPE.')
+        self.wipe_memory_button = QPushButton('Clear Project Work')
+        self.wipe_memory_button.setToolTip('Choose project files and work records to delete, and retire their old requests from autonomous work. Keeps identity, initialization, skills and conversation history; requires CONFIRM WIPE.')
         self.wipe_memory_button.clicked.connect(self._wipe_project_dialog)
         layout.addLayout(header)
         self.sections = SettingsSections()
@@ -59,11 +61,11 @@ class MemoryPanel(QWidget):
         content.addWidget(self.status)
         shortcuts = QHBoxLayout()
         self.activity_shortcut = QPushButton('Activity')
-        self.activity_shortcut.setToolTip('Jump to current activity, saved results and pause/resume controls on this page.')
-        self.activity_shortcut.clicked.connect(lambda: self.sections.reveal(self.reflection.overview))
+        self.activity_shortcut.setToolTip('Open activity, saved results and pause/resume controls in Settings.')
+        self.activity_shortcut.clicked.connect(lambda: self._open_activity(False))
         self.activity_settings = QPushButton('Activity settings…')
-        self.activity_settings.setToolTip('Open Advanced permissions, schedules, instructions and connected services.')
-        self.activity_settings.clicked.connect(lambda: self.sections.reveal(self.reflection.policy))
+        self.activity_settings.setToolTip('Open the activity schedule and instructions in Settings → Activity → Advanced.')
+        self.activity_settings.clicked.connect(lambda: self._open_activity(True))
         shortcuts.addWidget(self.activity_shortcut)
         shortcuts.addWidget(self.activity_settings)
         shortcuts.addStretch()
@@ -98,9 +100,11 @@ class MemoryPanel(QWidget):
         self.reflection.action_requested.connect(self.action_requested.emit)
         # Reuse the same widgets and signal owner; there are no mirrored settings.
         self.reflection.hide()
-        for section in (self.reflection.policy, self.reflection.integrations,
-                        self.reflection.resources, self.reflection.instructions):
-            self.sections.add_card(section, advanced=True)
+        self.sections.add_card(self.reflection.resources, advanced=True)
+        if not external_settings:
+            for section in (self.reflection.policy, self.reflection.schedule,
+                            self.reflection.integrations, self.reflection.instructions):
+                self.sections.add_card(section, advanced=True)
 
         content = self._card('Conversations and knowledge')
         sessions = QHBoxLayout()
@@ -171,7 +175,8 @@ class MemoryPanel(QWidget):
             notes.addWidget(button)
         notes.addStretch()
         content.addLayout(notes)
-        self.sections.add_card(self.reflection.overview)
+        if not external_settings:
+            self.sections.add_card(self.reflection.overview)
         cleanup = self._card('Cleanup and recovery', advanced=True)
         cleanup_hint = QLabel('Delete saved work or restore defaults. Review each action’s scope in its tooltip.')
         cleanup_hint.setObjectName('muted')
@@ -205,6 +210,7 @@ class MemoryPanel(QWidget):
         cleanup.addLayout(recovery)
 
         content = self._card('Character state · simulated presentation', advanced=True)
+        self.character_state_card = content.parentWidget()
         state_head = QHBoxLayout()
         self.mood = QComboBox()
         self.mood.setToolTip('Select the simulated presentation mood, then Apply state. This affects character expression, not the accuracy of answers.')
@@ -288,6 +294,12 @@ class MemoryPanel(QWidget):
             if widget.toolTip():
                 widget.setToolTipDuration(15000)
         self.set_busy(False)
+
+    def _open_activity(self, advanced):
+        if self._external_settings:
+            self.settings_requested.emit('activity', advanced)
+        else:
+            self.sections.reveal(self.reflection.policy if advanced else self.reflection.overview)
 
     def _card(self, title, *, advanced=False):
         card = QFrame()

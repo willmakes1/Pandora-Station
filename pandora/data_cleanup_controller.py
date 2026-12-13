@@ -203,11 +203,15 @@ class DataCleanupMixin:
             # Begin a blank working conversation; older personal chats remain
             # stored and identity/speakers/settings are intentionally preserved.
             if options['projects'] and result.get('host', {}).get('status') == 'completed':
+                self._user_update_inbox = None
+                self._chat_user_update_target = None
                 self.history = []
                 self.memory_session_id = None
                 self._live_memory_session = self._record_memory_session = None
                 self.window.clear_chat()
                 self._restore_memory_session(self.memory.start_session('Conversation'))
+                if hasattr(self, 'refresh_user_update_ui'):
+                    self.refresh_user_update_ui()
             if options['generated_images']:
                 self.window.clear_generated_images()
                 self.refresh_saved_images()

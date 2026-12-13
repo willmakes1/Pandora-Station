@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 
-from .config import ROOT, DATA
+from .config import ROOT, DATA, SHARED_DATA
 from .conversation import LlamaCppClient, LocalServiceError, bounded_messages, validated_sampling, conversation_budget
 from .storage_budget import StorageBudget, _network_path
 from .gpu_devices import resolve_gpu, validate_selector, worker_gpu_environment, memory_snapshot
@@ -26,16 +26,17 @@ PROFILE_ID = 'gemma4-e2b-huihui-qat'
 RUNTIME_REVISION = 'be4a6a63e'
 # Native gemma4.context_length in this exact hash-pinned E2B GGUF.
 MODEL_CONTEXT = 131072
-MODEL_DIR = DATA/'models'/'approved-20261107'/'gemma4-e2b-qat'
+MODEL_DIR = SHARED_DATA/'models'/'approved-20261107'/'gemma4-e2b-qat'
 MODEL_FILES = {
     'Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf':
         (3416118240, '6bc1f421ba870b01a2efbb6904a28bda0ae3ccde57b18eb5e9203c3db05effe9'),
     'mmproj-model-bf16.gguf':
         (986833408, 'd77ea8edb2f703d0bfd2a805d8471b1c99b11340c9ae7749fed4b5f2c9de0c48'),
 }
-RUNTIME_DIR = DATA/'runtimes'/('llama-gemma-'+RUNTIME_REVISION)
+RUNTIME_DIR = SHARED_DATA/'runtimes'/('llama-gemma-'+RUNTIME_REVISION)
+SESSION_DIR = DATA/'runtime_sessions'/'gemma'
 from .optional_integrations import external_cache_path
-CACHED_RUNTIME_SOURCE = external_cache_path('tools/llama.cpp', DATA/'runtime/llama.cpp')
+CACHED_RUNTIME_SOURCE = external_cache_path('tools/llama.cpp', SHARED_DATA/'runtime/llama.cpp')
 # Gemma vision evaluates each image chunk with non-causal attention. llama.cpp
 # requires the entire chunk to fit one physical microbatch; the old 128-token
 # microbatch crashed on desktop screenshots despite small image fixtures passing.
@@ -51,7 +52,7 @@ CUDA_RUNTIME_FILES = ('ggml-cuda.dll', 'cublas64_12.dll', 'cublasLt64_12.dll', '
 
 
 def _runtime_directory(gpu):
-    # The shared cache is read-only; process keys remain in owned RUNTIME_DIR.
+    # The shared binaries are read-only during inference; keys are profile-private.
     # Reuse its matching CUDA build instead of duplicating >1 GB of libraries.
     return CACHED_RUNTIME_SOURCE if gpu else RUNTIME_DIR
 
@@ -90,7 +91,7 @@ def prepare_cached_runtime(source=CACHED_RUNTIME_SOURCE, *, budget=None):
         else:
             missing.append(name)
     if budget is None:
-        budget = StorageBudget(ROOT, metadata_path=DATA/'gemma-runtime-budget.json')
+        budget = StorageBudget(ROOT if SHARED_DATA.is_relative_to(ROOT) else SHARED_DATA, metadata_path=DATA/'gemma-runtime-budget.json')
         budget.scan_now()
     reservation = budget.reserve(sum(rows[n]['bytes'] for n in missing)+16384)
     added = 0
@@ -282,7 +283,8 @@ class GemmaAgentClient:
                 with socket.socket() as sock:
                     sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
                 secret = secrets.token_urlsafe(32)
-                key_path = RUNTIME_DIR/('private-'+secrets.token_hex(8)+'.key')
+                SESSION_DIR.mkdir(parents=True, exist_ok=True)
+                key_path = SESSION_DIR/('private-'+secrets.token_hex(8)+'.key')
                 with key_path.open('x', encoding='ascii') as stream:
                     stream.write(secret)
                 key_path.chmod(0o600)

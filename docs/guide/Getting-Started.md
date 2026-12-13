@@ -1,0 +1,52 @@
+# Start with Pandora Station
+
+Pandora Station runs a local agent with your chosen model, saved memory and tools. **Harley** is the starter agent name; change it in **Persona Lab**. Start with conversation, then add the capabilities you need.
+
+## 1. Install and choose a model
+
+Use the package and launcher for your computer: [Windows installation](Installation.md) or [macOS installation](macOS.md). Model weights are separate downloads.
+
+1. Open **Models → Setup**. Review the detected hardware and recommendation. A smaller model is a useful starting point on limited hardware.
+2. Review the download sizes and explicitly approve the files you want. For an Ollama recommendation, follow its displayed setup command instead. A downloaded model also needs its compatible runtime software.
+3. Open **Agent Config**, select the matching **Provider**, then **Refresh models** and choose the installed model. Save settings.
+4. Open the main agent tab and choose **Activate**. Watch the top and bottom status messages while it loads. Send a short question first.
+
+Speech, image generation and mesh models are optional. You do not need them for text conversation. Keep the recommended context and hardware settings initially; **Advanced** retains the detailed controls.
+
+## 2. Give it a small, checkable task
+
+With the sandbox installed, try:
+
+> Create a short Markdown guide to the files in a new example workspace. Save it, reopen it to verify its contents, and tell me its exact path. Do not use the internet.
+
+If the active profile has no sandbox, close Pandora, reopen its launcher and choose **Manage agents → Set up sandbox**. New or imported inactive profiles can be set up directly from the app's **Manage agents** window.
+
+Use **File** to attach an input and **Image** for a reference. **Private file** opens a separate temporary analysis session. For passwords, use the credential manager instead of attaching a document.
+
+**Kanban** shows queued, active and completed work. If you want independent background work, enable it explicitly in **Settings → Activity**. A normal chat request does not require enabling that schedule. **Stop** cancels the current work; **Updates** lets you review queued clarifications.
+
+## 3. Find the results
+
+| Where | What it contains |
+| --- | --- |
+| **VM Files** in the main header | Sandbox files. Choose **Artifacts · /data** for outputs or **Source code · /work** for scripts. Preview a file or **Save copy**. |
+| **Images** | Saved images and controls for optional image and mesh generation. |
+| **Progress** | Local project updates rendered from saved work. |
+| **Profile** | Selected completed work with its recorded checks. An empty collection is normal at first. |
+| **Memory** | Conversations, notes, knowledge and retention controls. |
+
+The two websites are local previews, not public uploads. Pick their shared theme in **Settings → Workspace**. **Blueprint** is the default; **Sculpture House** and other themes are selectable.
+
+## 4. Grant access only when needed
+
+In **Settings → Connections**, add domains under **Edit Allowed Sites**, then enable **Agent Web Access**. Enable autonomous interaction separately if the task needs clicks or form entry. Watch **Agent Browser** and use its pause or takeover controls when necessary.
+
+**Connections → Advanced → Manage credentials** handles website sign-ins. Email requires **Email setup** and **Allow email updates**. These permissions start off; saving a task or importing a bundle does not grant them.
+
+## 5. Keep agents separate; share capabilities separately
+
+**Manage agents** creates separate profiles and imports or exports private `.pandora-agent` backups. Imported agents remain inactive. Configure their separate sandbox and connections before resuming them. Models and runtime software are not embedded in the backup.
+
+Use **Kanban → Export** to share a Harness bundle instead. It contains selected reusable workflows, skills, templates and supported tuning, without project memories. Review **Import** before applying a bundle; dependencies and permissions remain explicit.
+
+For more detail: [daily use](Using-Pandora.md), [agent profiles](Agent-Profiles.md), [Harness editing and sharing](Harness.md), and [ARC benchmarks](ARC-Benchmarks.md).

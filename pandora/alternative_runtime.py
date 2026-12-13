@@ -16,10 +16,10 @@ import sys
 from pathlib import Path
 
 from .cache import CacheMissing
-from .config import DATA
+from .config import DATA, SHARED_DATA
 
 
-ROOT = DATA / 'runtime' / 'alternative'
+ROOT = SHARED_DATA / 'runtime' / 'alternative'
 DEFAULT_QWEN4_ENGINE = 'llama_cpp_qwen4' if sys.platform == 'darwin' else 'strata'
 
 
@@ -120,7 +120,7 @@ def runtime_files(engine, *, root=None):
         if engine != 'llama_cpp_qwen4':
             raise RuntimeUnsupported('This runtime package is Windows-only; use native llama.cpp on macOS.')
         from .platform_runtime import native_llama_server
-        executable = native_llama_server(DATA)
+        executable = native_llama_server(SHARED_DATA)
         if not executable.is_file() or not os.access(executable, os.X_OK):
             raise CacheMissing('Install native llama.cpp (brew install llama.cpp), or set PANDORA_LLAMA_SERVER.')
         return executable

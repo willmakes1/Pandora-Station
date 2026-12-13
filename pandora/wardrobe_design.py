@@ -19,6 +19,13 @@ def _accept_request(memory, filename, title):
     if not path.exists(): return
     request = json.loads(path.read_text('utf8'))
     if request.get('accepted'): return
+    from datetime import datetime, timezone
+    from .work_eligibility import filter_goal_request_records
+    request_source = {'id': request.get('source_message_id', filename), 'role': 'user',
+                      'created_at': request.get('created_at') or datetime.fromtimestamp(
+                          path.stat().st_mtime, timezone.utc).isoformat()}
+    if not filter_goal_request_records(memory, [request_source]):
+        return  # The saved file remains readable; an old request cannot undo a reset.
     text = request['text']
     if not isinstance(text, str) or not 1 <= len(text) <= 1000: return
     if not any(n.get('title') == title for n in memory.list_notes()):

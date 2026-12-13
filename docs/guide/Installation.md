@@ -57,7 +57,7 @@ Pandora.cmd -Action repair -InstallRoot "D:\PandoraStation"
 
 **Repair preserves the recorded capacity.** It does not resize an existing disk, and a conflicting `-WorkDiskGiB` is rejected before changing installation records. Choose capacity during a fresh install; back up work before any separate disk migration.
 
-The application's allocation budget defaults to 400 GB. This is an app-managed budget, not an operating-system disk quota. Leave space for model caches and any converted runtime copies in addition to the private workspace disk.
+The application's allocation budget defaults to 400 GB. This is an app-managed budget, not an operating-system disk quota. New profiles and shared-cache acquisitions have separate accounting; the VM has its own allocation. Leave space for model caches and converted runtime copies. See [profiles and storage](Agent-Profiles.md#profiles-and-storage).
 
 ## Choose models and optional capabilities
 
@@ -89,7 +89,7 @@ Some optional voice and mesh packages need separate environments because their d
 
 ## Register a cached model
 
-For a local GGUF, place a `model.json` beside its cached files under `user_data/models/custom/<name>/`. A vision-capable registration can look like this:
+For a local GGUF, place a `model.json` beside its cached files under the shared cache's `models/custom/<name>/` directory. Existing installations use `user_data/models/custom/<name>/`; new installations use their station data folder. A vision-capable registration can look like this:
 
 ```json
 {"name":"My model","model":"weights.gguf","projector":"mmproj.gguf"}

@@ -367,6 +367,13 @@ def pending_project_handoff(memory, *, speaker_id=''):
                     and re.fullmatch('[a-z0-9][a-z0-9_-]{0,79}', item['project'])]
         if not projects or not saved['original_request'].get('text'):
             continue
+        from .work_eligibility import assert_work_eligible
+        try:
+            assert_work_eligible(memory, activity=row, source_refs=[item['project'] for item in projects])
+        except ValueError:
+            # Preserve the checkpoint as history; owner-held or reset work is
+            # no longer a pending request for the autonomous goal selector.
+            continue
         acceptance_id = projects[0]['creation_activity_id']
         if acceptance_id in seen:
             continue

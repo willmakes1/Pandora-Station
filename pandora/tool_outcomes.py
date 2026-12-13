@@ -72,6 +72,8 @@ def inspection_outcome(call, observed, *, visible_complete=True):
     if (params.get('view') != observed.get('view')
             or 'view' in params and params['id'] != observed.get('id')):
         return None
+    if params.get('fields') != observed.get('fields'):
+        return None
     status = ('disabled' if observed.get('disabled') is True else
               'selection_unavailable' if observed.get('selection_available') is False else
               'field_not_found' if observed.get('record_found') is True and observed.get('field_found') is False else
@@ -143,13 +145,20 @@ def inspection_outcome(call, observed, *, visible_complete=True):
         if (visible_complete and observed.get('offset') == params['offset']
                 and type(result.get('next_offset')) is int):
             result['next_read'] = {'action': 'read_self', 'parameters': dict(params, offset=result['next_offset'])}
+    if params.get('view') == 'records':
+        result.update(view='records', scope='selected_json_records')
+        result['record_values_complete'] = visible_complete and observed.get('omitted_values') is not True
+        for key in ('total_rows', 'selected_kind', 'omitted_values', 'document_sha256', 'sha256'):
+            if key in observed: result[key] = observed[key]
+        if 'fields' in params: result['fields'] = params['fields']
     hint = observed.get('field_index_read')
-    if (visible_complete and params['section'] == 'configuration' and status == 'field_not_found'
+    if (visible_complete and params['section'] in {'configuration', 'activities', 'work_items', 'harness_workflows', 'harness_runs'} and status == 'field_not_found'
             and isinstance(hint, dict) and hint.get('action') == 'read_self'):
         try: hint_params = validate_self_read(hint.get('parameters'))
         except ValueError: pass
         else:
-            if hint_params.get('view') == 'fields' and hint_params['id'] == params['id']:
+            if (hint_params.get('view') == 'fields' and hint_params['id'] == params['id']
+                    and hint_params['section'] == params['section']):
                 result['field_index_read'] = {'action': 'read_self', 'parameters': hint_params}
     comparison = observed.get('comparison')
     if ('compare_to' in params and isinstance(comparison, dict)

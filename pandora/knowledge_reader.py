@@ -14,7 +14,9 @@ except ModuleNotFoundError as exc:
 
 class ExternalKnowledgeReader:
     def __init__(self, root=None):
-        self._private = _private.ExternalKnowledgeReader(root) if _private is not None else None
+        from .config import PROFILE_ID
+        self._private = (_private.ExternalKnowledgeReader(root)
+                         if _private is not None and PROFILE_ID == 'legacy' else None)
         self._public = knowledge_bridge.KnowledgeBridgeReader()
 
     def _reader(self):

@@ -360,14 +360,19 @@ def _summary(history, card):
             'verified': False, 'trusted_instruction': False}
 
 
-def search_library(query='', *, memory=None, data_root=None, domain='', action='', limit=5, max_chars=5000,
+def search_library(query='', *, memory=None, data_root=None, domain='', action='', limit=5, max_chars=None,
                    offset=0, include_retracted=False, include_explicit_only=True):
     _text(query, 'Library query', 1000, empty=True); _text(action, 'Task action', 120, empty=True)
     if domain: _id(domain)
     if type(limit) is not int or not 1 <= limit <= 30 or type(offset) is not int or not 0 <= offset <= 100000:
         raise ValueError('Invalid library page.')
-    if type(max_chars) is not int or not 100 <= max_chars <= 30000:
+    from .limits_policy import page_limit_schema, request_limit, limit_mode
+    bounds = page_limit_schema('library_search_chars', default=5000, maximum=30000, minimum=100)
+    if max_chars is not None and (type(max_chars) is not int or max_chars < bounds['minimum']):
         raise ValueError('Invalid library retrieval budget.')
+    if max_chars is not None and limit_mode('library_search_chars') == 'default' and max_chars > 30000:
+        raise ValueError('Invalid library retrieval budget.')
+    max_chars = request_limit('library_search_chars', max_chars, default=5000, maximum=30000)
     from .memory import _STOP_WORDS
     def words(text):
         return [w for w in re.findall(r'[^\W_]+', text.casefold()) if len(w) > 1 and w not in _STOP_WORDS]
@@ -404,7 +409,7 @@ def search_library(query='', *, memory=None, data_root=None, domain='', action='
     ranked.sort(key=lambda r: (-r[0], r[1]['id']))
     rows = []
     for _, row in ranked[offset:offset+limit]:
-        if len(_json(rows + [row])) > max_chars:
+        if max_chars is not None and len(_json(rows + [row])) > max_chars:
             if not rows:
                 row['summary'] = row['summary'][:max(0, max_chars - len(_json(row)) + len(row['summary']) - 10)]
             if len(_json(rows + [row])) > max_chars: break
@@ -430,13 +435,19 @@ def task_library_context(memory, task, *, domain='', action='', max_chars=1200):
         return deepcopy(_CONTEXT_CACHE[key])
 
 
-def read_library(identifier, *, memory=None, data_root=None, offset=0, max_chars=3000):
+def read_library(identifier, *, memory=None, data_root=None, offset=0, max_chars=None):
     _text(identifier, 'Library record id', 240)
     parts = identifier.split(':')
     if len(parts) not in {1, 3, 4} or any(not _IDENTIFIER.fullmatch(p) for p in parts):
         raise ValueError('Use a library id or library:card|source|evidence:record[:revision].')
-    if type(offset) is not int or offset < 0 or type(max_chars) is not int or not 100 <= max_chars <= 10000:
+    from .limits_policy import page_limit_schema, request_limit, limit_mode
+    bounds = page_limit_schema('library_read_chars', default=3000, maximum=10000, minimum=100)
+    if (type(offset) is not int or offset < 0 or max_chars is not None and
+            (type(max_chars) is not int or max_chars < bounds['minimum'])):
         raise ValueError('Invalid library page.')
+    if max_chars is not None and limit_mode('library_read_chars') == 'default' and max_chars > 10000:
+        raise ValueError('Invalid library page.')
+    max_chars = request_limit('library_read_chars', max_chars, default=3000, maximum=10000)
     path = library_root(memory, data_root) / (parts[0] + '.json')
     with _LOCK:
         if not path.exists(): return {'found': False, 'id': identifier}
@@ -455,7 +466,7 @@ def read_library(identifier, *, memory=None, data_root=None, offset=0, max_chars
         if kind is None: raise ValueError('Unknown library record kind.')
         record = next((r for r in revision['package'][kind] if r['id'] == parts[2]), None)
         if record is None: return {'found': False, 'id': identifier}
-    text = _json(record); end = min(len(text), offset + max_chars)
+    text = _json(record); end = len(text) if max_chars is None else min(len(text), offset + max_chars)
     return {'found': True, 'id': identifier, 'revision': number, 'content': text[offset:end],
             'sha256': _hash(record), 'source_complete': offset == 0 and end == len(text),
             'offset': offset, 'next_offset': end if end < len(text) else None, 'full_content_chars': len(text),

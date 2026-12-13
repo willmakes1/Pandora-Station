@@ -1,6 +1,7 @@
 """Compile host-owned JSON contracts into canonical-order argument grammars.
 
-Numeric/string bounds and cross-field semantics remain host-validated. Canonical
+Small integer ranges are constrained during generation; all numeric/string
+bounds and cross-field semantics also remain host-validated. Canonical
 hex object IDs and content hashes are also constrained during generation. No
 model supplies schemas or grammar fragments.
 """
@@ -11,12 +12,69 @@ def literal(value):
     return json.dumps(json.dumps(value, ensure_ascii=False)) + ' ws'
 
 
+def _digit_span(low, high):
+    return json.dumps(str(low)) if low == high else f'[{low}-{high}]'
+
+
+def _decimal_interval(low, high):
+    """Compact GBNF for equal-width decimal strings, including zero padding."""
+    if low == high:
+        return json.dumps(low)
+    if len(low) == 1:
+        return _digit_span(int(low), int(high))
+    width = len(low) - 1
+    suffix = '[0-9]' if width == 1 else '[0-9]{' + str(width) + '}'
+    if low[1:] == '0' * width and high[1:] == '9' * width:
+        return _digit_span(int(low[0]), int(high[0])) + ' ' + suffix
+    if low[0] == high[0]:
+        return json.dumps(low[0]) + ' ' + _decimal_interval(low[1:], high[1:])
+    parts = [json.dumps(low[0]) + ' ' + _decimal_interval(low[1:], '9' * width)]
+    if int(low[0]) + 1 <= int(high[0]) - 1:
+        parts.append(_digit_span(int(low[0]) + 1, int(high[0]) - 1) + ' ' + suffix)
+    parts.append(json.dumps(high[0]) + ' ' + _decimal_interval('0' * width, high[1:]))
+    return '(' + ' | '.join(parts) + ')'
+
+
+def _nonnegative_interval(low, high):
+    parts = []
+    for width in range(len(str(low)), len(str(high)) + 1):
+        start = max(low, 0 if width == 1 else 10 ** (width - 1))
+        end = min(high, 10 ** width - 1)
+        parts.append(_decimal_interval(str(start), str(end)))
+    return '(' + ' | '.join(parts) + ')'
+
+
+def _bounded_integer(schema):
+    """Bound ordinary page/count controls without expanding huge native rules.
+
+    Very large, open-ended, fractional, or exclusive bounds keep the existing
+    integer grammar plus host validation. No model-provided grammar is used.
+    """
+    low, high = schema.get('minimum'), schema.get('maximum')
+    if (type(low) is not int or type(high) is not int or low > high
+            or max(abs(low), abs(high)) > 1_000_000
+            or 'exclusiveMinimum' in schema or 'exclusiveMaximum' in schema):
+        return None
+    parts = []
+    if low < 0:
+        parts.append('"-" ' + _nonnegative_interval(max(1, -high), -low))
+    if high >= 0:
+        parts.append(_nonnegative_interval(max(0, low), high))
+    return '(' + ' | '.join(parts) + ') ws'
+
+
 def schema_rule(schema):
+    if 'const' in schema:
+        return literal(schema['const'])
     if 'anyOf' in schema:
         return '(' + ' | '.join(schema_rule(s) for s in schema['anyOf']) + ')'
     if 'enum' in schema:
         return '(' + ' | '.join(literal(v) for v in schema['enum']) + ')'
     kind = schema.get('type')
+    if kind == 'integer':
+        bounded = _bounded_integer(schema)
+        if bounded is not None:
+            return bounded
     if kind == 'string':
         # Exact host-owned patterns only; arbitrary regex still stays with the
         # validator. A display name must not be generated in an object-ID slot.

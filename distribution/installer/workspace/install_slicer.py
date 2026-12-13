@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -19,6 +20,21 @@ FILES = (
     ('orca-source-40c0512.tar.gz', 'https://codeload.github.com/OrcaSlicer/OrcaSlicer/tar.gz/' + COMMIT,
      'e4e0d4701ef2cdbeca1a03140bb5b58fcc3c2b5161eb4304a6cea123f60b64c3'),
 )
+ARM_APPIMAGE = (
+    'OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_V2.5.3.AppImage',
+    'https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.3/OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_V2.5.3.AppImage',
+    'c81ccb6553e92d138d3a67e887029cf82f7f68c44df7a6c9fea9eb0675f53810',
+)
+
+
+def files_for_architecture(machine=None):
+    """Official release artifacts; the profile source stays identical on both CPUs."""
+    machine = (machine or platform.machine()).lower()
+    if machine in {'aarch64', 'arm64'}:
+        return (ARM_APPIMAGE, FILES[1])
+    if machine in {'x86_64', 'amd64'}:
+        return FILES
+    raise RuntimeError('No verified OrcaSlicer artifact for architecture: ' + machine)
 
 
 def digest(path):
@@ -47,16 +63,17 @@ def acquire(root, payloads, row):
 
 
 def install(payloads):
+    files = files_for_architecture()
     root = Path('/opt/pandora-slicer')
     root.mkdir(exist_ok=True)
-    archive, source = [acquire(root, payloads, row) for row in FILES]
+    archive, source = [acquire(root, payloads, row) for row in files]
     archive.chmod(0o755)
     runtime = root / 'squashfs-root'
     # The executable can appear early in an interrupted extraction. A marker
     # written only after validation makes Repair re-extract incomplete installs.
     ready = root / 'runtime-ready.sha256'
     if (not (runtime / 'bin/orca-slicer').is_file()
-            or not ready.is_file() or ready.read_text().strip() != FILES[0][2]):
+            or not ready.is_file() or ready.read_text().strip() != files[0][2]):
         subprocess.run([str(archive), '--appimage-extract'], cwd=root,
                        stdout=subprocess.DEVNULL, check=True)
     runtime.chmod(0o755)
@@ -79,10 +96,11 @@ def install(payloads):
     manifest = {
         'name': 'OrcaSlicer', 'version': VERSION, 'runtime_root': str(runtime),
         'release_url': 'https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v' + VERSION,
-        'download_url': FILES[0][1], 'sha256': FILES[0][2],
+        'download_url': files[0][1], 'sha256': files[0][2],
+        'architecture': platform.machine().lower(),
         'hash_source': 'GitHub official release asset digest',
-        'source_commit': COMMIT, 'source_archive_url': FILES[1][1],
-        'source_archive_sha256': FILES[1][2], 'profiles_root': str(profiles),
+        'source_commit': COMMIT, 'source_archive_url': files[1][1],
+        'source_archive_sha256': files[1][2], 'profiles_root': str(profiles),
         'executable_sha256': digest(runtime / 'bin/orca-slicer'),
         'offline_runtime': True, 'printer_dispatch': False,
     }
@@ -92,7 +110,7 @@ def install(payloads):
         LD_LIBRARY_PATH=str(runtime/'lib/orca-runtime') + ':' + str(runtime/'bin'))
     subprocess.run([str(runtime/'bin/orca-slicer'), '--help'], env=env,
                    stdout=subprocess.DEVNULL, check=True, timeout=90)
-    ready.write_text(FILES[0][2] + '\n')
+    ready.write_text(files[0][2] + '\n')
 
 
 if __name__ == '__main__':

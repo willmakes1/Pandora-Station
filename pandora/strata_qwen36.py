@@ -9,13 +9,13 @@ import sys
 import tempfile
 
 from .cache import CacheMissing, ModelCache, SPECS
-from .config import DATA, atomic_json
+from .config import DATA, SHARED_DATA, atomic_json
 from . import strata_runtime
 
 
 MODEL_ID = 'qwen36-35b-a3b-q4'
 PROJECTOR_ID = 'qwen36-35b-projector-f16'
-TOKENIZER_CACHE = DATA / 'models' / 'strata-qwen36-tokenizer'
+TOKENIZER_CACHE = SHARED_DATA / 'models' / 'strata-qwen36-tokenizer'
 RECEIPT = 'tokenizer-receipt.json'
 TOKENIZER_FILES = frozenset('tokenizer/' + name for name in (
     'vocab.json', 'merges.txt', 'token_type.json', 'tokenizer.json', 'chat_template.jinja'))

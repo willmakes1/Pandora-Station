@@ -71,7 +71,7 @@ def is_pinned_draft_correction(catalog, actions):
             and actions in (['write_draft'], ('write_draft',)))
 
 
-def grounded_idle_grammar(catalog, actions=None):
+def grounded_idle_grammar(catalog, actions=None, *, operation=None):
     """Constrain saved-object references to a checked host snapshot.
 
     The model still chooses an action. Identifiers are escaped literals, never
@@ -79,6 +79,12 @@ def grounded_idle_grammar(catalog, actions=None):
     """
     from .tool_grounding import validate_catalog, available_route_actions
     from .conversation_grammar import selected_tool_grammar
+    from .operation_routes import pinned_operation, validate_selected_operation
+    operation = operation if operation is not None else pinned_operation(actions)
+    if operation is not None:
+        if list(actions or ()) != ['mini_task']:
+            raise ValueError('A pinned operation requires only the mini_task action.')
+        validate_selected_operation('mini_task', operation)
     catalog = validate_catalog(catalog)
     # Unlike the two-stage conversation selector, idle emits final arguments in
     # one pass. Missing suite evidence cannot leave repair request selectable.
@@ -92,6 +98,10 @@ def grounded_idle_grammar(catalog, actions=None):
     testing = bool(set(names) & {'test_skill', 'code_assist'})
     rules = dict(line.split(' ::= ', 1) for line in IDLE_PLAN_GRAMMAR.splitlines())
     rules['action'] = ' | '.join('call-' + name.replace('_', '-') for name in names)
+    if operation is not None:
+        selected = dict(line.split(' ::= ', 1) for line in selected_tool_grammar(
+            'mini_task', catalog, operation=operation).splitlines())
+        rules['params-mini-task'] = selected['params-mini-task']
     for action in ('gesture', 'remove_artifact', 'remove_knowledge', 'read_self', 'adopt_skill', 'code_assist', 'compare_plan', 'repair_skill', 'read_skill', 'run_skill', 'test_skill', 'update_skill', 'export_draft', 'write_draft'):
         if action not in names: continue
         key = 'params-' + action.replace('_', '-')

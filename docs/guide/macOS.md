@@ -42,9 +42,9 @@ Review the software download prompt. The default artifact allowance is **32 GiB*
 bash Pandora.command workspace --work-disk-gib 64
 ```
 
-Blender and document tools are checked in the guest before the workspace is enabled. CadQuery is optional and depends on native wheel availability; the bundled Orca slicing path is unavailable in ARM guests and optional on Intel. Host Metal acceleration is not passed into Blender's Linux guest, so rendering there uses the guest's supported CPU path.
+Blender, CadQuery, document tools and the architecture-matched Orca slicer are checked in the guest before the workspace is enabled. A failed capability check leaves setup incomplete rather than presenting a partially installed workspace as ready. Host Metal acceleration is not passed into Blender's Linux guest, so rendering there uses the guest's supported CPU path.
 
-Re-running setup repairs the existing workspace; it does not silently resize or delete disks. The separate **400 GB application allowance** includes models and other app-managed files and is not a reserved VM allocation. Back up `user_data` and the workspace before migrating or resizing.
+Re-running setup repairs the existing workspace; it does not silently resize or delete disks. The **400 GB application allowance** is separate from VM allocation; new profiles and shared-cache acquisitions have separate accounting. Back up the active agent and its workspace before migrating or resizing. See [profiles and private backups](Agent-Profiles.md).
 
 ## Optional ARC environment
 
@@ -56,6 +56,21 @@ bash Pandora.command arc
 
 This has its own software/game-download approval. It installs the offline and competition workers without providing an API key or starting a trial. Use a compatible vision model and read [ARC Benchmarks](ARC-Benchmarks.md). Online Competition requires your own official API access; no game solutions or gameplay hints are bundled.
 
+## Image generation and speech
+
+These are separate software installations; neither starts autonomous work or downloads the selected image, Whisper or Kokoro inference weights.
+
+```bash
+bash Pandora.command images
+bash Pandora.command speech
+```
+
+**Images:** install Apple's Command Line Tools (`xcode-select --install`) and CMake (`brew install cmake`) first. Setup builds the pinned stable-diffusion.cpp server, checks its available devices and records local checksums. Apple silicon supports **Auto / Metal / CPU**; Intel uses CPU. In **Models → Setup**, approve DreamShaper or SDXL weights, then select the model in **Images**. Text-to-image and reference-image requests use the same local job adapter as Windows. Larger images and simultaneous reasoning share system memory; use CPU or a smaller image/model if memory is tight.
+
+**Speech:** setup installs CPU Whisper recognition and an isolated Kokoro environment. The approval includes a 12.806 MB English NLP support package; model weights and stock voices are approved separately in **Models**. Enable speech in **Agent Config**, select CPU and `.venv-kokoro/bin/python` for the voice runtime. Intel uses its last compatible PyTorch wheel in that isolated environment. Microphone access may require macOS approval for Terminal/Python. Speech stays off until you enable it; no recordings or custom voices are supplied.
+
+The source paths above are implemented and covered by platform-routing tests. Native image builds, speech imports and end-to-end inference on current Mac hardware still need the hosted Mac checks described in the release notes; Windows fixture tests do not establish native compatibility or performance.
+
 ## Supported paths and current limits
 
 | Feature | Mac path |
@@ -64,9 +79,14 @@ This has its own software/game-download approval. It installs the offline and co
 | Text and vision reasoning | Local Ollama or compatible native llama.cpp. Architecture, context and vision support depend on the runtime/model. |
 | Agent Python, Blender/CAD and documents | Lima Linux VM with the isolated task executor. |
 | ARC visual trials | Optional game environment and compatible vision model/runtime. |
-| Speech, image generation and mesh generation | Windows feature installers/native runtimes are unavailable on Mac. Speech stays disabled; reference images and Blender rendering remain useful. |
-| Automated email | The supplied SMTP credential backend requires Windows Credential Manager; no plaintext-password fallback is provided. |
+| Image generation | Native stable-diffusion.cpp: Metal on Apple silicon, CPU on either architecture; separate approved weights. |
+| Speech input/output | Optional CPU Whisper and Kokoro setup; separate approved weights and stock voices. |
+| Image-to-mesh neural models | Optional Hunyuan/CUDA-specific environments are not packaged for Mac. Blender/CadQuery geometry creation remains available in the VM. |
+| Automated email | SMTP with a password held in macOS Keychain; configure in Settings → Connections. No plaintext-password fallback. |
+| Website research and interaction | The same domain allowlist, browser actions and session/Keychain credentials; web access is disabled by default. |
 | Desktop mouse/keyboard control | Windows host automation is not a supported Mac capability. |
+
+Strata, RustingStrata, llamAmpere AI3, the custom Windows Gemma package and the two-CUDA-device Omni suite are not Mac backends. Use an architecture supported by native llama.cpp or Ollama instead. These engine-specific differences do not remove the agent's memory, Harness, tools or ARC workflow.
 
 This is a source-based installation. Release notes state which Mac and VM checks were run; import and UI checks do not establish model inference speed or full creative-workload performance.
 
@@ -87,4 +107,4 @@ Doctor reports architecture and runtime paths and imports the application withou
 
 To update, close this installation, update its source and run `setup` again. Keep existing `user_data`, model caches and the Lima VM. Do not overwrite them with another person's installation.
 
-References: [Qt macOS support](https://doc.qt.io/qt-6.10/macos.html), [QuickJS Python package](https://github.com/genotrance/quickjs-ng), [Lima](https://lima-vm.io/docs/), [llama.cpp](https://github.com/ggml-org/llama.cpp).
+References: [Qt macOS support](https://doc.qt.io/qt-6.10/macos.html), [QuickJS Python package](https://github.com/genotrance/quickjs-ng), [Lima](https://lima-vm.io/docs/), [llama.cpp](https://github.com/ggml-org/llama.cpp), [pinned image runtime build](https://github.com/leejet/stable-diffusion.cpp/blob/5a1ba5d895bec4e07deab80d6d791721cd59d9c2/docs/build.md), [CTranslate2 installation](https://opennmt.net/CTranslate2/installation.html), [Kokoro](https://github.com/hexgrad/kokoro).

@@ -114,21 +114,17 @@ elif [ "$backend" != lima ]; then
 else
     printf '%s\n' 'CadQuery native wheels unavailable; Python, Blender and document tools remain enabled.'
 fi
-if [ "$arch" = x86_64 ]; then
-    install -d -m 0755 /opt/pandora-slicer
-    touch /opt/pandora-slicer/.install-incomplete
-    if python3 "$source_root/workspace/install_slicer.py" --payloads "$source_root/payloads"; then
-        rm /opt/pandora-slicer/.install-incomplete
-    elif [ "$backend" != lima ]; then
-        exit 1
-    else
-        printf '%s\n' 'OrcaSlicer setup failed; slicing stays disabled. Other verified tools remain usable.'
-    fi
+install -d -m 0755 /opt/pandora-slicer
+touch /opt/pandora-slicer/.install-incomplete
+if python3 "$source_root/workspace/install_slicer.py" --payloads "$source_root/payloads"; then
+    rm /opt/pandora-slicer/.install-incomplete
+elif [ "$backend" != lima ]; then
+    exit 1
 else
-    printf '%s\n' 'OrcaSlicer Linux ARM64 binary is not bundled; slicing remains unavailable.'
+    printf '%s\n' 'OrcaSlicer setup failed; slicing stays disabled. Repair setup to retry the verified native runtime.'
 fi
 if [ "$backend" = lima ]; then
-    printf '%s\n' '{"backend":"lima","required":["execution_available","blender_available","documents_available"],"host_mounts":false}' \
+    printf '%s\n' '{"backend":"lima","required":["execution_available","blender_available","cad_available","slicer_available","documents_available"],"host_mounts":false}' \
         > /var/lib/pandora-install/capabilities.json
 fi
 if [ -f "$source_root/assets/harley.glb" ]; then
