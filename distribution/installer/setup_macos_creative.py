@@ -30,15 +30,28 @@ def image_build_options(machine):
 
 def install_images(root):
     from pandora.config import SHARED_DATA, atomic_json
-    from pandora.native_image_runtime import SOURCE_COMMIT, SOURCE_URL, file_record, native_manifest, runtime_root
+    from pandora.native_image_runtime import (SOURCE_COMMIT, SOURCE_URL, file_record, native_manifest,
+                                             runtime_root, device_capabilities)
     machine = platform.machine()
-    mode = 'metal' if machine == 'arm64' else 'cpu'
+    def record_devices(receipt):
+        result = run([receipt['files']['server']['path'], '--list-devices'], root, capture=True)
+        receipt.update(device_capabilities(result.stdout, result.stderr, machine=machine))
+        receipt['built_backends'] = ['cpu', 'metal'] if machine == 'arm64' else ['cpu']
+        atomic_json(runtime_root(SHARED_DATA) / 'profile.json', receipt)
+        native_manifest(SHARED_DATA, mode='cpu', verify=True)
+        print('Enumerated image devices: ' + ', '.join(row['name'] for row in receipt['device_probe']['devices']))
+        if machine == 'arm64' and 'metal' not in receipt['backends']:
+            print('Metal was built, but no Metal device is exposed. Auto uses CPU; explicit Metal is unavailable.')
+        else:
+            print('Image devices: ' + ', '.join(receipt['backends']).upper() + '. Device enumeration only; image inference was not tested.')
     try:
-        native_manifest(SHARED_DATA, mode=mode, verify=True)
+        existing = native_manifest(SHARED_DATA, mode='cpu', verify=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        existing = None
+    if existing is not None:
+        record_devices(existing)
         print('Verified native image runtime is already installed.')
         return
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
     if not shutil.which('git') or not shutil.which('cmake'):
         raise RuntimeError('Install Apple Command Line Tools (xcode-select --install) and CMake '
                            '(brew install cmake), then retry. No administrator command is run automatically.')
@@ -72,17 +85,12 @@ def install_images(root):
                 shutil.copyfile(license_path, notices / (label + '-LICENSE'))
         if not (notices / 'stable-diffusion.cpp-LICENSE').is_file():
             raise RuntimeError('Built image runtime is missing its upstream license notice.')
-    devices = run([target / 'sd-server', '--list-devices'], root, capture=True).stdout
-    if mode == 'metal' and 'metal' not in devices.lower():
-        raise RuntimeError('Built image server did not expose Metal; previous runtime receipt is unchanged.')
     artifacts = {path.relative_to(target).as_posix(): file_record(path)
                  for path in target.rglob('*') if path.is_file()}
     receipt = {'schema_version': 1, 'platform': 'darwin', 'architecture': machine,
                'commit': SOURCE_COMMIT, 'source_url': SOURCE_URL,
-               'backends': ['cpu', 'metal'] if mode == 'metal' else ['cpu'],
                'artifacts': artifacts, 'files': {'server': artifacts['sd-server']}}
-    atomic_json(cache / 'profile.json', receipt)
-    native_manifest(SHARED_DATA, mode=mode, verify=True)
+    record_devices(receipt)
     print('Native image runtime installed. Approve image weights separately in Models; select Auto or CPU in Images.')
 
 

@@ -105,6 +105,11 @@ def model_download_entry(model_id):
         covered.add(spec.required[0])
     complete = bool(size) and set(spec.required).issubset(covered) and not any(
         any(char in filename for char in '*?[') for filename in spec.required)
+    from .omni_cache import MODEL_ID as OMNI_ID, pinned_manifest
+    if model_id == OMNI_ID:
+        # The verification marker is generated locally, not another download.
+        size = pinned_manifest()['bytes']
+        complete = True
     return {
         'id': spec.id, 'name': spec.name, 'repo': spec.repo,
         'revision': spec.revision, 'bytes': size or None,
@@ -363,12 +368,13 @@ def installation_readiness(plan, *, project_root=None, cache=None):
     if windows:
         files_status('image_cpu', 'Image runtime (base)', [data / 'runtime/image-cpu/sd-server.exe'])
     elif mac:
-        from .native_image_runtime import native_manifest, resolved_mode
+        from .native_image_runtime import native_manifest, runtime_mode
         try:
-            mode = 'cpu' if settings.get('image_gpu_device') == 'cpu' else resolved_mode(settings.get('image_compute_mode', 'auto'))
-            native_manifest(data, mode=mode)
+            mode = 'cpu' if settings.get('image_gpu_device') == 'cpu' else runtime_mode(data, settings.get('image_compute_mode', 'auto'))
+            installed = native_manifest(data, mode=mode)
             components.append({'id': 'image_native', 'name': 'Native image runtime', 'status': 'present',
-                'detail': 'Verified local CPU/Metal runtime receipt; inference was not started.'})
+                'detail': 'Available: ' + ', '.join(installed['backends']).upper() +
+                          '. Selected: ' + mode.upper() + '. Device receipt verified; inference was not started.'})
         except (OSError, ValueError, TypeError, KeyError) as exc:
             components.append({'id': 'image_native', 'name': 'Native image runtime', 'status': 'missing',
                 'detail': 'Run bash Pandora.command images. ' + str(exc)})

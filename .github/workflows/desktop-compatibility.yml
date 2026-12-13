@@ -151,7 +151,7 @@ jobs:
         run: bash Pandora.command speech --yes
       - name: Verify image runtime receipt
         run: |
-          .venv/bin/python -c "from pandora.config import SHARED_DATA; from pandora.native_image_runtime import native_manifest,resolved_mode; print(native_manifest(SHARED_DATA,mode=resolved_mode('auto'),verify=True)['backends'])"
+          .venv/bin/python -c "from pandora.config import SHARED_DATA; from pandora.native_image_runtime import native_manifest,runtime_mode; print(native_manifest(SHARED_DATA,mode=runtime_mode(SHARED_DATA,'auto'),verify=True)['backends'])"
 # Native-runtime checks above build code and import libraries only. Representative
 # image/speech inference and Lima guest execution still need separate evidence.
 

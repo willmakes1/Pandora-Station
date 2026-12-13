@@ -217,10 +217,10 @@ class ImageRuntime:
             raise ValueError("Unknown image compute mode.")
         self._native_mac = sys.platform == 'darwin'
         if self._native_mac:
-            from .native_image_runtime import resolved_mode
+            from .native_image_runtime import runtime_mode
             if gpu_device not in {'auto', 'cpu'}:
                 raise ValueError('Choose Auto or CPU for the image device on Mac; NVIDIA device IDs are not portable.')
-            compute_mode = resolved_mode('cpu' if gpu_device == 'cpu' else compute_mode)
+            compute_mode = runtime_mode(SHARED_DATA, 'cpu' if gpu_device == 'cpu' else compute_mode)
         elif compute_mode == 'metal':
             raise ValueError('Metal image generation requires an Apple silicon Mac.')
         self.compute_mode = compute_mode

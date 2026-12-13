@@ -1,4 +1,5 @@
 """Identity of the approved complete Omni snapshot; no acquisition on lookup."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -10,6 +11,28 @@ FILES = ('chat_template.json', 'config.json', 'generation_config.json', 'merges.
          'model.safetensors.index.json', 'preprocessor_config.json', 'tokenizer_config.json', 'vocab.json',
          *(f'model-{i:05d}-of-00015.safetensors' for i in range(1, 16)))
 MARKER = '.pandora-verified.json'
+PUBLIC_MANIFEST = Path(__file__).resolve().parents[1] / 'assets/models/qwen3-omni-instruct.json'
+PUBLIC_MANIFEST_SHA256 = 'fc339314afd05d478c4a48f0b093d61d5af87cf7a81f514238598e6155fb05e1'
+
+
+def pinned_manifest():
+    """Public file identity only, never a remembered permission to download."""
+    with PUBLIC_MANIFEST.open('rb') as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('The shipped Omni file inventory is missing or changed; restore the application files.')
+    data = json.loads(raw)
+    # Git may convert text line endings on Windows; pin metadata, not formatting.
+    canonical = json.dumps(data, sort_keys=True, separators=(',', ':')).encode('utf8')
+    if hashlib.sha256(canonical).hexdigest() != PUBLIC_MANIFEST_SHA256:
+        raise ValueError('The shipped Omni file inventory is missing or changed; restore the application files.')
+    assets = data.get('files', [])
+    if (data.get('version') != 1 or data.get('repository') != REPOSITORY
+            or data.get('revision') != REVISION or data.get('bytes') != TOTAL_BYTES
+            or len(assets) != len(FILES) or {a['path'] for a in assets} != set(FILES)
+            or sum(a['bytes'] for a in assets) != TOTAL_BYTES):
+        raise ValueError('The shipped Omni inventory does not match the pinned snapshot.')
+    return data
 
 
 def validate_verified_cache(folder):

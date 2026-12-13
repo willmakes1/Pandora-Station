@@ -82,7 +82,11 @@ def acquire(controller, model_ids, *, approved=False):
         for row in missing:
             if cancel.is_set():
                 return
-            controller._download_model(row['id'], cancel)
+            from .omni_cache import MODEL_ID as OMNI_ID
+            if row['id'] == OMNI_ID:
+                controller._download_model(row['id'], cancel, approved_bytes=row['bytes'])
+            else:
+                controller._download_model(row['id'], cancel)
         if prepare and not cancel.is_set():
             prepare_local(controller, cancel)
         elif sys.platform != 'darwin' and any(key in identifiers for key in PAIR):

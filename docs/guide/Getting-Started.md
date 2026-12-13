@@ -21,7 +21,7 @@ With the sandbox installed, try:
 
 > Create a short Markdown guide to the files in a new example workspace. Save it, reopen it to verify its contents, and tell me its exact path. Do not use the internet.
 
-If the active profile has no sandbox, close Pandora, reopen its launcher and choose **Manage agents → Set up sandbox**. New or imported inactive profiles can be set up directly from the app's **Manage agents** window.
+If the active profile has no sandbox, close Pandora, reopen its launcher and choose **Manage agents → Set up sandbox**. New or imported inactive profiles can be set up directly from the app's **Manage agents** window. The default is a separate **32 GiB** artifact disk; review its size and software downloads before proceeding.
 
 Use **File** to attach an input and **Image** for a reference. **Private file** opens a separate temporary analysis session. For passwords, use the credential manager instead of attaching a document.
 
@@ -47,7 +47,7 @@ In **Settings → Connections**, add domains under **Edit Allowed Sites**, then 
 
 ## 5. Keep agents separate; share capabilities separately
 
-**Manage agents** creates separate profiles and imports or exports private `.pandora-agent` backups. Imported agents remain inactive. Configure their separate sandbox and connections before resuming them. Models and runtime software are not embedded in the backup.
+In **Manage agents**, choose **New agent** for a clean profile or **Import backup…** for a private `.pandora-agent` archive. While it is inactive, choose **Set up sandbox…** if it needs code/file tools or has staged sandbox files to restore. Then choose **Use next launch**, close Pandora and reopen it. This never replaces the original agent's workspace. Models and reusable runtimes are shared; model weights, installed runtime binaries and credentials are not embedded in backups.
 
 After opening an imported agent, review **Settings → Activity** and use **Resume saved work** to remove its import pause. A pending sandbox restore must finish first. This button does not change web, email or Activity permissions; **Activate** may already have enabled Activity, so check it before resuming.
 

@@ -77,7 +77,10 @@ def main():
     if not shutil.which('limactl'):
         parser.error('Install Lima first; no VM has been created.')
     output = args.output.resolve()
-    base = Path(tempfile.mkdtemp(prefix='pandora-lima-restore-')).resolve()
+    # macOS's default /var/folders/... temporary path exceeds Lima's 104-byte
+    # UNIX socket limit once its instance/socket names are appended. Use the
+    # real (not /tmp symlink) short system directory and a private random child.
+    base = Path(tempfile.mkdtemp(prefix='ps-lima-', dir='/private/tmp')).resolve()
     os.environ.update(PANDORA_STATION_HOME=str(base / 'station'),
                       PANDORA_AGENT_PROFILE='default', LIMA_HOME=str(base / 'lima'))
     sys.path.insert(0, str(ROOT))

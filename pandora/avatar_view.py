@@ -617,6 +617,9 @@ class AvatarWidget(QWidget):
         self.profile.downloadRequested.connect(lambda item: item.cancel())
         self.view = QWebEngineView(self)
         self.page = Page(self.profile, self.view)
+        # Paint the initial blank document like the stage while Chromium loads.
+        # Desktop mode still changes this page to transparent when attaching it.
+        self.page.setBackgroundColor(QColor("#10151e"))
         self.view.setPage(self.page)
         settings = self.page.settings()
         for option in (QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls,

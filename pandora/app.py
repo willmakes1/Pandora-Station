@@ -3189,9 +3189,12 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         from .portable_acquisition import acquire
         return acquire(self, model_ids, approved=approved)
 
-    def _download_model(self, model_id, cancel):
+    def _download_model(self, model_id, cancel, *, approved_bytes=None):
         # Acquisition gets an online environment; inference workers never do.
-        proc = subprocess.Popen([sys.executable, "-u", "-m", "pandora.cli", "download", model_id],
+        command = [sys.executable, "-u", "-m", "pandora.cli", "download", model_id]
+        if approved_bytes is not None:
+            command.extend(['--approve-bytes', str(approved_bytes)])
+        proc = subprocess.Popen(command,
             cwd=ROOT, env=profile_environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
             errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         completed = threading.Event()

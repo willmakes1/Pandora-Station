@@ -8,10 +8,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import uuid
 
 from .agent_profiles import ProfileLease, _unlinked, _write, FORMAT, VERSION
@@ -93,13 +96,42 @@ def setup_command(store, identifier, disk_gib=32, *, platform_name=None):
     return argv, env
 
 
+_INSTALLER_IDLE_SECONDS = 15.0
+
+
 def _run_installer(argv, env, progress):
     tail = deque(maxlen=20)
     with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process:
-        for line in process.stdout:
-            line = _installer_line(line)
-            if line: tail.append(line); progress(line)
+        events = queue.SimpleQueue()
+        def read_output():
+            try:
+                for raw in process.stdout: events.put(('line', raw))
+            except OSError as error:
+                events.put(('error', error))
+            finally: events.put(('eof', None))
+        reader = threading.Thread(target=read_output, name='WorkspaceInstallerOutput', daemon=True)
+        reader.start()
+        started = last_message = time.monotonic(); ended = False
+        while not (ended and process.poll() is not None):
+            try:
+                kind, value = events.get(timeout=min(1.0, _INSTALLER_IDLE_SECONDS))
+            except queue.Empty:
+                now = time.monotonic()
+                if process.poll() is None and now - last_message >= _INSTALLER_IDLE_SECONDS:
+                    elapsed = int(now - started)
+                    progress(f'Workspace setup is still running ({elapsed // 60}m {elapsed % 60:02d}s elapsed). '
+                             'Waiting for the next installer message.')
+                    last_message = now
+                continue
+            if kind == 'eof': ended = True
+            elif kind == 'error':
+                tail.append('The installer output stream could not be read.')
+            else:
+                line = _installer_line(value)
+                if line:
+                    tail.append(line); progress(line); last_message = time.monotonic()
+        reader.join(timeout=1)
         if process.wait(): raise RuntimeError('Workspace setup did not finish. ' + '\n'.join(tail))
 
 
@@ -107,6 +139,10 @@ def _installer_line(raw):
     """PowerShell/native WSL can mix UTF-8, legacy codepages and UTF-16 lines."""
     import locale
     if raw.count(b'\x00') > max(1, len(raw) // 6) or raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        # WinPS5 can forward a native UTF-16 body with its own byte-oriented
+        # CRLF terminator. Decoding that CRLF as a UTF-16 code unit creates
+        # U+0A0D instead of a newline (and can break a legacy console printer).
+        if raw.endswith(b'\r\n'): raw = raw[:-2]
         # Binary readline splits on LF, leaving its UTF-16 trailing NUL for the
         # following line. Reassemble that framing before decoding the content.
         if raw.startswith(b'\x00'): raw = raw[1:]

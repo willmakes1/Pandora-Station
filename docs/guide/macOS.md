@@ -4,7 +4,7 @@ The desktop app runs natively on **macOS 13 Ventura or newer**, on Apple Silicon
 
 ## Install
 
-1. Download the [v0.3.0 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-macOS-v0.3.0.zip), or clone the repository. Extract it into a writable local folder and keep that folder: it holds the installation and `user_data`.
+1. Download the [v0.3.0 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-macOS-v0.3.0.zip), or clone the repository. Extract it into a writable local folder and keep that folder for the application and its Python environments. Current source stores new agent profiles under `~/Library/Application Support/PandoraStation/profiles`; existing installations retain their original `user_data` folder. Published v0.3.0 packages do not yet include the new profile manager.
 2. Install native **Python 3.12** from [python.org](https://www.python.org/downloads/macos/). Python 3.11 is also supported. With [Homebrew](https://brew.sh), `brew install python@3.12` works. On Intel, install Apple's Command Line Tools with `xcode-select --install`; the pinned JavaScript engine builds from source there.
 3. Open Terminal in the extracted folder and run:
 
@@ -25,6 +25,8 @@ The desktop app runs natively on **macOS 13 Ventura or newer**, on Apple Silicon
 Alternatively, `bash Pandora.command runtime` offers to install **llama.cpp** through an existing Homebrew installation after approval. You can install it yourself and put `llama-server` on `PATH`. Compatible cached GGUF models require their matching projector for native image input. Windows Strata/CUDA binaries cannot run on macOS.
 
 After setup, double-click **Pandora.command** for its menu. If Finder cannot open the script, use the Terminal commands above; do not disable Gatekeeper globally. If extraction removed executable permissions, `chmod +x Pandora.command` restores them.
+
+In current source, the launcher's **Manage agents** entry (or `bash Pandora.command profiles`) creates clean agents and imports private backups. Set up an inactive agent's separate sandbox before choosing **Use next launch**, then reopen Pandora. Imported agents require a permissions/model review and **Settings → Activity → Resume saved work…**; imports never start saved tasks. Credentials must be reconnected and model caches are shared. See [agent profiles](Agent-Profiles.md) for the full flow.
 
 ## Add the isolated creative workspace
 
@@ -65,11 +67,11 @@ bash Pandora.command images
 bash Pandora.command speech
 ```
 
-**Images:** install Apple's Command Line Tools (`xcode-select --install`) and CMake (`brew install cmake`) first. Setup builds the pinned stable-diffusion.cpp server, checks its available devices and records local checksums. Apple silicon supports **Auto / Metal / CPU**; Intel uses CPU. In **Models → Setup**, approve DreamShaper or SDXL weights, then select the model in **Images**. Text-to-image and reference-image requests use the same local job adapter as Windows. Larger images and simultaneous reasoning share system memory; use CPU or a smaller image/model if memory is tight.
+**Images:** install Apple's Command Line Tools (`xcode-select --install`) and CMake (`brew install cmake`) first. Setup builds the pinned stable-diffusion.cpp server, checks its actual devices and records local checksums. On Apple silicon, **Auto** uses Metal when a Metal device is exposed and CPU otherwise; Intel uses CPU. Explicit **Metal** reports unavailable when no device is exposed, rather than silently switching. Setup distinguishes compiled backends from detected devices; it does not test image inference. In **Models → Setup**, approve DreamShaper or SDXL weights, then select the model in **Images**. Text-to-image and reference-image requests use the same local job adapter as Windows. Larger images and simultaneous reasoning share system memory; use CPU or a smaller image/model if memory is tight.
 
 **Speech:** setup installs CPU Whisper recognition and an isolated Kokoro environment. The approval includes a 12.806 MB English NLP support package; model weights and stock voices are approved separately in **Models**. Enable speech in **Agent Config**, select CPU and `.venv-kokoro/bin/python` for the voice runtime. Intel uses its last compatible PyTorch wheel in that isolated environment. Microphone access may require macOS approval for Terminal/Python. Speech stays off until you enable it; no recordings or custom voices are supplied.
 
-The source paths above are implemented and covered by platform-routing tests. Native image builds, speech imports and end-to-end inference on current Mac hardware still need the hosted Mac checks described in the release notes; Windows fixture tests do not establish native compatibility or performance.
+The development candidate has passed native desktop/Cocoa/WebEngine checks and Windows-created backup imports on both Intel and Apple silicon. Intel also passed the image-server build, CPU device checks and Whisper/Kokoro library imports. The Apple-silicon server compiled, but its available-Metal check failed; device-aware CPU fallback and a Lima test-path correction are awaiting another native run. These software checks do not establish real model/image inference, microphone permissions, physical Metal performance or Apple-silicon VM restoration. See the [validation run](https://github.com/willmakes1/Pandora-Station/actions/runs/49176277599) for the exact tested revision.
 
 ## Supported paths and current limits
 
@@ -100,11 +102,11 @@ Doctor reports architecture and runtime paths and imports the application withou
 
 - **Python not found:** install native Python 3.12 and retry. Finder has a smaller `PATH`; the launcher also checks normal Homebrew locations.
 - **Rosetta warning:** use native Terminal and arm64/universal2 Python on Apple Silicon. Do not copy `.venv` across architectures.
-- **Incompatible `.venv`:** preserve `user_data`, rename `.venv`, then run `setup`. Setup does not delete environments for you.
+- **Incompatible `.venv`:** preserve agent profiles and any existing `user_data`, rename `.venv`, then run `setup`. Setup does not delete environments for you.
 - **Intel compilation failure:** finish `xcode-select --install` and retry. The pinned `quickjs-ng` release has no Intel Mac wheel.
 - **Model will not start:** check runtime support and cached files, then try a smaller model or context.
 - **macOS 12 or older:** unsupported by the Qt 6.10 application.
 
-To update, close this installation, update its source and run `setup` again. Keep existing `user_data`, model caches and the Lima VM. Do not overwrite them with another person's installation.
+To update, close this installation, update its source and run `setup` again. Keep agent profiles, any existing `user_data`, shared model caches and Lima VMs. Do not overwrite them with another person's installation.
 
 References: [Qt macOS support](https://doc.qt.io/qt-6.10/macos.html), [QuickJS Python package](https://github.com/genotrance/quickjs-ng), [Lima](https://lima-vm.io/docs/), [llama.cpp](https://github.com/ggml-org/llama.cpp), [pinned image runtime build](https://github.com/leejet/stable-diffusion.cpp/blob/5a1ba5d895bec4e07deab80d6d791721cd59d9c2/docs/build.md), [CTranslate2 installation](https://opennmt.net/CTranslate2/installation.html), [Kokoro](https://github.com/hexgrad/kokoro).

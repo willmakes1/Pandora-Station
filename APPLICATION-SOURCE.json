@@ -136,6 +136,12 @@
       "identical": true
     },
     {
+      "source": "assets/models/qwen3-omni-instruct.json",
+      "target": "app/assets/models/qwen3-omni-instruct.json",
+      "sha256": "a3b5bc8704b8b7a4e26cad1d5c62105cdceee8b3394cef1c53abc00130851e40",
+      "identical": true
+    },
+    {
       "source": "main.py",
       "target": "app/main.py",
       "sha256": "e9671de0373d9a0c921583fc9fae63b78ca44fa60fdd3bf350feb69bde4af56e",
@@ -252,7 +258,7 @@
     {
       "source": "pandora/app.py",
       "target": "app/pandora/app.py",
-      "sha256": "d961195dd6387bc615af373d98b6153b8f56084460731a8229527ca07b3b9a00",
+      "sha256": "81250d7438a88de4c1ccc07d01bd8eed36a9d17d802c5817f0db9e543915de61",
       "identical": true
     },
     {
@@ -366,7 +372,7 @@
     {
       "source": "pandora/avatar_view.py",
       "target": "app/pandora/avatar_view.py",
-      "sha256": "89c41f634b4594a87eb92e192d6f390c88616465f65d450d183ea11bf9b23c0c",
+      "sha256": "57d9e2c1b2fce26cee78f9da1a33fce951fa9e185c5b46bd9384a93f5bbc98c0",
       "identical": true
     },
     {
@@ -456,7 +462,7 @@
     {
       "source": "pandora/cache.py",
       "target": "app/pandora/cache.py",
-      "sha256": "056ce74949e60b377fa696c2b774aae118752e457450c73c3bdabe218988d616",
+      "sha256": "18a08aa6b9b74baba645b602036649ecb44b7716694e3ec7c1d538682b0ec74d",
       "identical": true
     },
     {
@@ -510,7 +516,7 @@
     {
       "source": "pandora/cli.py",
       "target": "app/pandora/cli.py",
-      "sha256": "b7a3f918a1a252295ee400551dd64b6a99dc25dfe0cacbe5b775cd2195cab765",
+      "sha256": "3d4884121acbbd329db29dee7dd41791f642f0ad646896de35796ad1484f0ed6",
       "identical": true
     },
     {
@@ -1230,7 +1236,7 @@
     {
       "source": "pandora/image_runtime.py",
       "target": "app/pandora/image_runtime.py",
-      "sha256": "47b89df3fc1c6cd3bc6de335701bc21106b6fad434fd5e70009395c1e67da508",
+      "sha256": "fd2076b8180d3e0c2f1266798dd222d666518d489dce6fb0d2f7da34adc6a755",
       "identical": true
     },
     {
@@ -1446,7 +1452,7 @@
     {
       "source": "pandora/native_image_runtime.py",
       "target": "app/pandora/native_image_runtime.py",
-      "sha256": "6904c2dcc46e4b53241878df4b97ecbd475a7b024594a259b1519a2c1a7bc09a",
+      "sha256": "fea2ac36ea917d3bf611997b29fcd47799a8468dc58665ce2c7c0a2b36a82dd0",
       "identical": true
     },
     {
@@ -1482,7 +1488,7 @@
     {
       "source": "pandora/omni_cache.py",
       "target": "app/pandora/omni_cache.py",
-      "sha256": "917f89de7e04906540a0541b98019ead2fd30a9991d95cbc88ddda8bfcbea537",
+      "sha256": "e47415ba2afae6dc8b56867dcb59aba1540e29d15fa02e2a9bbf8d12a5bce855",
       "identical": true
     },
     {
@@ -1644,13 +1650,13 @@
     {
       "source": "pandora/portable_acquisition.py",
       "target": "app/pandora/portable_acquisition.py",
-      "sha256": "df64c3b61e94ea48bf05fd7b086a8429300ed29f5a6aa0386c8af138c54b578d",
+      "sha256": "6df2f9c16105bd4f06a02ebb525d9b5b2ed36daf76c4049277ef05538fedc3f3",
       "identical": true
     },
     {
       "source": "pandora/portable_setup.py",
       "target": "app/pandora/portable_setup.py",
-      "sha256": "ace5471275d10042a0bde79ed699de97803f36d68a6daf8ccc9c73aefa5efa14",
+      "sha256": "35e0deaafae5e4faee2293b4d656c15d42b83931ed79c2204fa999ed4c4d370c",
       "identical": true
     },
     {
@@ -1686,7 +1692,7 @@
     {
       "source": "pandora/profile_workspace.py",
       "target": "app/pandora/profile_workspace.py",
-      "sha256": "675a3007d050d9c31050146ce4cb4b5a5b7879e68da4650ea3c0df508615bb6c",
+      "sha256": "c390ab40c969e6c64b44cb5d3bde1dd9b0e68876d2c60b37e041fc76e55be91d",
       "identical": true
     },
     {
@@ -2706,7 +2712,7 @@
     {
       "source": "scripts/download_omni.py",
       "target": "app/scripts/download_omni.py",
-      "sha256": "f722602c40b8d6a4abfd6a6fcf331a69be31b59f0cf487dcc1e8ee846f53ba12",
+      "sha256": "2df0d00f492b0becbc740c27f0d3c2b08ea003fe47366913f8bed48ce0944f1b",
       "identical": true
     },
     {
@@ -2724,7 +2730,7 @@
     {
       "source": "scripts/macos_workspace_smoke.py",
       "target": "app/scripts/macos_workspace_smoke.py",
-      "sha256": "d0bff99be418d64be325f7622ef28c8deb1c6337b0a4e8ad539a4f4bb3e98a8b",
+      "sha256": "f9b3d8896ec369e7d50da4521cdfb2e412d5de045f1538e59f041f293219b143",
       "identical": true
     },
     {

@@ -47,15 +47,23 @@ Profile selection applies on the next application launch. Finish or stop work
 normally before restarting. A new profile does not inherit another profile's
 VM credentials, projects or permission to act online.
 
-Open **Settings → Workspace → Manage agents…**. Choose **New agent** for a clean profile or **Import
-backup…** to restore one. While the new profile is inactive, choose **Set up
-sandbox…**, review the disk size (32 GiB by default, 16–372 GiB in this dialog)
-and approve the software installation. This step downloads no AI model weights.
-After setup completes, choose **Use next launch** and restart. Reconnect accounts
-and review model settings. Open **Settings → Activity → Resume saved work** to
-confirm your review and remove the import pause. Pending sandbox restoration blocks
-this action. Web, email, independent decisions and Activity settings remain unchanged;
-enable Activity separately if you want background work. The existing agent's VM stays unchanged.
+Open **Settings → Workspace → Manage agents…**. Choose **New agent** for a clean
+profile or **Import backup…** to restore one. While it is inactive, choose
+**Set up sandbox…** when it needs code/file tools or contains staged sandbox files.
+Review the disk size (32 GiB by default, 16–372 GiB in this dialog) and approve
+the software installation. This step downloads no AI model weights and leaves
+the existing agent's VM unchanged. Choose **Use next launch**, close Pandora and
+reopen it. A conversation-only clean profile can start without a sandbox.
+
+After opening an imported profile, reconnect accounts and review model settings,
+permissions and **Settings → Activity**. Then choose **Resume saved work…** to remove
+the import pause. Pending sandbox restoration blocks this action. Resume does not
+change permissions or Activity settings; **Activate** enables the activity loop,
+so check **Run autonomous activity** before resuming. A clean profile has no import
+pause or Resume saved work button.
+
+To set up the currently open profile's sandbox, close Pandora and use its launcher:
+**Manage agents → Set up sandbox…**. The app cannot provision a profile while it is in use.
 
 Advanced installations can set `PANDORA_STATION_HOME` to a local data directory.
 `PANDORA_AGENT_PROFILE` explicitly selects a profile ID at startup and overrides
@@ -77,7 +85,8 @@ Choose **Import backup…** and give the restored agent a new name. Import verif
 the archive and creates a separate inactive profile. It never overwrites an
 existing agent or starts saved tasks. Select the imported profile and use
 **Set up sandbox…** to provision its own workspace and restore the staged files.
-Review the disk size and software download approval first. Windows uses WSL2;
+Review the disk size and software download approval first, then choose
+**Use next launch** and reopen Pandora. Windows uses WSL2;
 macOS uses Lima. This step does not reuse another agent's running VM or execute
 the imported projects. Importing a backup alone does not recreate installed software.
 Database compatibility is checked, and unavailable dependencies must be installed

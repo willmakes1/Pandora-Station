@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import re
 
 SOURCE_COMMIT = '5a1ba5d895bec4e07deab80d6d791721cd59d9c2'
 SOURCE_URL = 'https://github.com/leejet/stable-diffusion.cpp.git'
@@ -40,7 +41,8 @@ def native_manifest(shared_data, *, mode='cpu', verify=False, machine=None):
             value.get('commit')) != (1, 'darwin', machine, SOURCE_COMMIT):
         raise ValueError('Image runtime was built for another platform, architecture or source revision.')
     if mode not in {'cpu', 'metal'} or mode not in value.get('backends', []):
-        raise ValueError('Selected image backend was not built. Run bash Pandora.command images.')
+        raise ValueError('Selected image backend is unavailable on this Mac. Choose Auto/CPU, '
+                         'or run bash Pandora.command images to check devices again.')
     artifacts = value.get('artifacts')
     if not isinstance(artifacts, dict) or 'sd-server' not in artifacts:
         raise ValueError('Incomplete native image runtime receipt.')
@@ -59,12 +61,39 @@ def native_manifest(shared_data, *, mode='cpu', verify=False, machine=None):
     return value
 
 
-def resolved_mode(mode, *, machine=None):
+def device_capabilities(stdout, stderr='', *, machine=None):
+    """Read actual name<TAB>description rows, not backend names in log messages."""
+    machine = machine or platform.machine()
+    devices = []; names = set()
+    for line in (str(stdout) + '\n' + str(stderr)).splitlines():
+        fields = line.split('\t', 1)
+        if len(fields) != 2: continue
+        name, description = (part.strip() for part in fields)
+        lowered = name.lower()
+        if not re.fullmatch(r'(?:cpu|mtl[0-9]*|metal[0-9]*)', lowered) or lowered in names:
+            continue
+        names.add(lowered); devices.append({'name': name, 'description': description})
+    if 'cpu' not in names:
+        raise RuntimeError('The image server did not enumerate its CPU device; runtime setup is incomplete.')
+    metal = machine == 'arm64' and any(name.startswith(('mtl','metal')) for name in names)
+    return {'backends': ['cpu', 'metal'] if metal else ['cpu'],
+            'device_probe': {'devices': devices, 'inference_tested': False}}
+
+
+def resolved_mode(mode, *, machine=None, available_backends=None):
     machine = machine or platform.machine()
     if mode == 'auto':
-        return 'metal' if machine == 'arm64' else 'cpu'
+        return 'metal' if machine == 'arm64' and (available_backends is None or 'metal' in available_backends) else 'cpu'
     if mode == 'metal' and machine != 'arm64':
         raise ValueError('This Mac image setup uses CPU on Intel; choose CPU or Auto.')
     if mode not in {'cpu', 'metal'}:
         raise ValueError('Choose CPU, Metal or Auto for Mac image generation; NVIDIA modes require Windows.')
     return mode
+
+
+def runtime_mode(shared_data, mode, *, machine=None):
+    """Auto follows verified device availability; explicit selections stay explicit."""
+    if mode != 'auto': return resolved_mode(mode, machine=machine)
+    try: available = native_manifest(shared_data, machine=machine)['backends']
+    except (OSError, ValueError, KeyError, TypeError): available = ['cpu']
+    return resolved_mode(mode, machine=machine, available_backends=available)
