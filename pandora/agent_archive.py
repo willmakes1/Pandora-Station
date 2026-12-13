@@ -206,50 +206,8 @@ def _rebase_graph(root, previous_root, progress):
     Historical messages, evidence, skill code, revision hashes and immutable
     receipts stay byte-for-byte unchanged. No existing agent database is opened.
     """
-    graph_path = root / 'memory/pandora.kuzu'
-    checkpoint = root / 'memory/ram_checkpoints/pandora.kuzu/current.json'
-    if not graph_path.exists() and not checkpoint.exists(): return 0
-    from .ram_memory import RamCheckpointStore
-    fields = {'ResearchWorkspace': ('path',), 'Activity': ('payload',),
-              'WorkItem': ('payload',), 'HarnessRun': ('payload',),
-              'WorkEligibility': ('payload',)}
-    progress('Rebinding restored workspace references…')
-    with checkpoint_maintenance(graph_path):
-        graph = RamCheckpointStore(graph_path, buffer_pool_mib=256)
-        try:
-            def rows(query, params=None):
-                result = graph.connection.execute(query, params or {})
-                try: return result.get_all()
-                finally: result.close()
-            existing = {name for name, kind in rows('CALL show_tables() RETURN name,type') if kind == 'NODE'}
-            changes = []
-            for table, columns in fields.items():
-                if table not in existing: continue
-                for column in columns:
-                    for identity, original in rows(f'MATCH (n:`{table}`) RETURN n.id,n.`{column}`'):
-                        if not isinstance(original, str): continue
-                        updated = _rebase_json(original, previous_root, root)
-                        if column == 'payload':
-                            try: document = json.loads(original)
-                            except ValueError: continue
-                            adapted = _rebase_json(document, previous_root, root)
-                            if adapted != document:
-                                updated = json.dumps(adapted, ensure_ascii=False, separators=(',', ':'))
-                        if original != updated: changes.append((table, column, identity, updated))
-            if changes:
-                rows('BEGIN TRANSACTION')
-                try:
-                    for table, column, identity, value in changes:
-                        rows(f'MATCH (n:`{table}`) WHERE n.id=$id SET n.`{column}`=$value', {'id':identity,'value':value})
-                    rows('COMMIT')
-                except BaseException:
-                    rows('ROLLBACK'); raise
-                graph.mark_dirty(); graph.checkpoint()
-            graph.close()
-            return len(changes)
-        except BaseException:
-            graph._discard_failed_recovery()
-            raise
+    from .archive_graph_restore import rebase_graph
+    return rebase_graph(root, previous_root, _rebase_json, progress)
 
 
 def export_archive(store, profile_id, destination, *, sandbox_snapshot=None, progress=None):
@@ -282,6 +240,8 @@ def export_archive(store, profile_id, destination, *, sandbox_snapshot=None, pro
             stack.enter_context(checkpoint_maintenance(root / 'memory/pandora.kuzu'))
             from .website_publisher import website_archive_lock
             stack.enter_context(website_archive_lock(root))
+            from .archive_graph_restore import portable_export_overlay
+            overlay = stack.enter_context(portable_export_overlay(root, target.parent))
             snapshot = stack.enter_context(sandbox_snapshot()) if callable(sandbox_snapshot) else sandbox_snapshot
             if snapshot is None: snapshot = _pending_snapshot(profile, root)
             groups = [('host', root, True)]
@@ -301,7 +261,10 @@ def export_archive(store, profile_id, destination, *, sandbox_snapshot=None, pro
                 manifest['sandbox']['task_session_id'] = session
             inventory = [(prefix, host, relative, path)
                          for prefix, source_root, host in groups
-                         for relative, path in _walk(source_root, host=host)]
+                         for relative, path in _walk(source_root, host=host)
+                         if not (host and overlay and relative.startswith('memory/ram_checkpoints/pandora.kuzu/'))]
+            if overlay:
+                inventory.extend(('host', True, relative, path) for relative, path in overlay.items())
             if len(inventory) > MAX_ENTRIES: raise ValueError('Backup inventory is too large.')
             raw_bytes = sum(path.stat().st_size for _, _, _, path in inventory)
             if raw_bytes > MAX_ARCHIVE_BYTES: raise ValueError('Backup exceeds 1 TiB.')

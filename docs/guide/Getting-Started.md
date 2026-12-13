@@ -11,6 +11,8 @@ Use the package and launcher for your computer: [Windows installation](Installat
 3. Open **Agent Config**, select the matching **Provider**, then **Refresh models** and choose the installed model. Save settings.
 4. Open the main agent tab and choose **Activate**. Watch the top and bottom status messages while it loads. Send a short question first.
 
+**Activate** also enables the self-assessment/activity loop. Review **Settings → Activity** and turn **Run autonomous activity** off if you want conversation only. Import and trial pauses remain in force until you explicitly clear them.
+
 Speech, image generation and mesh models are optional. You do not need them for text conversation. Keep the recommended context and hardware settings initially; **Advanced** retains the detailed controls.
 
 ## 2. Give it a small, checkable task
@@ -23,7 +25,7 @@ If the active profile has no sandbox, close Pandora, reopen its launcher and cho
 
 Use **File** to attach an input and **Image** for a reference. **Private file** opens a separate temporary analysis session. For passwords, use the credential manager instead of attaching a document.
 
-**Kanban** shows queued, active and completed work. If you want independent background work, enable it explicitly in **Settings → Activity**. A normal chat request does not require enabling that schedule. **Stop** cancels the current work; **Updates** lets you review queued clarifications.
+**Kanban** shows queued, active and completed work. Manage independent background work in **Settings → Activity**. A normal chat request does not require that schedule. **Stop** cancels the current work; **Updates** lets you review queued clarifications.
 
 ## 3. Find the results
 
@@ -47,7 +49,7 @@ In **Settings → Connections**, add domains under **Edit Allowed Sites**, then 
 
 **Manage agents** creates separate profiles and imports or exports private `.pandora-agent` backups. Imported agents remain inactive. Configure their separate sandbox and connections before resuming them. Models and runtime software are not embedded in the backup.
 
-After opening an imported agent, use **Settings → Activity → Resume saved work** to confirm your review and remove its import pause. A pending sandbox restore must finish first. This does not enable web, email or independent activity; enable **Activity** separately when you want background work.
+After opening an imported agent, review **Settings → Activity** and use **Resume saved work** to remove its import pause. A pending sandbox restore must finish first. This button does not change web, email or Activity permissions; **Activate** may already have enabled Activity, so check it before resuming.
 
 Use **Kanban → Export** to share a Harness bundle instead. It contains selected reusable workflows, skills, templates and supported tuning, without project memories. Review **Import** before applying a bundle; dependencies and permissions remain explicit.
 

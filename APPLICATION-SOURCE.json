@@ -198,7 +198,7 @@
     {
       "source": "pandora/agent_archive.py",
       "target": "app/pandora/agent_archive.py",
-      "sha256": "d8645894bc14bbfd1942d9da04d823130497e5e5332bd5be16d417e08cb2ff62",
+      "sha256": "373edac4aa029d45a2700a8616b203217b2b06eb07d415bcb81b55bcce3aa2ae",
       "identical": true
     },
     {
@@ -283,6 +283,12 @@
       "source": "pandora/arc_scoring.py",
       "target": "app/pandora/arc_scoring.py",
       "sha256": "a70750ee51ba04cddb6a16533b5d69a78b826689864699ebe5e50f637b7dac53",
+      "identical": true
+    },
+    {
+      "source": "pandora/archive_graph_restore.py",
+      "target": "app/pandora/archive_graph_restore.py",
+      "sha256": "7c0d16f46a6e6ed5ac45540e585963ac8774be1cf0346be0b65d6c975c981b07",
       "identical": true
     },
     {
@@ -1302,7 +1308,7 @@
     {
       "source": "pandora/limits_policy.py",
       "target": "app/pandora/limits_policy.py",
-      "sha256": "6606af8e5164438867fe1ee99d7558095e4b09f22af9f232e618f1b0bda836f8",
+      "sha256": "b8846a0d724e9931afd7d71691338d4c9fd9f7bdf2c362468fecde2a7ecd0d1d",
       "identical": true
     },
     {
@@ -2730,7 +2736,7 @@
     {
       "source": "scripts/record_peer_work.py",
       "target": "app/scripts/record_peer_work.py",
-      "sha256": "0014f3cfe29227e9ff0658379b62bb48945f1a6094704af56a835840b2701f04",
+      "sha256": "ea44872f1a389acba27ef1c9eadf4a3d951fc65b2914eac98b83a32cae073b2b",
       "identical": true
     },
     {

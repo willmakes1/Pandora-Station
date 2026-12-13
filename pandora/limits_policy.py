@@ -114,7 +114,16 @@ def current_policy(settings=None) -> LimitsPolicy:
     # Honor an already-loaded host data root (including isolated test stores)
     # without importing the host configuration into standalone guest workers.
     host_config = sys.modules.get('pandora.config')
-    data_root = getattr(host_config, 'DATA', Path(__file__).resolve().parents[1] / 'user_data')
+    data_root = getattr(host_config, 'DATA', None)
+    if data_root is None:
+        # A standalone host helper still belongs to the selected profile. Never
+        # fall back to the original agent's settings before config is imported.
+        # Guest bundles need not ship profile management and use request scopes.
+        try:
+            from .agent_profiles import startup_paths
+            data_root = startup_paths(Path(__file__).resolve().parents[1])[0]
+        except (ImportError, OSError, ValueError):
+            return policy_from_settings({})
     path = Path(data_root) / 'settings.json'
     try:
         stat = path.stat()

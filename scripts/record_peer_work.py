@@ -19,8 +19,10 @@ def main():
 
 
 def record_review(transcript, *, memory=None, report=None):
+    from pandora.config import DATA
+    data_root = Path(DATA).resolve()
     path = Path(transcript).resolve()
-    if not path.is_relative_to((ROOT/'user_data/collaboration/work_sessions').resolve()):
+    if not path.is_relative_to((data_root/'collaboration/work_sessions').resolve()):
         raise ValueError('Expected an owned work transcript')
     if report is None:
         if path.stat().st_size > 4_000_000:
@@ -55,7 +57,7 @@ def record_review(transcript, *, memory=None, report=None):
                 status='completed' if report['verified_finish'] or chose_wait else 'failed',
                 result={'kind':'peer_work_session','outcome':report['outcome'],'verified_finish':report['verified_finish'],
                     'python_runs':runs,'tool_calls':report['tool_calls'],'quality_note':quality,
-                    'transcript':str(path.relative_to(ROOT)),'transcript_sha256':digest,
+                    'transcript':str(path.relative_to(data_root)),'transcript_sha256':digest,
                     'interpretation':'Only observed operations and receipts are evidence; no new agenda adopted.'},
                 reason=report['outcome'],summary=quality if report['verified_finish'] or chose_wait else None)
             receipt_path.write_text(json.dumps({'activity_id':activity['id'],'transcript_sha256':digest,
@@ -87,7 +89,7 @@ def record_review(transcript, *, memory=None, report=None):
 <footer>Public actions and observed results. No model prompts or hidden reasoning displayed. Session %s.</footer></html>''' % (
         esc(report['outcome']),minutes,esc(quality),''.join(rows),''.join(artifacts),esc(report['session_id']))
     (path.parent/'review.html').write_text(document,encoding='utf8')
-    (ROOT/'user_data/collaboration/latest_review.html').write_text(document,encoding='utf8')
+    (data_root/'collaboration/latest_review.html').write_text(document,encoding='utf8')
     return {'recorded':str(receipt_path),'review':str(path.parent/'review.html'),'verified_finish':report['verified_finish']}
 
 
