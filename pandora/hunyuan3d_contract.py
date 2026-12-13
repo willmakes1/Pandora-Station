@@ -82,6 +82,16 @@ def mv_files(variant='standard'):
     return folder / 'model.fp16.safetensors', folder / 'config.yaml'
 
 
+def _display_path(path):
+    """Cache storage may be outside the application after profile separation."""
+    path = Path(path)
+    if path.is_relative_to(ROOT):
+        return path.relative_to(ROOT).as_posix()
+    if path.is_relative_to(SHARED_DATA):
+        return 'shared/' + path.relative_to(SHARED_DATA).as_posix()
+    return str(path)
+
+
 def mv_readiness(variant='standard'):
     """Report missing local 2mv pieces without hashing the 4.9 GB weights each time."""
     if variant not in MV_VARIANTS:
@@ -92,7 +102,7 @@ def mv_readiness(variant='standard'):
                         ('hy3dgen source', MV_SOURCE_ROOT / 'hy3dgen' / 'shapegen' / 'pipelines.py'),
                         ('background-removal weights', U2NET_FILE), ('setup profile', MV_PROFILE), ('worker', WORKER)):
         if not path.is_file():
-            missing.append(f'{label} ({path.relative_to(ROOT)})')
+            missing.append(f'{label} ({_display_path(path)})')
     if missing:
         return {'ready': False, 'reason': f'Hunyuan3D-2mv ({variant}) is not set up: missing ' + ', '.join(missing)
                 + '. Download it on the Models page (Hunyuan3D-2mv) or run the Models page Hunyuan3D-2mv setup once; '
@@ -268,7 +278,7 @@ def readiness():
                         ('Hunyuan3D venv', VENV_PYTHON), ('hy3dshape source', SOURCE_ROOT / 'hy3dshape' / 'pipelines.py'),
                         ('background-removal weights', U2NET_FILE), ('setup profile', PROFILE), ('worker', WORKER)):
         if not path.is_file():
-            missing.append(f'{label} ({path.relative_to(ROOT)})')
+            missing.append(f'{label} ({_display_path(path)})')
     if missing:
         return {'ready': False, 'reason': 'Hunyuan3D is not set up: missing ' + ', '.join(missing)
                 + '. Run the Models page Hunyuan3D setup once; inference never downloads.'}

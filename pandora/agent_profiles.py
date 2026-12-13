@@ -15,7 +15,17 @@ import uuid
 
 FORMAT = 'pandora-agent-profile'
 VERSION = 1
+IMPORT_ACTIVITY_HOLD = 'Imported agent: review connections and resume work when ready.'
 _ID = re.compile(r'(?:legacy|default|[a-f0-9]{32})\Z')
+
+
+def activity_hold_label(hold, *, detailed=False):
+    """Operator-facing pause reason; never classify every pause as a trial."""
+    if hold == 'visual_trials':
+        return 'Projects paused for trials' + (' · use Resume projects in Trials' if detailed else '')
+    if hold == IMPORT_ACTIVITY_HOLD:
+        return 'Imported agent paused · review in Settings → Activity'
+    return 'Projects paused by operator'
 
 
 def application_root():
@@ -178,6 +188,54 @@ class ProfileStore:
         profile = self.get(identifier)
         _write(self.selection_path, {'version': VERSION, 'profile_id': identifier})
         return profile
+
+    def restore_review_state(self, identifier, hold=''):
+        """Read operator review readiness without starting a VM or opening memory."""
+        profile = self.get(identifier)
+        # Fresh sandbox setup also records a general review flag. Do not label
+        # that clean profile as imported unless it has an actual import marker.
+        imported = (hold == IMPORT_ACTIVITY_HOLD or profile.get('imported_application_version') is not None
+                    or (not profile.get('legacy') and _unlinked(self.home / 'profiles' / identifier / 'restore_manifest.json').is_file()))
+        required = not profile.get('legacy') and bool((profile.get('restore_review_required') and imported) or hold == IMPORT_ACTIVITY_HOLD)
+        state = {'required': required, 'can_resume': False, 'message': ''}
+        if not required:
+            return state
+        if hold not in ('', IMPORT_ACTIVITY_HOLD):
+            state['message'] = 'Another activity owns the project pause. Finish or release that pause before reviewing this import.'
+            return state
+        sandbox = profile.get('sandbox_state', 'not_configured')
+        if sandbox in {'restore_pending', 'setup_incomplete'}:
+            state['message'] = 'Sandbox restore is pending. Close Pandora and use its launcher → Manage agents → Set up sandbox first.'
+            return state
+        if sandbox == 'ready':
+            try:
+                from .profile_workspace import _owned_config
+                config, _ = _owned_config(self, identifier)
+                if config.get('executor_available') is not True:
+                    raise ValueError('Sandbox execution is not enabled after restore.')
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                state['message'] = 'Sandbox needs attention before resuming: ' + str(exc)
+                return state
+        elif sandbox != 'not_configured':
+            state['message'] = 'Review this profile’s sandbox configuration before resuming.'
+            return state
+        state.update(can_resume=True, message=(
+            'Review models and connections, then release the import pause. Current Activity and permission settings stay unchanged.'
+            if sandbox == 'ready' else
+            'This backup has no restored sandbox. Review models and connections before continuing; sandbox tools need separate setup.'))
+        return state
+
+    def complete_restore_review(self, identifier, hold=''):
+        """Record explicit operator review only; caller owns the activity hold."""
+        state = self.restore_review_state(identifier, hold)
+        if not state['required'] or not state['can_resume']:
+            raise ValueError(state['message'] or 'This profile has no import awaiting review.')
+        path = self.home / 'profiles' / identifier / 'profile.json'
+        metadata = _read(path, None)
+        if not isinstance(metadata, dict):
+            raise ValueError('Imported profile metadata is missing.')
+        _write(path, metadata | {'restore_review_required': False})
+        return self.get(identifier)
 
     def shared_data_root(self):
         old = self.app_root / 'user_data'

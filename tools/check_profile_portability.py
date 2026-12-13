@@ -114,7 +114,8 @@ def create_fixture(destination):
                 body = source.read(entry.filename)
                 if entry.filename == 'manifest.json':
                     value = json.loads(body)
-                    value.update(source_data_root=SOURCE, synthetic_fixture=FIXTURE_FORMAT)
+                    value.update(source_data_root=SOURCE, source_shared_data_root=SOURCE,
+                                 synthetic_fixture=FIXTURE_FORMAT)
                     body = json.dumps(value, ensure_ascii=False).encode('utf-8')
                 for forbidden in (str(base).encode(), str(base).replace('\\', '/').encode(),
                                   b'SYNTHETIC_SECRET_MUST_BE_EXCLUDED', b'SYNTHETIC_MODEL_MUST_BE_EXCLUDED'):

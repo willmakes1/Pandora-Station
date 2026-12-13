@@ -198,7 +198,7 @@
     {
       "source": "pandora/agent_archive.py",
       "target": "app/pandora/agent_archive.py",
-      "sha256": "a07f8c20d67889342037e7da5a103ef0314a15f785b211a0a0019f29536f4050",
+      "sha256": "d8645894bc14bbfd1942d9da04d823130497e5e5332bd5be16d417e08cb2ff62",
       "identical": true
     },
     {
@@ -210,7 +210,7 @@
     {
       "source": "pandora/agent_profiles.py",
       "target": "app/pandora/agent_profiles.py",
-      "sha256": "d16595303dbd40120fe6e152b9ea1e5b4c76e43530534326fda3e5488f2eb184",
+      "sha256": "044ae5792b4896e49a324b92b05a862c383dbf7bfab2ffdedf537c4d00f897ec",
       "identical": true
     },
     {
@@ -252,7 +252,7 @@
     {
       "source": "pandora/app.py",
       "target": "app/pandora/app.py",
-      "sha256": "7f9d1c558b788fb91c564cfb85e4af7074348e52269f77dd48d924efa926c30a",
+      "sha256": "d961195dd6387bc615af373d98b6153b8f56084460731a8229527ca07b3b9a00",
       "identical": true
     },
     {
@@ -283,6 +283,12 @@
       "source": "pandora/arc_scoring.py",
       "target": "app/pandora/arc_scoring.py",
       "sha256": "a70750ee51ba04cddb6a16533b5d69a78b826689864699ebe5e50f637b7dac53",
+      "identical": true
+    },
+    {
+      "source": "pandora/archive_graph_validation.py",
+      "target": "app/pandora/archive_graph_validation.py",
+      "sha256": "da5f41462388e40f4b07f207db92a420ad7474b8e537b6a17402e18485e888de",
       "identical": true
     },
     {
@@ -1134,7 +1140,7 @@
     {
       "source": "pandora/hunyuan3d_contract.py",
       "target": "app/pandora/hunyuan3d_contract.py",
-      "sha256": "96a70c871f92152d0b7dc2606b738cabf864ba9436541cb1c14bf8d19398fdd0",
+      "sha256": "5e54c2da9fad474894f230a9bf03e2c90779df52ec39100e8e713917c4cddc7d",
       "identical": true
     },
     {
@@ -1194,7 +1200,7 @@
     {
       "source": "pandora/idle_runtime.py",
       "target": "app/pandora/idle_runtime.py",
-      "sha256": "ef4247192bcc447efbd53afe2aa28814cba93d249df01143a9c3dffc465dabf9",
+      "sha256": "a720fd7d242cd4da8722c7efc333ef61d532770217c8f10add8e091d9f0c494c",
       "identical": true
     },
     {
@@ -2010,7 +2016,7 @@
     {
       "source": "pandora/settings_workspace_ui.py",
       "target": "app/pandora/settings_workspace_ui.py",
-      "sha256": "16af4f59296f1295d353dfd956a1eed766e168a435379c1ad0c951a4da473a48",
+      "sha256": "24133a9beff8e87b118b743449c231c2167b5c12db2a787a18d9e272dc9cd189",
       "identical": true
     },
     {
@@ -2760,7 +2766,7 @@
     {
       "source": "tools/check_profile_portability.py",
       "target": "app/tools/check_profile_portability.py",
-      "sha256": "dd0ef9ff2958e2ef38f01e8c48d239aeb97dca0e59951b4e90dfecf6a7f8cc63",
+      "sha256": "a22e24921c9769ac4cb81b5818fdda3da9ecd0366f87c4c53ef39d770601b142",
       "identical": true
     },
     {
@@ -2776,9 +2782,6 @@
       "identical": true
     }
   ],
-  "different_or_missing": [],
-  "undeclared_local_imports": [],
-  "passed": true,
   "dynamic_registries": {
     "pandora/research_analytics.py": {
       "BUILDERS": 0
@@ -2789,5 +2792,8 @@
     "pandora/private_knowledge_reader.py": "Operator-owned knowledge service adapter; never public application input.",
     "pandora/private_owner_email.py": "Operator-owned email adapter; public application uses recipient-configured email."
   },
-  "unclassified_runtime_sources": []
+  "unclassified_runtime_sources": [],
+  "different_or_missing": [],
+  "undeclared_local_imports": [],
+  "passed": true
 }

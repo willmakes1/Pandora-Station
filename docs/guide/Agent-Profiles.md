@@ -52,7 +52,10 @@ backup…** to restore one. While the new profile is inactive, choose **Set up
 sandbox…**, review the disk size (32 GiB by default, 16–372 GiB in this dialog)
 and approve the software installation. This step downloads no AI model weights.
 After setup completes, choose **Use next launch** and restart. Reconnect accounts
-and explicitly resume work when ready. The existing agent's VM stays unchanged.
+and review model settings. Open **Settings → Activity → Resume saved work** to
+confirm your review and remove the import pause. Pending sandbox restoration blocks
+this action. Web, email, independent decisions and Activity settings remain unchanged;
+enable Activity separately if you want background work. The existing agent's VM stays unchanged.
 
 Advanced installations can set `PANDORA_STATION_HOME` to a local data directory.
 `PANDORA_AGENT_PROFILE` explicitly selects a profile ID at startup and overrides

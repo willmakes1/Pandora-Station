@@ -224,6 +224,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             profile = ProfileStore().get(PROFILE_ID)
             window.profile_status.setText(profile['name'])
             window.profile_status.setToolTip('Active profile: ' + profile['data_root'])
+        if hasattr(window, 'settings_workspace'):
+            window.settings_workspace.resume_imported_work_requested.connect(self.resume_imported_work)
+            self._sync_import_review()
         if hasattr(window, "generate_image_requested"):
             window.generate_image_requested.connect(self.generate_image)
             window.saved_images_requested.connect(self.refresh_saved_images)
@@ -1281,6 +1284,53 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         dialog = AgentProfilesDialog(self.window, current_id=PROFILE_ID,
                                      after_close=self.export_profile_after_close)
         dialog.exec()
+        self._sync_import_review()
+
+    def _sync_import_review(self):
+        workspace = getattr(self.window, 'settings_workspace', None)
+        if workspace is None:
+            return
+        from .agent_profiles import ProfileStore
+        try:
+            state = ProfileStore().restore_review_state(PROFILE_ID, self.settings.get('operator_activity_hold', ''))
+        except (OSError, ValueError) as exc:
+            state = {'required': True, 'can_resume': False, 'message': 'Profile review is unavailable: ' + str(exc)}
+        workspace.set_import_review(state)
+
+    def resume_imported_work(self):
+        """Explicit operator review; never grant permissions or release a trial hold."""
+        if self._closed or self._recovery_blocked():
+            return
+        from .agent_profiles import ProfileStore, IMPORT_ACTIVITY_HOLD
+        store = ProfileStore()
+        try:
+            state = store.restore_review_state(PROFILE_ID, self.settings.get('operator_activity_hold', ''))
+            if not state['required'] or not state['can_resume']:
+                raise ValueError(state['message'] or 'No imported work is awaiting review.')
+            answer = QMessageBox.question(self.window, 'Resume imported work',
+                'Have you reviewed this agent’s model, connections and saved tasks?\n\n'
+                'This removes the import pause only. Web, email, independent decisions and Activity settings stay unchanged. '
+                'Background work can resume if Activity is already enabled; otherwise enable it separately when ready.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            # Recheck the persisted pause after the modal review; never release a
+            # concurrent trial/operator hold or overwrite unrelated settings.
+            saved = load_settings()
+            if self.settings.get('operator_activity_hold', '') not in ('', IMPORT_ACTIVITY_HOLD):
+                raise ValueError('Another activity now owns the project pause.')
+            store.complete_restore_review(PROFILE_ID, saved.get('operator_activity_hold', ''))
+            save_settings(saved | {'operator_activity_hold': ''})
+            self.settings['operator_activity_hold'] = ''
+            service = getattr(self, 'code_assist_service', None)
+            if service is not None:
+                service.set_admission_hold(False)
+            self.idle.update_policy()
+            self._sync_import_review()
+            self.window.set_status('Import reviewed · saved work follows the current Activity settings')
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._sync_import_review()
+            QMessageBox.warning(self.window, 'Imported agent review', str(exc))
 
     def export_profile_after_close(self, identifier, destination):
         # Existing shutdown drains work and checkpoints RAM. Export is launched
@@ -2335,7 +2385,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 self._activation_notice = "Desktop could not open"
                 self.window.set_status("Models prepared · desktop entrance did not finish. Try Activate Harley again.")
         if self.settings.get('operator_activity_hold'):
-            reflection = "Projects paused for trials"
+            from .agent_profiles import activity_hold_label
+            reflection = activity_hold_label(self.settings['operator_activity_hold'])
         elif not self.idle.engine.policy.enabled:
             reflection = "Self-assessment off"
         elif not self.idle.timer.isActive():

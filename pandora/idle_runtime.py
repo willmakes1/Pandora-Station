@@ -24,6 +24,7 @@ from .storage_budget import StorageBudget, StorageBudgetError
 from .capture_controller import capture_origin, capture_context, capture_provenance
 from .modification_log import COMMIT_LOCK
 from .user_updates_controller import UserUpdatePending
+from .agent_profiles import activity_hold_label
 
 
 POLICY_KEYS = ('enabled', 'allow_images', 'allow_knowledge', 'allow_learning', 'allow_research', 'allow_skills', 'idle_seconds',
@@ -985,7 +986,7 @@ class IdleCoordinator(QObject):
     def _tick_ready(self):
         if self.closed: return
         if self.controller.settings.get('operator_activity_hold'):
-            held_status = 'Projects paused for trials · use Resume projects in Trials'
+            held_status = activity_hold_label(self.controller.settings['operator_activity_hold'], detailed=True)
             changed = self.status_text != held_status
             self.status_text = held_status
             if changed:
@@ -1074,7 +1075,7 @@ class IdleCoordinator(QObject):
 
     def _start_ready(self, *, manual=False, resume_id=None, trusted_plan=None):
         if self.controller.settings.get('operator_activity_hold'):
-            self.status_text = 'Projects paused for trials · use Resume projects in Trials'
+            self.status_text = activity_hold_label(self.controller.settings['operator_activity_hold'], detailed=True)
             return False
         if (getattr(self.controller, '_group_mode', 'awake') in {'sleep', 'paused', 'stopped'} or
                 getattr(self.controller, '_group_review_required', False)):
@@ -1505,7 +1506,7 @@ class IdleCoordinator(QObject):
 
     def _execute_with_limits(self, *, primitive=None, on_complete=None):
         if self.controller.settings.get('operator_activity_hold'):
-            self.interrupt('Projects paused for trials; checkpoint retained.')
+            self.interrupt(activity_hold_label(self.controller.settings['operator_activity_hold']) + '; checkpoint retained.')
             return
         if (getattr(self.controller, '_group_mode', 'awake') in {'sleep', 'paused', 'stopped'} or
                 getattr(self.controller, '_group_review_required', False)):

@@ -12,6 +12,7 @@ class SettingsWorkspace(QWidget):
     profiles_requested = pyqtSignal()
     setup_requested = pyqtSignal()
     location_requested = pyqtSignal(str)
+    resume_imported_work_requested = pyqtSignal()
 
     def __init__(self, reflection, web_controls, websites_card, parent=None):
         super().__init__(parent)
@@ -45,6 +46,32 @@ class SettingsWorkspace(QWidget):
             self.categories[key] = sections
 
         activity = self.categories['activity']
+        self.import_review_card, review = self._card('Imported agent · review before resuming')
+        self.import_review_message = QLabel()
+        self.import_review_message.setTextFormat(Qt.TextFormat.PlainText)
+        self.import_review_message.setWordWrap(True)
+        review.addWidget(self.import_review_message)
+        review_actions = QHBoxLayout()
+        self.review_import_connections = QPushButton('Review connections')
+        self.review_import_connections.setToolTip('Open web, email and connection permissions. Navigation grants no access.')
+        self.review_import_connections.clicked.connect(lambda: self.show_category('connections'))
+        review_actions.addWidget(self.review_import_connections)
+        self.review_import_models = QPushButton('Review model')
+        self.review_import_models.setToolTip('Open Agent Config to check the reasoner and its hardware. Settings are preserved until saved.')
+        self.review_import_models.clicked.connect(lambda: self.location_requested.emit('agent'))
+        review_actions.addWidget(self.review_import_models)
+        self.review_import_profiles = QPushButton('Manage agents…')
+        self.review_import_profiles.clicked.connect(self.profiles_requested.emit)
+        review_actions.addWidget(self.review_import_profiles)
+        review_actions.addStretch()
+        self.resume_imported_work = QPushButton('Resume saved work…')
+        self.resume_imported_work.setObjectName('primary')
+        self.resume_imported_work.setToolTip('After confirmation, remove only the import pause. No browser, email, autonomous decision or Activity permission is enabled. Existing Activity settings determine whether background work can run.')
+        self.resume_imported_work.clicked.connect(self.resume_imported_work_requested.emit)
+        review_actions.addWidget(self.resume_imported_work)
+        review.addLayout(review_actions)
+        activity.add_card(self.import_review_card)
+        self.import_review_card.hide()
         activity.add_card(reflection.policy)
         activity.add_card(reflection.overview)
         activity.add_card(reflection.schedule, advanced=True)
@@ -111,6 +138,12 @@ class SettingsWorkspace(QWidget):
         sections = self.categories.get(key, self.categories['activity'])
         self.tabs.setCurrentWidget(sections)
         sections.tabs.setCurrentIndex(1 if advanced else 0)
+
+    def set_import_review(self, state):
+        self.import_review_card.setVisible(bool(state.get('required')))
+        self.import_review_message.setText(str(state.get('message', '')))
+        self.resume_imported_work.setEnabled(bool(state.get('can_resume')))
+        self.review_import_profiles.setVisible(not bool(state.get('can_resume')))
 
     def _manage_credentials(self):
         # Explicit user action only; constructing Settings opens no vault.

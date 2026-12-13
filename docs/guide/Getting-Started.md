@@ -47,6 +47,8 @@ In **Settings → Connections**, add domains under **Edit Allowed Sites**, then 
 
 **Manage agents** creates separate profiles and imports or exports private `.pandora-agent` backups. Imported agents remain inactive. Configure their separate sandbox and connections before resuming them. Models and runtime software are not embedded in the backup.
 
+After opening an imported agent, use **Settings → Activity → Resume saved work** to confirm your review and remove its import pause. A pending sandbox restore must finish first. This does not enable web, email or independent activity; enable **Activity** separately when you want background work.
+
 Use **Kanban → Export** to share a Harness bundle instead. It contains selected reusable workflows, skills, templates and supported tuning, without project memories. Review **Import** before applying a bundle; dependencies and permissions remain explicit.
 
 For more detail: [daily use](Using-Pandora.md), [agent profiles](Agent-Profiles.md), [Harness editing and sharing](Harness.md), and [ARC benchmarks](ARC-Benchmarks.md).

@@ -161,6 +161,45 @@ def _rebase_json(value, previous_root, new_root):
     return value
 
 
+def _rebase_settings(value, manifest, new_root, shared_root):
+    """Resolve excluded cache locators separately from restored personal files.
+
+    Only installed destination assets are reused. Foreign runtime binaries and
+    missing cache entries are left unset for setup; weights are never copied.
+    """
+    if isinstance(value, dict):
+        return {k: _rebase_settings(v, manifest, new_root, shared_root) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rebase_settings(v, manifest, new_root, shared_root) for v in value]
+    if not isinstance(value, str) or any(c in value for c in '\r\n\0'):
+        return value
+    source_data = manifest.get('source_data_root', '')
+    source_shared = manifest.get('source_shared_data_root', source_data)
+    current = value.replace('\\', '/')
+    for previous in (source_shared, source_data):
+        old = str(previous).replace('\\', '/').rstrip('/')
+        windows = bool(re.match(r'^[A-Za-z]:/', old))
+        compared, prefix = (current.casefold(), old.casefold()) if windows else (current, old)
+        if not old or not compared.startswith(prefix + '/'):
+            continue
+        try: parts = _path(current[len(old) + 1:]).parts
+        except ValueError: continue
+        if parts[0] not in EXCLUDED_ROOTS:
+            continue
+        if parts[0] not in {'models', 'runtime', 'runtimes', 'dependency_cache'}:
+            return ''
+        if parts[0] != 'models' and (
+                manifest.get('source_platform') != platform.system() or
+                manifest.get('source_architecture') != platform.machine()):
+            return ''
+        try:
+            candidate = _unlinked(Path(shared_root).joinpath(*parts))
+            return str(candidate) if candidate.exists() else ''
+        except (OSError, ValueError):
+            return ''
+    return _rebase_json(value, source_data, new_root)
+
+
 def _rebase_graph(root, previous_root, progress):
     """Adapt mutable graph locators in the *new* restored database only.
 
@@ -231,6 +270,7 @@ def export_archive(store, profile_id, destination, *, sandbox_snapshot=None, pro
         'name': profile['name'], 'application_version': __version__, 'kuzu_version': _version('kuzu'),
         'source_platform': platform.system(), 'source_architecture': platform.machine(),
         'private': True, 'encrypted': False, 'source_data_root': str(root),
+        'source_shared_data_root': str(store.shared_data_root()),
         'excluded': sorted(EXCLUDED_ROOTS | EXCLUDED_NAMES),
         'credentials': 'OS credentials and active browser sessions excluded; reconnect after import.',
         'files': [], 'total_bytes': 0}
@@ -379,14 +419,18 @@ def import_archive(store, path, name, *, progress=None):
                         digest.update(chunk); destination.write(chunk)
                 if written != row['bytes'] or digest.hexdigest() != row['sha256']:
                     raise ValueError('Archive integrity verification failed.')
-                if parts[0] == 'host' and '/'.join(parts[1:]) in MUTABLE_PATH_JSON and written <= 16 * 1024**2:
+                if parts[0] == 'host' and '/'.join(parts[1:]) in MUTABLE_PATH_JSON - {'settings.json'} and written <= 16 * 1024**2:
                     try: document = json.loads(output.read_text('utf8'))
                     except (ValueError, UnicodeError): document = None
                     if document is not None:
                         adapted = _rebase_json(document, manifest.get('source_data_root', ''), root)
                         if adapted != document: _write(output, adapted)
             settings = root / 'settings.json'
-            if settings.exists(): _write(settings, _restore_settings(json.loads(settings.read_text('utf8'))))
+            value = json.loads(settings.read_text('utf8')) if settings.exists() else {}
+            value = _rebase_settings(value, manifest, root, store.shared_data_root())
+            _write(settings, _restore_settings(value))
+            from .archive_graph_validation import validate_imported_graph
+            validate_imported_graph(root)
             rebind_backup_identity_after_restore(root / 'memory/pandora.kuzu')
             rebound = _rebase_graph(root, manifest.get('source_data_root', ''), progress)
             pending = manifest['sandbox'].get('format') == 'pandora-workspace-snapshot'
