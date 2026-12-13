@@ -1840,9 +1840,21 @@
       "identical": true
     },
     {
+      "source": "pandora/research_analysis.py",
+      "target": "app/pandora/research_analysis.py",
+      "sha256": "ac7cf9cec53f381f17cc81f1bd2c2d84aed578cd024513a8b71dc1935fad9f4d",
+      "identical": true
+    },
+    {
       "source": "pandora/research_analytics.py",
       "target": "app/pandora/research_analytics.py",
       "sha256": "37956806f56748de8a27c08ecb60e73cc61edde5e27099416569227a7f25ccb1",
+      "identical": true
+    },
+    {
+      "source": "pandora/research_calibration.py",
+      "target": "app/pandora/research_calibration.py",
+      "sha256": "88734f14b4b25735e0bcca8d0edb79784b5a2cbdb59b803787548dc2792e820f",
       "identical": true
     },
     {
@@ -2676,7 +2688,7 @@
     {
       "source": "scripts/check_source_layout.py",
       "target": "app/scripts/check_source_layout.py",
-      "sha256": "8d1617402d8eeb402c7b9cb63d9feffd1b283f2543ca2eb62d4de045b5dcf10e",
+      "sha256": "f127d9218209fc2061cd77568630424218bcdb0d5324f761ac8c8050e06ba873",
       "identical": true
     },
     {
@@ -2766,5 +2778,16 @@
   ],
   "different_or_missing": [],
   "undeclared_local_imports": [],
-  "passed": true
+  "passed": true,
+  "dynamic_registries": {
+    "pandora/research_analytics.py": {
+      "BUILDERS": 0
+    }
+  },
+  "excluded_runtime_sources": {
+    "pandora/private_integrations.py": "Operator-owned adapter configuration; clean profiles use generic integrations.",
+    "pandora/private_knowledge_reader.py": "Operator-owned knowledge service adapter; never public application input.",
+    "pandora/private_owner_email.py": "Operator-owned email adapter; public application uses recipient-configured email."
+  },
+  "unclassified_runtime_sources": []
 }

@@ -53,8 +53,33 @@ def check(root, *, verify_build=False):
                 if not target.with_suffix('.py').is_file() and not target.is_dir():
                     imports.append({'file': relative, 'module': module, 'line': node.lineno})
     changed = []
+    record_path = root / 'APPLICATION-SOURCE.json'
+    build_record = json.loads(record_path.read_text('utf8')) if record_path.is_file() else {}
+    unclassified = []
+    if build_record:
+        declared = {row['source'] for row in build_record.get('files', [])}
+        excluded = build_record.get('excluded_runtime_sources', {})
+        unclassified = sorted(path.relative_to(root).as_posix()
+                              for folder in ('pandora', 'native') for path in (root / folder).rglob('*.py')
+                              if '__pycache__' not in path.parts
+                              and path.relative_to(root).as_posix() not in declared
+                              and path.relative_to(root).as_posix() not in excluded)
+    for origin, registries in build_record.get('dynamic_registries', {}).items():
+        path = (root / origin).resolve(strict=True)
+        if not path.is_relative_to(root):
+            raise ValueError('Dynamic module registry escaped source checkout.')
+        tree = ast.parse(path.read_text('utf-8-sig'))
+        assignments = {target.id: node.value for node in tree.body if isinstance(node, ast.Assign)
+                       for target in node.targets if isinstance(target, ast.Name)}
+        for name, index in registries.items():
+            for record in ast.literal_eval(assignments[name]).values():
+                module = record[index]
+                if not isinstance(module, str) or not module.isidentifier():
+                    raise ValueError('Dynamic registry requires sibling module names.')
+                if not (path.parent / (module + '.py')).is_file():
+                    imports.append({'file': origin, 'module': module, 'registry': name})
     if verify_build:
-        manifest = json.loads((root / 'APPLICATION-SOURCE.json').read_text('utf8'))
+        manifest = build_record
         if manifest.get('format') != 'pandora-application-source' or not manifest.get('passed'):
             raise ValueError('Missing successful application source parity record.')
         for row in manifest['files']:
@@ -66,8 +91,9 @@ def check(root, *, verify_build=False):
                 raise ValueError('Build record escapes source checkout.')
             if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != row['sha256']:
                 changed.append(target)
-    return {'passed': not missing and not imports and not changed,
+    return {'passed': not missing and not imports and not changed and not unclassified,
             'missing_setup_files': missing, 'missing_local_imports': imports,
+            'unclassified_runtime_sources': unclassified,
             'changed_since_build': changed, 'app_modules_executed': False}
 
 
