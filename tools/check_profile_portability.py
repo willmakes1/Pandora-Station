@@ -160,6 +160,8 @@ def check_fixture(archive_path):
         assert settings['avatar_asset'] == actual_path
         assert settings['agent_context'] == 65536 and settings['persona_name'] == 'Synthetic agent'
         assert settings['asr_path'] == '' and settings['operator_activity_hold']
+        assert settings['memory_ram_enabled'] is False
+        assert 64 <= settings['memory_buffer_pool_mib'] <= 256
         assert not settings['autonomous_decisions'] and not settings['agent_web_access_enabled']
         assert not settings['owner_email_enabled'] and 'smtp_password' not in settings
         assert (data / 'research/café/input.txt').read_bytes() == PROJECT_BYTES
@@ -170,13 +172,15 @@ def check_fixture(archive_path):
         assert imported['sandbox_state'] == 'restore_pending' and imported['restore_review_required']
         assert (data.parent / 'sandbox_restore/payload.bin').read_bytes() == GUEST_BYTES
         assert not (data / 'local_vm').exists()
-        # Verify the native Windows database as well as the newer RAM state.
+        # Import materializes the newer checkpoint into the portable disk mode
+        # used on first launch. The obsolete native revision must not win.
         # Opening this disposable imported copy cannot touch a live profile.
         native = kuzu.Database(str(data / 'memory/pandora.kuzu'), read_only=True,
                                buffer_pool_size=128 * 1024**2, max_num_threads=2)
         native_connection = kuzu.Connection(native)
         try:
-            assert query(native_connection, 'MATCH (r:Revision) RETURN r.value') == [[1]]
+            assert query(native_connection, 'MATCH (r:Revision) RETURN r.value') == [[2]]
+            assert query(native_connection, 'MATCH (r:ResearchWorkspace) RETURN r.path') == [[actual_path]]
         finally:
             native_connection.close(); native.close()
         graph = RamCheckpointStore(data / 'memory/pandora.kuzu', buffer_pool_mib=64)
@@ -194,7 +198,7 @@ def check_fixture(archive_path):
         assert selection_before == selection_after
         assert digest(archive_path) == before
     return {'status': 'passed', 'platform': platform.system(), 'architecture': platform.machine(),
-            'fixture_sha256': before, 'checks': ['Kuzu native backup and newer RAM checkpoint',
+            'fixture_sha256': before, 'checks': ['latest checkpoint materialized into first-launch disk graph',
                 'graph relationships', 'owned Windows path rebasing', 'Unicode project bytes',
                 'immutable history', 'paused settings', 'excluded credentials/models',
                 'inactive guest payload', 'unchanged profile selection'],

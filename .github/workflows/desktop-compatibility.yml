@@ -99,8 +99,9 @@ jobs:
         if: runner.os == 'macOS' && !matrix.avatar
         shell: python
         run: |
-          import os
+          import os, sys
           from pathlib import Path
+          sys.path.insert(0, os.environ['GITHUB_WORKSPACE'])
           from pandora.config import DATA, load_settings, save_settings
           assert DATA.resolve().is_relative_to(Path(os.environ['RUNNER_TEMP']).resolve())
           settings = load_settings()
