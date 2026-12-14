@@ -9,6 +9,44 @@ import json
 import re
 
 
+AUTOMATIC_RESULT_CHARS = 12000
+_SOURCE_OPERATIONS = {'read', 'read_lines', 'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api'}
+
+
+def explicit_source_read(call, result=None):
+    """An explicit saved-data page must not be converted back into a pointer."""
+    params = call.get('parameters') or {}
+    operation = params.get('operation')
+    if operation in _SOURCE_OPERATIONS:
+        return True
+    if operation != 'research':
+        return False
+    payload = params.get('payload')
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, TypeError):
+            payload = None
+    if isinstance(payload, dict) and payload.get('mode') in {'read', 'context'}:
+        return True
+    # Older saved observation wrappers contain the receipt, not the request.
+    # Only recognize explicit read receipts, never raw fetch/capture results.
+    value = result.get('result', result) if isinstance(result, dict) else {}
+    if not isinstance(value, dict):
+        return False
+    for research in (value.get('research'), value.get('result'), value):
+        if isinstance(research, dict) and (
+                'content_offset' in research and 'record_revision' in research
+                or 'cards' in research and 'coverage' in research and 'workspace_revision' in research):
+            return True
+    return False
+
+
+def _automatic_budget():
+    from .limits_policy import limit_value
+    return limit_value('automatic_result_chars')
+
+
 def _encoded(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
@@ -24,6 +62,94 @@ def saved_field(activity_id, pointer, value):
             'serialized_characters': len(encoded),
             'read': {'action': 'read_self', 'parameters': {
                 'section': 'activities', 'id': activity_id, 'pointer': pointer}}}
+
+
+def saved_value_inventory(activity_id, pointer, value):
+    """Describe exact saved data structurally, without inventing a text summary."""
+    reference = saved_field(activity_id, pointer, value)
+    reference.update(content_paged=True, content_included=False,
+        value_type='object' if isinstance(value, dict) else 'array' if isinstance(value, list) else 'text')
+    if isinstance(value, (dict, list)):
+        reference['item_count'] = len(value)
+    if isinstance(value, (dict, list)):
+        reference['read']['parameters']['view'] = 'records'
+    if isinstance(value, dict):
+        fields, metadata = {}, {}
+        for key, item in value.items():
+            if len(fields) >= 12 or len(key) > 100:
+                continue
+            fields[key] = {'type': type(item).__name__}
+            if isinstance(item, (dict, list)):
+                fields[key]['item_count'] = len(item)
+            elif len(_encoded(item)) <= 180 and len(_encoded(metadata)) < 800:
+                metadata[key] = item
+        reference.update(fields=fields, fields_complete=len(fields) == len(value))
+        if metadata:
+            reference['metadata'] = metadata
+        from .saved_record_pages import collection_reads
+        collections = collection_reads(value, {'section': 'activities', 'id': activity_id, 'pointer': pointer})
+        if collections:
+            reference['collections'] = collections
+    reference['meaning'] = ('Saved data, not inspected contents. Read the Activity id and JSON pointer in read; '
+        'collections gives direct record pages; next_read continues the same selection. '
+        'Reuse the saved result instead of repeating its operation merely to recover output.')
+    return reference
+
+
+def compact_saved_tool_result(call, projected, original):
+    """Page oversized non-source results only after their Activity was saved."""
+    if call.get('action') != 'mini_task' or not isinstance(projected, dict) or not isinstance(original, dict):
+        return projected
+    identifier = original.get('activity_id')
+    budget = _automatic_budget()
+    if (not isinstance(identifier, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,140}', identifier)
+            or explicit_source_read(call, original) or budget is None
+            or len(_encoded(projected)) <= budget):
+        return projected
+    value, stored = projected.get('result', projected), original.get('result', original)
+    if not isinstance(value, dict) or not isinstance(stored, dict):
+        return projected
+    value = dict(value)
+    changed = False
+    def page(item, pointer):
+        if len(_encoded(item)) <= 2000:
+            return item
+        # Keep whole small paging/cache/query fields beside exact bulk reads.
+        if isinstance(item, dict) and len(item) <= 16:
+            fields = {key: page(child, _pointer(pointer, key)) for key, child in item.items()}
+            if len(_encoded(fields)) <= 8000:
+                return fields
+        return saved_value_inventory(identifier, pointer, item)
+    for key, item in value.items():
+        if key in stored and item == stored[key] and len(_encoded(item)) > 2000:
+            value[key] = page(stored[key], _pointer('/result', key))
+            changed = True
+    if len(_encoded(value)) > budget:
+        value = saved_value_inventory(identifier, '/result', stored)
+        changed = True
+    if not changed:
+        return projected
+    value['automatic_context_projection'] = {'content_paged': True, 'activity_id': identifier,
+        'read_saved': {'action': 'read_self', 'parameters': {'section': 'activities', 'id': identifier, 'pointer': '/result', 'view': 'records'}},
+        'meaning': 'Whole values omitted from automatic context remain unchanged in the saved Activity; omitted data is not visible evidence.'}
+    return dict(projected, result=value) if 'result' in projected else value
+
+
+def compact_saved_observations(value):
+    """Defend model-boundary context, including snapshots from before paging."""
+    if isinstance(value, list):
+        rows = [compact_saved_observations(row) for row in value]
+        return rows if any(a is not b for a, b in zip(rows, value)) else value
+    if not isinstance(value, dict):
+        return value
+    stored = value.get('result')
+    if isinstance(stored, dict) and isinstance(stored.get('operation'), str) and value.get('activity_id'):
+        call = {'action': 'mini_task', 'parameters': {'operation': stored['operation']}}
+        projected = compact_saved_tool_result(call, value, value)
+        if projected is not value:
+            return projected
+    result = {key: compact_saved_observations(item) for key, item in value.items()}
+    return result if any(result[key] is not item for key, item in value.items()) else value
 
 
 def _outline(row, fields, activity_id, pointer):
@@ -55,9 +181,10 @@ def selective_workspace_context(call, projected, original):
     operation = params.get('operation')
     # Explicit reads deliver exactly the requested source/page. Do not replace
     # these with summaries or change their continuation cursors.
-    if operation in {'read', 'read_lines', 'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api'}:
+    if explicit_source_read(call, original):
         return projected
-    if len(_encoded(projected)) <= 12000:
+    budget = _automatic_budget()
+    if budget is None or len(_encoded(projected)) <= budget:
         return projected
     value = deepcopy(projected.get('result', projected))
     stored = original.get('result', original)
@@ -109,11 +236,12 @@ def selective_workspace_context(call, projected, original):
                 if key in saved_board['requests']}
             ref('/result/result/requests', saved_board['requests'])
     if not references:
-        return projected
+        return compact_saved_tool_result(call, projected, original)
     value['context_projection'] = {'kind': 'selective_saved_evidence', 'activity_id': identifier,
         'full_result': saved_field(identifier, '/result', stored),
         'paged_fields': references,
         'meaning': 'Selected context only. Omitted details remain in the saved Activity. '
                    'Use read_self activities with id and pointer; follow next_offset for that field. '
                    'Do not rerun an unchanged operation just to recover its output, or claim omitted details were inspected.'}
-    return dict(projected, result=value) if 'result' in projected else value
+    selected = dict(projected, result=value) if 'result' in projected else value
+    return compact_saved_tool_result(call, selected, original)

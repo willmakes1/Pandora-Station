@@ -29,14 +29,15 @@ PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinki
     'agent_steering_profile', 'agent_steering_l14', 'agent_steering_l13',
     'reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device',
     'speech_models_enabled', 'share_reasoning_voice_gpu', 'live_tts_model', 'tts_model',
-    'device', 'image_compute_mode', 'image_model', 'sampling_revision', 'context_budget_revision')
+    'device', 'image_compute_mode', 'image_model', 'sampling_revision', 'context_budget_revision',
+    'visual_trial_workflow')
 SETTINGS_KEYS = PROFILE_KEYS + (
     'conversation_tools_enabled', 'autonomous_decisions', 'conversation_max_tool_calls',
     'fast_spoken_replies', 'coding_specialist_enabled', 'coding_specialist_model',
     'memory_ram_enabled', 'memory_ram_checkpoint_seconds', 'memory_buffer_pool_mib',
     'memory_history_enabled', 'memory_context_enabled', 'reflection_enabled',
     'reflection_allow_images', 'reflection_allow_knowledge', 'reflection_allow_learning',
-    'reflection_allow_skills', 'reflection_idle_seconds', 'reflection_interval_seconds',
+    'reflection_allow_research', 'reflection_allow_skills', 'reflection_idle_seconds', 'reflection_interval_seconds',
     'reflection_max_cycles_per_hour', 'reflection_max_images_per_hour',
     'image_steps', 'image_guidance', 'image_threads', 'image_width', 'image_height',
     'image_seed', 'image_sampler', 'image_scheduler', 'image_clip_skip',
@@ -54,7 +55,7 @@ RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mt
 SOURCE_FILES = ('benchmark_manifest.py', 'visual_trials.py', 'visual_trials_controller.py',
     'strata_vision.py', 'strata_vision_server.py', 'strata_gpu_plan.py', 'gpu_resource_leases.py', 'image_runtime.py',
     'system_resources.py', 'native_runtime_diagnostics.py', 'inference_failures.py', 'visual_level_stats.py',
-    'visual_decision.py', 'visual_interaction.py', 'visual_evidence.py', 'structured_json.py', 'vision_messages.py', 'action_sequences.py', 'workspace_sequences.py',
+    'visual_decision.py', 'visual_workflow.py', 'visual_interaction.py', 'visual_evidence.py', 'visual_memory_commit.py', 'structured_json.py', 'schema_correction.py', 'schema_presentation.py', 'vision_messages.py', 'action_sequences.py', 'workspace_sequences.py',
     'workspace_registry.py', 'mini_task_contract.py', 'conversation.py', 'cached_llama.py',
     'qwen_reasoned_tools.py', 'qwen4_tools.py', 'alternative_runtime.py', 'strata_runtime.py', 'strata_qwen36.py', 'model_runtimes.py', 'strata_tools.py', 'owned_process.py',
     'conversation_grammar.py', 'agent_runtime.py', 'model_context.py',
@@ -409,11 +410,11 @@ def _runtime(context):
                     mtp_max_draft_tokens=3 if options.get('mtp_enabled', settings.get('agent_qwen4_mtp', False)) else None,
                     runtime_agent_enabled=False)
                 if engine == 'strata':
-                    from .config import DATA
+                    from .config import DATA, SHARED_DATA
                     from .strata_runtime import (SOURCE_COMMIT, ENGINE_VERSION, ARCHIVE_SHA256, CONVERSATION_CACHE_MIB,
                                                  prompt_cache_every, PROMPT_CACHE_EVERY_ENV, VISION_MIN_TOKENS, VISION_MAX_TOKENS)
                     prompt_cache = _strata_prompt_cache(settings, options)
-                    derived = DATA / 'models' / 'strata-qwen4-derived'
+                    derived = SHARED_DATA / 'models' / 'strata-qwen4-derived'
                     row['runtime_attestation'].update(source_commit=SOURCE_COMMIT,
                         engine_version=ENGINE_VERSION, archive_sha256=ARCHIVE_SHA256)
                     row['derived_model_receipt'] = _small_json(derived / 'derived-receipt.json')

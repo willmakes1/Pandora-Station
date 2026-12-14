@@ -21,17 +21,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from filelock import FileLock
 from pandora.cache import ModelSpec
-from pandora.config import atomic_json, read_json
+from pandora.config import DATA, SHARED_DATA, atomic_json, read_json
+from pandora.omni_cache import (MODEL_ID as MODEL, REPOSITORY as REPO, REVISION,
+                               TOTAL_BYTES as TOTAL, pinned_manifest)
 from pandora.storage_budget import StorageBudget
 
-MODEL = 'qwen3-omni-30b-instruct'
-REPO = 'Qwen/Qwen3-Omni-30B-A3B-Instruct'
-REVISION = '26291f793822fb6be9555850f06dfe95f2d7e695'
-TOTAL = 70_530_503_760
-MANIFEST = ROOT / 'user_data/improvement/omni-instruct-acquisition-manifest-20261123.json'
-TARGET = ROOT / 'user_data/models' / MODEL
+TARGET = SHARED_DATA / 'models' / MODEL
 MARKER = TARGET / '.pandora-verified.json'
-STATE = ROOT / 'user_data/improvement/omni-acquisition-progress-20261123.json'
+# Keep the filename for legacy resumable acquisitions; the owning profile sets
+# its location. Public asset metadata never contains a user's approval or paths.
+STATE = DATA / 'improvement/omni-acquisition-progress-20261123.json'
 BLOCK = 32 * 1024**2
 
 
@@ -137,14 +136,13 @@ def fetch_omni(spec, folder, progress, workers):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workers', type=int, choices=range(1, 33), default=16)
+    parser.add_argument('--approve-bytes', type=int,
+                        help=f'Explicitly approve the pinned {TOTAL:,}-byte model download (libraries extra).')
     args = parser.parse_args(argv)
-    approval = read_json(MANIFEST, {})
-    assets = approval.get('files', [])
-    if (approval.get('approved') is not True or approval.get('repository') != REPO
-            or approval.get('revision') != REVISION or approval.get('bytes') != TOTAL
-            or len(assets) != 23 or sum(a['bytes'] for a in assets) != TOTAL
-            or any(Path(a['path']).name != a['path'] for a in assets)):
-        raise RuntimeError('Acquisition does not match the pinned approved manifest.')
+    if args.approve_bytes != TOTAL:
+        parser.error(f'Review the 70.531 GB model download, then explicitly pass --approve-bytes {TOTAL}. '
+                     'No files were downloaded. Runtime libraries require additional space.')
+    assets = pinned_manifest()['files']
     TARGET.mkdir(parents=True, exist_ok=True)
     with FileLock(str(TARGET / '.acquisition.lock')):
         if MARKER.exists():
@@ -165,11 +163,11 @@ def main(argv=None):
         state.pop('error_type', None)
         state.setdefault('files', {})
         state.setdefault('started_epoch', time.time())
-        budget = StorageBudget(ROOT, metadata_path=ROOT / 'user_data/omni-acquisition-budget.json')
+        budget = StorageBudget(SHARED_DATA, metadata_path=SHARED_DATA / 'omni-acquisition-budget.json')
         inventory = budget.scan_now()
         before_bytes = tree_bytes(TARGET)
         maximum = max(1, TOTAL - before_bytes + 16 * 1024**2)
-        if shutil.disk_usage(ROOT).free < maximum:
+        if shutil.disk_usage(SHARED_DATA).free < maximum:
             raise RuntimeError('Insufficient physical space for the approved snapshot.')
         reservation = budget.reserve(maximum)
         state['storage_before'] = {k: inventory[k] for k in ('quota_bytes', 'used_bytes', 'remaining_bytes')}

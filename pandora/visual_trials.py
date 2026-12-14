@@ -42,8 +42,12 @@ class TrialConfig:
     visual_observer_device: str = 'auto'
     visual_observer_context: int = OBSERVER_CONTEXT
     model_engines: dict[str, str] = field(default_factory=dict)
+    # Old saved configs omit this field. New runs explicitly use the GUI preference.
+    visual_workflow: str = 'standard'
 
     def __post_init__(self):
+        from .visual_workflow import validate_workflow
+        validate_workflow(self.visual_workflow)
         for field in ('model_ids', 'environment_ids'):
             values = getattr(self, field)
             if (not isinstance(values, (list, tuple)) or not values
@@ -454,7 +458,7 @@ class TrialRunner:
         if not step and not records:
             committed = getattr(session, 'last_evidence_commit', None)
             if isinstance(committed, dict) and any(committed.get(key) for key in
-                                                 ('belief_revisions', 'prediction', 'outcome_review')):
+                                                 ('belief_revisions', 'prediction', 'outcome_review', 'deferred_memory')):
                 # Memory was validly committed before a failed/uncertain first
                 # action. Record that fact without claiming the action failed
                 # harmlessly or double-charging the ensuing error's inference.
@@ -462,7 +466,7 @@ class TrialRunner:
                     'evidence_decision_id': committed['evidence_decision_id'],
                     'belief_revisions': deepcopy(committed['belief_revisions']),
                     **{key: deepcopy(committed[key]) for key in
-                       ('prediction', 'outcome_review', 'prediction_execution') if key in committed},
+                       ('prediction', 'outcome_review', 'prediction_execution', 'deferred_memory') if key in committed},
                     'moves': session.moves, 'resets': session.resets,
                     'total_actions': session.total_actions,
                     'action_receipt_available': False, 'inference_seconds': 0.}, callback)
@@ -482,7 +486,7 @@ class TrialRunner:
             # even when an action prefix was journaled before step() returned.
             evidence = {key: deepcopy(step.get(key, receipt.get(key))) for key in
                 ('evidence_decision_id', 'belief_revisions', 'batch_feedback',
-                 'prediction', 'outcome_review', 'prediction_execution', 'prediction_review')
+                 'prediction', 'outcome_review', 'prediction_execution', 'prediction_review', 'deferred_memory')
                 if step.get(key, receipt.get(key)) is not None}
             self._event({'type': 'checkpoint', **identity, 'decision_id': decision_id,
                 'execution': {key: sequence[key] for key in
@@ -500,8 +504,9 @@ class TrialRunner:
                 'metrics': {} if records else receipt.get('metrics', {})}, callback)
 
     def _evaluation_protocol(self):
-        return {'evidence_protocol': 'public-evidence-bundles-beliefs-v5',
-            'working_memory': 'relevance_and_dependency_selection_from_current_public_archive',
+        return {'evidence_protocol': 'public-evidence-bundles-beliefs-v6',
+            'working_memory': 'current_focus_and_dependencies; automatic_review_references_separate',
+            'memory_commit_policy': 'atomic_default; explicit_independent_validated_actions_may_defer_invalid_optional_memory; no_deferred_dependencies_or_replay',
             'prediction_policy': 'optional_model_expectation_and_outcome_review; executed_prefix_evidence; no_host_truth_assignment',
             'reference_policy': 'atomic_aliases_and_exact_lookup; model_authored_lifetimes; scoped_dependency_review',
             'text_preferences': 'advisory; complete_public_notes_and_responses_retained',
@@ -892,11 +897,11 @@ class TrialRunner:
 
     @staticmethod
     def _harness_identity():
-        names = ('visual_trials.py', 'visual_interaction.py', 'visual_decision.py', 'visual_evidence.py',
+        names = ('visual_trials.py', 'visual_interaction.py', 'visual_decision.py', 'visual_workflow.py', 'visual_evidence.py', 'visual_memory_commit.py',
                  'visual_experience.py', 'expert_library.py',
                  'strata_vision.py', 'strata_vision_server.py', 'gpu_resource_leases.py',
                  'vision_messages.py', 'strata_tools.py', 'strata_runtime.py', 'strata_qwen36.py',
-                 'model_runtimes.py', 'structured_json.py', 'structured_response.py', 'trial_models.py',
+                 'model_runtimes.py', 'structured_json.py', 'structured_response.py', 'schema_correction.py', 'schema_presentation.py', 'trial_models.py',
                  'model_capabilities.py', 'arc_environment.py',
                  'arc_competition.py', 'arc_competition_worker.py',
                  'arc_environment_worker.py', 'arc_scoring.py', 'conversation.py',

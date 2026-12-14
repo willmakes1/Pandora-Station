@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .background_coder import CACHE, MODEL, MODEL_BYTES, SERVER, available_memory
 from .cache import CacheMissing, ModelCache, SPECS
-from .config import DATA
+from .config import DATA, SHARED_DATA, profile_environment
 from .conversation import LlamaCppClient, LocalServiceError, MODEL_TIMEOUT, bounded_messages, conversation_budget
 from .owned_process import OwnedProcessJob
 from .model_context import capped_context
@@ -41,7 +41,7 @@ VISION_PROJECTORS = {QWEN4_MODEL_ID: 'qwen4-projector-f16', "kimi-vl-thinking-q4
                      "qwen38-27b-q4": "qwen38-27b-projector-f16",
                      AMPERE_MODEL_ID: "qwen38-27b-projector-f16"}
 
-LOCAL_SERVER = native_llama_server(DATA)
+LOCAL_SERVER = native_llama_server(SHARED_DATA)
 
 
 def legacy_runtime_executable():
@@ -52,7 +52,7 @@ def legacy_runtime_executable():
     discovery; a present but broken local install is not silently substituted.
     """
     if sys.platform == 'darwin':
-        return native_llama_server(DATA)
+        return native_llama_server(SHARED_DATA)
     return LOCAL_SERVER if LOCAL_SERVER.is_file() else SERVER
 
 
@@ -435,7 +435,7 @@ class CachedLlamaServer:
             command += ["--device", "none", "-ngl", "0", "--fit", "off"]
         if name == "nemotron-3-super-120b":
             command += ["--cpu-moe", "--no-repack"]
-        env = {k: v for k, v in os.environ.items() if not k.startswith("LLAMA_ARG_")}
+        env = {k: v for k, v in profile_environment().items() if not k.startswith("LLAMA_ARG_")}
         env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         if sys.platform != 'darwin':
             env = worker_gpu_environment(gpu_device if gpu else 'cpu', role='reasoning', env=env)

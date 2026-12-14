@@ -20,12 +20,21 @@ def _reference(message):
     reference = {'activity_id': identifier, 'action': call.get('action'), 'ok': receipt.get('ok'),
                  'content_omitted': True, 'read': {'action': 'read_self', 'parameters': {'section': 'activities', 'id': identifier}}}
     reference['parameters'] = {key: value for key, value in params.items()
-                               if key in {'id', 'path', 'operation', 'revision', 'section', 'offset'}
+                               if key in {'id', 'path', 'operation', 'revision', 'section', 'offset', 'pointer', 'view', 'limit'}
                                and type(value) in (str, int) and len(str(value)) <= 180}
     outcome = receipt.get('outcome') or {}
     reference['outcome'] = {key: value for key, value in outcome.items()
                              if key in {'status', 'exit_code', 'correctness_verified', 'saved_revision', 'skill_id'}
                              and type(value) in (str, int, bool) and len(str(value)) <= 180}
+    # The checkpoint is an index, but preserve exact saved-data expansion and
+    # source-page continuity rather than reducing every data read to "ran".
+    for key in ('research', 'read_progress'):
+        if isinstance(outcome.get(key), dict) and len(_encoded(outcome[key])) <= 4000:
+            reference['outcome'][key] = outcome[key]
+    if isinstance(params.get('fields'), list) and len(_encoded(params['fields'])) <= 1000:
+        reference['parameters']['fields'] = params['fields']
+    if isinstance(params.get('payload'), str) and len(params['payload']) <= 1200:
+        reference['parameters']['payload'] = params['payload']
     handoff = receipt.get('task_handoff')
     if (isinstance(handoff, dict) and handoff.get('source') == 'pandora.host_task_handoff'
             and isinstance(handoff.get('activity_id'), str) and len(handoff['activity_id']) == 32

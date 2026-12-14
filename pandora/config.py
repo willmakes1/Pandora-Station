@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from .avatar_commands import DEFAULT_AVATAR_INSTRUCTION
@@ -10,7 +11,18 @@ from .creator_mission import DEFAULT_CREATOR_MISSION
 from .vision_defaults import OBSERVER_CONTEXT
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "user_data"
+from .agent_profiles import startup_paths, station_home
+DATA, SHARED_DATA, PROFILE_ID = startup_paths(ROOT)
+PROFILE_HOME = station_home()
+
+
+def profile_environment(environment=None):
+    """Pin child workers to this session, even after next-launch selection changes."""
+    value = dict(os.environ if environment is None else environment)
+    value.update(PANDORA_AGENT_PROFILE=PROFILE_ID, PANDORA_STATION_HOME=str(PROFILE_HOME))
+    return value
+
+
 IMAGE_PROMPT_INSTRUCTION = (
     "Keep descriptions of image content minimal. Name the subject and only the defining visual details "
     "needed to fulfill the request: shape, material/color, composition and view where relevant. "
@@ -85,7 +97,7 @@ DEFAULTS = {
     "agent_cpu": False,
     "agent_model_variant": "q4_k_m", "agent_native_threads": 8, "agent_gpu_layers": 0,
     "agent_native_batch_threads": 8,
-    "agent_qwen4_engine": "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
+    "agent_qwen4_engine": "llama_cpp_qwen4" if sys.platform == 'darwin' else "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
     "agent_strata_vision_gpu_device": "cpu",
     "agent_strata_vision_devices": {},
     "agent_strata_helper_gpu_device": "cpu",
@@ -93,6 +105,7 @@ DEFAULTS = {
     # Missing per-model entries follow the locally available vision recommendation.
     "visual_observer_overrides": {},
     "visual_observer_context": OBSERVER_CONTEXT,
+    "visual_trial_workflow": "compact",
     # Operator permissions, never granted by an imported harness or a webpage.
     "agent_web_access_enabled": False, "agent_web_interaction_enabled": False,
     "agent_web_allowed_sites": [],
@@ -101,6 +114,8 @@ DEFAULTS = {
     "agent_temperature": 0.0, "agent_top_p": 0.9, "agent_top_k": 20, "agent_min_p": 0.0,
     "agent_max_tokens": 0, "agent_context": 65536, "context_budget_revision": 1,
     "conversation_max_tool_calls": 0,
+    "workspace_read_chars": 32000,
+    "character_limits": {},
     "memory_ram_enabled": True, "memory_ram_checkpoint_seconds": 60,
     "memory_buffer_pool_mib": 16384,
     "agent_steering_profile": "qwen35-4b-neurons-v1",
@@ -123,9 +138,11 @@ DEFAULTS = {
     "memory_history_enabled": True, "memory_context_enabled": True,
     "memory_instruction": MEMORY_PROMPT_INSTRUCTION,
     "owner_email_enabled": False,
+    "website_theme": "blueprint",
+    "website_auto_update": True,
     "reflection_enabled": False, "reflection_allow_images": True,
     "reflection_allow_knowledge": False, "reflection_idle_seconds": 0,
-    "reflection_allow_learning": True, "reflection_allow_skills": True,
+    "reflection_allow_learning": True, "reflection_allow_research": True, "reflection_allow_skills": True,
     "reflection_interval_seconds": 0, "reflection_max_cycles_per_hour": 0,
     "reflection_max_images_per_hour": 0,
     "reflection_instruction": REFLECTION_PROMPT_INSTRUCTION,
@@ -215,4 +232,7 @@ def load_settings(*, startup=False) -> dict:
 
 
 def save_settings(settings: dict) -> None:
+    from .limits_policy import validate_limit_overrides
+    if 'character_limits' in settings:
+        settings = settings | {'character_limits': validate_limit_overrides(settings['character_limits'])}
     atomic_json(DATA / "settings.json", normalize_decision_guidance(DEFAULTS | settings))

@@ -12,6 +12,9 @@ import json
 import os
 import re
 import stat
+import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from .owned_trash import _clean
@@ -25,10 +28,12 @@ WORK_TABLES = ('ActivityCheckpoint', 'Reflection', 'Activity', 'AgendaRevision',
 PROTECTED_TABLES = ('Character', 'CharacterTrait', 'Speaker', 'SpeakerEmbedding',
                     'ConfigArtifact', 'AppKnowledgeCard', 'AppKnowledgeRevision',
                     'Memory', 'Message', 'Session', 'StateEvent', 'KnowledgeType',
-                    'ExpertLibrary', 'ExpertRecord', 'ExpertRevision', 'HarnessWorkflow', 'HarnessRevision')
+                    'ExpertLibrary', 'ExpertRecord', 'ExpertRevision', 'HarnessWorkflow', 'HarnessRevision',
+                    'WorkEligibility')
 HOST_TARGETS = {
     'projects': ('design_history', 'draft_exports', 'local_site_previews',
-                 'harness_runs',
+                 'harness_runs', 'research_workspaces', 'research_workspace_links.json', 'user_updates',
+                 'website_outbox', 'website_publisher/published.json', 'website_publisher/previous.json',
                  'project_verification.sqlite', 'project_verification.sqlite-wal',
                  'project_verification.sqlite-shm'),
     'generated_images': ('generated_images', 'image_jobs.json', 'last_generated_image.json'),
@@ -41,11 +46,21 @@ PROTECTED_PATHS = ('settings.json', 'self_style.json', 'configuration_mirror', '
                    'designed_wardrobe', 'avatar', 'avatars', 'animations', 'maintenance',
                    'memory', 'owner_email_outbox', 'improvement', 'expert_libraries')
 PROTECTED_PATHS += ('harness_templates', 'harness_pending.json', 'harness_layout.json')
+PROTECTED_PATHS += ('website_publisher/service.json', 'website_publisher/service.lock',
+                    'website_publisher/cleanup_epoch.json')
 
 
 def _options(options):
-    if not isinstance(options, dict) or set(options) - DEFAULT_OPTIONS.keys():
+    if not isinstance(options, dict) or set(options) - (DEFAULT_OPTIONS.keys() | {'research_task_ids'}):
         raise ValueError('Unknown project-cleanup scope.')
+    if 'research_task_ids' in options:
+        from .research_cleanup import validate_selection
+        selected = validate_selection(options['research_task_ids'])
+        choices = {key: False for key in DEFAULT_OPTIONS}
+        choices['projects'] = True
+        if any(value != choices[key] for key, value in options.items() if key in DEFAULT_OPTIONS):
+            raise ValueError('Selected research cleanup cannot be combined with other deletion categories.')
+        return dict(choices, research_task_ids=selected)
     value = dict(DEFAULT_OPTIONS, **options)
     if any(type(v) is not bool for v in value.values()):
         raise ValueError('Project-cleanup choices must be booleans.')
@@ -175,6 +190,9 @@ def _retained_experiments(root, diagnostics):
 def _graph_plan(conn, options, projects, diagnostics, mentions_image=lambda value: False):
     from .memory import _rows
     all_tables = list(WORK_TABLES) if options['projects'] else []
+    if options['projects']:
+        present = {row['name'] for row in _rows(conn, 'CALL show_tables() RETURN name')}
+        all_tables.extend(table for table in ('ResearchRecord', 'ResearchWorkspace') if table in present)
     ids = {}
     harness_revisions = _rows(conn, 'MATCH(n:HarnessRevision) RETURN n.id AS id,n.kind AS kind,n.owner_id AS owner,n.payload AS payload')
     selected_harness_revisions = {r['id'] for r in harness_revisions if options['projects'] and r['kind'] == 'WorkItem'}
@@ -356,11 +374,64 @@ def _plan(memory, options, root, conn):
 def preview_project_cleanup(memory, options, *, data_root=None):
     """Read-only fixed-scope inventory; no file/graph writes or worker changes."""
     options, root = _options(options), _root(memory, data_root)
+    if options.get('research_task_ids'):
+        from .research_cleanup import preview_research_cleanup
+        return preview_research_cleanup(memory, options['research_task_ids'], data_root=root)
     with memory._operation() as conn:
         return _plan(memory, options, root, conn)
 
 
+@contextmanager
+def _website_maintenance(root, enabled):
+    """Signal the independent local page updater while project files are removed."""
+    if not enabled:
+        yield
+        return
+    folder = _clean(root / 'website_publisher', directory=True)
+    folder.mkdir(exist_ok=True)
+    marker = _clean(folder / 'maintenance.json', directory=False)
+    with marker.open('x', encoding='utf8') as handle:
+        json.dump({'owner_pid': os.getpid(), 'operation': 'project_cleanup'}, handle)
+        handle.flush()
+        stamp = os.fstat(handle.fileno())
+    try:
+        # Persist the boundary after maintenance ends too: an updater that was
+        # collecting before a fast wipe must not republish its stale snapshot.
+        epoch = _clean(folder / 'cleanup_epoch.json', directory=False)
+        temporary = _clean(folder / ('cleanup_epoch.' + uuid.uuid4().hex + '.tmp'), directory=False)
+        try:
+            with temporary.open('x', encoding='utf8') as handle:
+                json.dump({'token': uuid.uuid4().hex, 'started_at': time.time(),
+                           'owner_pid': os.getpid()}, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, epoch)
+        finally:
+            temporary.unlink(missing_ok=True)
+        yield
+    finally:
+        if marker.exists():
+            current = marker.lstat()
+            if (current.st_dev, current.st_ino) == (stamp.st_dev, stamp.st_ino):
+                _clean(marker, directory=False).unlink()
+
+
 def execute_project_cleanup(memory, options, confirmation, *, workers_stopped=False,
+                            source='user', data_root=None, expected_plan_id=None):
+    """Pause derived-page refresh during the existing fixed-scope cleanup."""
+    if source != 'user' or confirmation != CONFIRMATION or workers_stopped is not True:
+        raise ValueError('Project cleanup requires a user action, exact CONFIRM WIPE, and stopped workers.')
+    choices, root = _options(options), _root(memory, data_root)
+    if choices.get('research_task_ids'):
+        from .research_cleanup import execute_research_cleanup
+        return execute_research_cleanup(memory, choices['research_task_ids'], confirmation,
+            workers_stopped=workers_stopped, source=source, data_root=root, expected_plan_id=expected_plan_id)
+    with _website_maintenance(root, choices['projects']):
+        return _execute_project_cleanup(memory, choices, confirmation, workers_stopped=workers_stopped,
+            source=source, data_root=data_root, expected_plan_id=expected_plan_id)
+
+
+def _execute_project_cleanup(memory, options, confirmation, *, workers_stopped=False,
                             source='user', data_root=None, expected_plan_id=None):
     """Delete freshly validated fixed scopes only after explicit stopped-state confirmation."""
     if source != 'user' or confirmation != CONFIRMATION or workers_stopped is not True:
@@ -395,6 +466,11 @@ def execute_project_cleanup(memory, options, confirmation, *, workers_stopped=Fa
             except (OSError, ValueError) as exc:
                 return dict(status='partial' if deleted_files else 'blocked', files=deleted_files,
                             bytes=deleted_bytes, graph_changed=False, errors=[str(exc)], plan_id=plan['plan_id'])
+            if options['projects']:
+                # Preserve the owner's reset boundary before removing project
+                # records. Retained conversations are history, not new requests.
+                from .work_eligibility import record_work_reset
+                record_work_reset(memory, conn=conn, reason='project_cleanup', retain_tasks=False)
             for table in plan['graph']['all_tables']:
                 _rows(conn, f'MATCH (n:{table}) DETACH DELETE n')
             # Delete revisions first to leave no orphan generated skill source.

@@ -1,18 +1,18 @@
 # Installation
 
-This guide covers **Pandora Station v0.3.0**. Choose the package for your platform; model weights are separate downloads.
+Choose the **Pandora Station v1.0.0** package for your platform, then follow [Getting started](Getting-Started.md). Model weights are separate downloads. [Earlier v0.3.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) remain available at their existing links.
 
 | Platform | Package and setup |
 | --- | --- |
-| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-Windows-v0.3.0.zip); follow the steps below. |
-| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-macOS-v0.3.0.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
+| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Windows-v1.0.0.zip); follow the steps below. |
+| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-macOS-v1.0.0.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
 | Linux / app running inside WSL | Manual source configuration with a separately installed local model server. The hardware planner detects Linux/WSL; no complete Linux desktop installer is supplied. |
 
-Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-Source-v0.3.0.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. Earlier Windows and Mac release links remain available.
+Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Source-v1.0.0.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. Earlier Windows and Mac release links remain available.
 
 ## Install the Windows package
 
-1. Download the **Windows installer ZIP** from [v0.3.0 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0). GitHub's automatic source ZIP is a different package.
+1. Download the **Windows installer ZIP** from [v1.0.0 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0). GitHub's automatic source ZIP is a different package.
 2. Extract the entire ZIP into a normal local folder.
 3. Run **Pandora.cmd** and choose **Install Pandora Station and its workspace**. Review and accept the software terms and proposed downloads.
 4. If prompted to enable WSL, use **Enable WSL** in the launcher. Windows may request administrator approval and a reboot. Afterwards, choose **Repair an installation**.
@@ -57,7 +57,7 @@ Pandora.cmd -Action repair -InstallRoot "D:\PandoraStation"
 
 **Repair preserves the recorded capacity.** It does not resize an existing disk, and a conflicting `-WorkDiskGiB` is rejected before changing installation records. Choose capacity during a fresh install; back up work before any separate disk migration.
 
-The application's allocation budget defaults to 400 GB. This is an app-managed budget, not an operating-system disk quota. Leave space for model caches and any converted runtime copies in addition to the private workspace disk.
+The application's allocation budget defaults to 400 GB. This is an app-managed budget, not an operating-system disk quota. New profiles and shared-cache acquisitions have separate accounting; the VM has its own allocation. Leave space for model caches and converted runtime copies. See [profiles and storage](Agent-Profiles.md#profiles-and-storage).
 
 ## Choose models and optional capabilities
 
@@ -71,7 +71,7 @@ A **model** supplies the weights used for inference; a **runtime** is the softwa
 | Image or mesh generation | The feature's own compatible models and runtime dependencies, installed separately from the reasoning model. |
 | ARC trials | The optional game environment and a compatible vision setup. Offline modes need cached games; online mode has separate service requirements in [ARC Benchmarks](ARC-Benchmarks.md). |
 
-Selecting a model or saving settings does not download weights. Review any separate runtime-conversion approval and disk estimate. Cached model inference runs locally; explicitly enabled web, messaging and online benchmark features can use the network. Independent activity starts disabled.
+Selecting a model or saving settings does not download weights. Review any separate runtime-conversion approval and disk estimate. Cached model inference runs locally; explicitly enabled web, messaging and online benchmark features can use the network. Independent activity starts disabled, but **Activate** enables it; review **Settings → Activity** for conversation-only use.
 
 ## Run from source
 
@@ -83,13 +83,13 @@ Choose **Open Pandora Station** afterwards, or run this from the source folder:
 .\.venv\Scripts\python.exe main.py
 ```
 
-Source setup installs the desktop Python dependencies. The complete WSL workspace and native inference programs require the installer packet. Do not run the full installer against a source-only checkout that lacks its payloads.
+Source setup installs the desktop Python dependencies. In current source, **Manage agents → Set up sandbox…** can provision an inactive profile's workspace and download its guest software after approval. Close Pandora and use the launcher's profile manager to set up the active profile. The full Windows installer and its bundled native inference programs still require the release packet's payloads; do not run that installer against a source-only checkout.
 
 Some optional voice and mesh packages need separate environments because their dependency versions conflict with the desktop environment. Use the provided setup flows rather than combining their packages into `.venv`. The launcher offers optional stock speech software; model selection and approval remain in the app.
 
 ## Register a cached model
 
-For a local GGUF, place a `model.json` beside its cached files under `user_data/models/custom/<name>/`. A vision-capable registration can look like this:
+For a local GGUF, place a `model.json` beside its cached files under the shared cache's `models/custom/<name>/` directory. Existing installations use `user_data/models/custom/<name>/`; new installations use their station data folder. A vision-capable registration can look like this:
 
 ```json
 {"name":"My model","model":"weights.gguf","projector":"mmproj.gguf"}
@@ -114,4 +114,4 @@ Close this installation before choosing **Repair an installation** from its inst
 
 Deleting memory, model caches or the work disk is not a routine repair step. Back up important work before deliberate cleanup or disk migration.
 
-Next: [Using Pandora Station](Using-Pandora.md).
+Next: [Getting started](Getting-Started.md) · [Practical workflows](Workflows.md) · [Guide home](Home.md).

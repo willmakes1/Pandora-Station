@@ -18,6 +18,14 @@ def operator_command(*command):
     from pandora.workspace_backend import configured_local_operator_argv
     return configured_local_operator_argv(list(command))
 
+def host_data_root():
+    project = Path(__file__).resolve().parents[1]
+    if str(project) not in sys.path:
+        sys.path.insert(0, str(project))
+    from pandora.agent_profiles import startup_paths
+    return startup_paths(project)[0]
+
+
 LAUNCH = '''import os,resource
 resource.setrlimit(resource.RLIMIT_AS,(2*1024**3,2*1024**3))
 resource.setrlimit(resource.RLIMIT_NOFILE,(128,128))
@@ -66,7 +74,7 @@ print(json.dumps({'installed':installed,'offline_runtime_unchanged':True,'networ
     result = subprocess.check_output(operator_command('/usr/bin/python3', '-c', bootstrap),
         input=json.dumps(payload), text=True, encoding='utf8')
     report = json.loads(result)
-    folder = project / 'user_data/arc_environment'
+    folder = host_data_root() / 'arc_environment'
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'competition_runtime.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf8')
     print(json.dumps(report))

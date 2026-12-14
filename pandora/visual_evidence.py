@@ -223,8 +223,42 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
             visit(key)
         return clean, normalizations
 
+    @staticmethod
+    def validate_deferred_memory(value, *, planned_actions=0):
+        """Validate an inert rejected-memory receipt, never its proposed claims.
+
+        Contents may be invalid belief/review data: that is why they are held.
+        Only the host-owned envelope is accepted here. Nothing in it is indexed
+        as a belief, applied as a review, repaired, or scheduled for execution.
+        """
+        if value is None:
+            return None
+        if type(planned_actions) is not int or planned_actions < 1:
+            raise ValueError('Deferred memory requires an independent action decision.')
+        if (not isinstance(value, dict) or set(value) != {
+                'status', 'fields', 'proposed', 'diagnostic', 'source_sha256'}
+                or value.get('status') != 'uncommitted'
+                or not isinstance(value.get('source_sha256'), str)
+                or re.fullmatch(r'[a-f0-9]{64}', value['source_sha256']) is None
+                or not isinstance(value.get('diagnostic'), dict)):
+            raise ValueError('Deferred memory requires a valid uncommitted receipt.')
+        proposed, fields = value.get('proposed'), value.get('fields')
+        if (not isinstance(proposed, dict) or set(proposed) - {'notes', 'belief_updates', 'outcome_review'}
+                or not isinstance(proposed.get('notes'), str)
+                or not set(proposed) & {'belief_updates', 'outcome_review'}
+                or not isinstance(fields, list) or any(not isinstance(key, str) for key in fields)
+                or len(fields) != len(set(fields)) or set(fields) != set(proposed)):
+            raise ValueError('Deferred memory may contain only the declared notes and bookkeeping fields.')
+        try:
+            clean = json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError('Deferred memory must contain finite JSON data.') from exc
+        if clean != value:
+            raise ValueError('Deferred memory must use JSON-native values and string keys.')
+        return clean
+
     def begin_decision(self, notes: str, *, belief_updates=(), prediction=None,
-                       outcome_review=None, planned_actions=0) -> str:
+                       outcome_review=None, planned_actions=0, deferred_memory=None) -> str:
         """Atomically store notes and validated belief revisions before execution.
 
         The caller must validate the entire action/recall decision first. No
@@ -232,6 +266,9 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         """
         if self._current_id is None or not isinstance(notes, str):
             raise ValueError('Start a session and supply textual public decision notes.')
+        deferred_memory = self.validate_deferred_memory(deferred_memory, planned_actions=planned_actions)
+        if deferred_memory is not None and (belief_updates or outcome_review is not None):
+            raise ValueError('Deferred bookkeeping cannot also commit belief updates or an outcome review.')
         updates, normalizations = self._validate_belief_updates(belief_updates)
         prediction, outcome_review = self._validate_prediction_review(
             prediction, outcome_review, planned_actions, updates)
@@ -261,6 +298,8 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         if prepared:
             decision['belief_updates'] = [{key: row[key] for key in ('id', 'revision', 'revision_id')} for row in prepared]
         self._bind_prediction_review(decision, prediction, outcome_review, prepared, planned_actions)
+        if deferred_memory is not None:
+            decision['deferred_memory'] = deferred_memory
         for row in prepared:
             self._rows['belief_revisions'][row['revision_id']] = row
             terms = self._terms(row['claim'] + ' ' + row['scope'])
@@ -359,10 +398,51 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         return {'lifetime': lifetime, 'current': current,
                 'authored_start_id': row.get('start_id'), 'authored_observation_id': row.get('observation_id')}
 
-    def working_memory(self, goal, notes='', *, limit=8, referenced_ids=()):
+    def review_reference_context(self, ids, *, selected_ids=(), offset=0, limit=8):
+        """Page review provenance without promoting it into current focus.
+
+        These are status cards, not additional selected claims. Full claim text
+        and revision history remain in the ordinary exact-lookup archive.
+        """
+        self._nonnegative(offset, 'offset')
+        if type(limit) is not int or limit < 1:
+            raise ValueError('Review reference limit must be a positive page size.')
+        rows = self._rows['beliefs']
+        if (not isinstance(ids, (list, tuple))
+                or any(not isinstance(key, str) or key not in rows for key in ids)):
+            raise ValueError('Review references require existing belief IDs.')
+        if (not isinstance(selected_ids, (list, tuple))
+                or any(not isinstance(key, str) or key not in rows for key in selected_ids)):
+            raise ValueError('Selected review references require existing belief IDs.')
+        unique = list(dict.fromkeys(ids))
+        visible = set(selected_ids)
+        pending = [key for key in unique if key not in visible]
+        page, memo = pending[offset:offset + limit], {}
+        items = []
+        for key in page:
+            row = rows[key]
+            applicable = self.applicability(row)
+            items.append({'id': key, 'revision': row['revision'],
+                'status': row['status'], 'kind': row['kind'], 'verified': False,
+                'applicability': {name: applicable[name] for name in ('lifetime', 'current')},
+                'dependency_review_needed': self.dependency_review(key, _memo=memo)['needed'],
+                'read_full': {'kind': 'beliefs', 'ids': [key], 'limit': 1}})
+        next_offset = offset + len(page) if offset + len(page) < len(pending) else None
+        return {'items': items, 'total': len(pending), 'offset': offset, 'limit': limit,
+                'omitted': len(pending) - len(page), 'next_offset': next_offset,
+                'already_visible_ids': [key for key in unique if key in visible],
+                'read_full': {'kind': 'beliefs', 'ids': pending, 'offset': offset, 'limit': limit}
+                    if pending else None,
+                'next_page': {'kind': 'beliefs', 'ids': pending, 'offset': next_offset, 'limit': limit}
+                    if next_offset is not None else None,
+                'source': 'automatic_review_provenance; not current focus or verified truth'}
+
+    def working_memory(self, goal, notes='', *, limit=8, referenced_ids=(), review_ids=()):
         """Select a small working set from this archive only, retaining full recall.
 
-        Relevance is lexical/citation-based and explicitly not truth scoring.
+        Model-authored current focus precedes lexical matches, not truth scoring.
+        Automatic review provenance never consumes explicit-reference slots;
+        its unselected IDs remain visible in a separate paged status index.
         Never synthesize conclusions or consult evaluator state or other runs.
         """
         self._nonnegative(limit, 'limit')
@@ -375,8 +455,8 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         reviews = {key: self.dependency_review(key, _memo=memo) for key in rows}
         ranked = sorted(rows, key=lambda key: (
             key in explicit,
-            3 * len(goal_terms & self._search_terms['beliefs'][key])
-                + len(focus_terms & self._search_terms['beliefs'][key]),
+            len(goal_terms & self._search_terms['beliefs'][key]),
+            len(focus_terms & self._search_terms['beliefs'][key]),
             int(rows[key]['authored_in_decision'][1:])), reverse=True)
         active = [key for key in ranked if rows[key]['status'] not in ('contradicted', 'retired')
                   and self.applicability(rows[key])['current']]
@@ -385,28 +465,48 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
             if key not in selected and len(selected) < limit:
                 selected.append(key)
                 reasons[key] = reason
-        # Reserve space for goals and dependent plans without allowing either
-        # category to monopolize the entire working set.
+        # References deliberately selected by the model retain first priority,
+        # including inactive claims whose status it needs to inspect.
         for key in ranked:
             if key in explicit:
                 add(key, 'explicit_reference')
+        # Retain one current model-authored anchor per role even when new work
+        # uses different words from old notes. A revision refreshes that anchor;
+        # recency selects focus, never truth. Old-session archive objectives can
+        # still be selected by relevance but are not treated as current focus.
+        latest = sorted(active, key=lambda key: int(rows[key]['authored_in_decision'][1:]), reverse=True)
+        focus = []
+        for kind in ('objective', 'plan', 'observation', 'question'):
+            candidates = [key for key in latest if rows[key].get('kind') == kind
+                          and rows[key].get('start_id') == self._start_id
+                          and (kind != 'observation' or rows[key].get('observation_id') == self._observation_id)]
+            if candidates:
+                key = candidates[0]
+                add(key, 'current_' + kind)
+                if key in selected:
+                    focus.append(key)
+            elif kind != 'observation':
+                for key in [key for key in active if rows[key].get('kind') == kind
+                            and self._search_terms['beliefs'][key] & (goal_terms | focus_terms)][:1]:
+                    add(key, 'relevant_' + kind)
+        # Prefer premises of the selected focus over unrelated lexical filler.
+        # Scope-expired/contradicted premises remain visible as such; selecting
+        # them does not revive them or clear their dependency-review markers.
+        pending, visited = list(selected), set()
+        while pending and len(selected) < limit:
+            key = pending.pop(0)
+            if key in visited:
+                continue
+            visited.add(key)
+            for ref in rows[key].get('depends_on', []):
+                add(ref, 'selected_claim_dependency')
+                if ref in selected and ref not in visited:
+                    pending.append(ref)
         # A historical review backlog must not consume the working set merely
         # because it exists. Relevance comes from the current goal/notes.
         for key in [key for key in active if reviews[key]['needed'] and
                     self._search_terms['beliefs'][key] & (goal_terms | focus_terms)][:2]:
             add(key, 'relevant_dependency_changed')
-        for kind in ('objective', 'plan'):
-            for key in [key for key in active if rows[key].get('kind') == kind and
-                        (key in explicit or self._search_terms['beliefs'][key] & (goal_terms | focus_terms))][:1]:
-                add(key, kind)
-        for key in list(selected):
-            for ref in rows[key].get('depends_on', []):
-                add(ref, 'selected_claim_dependency')
-        for key in active:
-            if rows[key].get('kind') == 'question' and (
-                    self._search_terms['beliefs'][key] & (goal_terms | focus_terms)):
-                add(key, 'relevant_question')
-                break
         for key in active:
             add(key, 'goal_notes_overlap_or_recency')
         closure = set(selected)
@@ -416,7 +516,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                 if ref not in closure:
                     closure.add(ref)
                     pending.append(ref)
-        review_ids = [key for key in ranked if key in closure and reviews[key]['needed']]
+        needed_ids = [key for key in ranked if key in closure and reviews[key]['needed']]
         backlog = [key for key in ranked if key not in closure and reviews[key]['needed']
                    and rows[key]['status'] not in ('contradicted', 'retired')]
         items = [dict(deepcopy(rows[key]), dependency_review=reviews[key],
@@ -431,12 +531,16 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                 item['dependency_review'] = dict(review, reasons=review['reasons'][-4:],
                     reasons_omitted=len(review['reasons']) - 4,
                     read_full={'kind': 'beliefs', 'ids': [item['id']], 'limit': 1})
-        return {'items': items, 'total': len(rows), 'omitted': len(rows) - len(items),
-                'review_needed_ids': review_ids, 'background_review_count': len(backlog),
+        result = {'items': items, 'total': len(rows), 'omitted': len(rows) - len(items),
+                'focus_ids': focus,
+                'review_needed_ids': needed_ids, 'background_review_count': len(backlog),
                 'scope_expired_count': sum(not self.applicability(row)['current'] for row in rows.values()),
                 'background_review_lookup': {'kind': 'beliefs', 'limit': 20},
-                'selection': 'explicit references, dependency changes, objectives/plans, linked premises, lexical relevance; not truth',
+                'selection': 'explicit references, current authored focus, linked premises, dependency changes, goal then notes relevance; not truth',
                 'source': 'current_public_archive_only'}
+        if review_ids:
+            result['review_references'] = self.review_reference_context(review_ids, selected_ids=selected)
+        return result
 
     def summary(self, *, latest_transitions=0, latest_decisions=0, action_usage_limit=20, latest_beliefs=8):
         self._nonnegative(latest_transitions, 'latest_transitions')

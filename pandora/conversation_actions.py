@@ -74,7 +74,7 @@ class ConversationActions:
             defaults = ReflectionPolicy()
             current = self.controller.current()
             policy = replace(defaults, **{key: current.get('reflection_' + key, getattr(defaults, key))
-                for key in ('allow_knowledge', 'allow_learning', 'allow_skills', 'max_activity_seconds')},
+                for key in ('allow_knowledge', 'allow_learning', 'allow_research', 'allow_skills', 'max_activity_seconds')},
                 autonomous_decisions=current.get('autonomous_decisions', True),
                 allow_owner_email=current.get('owner_email_enabled', False))
         if not isinstance(policy, ReflectionPolicy):
@@ -306,6 +306,7 @@ class ConversationActions:
             return execute_mini_task(params, activity_id=step_activity_id(self.activity['id'], workflow_step),
                                      parent_activity_id=self.activity['id'],
                                      cancel=cancel, controller=c, authorize=authorize_workspace_step,
+                                     invocation_source='conversation',
                                      on_sequence_step=lambda step, receipt:
                                          self.workspace_effects.observe('mini_task', step, receipt))
         if action == 'export_draft':

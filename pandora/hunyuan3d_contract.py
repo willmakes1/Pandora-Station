@@ -10,17 +10,22 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / 'user_data'
+try:
+    from .agent_profiles import startup_paths
+except ImportError:  # Standalone model worker.
+    from agent_profiles import startup_paths
+DATA, SHARED_DATA, _PROFILE_ID = startup_paths(ROOT)
 MODEL_DIR = ROOT / 'Hunyuan3D'
 CHECKPOINT = MODEL_DIR / 'model.fp16.ckpt'
 CONFIG = MODEL_DIR / 'config.yaml'
 SOURCE_COMMIT = '82920d643c0dc2f7bfd7255f45f62d386edfe60c'
 SOURCE_ROOT = MODEL_DIR / 'src' / ('hy3dshape-' + SOURCE_COMMIT[:12])   # holds the hy3dshape package
-VENV_PYTHON = ROOT / '.venv-hunyuan3d' / 'Scripts' / 'python.exe'
-CACHE_DIR = DATA / 'models' / 'hunyuan3d'
+VENV_PYTHON = ROOT / '.venv-hunyuan3d' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+CACHE_DIR = SHARED_DATA / 'models' / 'hunyuan3d'
 U2NET_DIR = CACHE_DIR / 'u2net'
 U2NET_FILE = U2NET_DIR / 'u2net.onnx'
 U2NET_SHA256 = '8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491'
@@ -47,7 +52,7 @@ MESH_CHUNKS = {'exclusive': 8000, 'offload': 4000, 'cpu': 8000}
 # ---- Hunyuan3D-2mv: multi-view shape model (Tencent-Hunyuan/Hunyuan3D-2, hy3dgen) ----------------
 # The default mesh model from 2026-12-01. One safetensors file holds the DiT, the shape VAE and the
 # DINOv2 image encoder, so nothing else is fetched at load time.
-MV_ROOT = DATA / 'models' / 'hunyuan3d-2mv'
+MV_ROOT = SHARED_DATA / 'models' / 'hunyuan3d-2mv'
 MV_REPO = 'tencent/Hunyuan3D-2mv'
 MV_REVISION = '3a761b539b29fe4ff64714813aa9560fd66f5de0'
 MV_SOURCE_COMMIT = 'f8db63096c8282cb27354314d896feba5ba6ff8a'       # Tencent-Hunyuan/Hunyuan3D-2 (hy3dgen)
@@ -77,6 +82,16 @@ def mv_files(variant='standard'):
     return folder / 'model.fp16.safetensors', folder / 'config.yaml'
 
 
+def _display_path(path):
+    """Cache storage may be outside the application after profile separation."""
+    path = Path(path)
+    if path.is_relative_to(ROOT):
+        return path.relative_to(ROOT).as_posix()
+    if path.is_relative_to(SHARED_DATA):
+        return 'shared/' + path.relative_to(SHARED_DATA).as_posix()
+    return str(path)
+
+
 def mv_readiness(variant='standard'):
     """Report missing local 2mv pieces without hashing the 4.9 GB weights each time."""
     if variant not in MV_VARIANTS:
@@ -87,7 +102,7 @@ def mv_readiness(variant='standard'):
                         ('hy3dgen source', MV_SOURCE_ROOT / 'hy3dgen' / 'shapegen' / 'pipelines.py'),
                         ('background-removal weights', U2NET_FILE), ('setup profile', MV_PROFILE), ('worker', WORKER)):
         if not path.is_file():
-            missing.append(f'{label} ({path.relative_to(ROOT)})')
+            missing.append(f'{label} ({_display_path(path)})')
     if missing:
         return {'ready': False, 'reason': f'Hunyuan3D-2mv ({variant}) is not set up: missing ' + ', '.join(missing)
                 + '. Download it on the Models page (Hunyuan3D-2mv) or run the Models page Hunyuan3D-2mv setup once; '
@@ -263,7 +278,7 @@ def readiness():
                         ('Hunyuan3D venv', VENV_PYTHON), ('hy3dshape source', SOURCE_ROOT / 'hy3dshape' / 'pipelines.py'),
                         ('background-removal weights', U2NET_FILE), ('setup profile', PROFILE), ('worker', WORKER)):
         if not path.is_file():
-            missing.append(f'{label} ({path.relative_to(ROOT)})')
+            missing.append(f'{label} ({_display_path(path)})')
     if missing:
         return {'ready': False, 'reason': 'Hunyuan3D is not set up: missing ' + ', '.join(missing)
                 + '. Run the Models page Hunyuan3D setup once; inference never downloads.'}

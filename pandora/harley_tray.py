@@ -16,10 +16,10 @@ from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, Q
 
 
 CONTROL_TIPS = {
-    "pause": "Pause Harley's activity and keep saved progress. Owner policy stays unchanged.",
+    "pause": "Pause agent activity and keep saved progress. Owner policy stays unchanged.",
     "sleep": "Stop inference and microphone activity. Keep already loaded models in memory.",
-    "wake": "Wake the controls. Resume configured PC idle work only when owner policy permits; no new tools are granted.",
-    "stop": "Deactivate Harley, stop her owned services and close Pandora Station. Saved work is retained.",
+    "wake": "Wake the controls. Resume configured local activity only when owner policy permits; no new tools are granted.",
+    "stop": "Deactivate the agent, stop its owned services and close Pandora Station. Saved work is retained.",
 }
 CONTROL_LABELS = {"pause": "Pause", "sleep": "Sleep", "wake": "Wake", "stop": "Stop"}
 MODES = {"awake": "Awake", "sleep": "Sleeping", "sleeping": "Sleeping", "paused": "Paused",
@@ -118,7 +118,7 @@ class NodeDiagram(QWidget):
         super().__init__(parent)
         self.nodes = []
         self.setMinimumHeight(126)
-        self.setAccessibleName("Harley observed worker state")
+        self.setAccessibleName("Observed local worker state")
 
     def update_nodes(self, nodes):
         self.nodes = nodes
@@ -133,7 +133,7 @@ class NodeDiagram(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         width = self.width()
-        nodes = self.nodes or [{"label": "Harley on this PC", "state": "Not observed",
+        nodes = self.nodes or [{"label": "Local agent", "state": "Not observed",
                                 "resident": None, "reachable": None, "inference": False}]
         centers = ((QPointF(width * .5, 39),) if len(nodes) == 1 else
                    (QPointF(width * .27, 39), QPointF(width * .73, 39)))
@@ -172,8 +172,9 @@ class HarleyStatusPanel(QWidget):
     def __init__(self, menu, actions, parent=None):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setObjectName("HarleyTrayPanel")
-        self.setWindowTitle("Harley status · Pandora Station")
-        self.setFont(QFont("Segoe UI", 10))
+        self.setWindowTitle("Agent status · Pandora Station")
+        font = QFont(QApplication.font()); font.setPointSize(10)
+        self.setFont(font)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.resize(420, 470)
@@ -198,7 +199,8 @@ class HarleyStatusPanel(QWidget):
         emblem = QLabel()
         emblem.setPixmap(diamond_icon().pixmap(22, 26))
         header.addWidget(emblem)
-        title = QLabel("Harley")
+        title = self.title = QLabel("Agent")
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setObjectName("HarleyTrayTitle")
         header.addWidget(title)
         header.addStretch()
@@ -207,15 +209,15 @@ class HarleyStatusPanel(QWidget):
         header.addWidget(self.mode)
         options = QToolButton()
         options.setText("•••")
-        options.setAccessibleName("Harley controls menu")
-        options.setToolTip("Open Pandora Station and Harley's activity controls")
+        options.setAccessibleName("Agent controls menu")
+        options.setToolTip("Open Pandora Station and agent activity controls")
         options.setMenu(menu)
         options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         header.addWidget(options)
         close = QToolButton()
         close.setText("×")
         close.setAccessibleName("Hide status panel")
-        close.setToolTip("Hide this panel. Harley keeps her current state.")
+        close.setToolTip("Hide this panel without changing agent activity.")
         close.clicked.connect(self.hide)
         header.addWidget(close)
         outer.addLayout(header)
@@ -301,28 +303,36 @@ class HarleyTray:
         self._last_phase = None
         self.icon = diamond_icon()
         window.setWindowIcon(self.icon)
+        if QApplication.instance() is not None:
+            QApplication.instance().setWindowIcon(self.icon)
         self.tray = QSystemTrayIcon(self.icon, window)
-        self.tray.setToolTip("Harley · Pandora Station")
+        self.tray.setToolTip("Agent · Pandora Station")
         self.menu = QMenu(window)
         self.menu.setToolTipsVisible(True)
-        self.menu.setFont(QFont("Segoe UI", 10))
+        font = QFont(QApplication.font()); font.setPointSize(10)
+        self.menu.setFont(font)
         self.menu.setStyleSheet("QMenu { background:#17212D; color:#DBE6EF; border:1px solid #455C70; padding:5px; }"
                                "QMenu::item { padding:8px 22px; border-radius:5px; }"
                                "QMenu::item:selected { background:#304754; }"
                                "QMenu::item:disabled { color:#78899A; }")
         self.actions = {}
         self._action("open", "Open Pandora Station", "Return to Pandora Station.")
-        self._action("avatar", "Show character", "Show or hide Harley on the desktop.", checkable=True)
+        self._action("status", "Show status", "Open the local status panel. Available from the macOS menu bar or system tray.")
+        self._action("avatar", "Show character", "Show or hide the agent character on the desktop.", checkable=True)
         self.menu.addSeparator()
         for name in ("pause", "sleep", "wake"):
             self._action(name, CONTROL_LABELS[name], CONTROL_TIPS[name])
         self.menu.addSeparator()
         self._action("stop", CONTROL_LABELS["stop"], CONTROL_TIPS["stop"])
         self.panel = HarleyStatusPanel(self.menu, self.actions, window)
+        # On macOS a tray with a menu may consume the ordinary click event.
+        # A real menu action keeps the status panel reachable on every platform.
+        self.callbacks['status'] = self.toggle_panel
         self.shortcut = QShortcut(QKeySequence("Ctrl+Shift+H"), window)
         self.shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
         self.shortcut.activated.connect(self.toggle_panel)
-        self.actions["open"].setToolTip("Return to Pandora Station. Ctrl+Shift+H toggles this status panel while Pandora Station is focused.")
+        self.shortcut_label = self.shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
+        self.actions["open"].setToolTip("Return to Pandora Station. " + self.shortcut_label + " toggles this status panel while Pandora Station is focused.")
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._activated)
         self.timer = QTimer(window)
@@ -394,9 +404,14 @@ class HarleyTray:
         if phase != self._last_phase:
             self.history.append({"time": datetime.now().strftime("%H:%M"), "text": state["phase"]})
             self._last_phase = phase
-        self.tray.setToolTip("Harley · Pandora Station\n" + state["phase"][:65] + "\nCtrl+Shift+H: status")
+        field = getattr(self.window, 'persona_name', None)
+        name = field.text().strip() if field is not None else 'Agent'
+        name = name or 'Agent'
+        self.panel.title.setText(name)
+        self.panel.setWindowTitle(name + ' status · Pandora Station')
+        self.tray.setToolTip(name + " · Pandora Station\n" + state["phase"][:65] + "\n" + self.shortcut_label + ": status")
         for name, action in self.actions.items():
-            action.setEnabled(name in self.callbacks and (not state["busy"] or name in {"open", "review", "avatar", "stop"}))
+            action.setEnabled(name in self.callbacks and (not state["busy"] or name in {"open", "status", "review", "avatar", "stop"}))
         self.actions["avatar"].setChecked(state["avatar_visible"])
         for name, button in self.panel.buttons.items():
             button.setEnabled(self.actions[name].isEnabled())
@@ -538,6 +553,7 @@ class ControllerTrayBridge(QObject):
         for node in nodes:
             if node.get("id") != "pc":
                 continue
+            node['label'] = 'Local agent'
             # Settle an existing PC pause/sleep receipt only after it actually
             # drains. Do not replace errors or the deferred Stop receipt.
             if (state["mode"] in {"sleep", "paused"} and node.get("ok") is True and

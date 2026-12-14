@@ -7,7 +7,8 @@ import socket
 
 
 def offline_environment() -> dict[str, str]:
-    env = os.environ.copy()
+    from .config import profile_environment
+    env = profile_environment()
     env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1")
     return env

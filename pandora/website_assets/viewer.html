@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Saved 3D artifact</title>
+<style>
+html,body{margin:0;height:100%;background:#102640;color:#eef6ff;font:14px Arial,sans-serif}body{display:grid;grid-template-rows:auto 1fr auto}header,footer{padding:10px 14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}header{border-bottom:1px solid #38526d}button{background:#173451;color:inherit;border:1px solid #6081a2;padding:7px 11px;border-radius:3px;font:inherit}button[aria-pressed=true]{background:#365b7f}#stage{position:relative;min-height:220px;overflow:hidden}canvas{display:block;width:100%;height:100%;touch-action:none}footer{font-size:12px;color:#adc5de}#message{position:absolute;left:16px;top:16px;max-width:90%;pointer-events:none}button:focus-visible{outline:2px solid #76bbff;outline-offset:2px}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script></head>
+<body><header><span>Saved 3D artifact</span><button id="home" type="button">Reset view</button><button id="wire" type="button" aria-pressed="false">Wireframe</button><button id="play" type="button" hidden aria-pressed="false">Play animation</button></header><div id="stage"><div id="message" role="status">Loading local model…</div></div><footer>Drag to orbit · Scroll to zoom · Local GLB only</footer>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from './vendor/controls/OrbitControls.js';
+import {GLTFLoader} from './vendor/loaders/GLTFLoader.js';
+const stage=document.getElementById('stage'),message=document.getElementById('message');
+let renderer,scene,camera,controls,mixer,playing=false,visible=true,framePending=false;
+try {
+ const asset=new URLSearchParams(location.search).get('asset')||'';
+ if(!/^artifacts\/[a-f0-9]{24}\/[A-Za-z0-9._-]+\.glb$/i.test(asset))throw Error('This viewer needs an explicitly listed GLB artifact.');
+ renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));stage.append(renderer.domElement);
+ scene=new THREE.Scene();camera=new THREE.PerspectiveCamera(40,1,.01,10000);controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=false;
+ scene.add(new THREE.HemisphereLight(0xffffff,0x35415d,2.2));const key=new THREE.DirectionalLight(0xffffff,3);key.position.set(4,7,5);scene.add(key);
+ const manager=new THREE.LoadingManager();manager.setURLModifier(url=>{if(url.startsWith('blob:')||url.startsWith('data:'))return url;throw Error('External model resources are disabled. Export a self-contained GLB.');});
+ const response=await fetch(asset,{credentials:'omit'});if(!response.ok)throw Error('The saved model is currently unavailable.');
+ const bytes=await response.arrayBuffer();const model=await new GLTFLoader(manager).parseAsync(bytes,'');scene.add(model.scene);
+ const box=new THREE.Box3().setFromObject(model.scene),center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
+ if(box.isEmpty()||![...center.toArray(),...size.toArray()].every(Number.isFinite))throw Error('No finite visible geometry was found.');
+ const distance=Math.max(size.x,size.y,size.z,.01)*2.2;
+ function reset(){controls.target.copy(center);camera.position.copy(center).add(new THREE.Vector3(distance*.65,distance*.4,distance));camera.near=Math.max(distance/10000,.0001);camera.far=distance*100;camera.updateProjectionMatrix();controls.update();draw();}
+ function draw(){if(!visible||framePending)return;framePending=true;requestAnimationFrame(()=>{framePending=false;renderer.render(scene,camera);});}
+ new ResizeObserver(()=>{const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/Math.max(h,1);camera.updateProjectionMatrix();draw();}).observe(stage);
+ controls.addEventListener('change',draw);document.getElementById('home').onclick=reset;
+ let wire=false;document.getElementById('wire').onclick=e=>{wire=!wire;e.currentTarget.setAttribute('aria-pressed',String(wire));model.scene.traverse(o=>{if(o.isMesh)for(const material of Array.isArray(o.material)?o.material:[o.material])material.wireframe=wire;});draw();};
+ if(model.animations.length){mixer=new THREE.AnimationMixer(model.scene);mixer.clipAction(model.animations[0]).play();const play=document.getElementById('play');play.hidden=false;play.onclick=()=>{playing=!playing;play.setAttribute('aria-pressed',String(playing));play.textContent=playing?'Pause animation':'Play animation';};}
+ const clock=new THREE.Clock();renderer.setAnimationLoop(()=>{const elapsed=Math.min(clock.getDelta(),.1);if(playing&&visible){mixer.update(elapsed);renderer.render(scene,camera);}});
+ new IntersectionObserver(entries=>{visible=entries[0].isIntersecting;if(visible)draw();}).observe(stage);
+ document.addEventListener('visibilitychange',()=>{visible=!document.hidden;if(visible)draw();});
+ reset();message.textContent='';
+ window.addEventListener('pagehide',()=>{renderer.setAnimationLoop(null);controls.dispose();renderer.dispose();});
+}catch(error){message.textContent=error.message||'The model could not be displayed. The original file is still downloadable.';}
+</script></body></html>

@@ -14,8 +14,8 @@ def main():
     if not (root / 'pandora/config.py').is_file():
         raise ValueError('Not an installed Pandora application.')
     sys.path.insert(0, str(root))
-    from pandora.config import DATA, load_settings, save_settings
-    if DATA.resolve() != root / 'user_data':
+    from pandora.config import ROOT, DATA, load_settings, save_settings
+    if ROOT.resolve() != root:
         raise ValueError('Imported another installation; refusing to write settings.')
     path = DATA / 'settings.json'
     if path.exists():

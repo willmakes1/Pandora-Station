@@ -53,13 +53,21 @@ def _local(value, *, directory: bool) -> Path:
     return path
 
 
-def _group(portrayal: str) -> str:
-    value = portrayal.casefold()
-    primary = "primary" in value
-    classic = "secondary" in value or bool(re.search(r"\bclassic\b", value))
-    if "other" in value or primary == classic:
+def portrayal_group(portrayal: str) -> str:
+    """Neutral dataset groups; generic legacy category labels remain readable.
+
+    Labels containing both categories are intentionally unassigned. No person's
+    name or agent identity determines a training group.
+    """
+    words = set(re.findall(r"[a-z]+", str(portrayal).casefold()))
+    primary = bool(words & {"primary", "animated"})
+    secondary = bool(words & {"secondary", "classic"})
+    if primary == secondary:
         return "other"
     return "primary" if primary else "secondary"
+
+
+_group = portrayal_group
 
 
 def _signature(value: dict) -> str:
@@ -107,7 +115,7 @@ class TrainingPlanner:
         import numpy as np
         import soundfile as sf
         if isinstance(classic_percent, bool) or not isinstance(classic_percent, (int, float)) or not math.isfinite(classic_percent) or not 0 <= classic_percent <= 100:
-            raise TrainingError("Secondary sampling percentage must be between 0 and 100.")
+            raise TrainingError("Classic sampling percentage must be between 0 and 100.")
         if device not in ("cpu", "cuda"):
             raise TrainingError("Select cpu or cuda explicitly; there is no automatic CPU fallback.")
         from .gpu_devices import validate_selector

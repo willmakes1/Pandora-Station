@@ -11,9 +11,71 @@ def _size(value):
     return len(json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False))
 
 
+def eligible_planning_context(memory, context):
+    """Remove retired task injections before inference, including saved resumes.
+
+    This only projects automatic context. Historical reads, knowledge, skills
+    and their source records remain available through their ordinary tools.
+    """
+    from .work_eligibility import eligibility_context
+    from .goal_review import _goal_candidate_context, review_context
+    current = eligibility_context(memory)
+    if not current.get('reset_at') and not current.get('restricted_work'):
+        return context
+    state = context.get('goal_reconsideration') or {}
+    agenda = memory.current_agenda()
+    projected = dict(context, work_eligibility=current)
+    if context.get('work_eligibility') != current or 'eligible_activity_ids' not in state:
+        # Resume snapshots may predate a new hold/reset. Recheck host metadata,
+        # rather than treating a saved prompt's allow-list as current authority.
+        history = memory.list_activities(limit=64)
+        eligibility = (eligibility_context(memory, limit=None)
+            if current.get('restricted_count', 0) > len(current.get('restricted_work', ())) else current)
+        state = review_context(agenda, projected, history[:8], memory.goal_changes(),
+                               candidate_history=history, eligibility=eligibility)
+        projected['goal_reconsideration'] = state
+    allowed = set(state['eligible_activity_ids'])
+    projected = _goal_candidate_context(projected, state, agenda)
+    for key in ('workspace_inspections', 'recent_activities', 'recent_reflections'):
+        if key in projected:
+            rows = [row for row in projected[key] if row.get('activity_id') in allowed]
+            if rows:
+                projected[key] = rows
+            else:
+                projected.pop(key)
+    for key in ('inspection_result', 'last_plan_rejection', 'previous_rest', 'last_full_skill_read',
+                'recent_skill_run', 'routine_read', 'accepted_project_handoff'):
+        if key in projected and projected[key].get('activity_id') not in allowed:
+            projected.pop(key)
+    recovery = projected.get('design_recovery')
+    if recovery:
+        rows = [row for row in recovery.get('observations', ())
+                if row.get('activity_ids') and all(identifier in allowed for identifier in row['activity_ids'])]
+        if rows:
+            projected['design_recovery'] = dict(recovery, observations=rows)
+        else:
+            projected.pop('design_recovery')
+    for key in ('agenda_progress', 'referenced_task_handoffs'):
+        value = projected.get(key)
+        if value:
+            projected[key] = dict(value)
+            for field in ('records', 'source_reads', 'unchanged_saves'):
+                if field in value:
+                    projected[key][field] = [row for row in value[field] if row.get('activity_id') in allowed]
+    visuals = projected.get('visual_projects')
+    selected = (visuals or {}).get('current_project') or {}
+    if selected:
+        from .project_image_request import _named
+        if not _named(agenda.get('text', ''), selected.get('id', '')):
+            projected['visual_projects'] = {key: value for key, value in visuals.items() if key != 'current_project'}
+    return projected
+
+
 def planning_evidence(context, *, compact=False):
     """Page older design inspections, retaining current facts and full read links."""
     from .working_record import compact_working_record
+    from .activity_context import compact_saved_observations
+    context = compact_saved_observations(context)
     project = (context.get('visual_projects', {}).get('current_project') or {}).get('id')
     if not project:
         return compact_working_record(context) if compact else context
@@ -95,11 +157,11 @@ def draft_planning_context(context):
     """Prepare the saved-work decision without duplicating its underlying read or tool catalog."""
     keep = ('draft_followthrough', 'working_agenda_id', 'question_state', 'current_speaker',
             'creator_mission', 'knowledge_claims', 'expert_library', 'agenda_progress', 'skills', 'source_messages',
-            'saved_skill_tests', 'background_skill_work', 'goal_reconsideration', 'historical_recall',
+            'saved_skill_tests', 'background_skill_work', 'goal_reconsideration', 'historical_recall', 'work_eligibility',
             'recent_activities', 'recent_reflections', 'activity_outcome', 'inspection_result',
             'creative_workflows', 'self_architecture', 'self_inspection', 'last_plan_rejection',
             'workspace_receipts', 'workspace_inspections', 'workspace_inspection_index', 'workspace_runs', 'workspace_scene_revisions',
-            'design_followthrough', 'visual_projects', 'design_recovery', 'improvement_experiments', 'referenced_task_handoffs')
+            'design_followthrough', 'visual_projects', 'design_recovery', 'improvement_experiments', 'referenced_task_handoffs', 'active_research')
     focused = {key: context[key] for key in keep if key in context}
     # Avoid repeating the source body of the draft whose review is already in
     # focus; unrelated inspections/test outcomes still inform the next action.
@@ -335,8 +397,12 @@ def _agenda_receipt(activity):
         from .tool_outcomes import inspection_outcome, prompt_inspection_evidence
         observed = inspection_outcome(plan, result)
         if observed:
-            receipt = {'action': action, 'activity_id': identifier, **{k: observed[k] for k in
-                        ('section', 'status', 'id', 'source_complete', 'record_count') if k in observed}}
+            # Keep the validated selection and continuation, without retaining
+            # row contents or reconstructing a cursor from an unchecked offset.
+            receipt = {'action': action, 'activity_id': identifier, **{k: deepcopy(observed[k]) for k in
+                        ('section', 'status', 'id', 'source_complete', 'record_count',
+                         'pointer', 'view', 'fields', 'offset', 'offset_unit',
+                         'record_values_complete', 'next_read') if k in observed}}
             if observed.get('section') == 'drafts' and observed.get('source_complete'):
                 inspected = prompt_inspection_evidence(plan, result)
                 record = inspected.get('record') or {}
@@ -532,6 +598,9 @@ def reviewed_skill_evidence(activity, *, max_chars=6000):
 
 
 def latest_inspection_evidence(activity, outcome=None, *, max_chars=6000, history=()):
+    if max_chars == 0:
+        from .reflection import MAX_PLAN_CHARS
+        max_chars = MAX_PLAN_CHARS
     if activity.get('status') != 'completed':
         return None
     from .self_inspection import inspection_call

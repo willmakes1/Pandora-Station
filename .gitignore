@@ -6,6 +6,10 @@ __pycache__/
 .run/
 .env*
 user_data/
+profiles/
+agent_profiles/
+backups/
+*.pandora-agent
 models/
 download-cache/
 distribution/output/

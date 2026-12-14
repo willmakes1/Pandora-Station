@@ -8,11 +8,31 @@ except ImportError:
 
 MAX_TEXT_CHARS = 16 * 1024**2
 MAX_READ_LINES = 200
+DEFAULT_FILE_READ_CHARS = 32000
+MIN_FILE_READ_CHARS = 1000
+MAX_FILE_READ_CHARS = 262144
+
+
+def text_limit_schema(operation):
+    try:
+        from .limits_policy import page_limit_schema
+    except ImportError:
+        from limits_policy import page_limit_schema
+    if operation in {'read', 'inspect_artifact'}:
+        return page_limit_schema('workspace_read_chars', default=DEFAULT_FILE_READ_CHARS, maximum=MAX_FILE_READ_CHARS,
+            description='Page size; omit for the operator setting. Characters for read, bytes for inspect_artifact. Follow the returned cursor for larger files.')
+    if operation == 'read_web':
+        return page_limit_schema('web_read_chars', default=4000, maximum=5000)
+    return page_limit_schema('guide_read_chars', default=3000, maximum=5000)
 
 WORKSPACE_REGISTRY = {'list': {'required': (),
           'optional': ('offset', 'limit'),
           'purpose': 'list saved text/source files in the sandbox workspace',
           'host_only': False},
+ 'market_research': {'required': ('payload',), 'optional': (), 'host_only': True,
+                     'purpose': 'read public Polymarket US listings, rules and books; capture sourced observations into task research without trading'},
+ 'research': {'required': ('payload',), 'optional': (), 'host_only': True,
+              'purpose': 'create a research workspace with payload mode=create; save evidence, assess, rank, verify and export reports'},
  'blender_help': {'required': (),
                   'optional': ('offset', 'limit'),
                   'purpose': 'read the installed Blender API/workspace guide; documentation only',
@@ -111,8 +131,8 @@ WORKSPACE_REGISTRY = {'list': {'required': (),
                 'purpose': 'research Blender/CAD/Python techniques, exact errors, official documentation or public topics online; read-only search, no account actions',
                 'host_only': True},
  'read_web': {'required': ('url',),
-              'optional': ('offset', 'limit', 'find'),
-              'purpose': 'read public HTTPS documentation/source with preserved code, optional find text or URL section anchor, provenance and pagination',
+              'optional': ('offset', 'limit', 'find', 'snapshot_id', 'refresh', 'json_pointer', 'fields'),
+              'purpose': 'read public HTTPS source with stable snapshot pagination; optionally project whole JSON records instead of character slices',
               'host_only': True},
  'audit_project': {'required': (),
                    'optional': ('path', 'area', 'kind', 'offset', 'limit'),
@@ -144,7 +164,7 @@ WORKSPACE_REGISTRY.update({
  'benchmark_report': {'required': ('payload',), 'optional': (), 'host_only': True,
                       'purpose': 'read or compare saved benchmark metrics and configuration for optional self-improvement evaluation; list/read/compare, no game images, notes, hints, model execution or agenda changes'},
  'harness': {'required': ('payload',), 'optional': (), 'host_only': True,
-             'purpose': 'inspect/edit versioned Kanban tasks and executable workflow graphs; list, save_task, save_workflow, focus_task, run and continue use saved IDs/revisions; execution uses ordinary sandbox tools and durable checkpoints'},
+             'purpose': 'share versioned Kanban tasks and workflow graphs with the user; inspect, edit, fork, archive or restore history; ordinary tool permissions and pinned execution checkpoints remain in force'},
  'action_sequence': {'required': ('payload',), 'optional': (), 'host_only': True,
                      'purpose': 'execute chosen existing workspace operations in order without model calls between them; durable checkpoints, status and continuation preserve completed steps; no fixed operation-count limit'},
  'visual_interact': {'required': ('command',), 'optional': ('environment','goal','interaction_id'), 'host_only': True,
@@ -177,11 +197,16 @@ for _operation, (_purpose, _required, _optional) in BROWSER_OPERATIONS.items():
 
 
 def browser_schema(operation):
+    try:
+        from .limits_policy import page_limit_schema
+    except ImportError:
+        from limits_policy import page_limit_schema
     fields = {
         'operation': {'const': operation}, 'url': {'type': 'string', 'minLength': 1, 'maxLength': 16384},
         'analyze': {'type': 'boolean', 'description': 'Use current local vision routing to review the screenshot; defaults true on open, false on observe.'},
         'goal': {'type': 'string', 'maxLength': 16000},
-        'offset': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 16000},
+        'offset': {'type': 'integer', 'minimum': 0},
+        'limit': page_limit_schema('browser_read_chars', default=4000, maximum=16000),
         'element_offset': {'type': 'integer', 'minimum': 0}, 'element_limit': {'type': 'integer', 'minimum': 1, 'maximum': 200},
         'source': {'type': 'boolean'}, 'source_kind': {'enum': ['html', 'css', 'js']},
         'resource_id': {'type': 'string'}, 'element_id': {'type': 'string', 'minLength': 1},
@@ -203,6 +228,13 @@ def browser_schema(operation):
 
 
 def operation_schema(operation):
+    if operation in {'research', 'market_research'}:
+        from .research_tools import payload_schema
+        return {'type': 'object', 'properties': {'operation': {'const': operation},
+                'payload': {'type': 'string', 'minLength': 2,
+                    'description': 'JSON request. Read tool_help for modes and exact fields; no trades or automatic phase changes.',
+                    'contentMediaType': 'application/json', 'contentSchema': payload_schema(operation)}},
+                'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation in BROWSER_OPERATIONS:
         return browser_schema(operation)
     if operation == 'benchmark_report':
@@ -211,7 +243,7 @@ def operation_schema(operation):
                 'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation == 'harness':
         return {'type': 'object', 'properties': {'operation': {'const': 'harness'},
-                'payload': {'type': 'string', 'description': 'JSON with mode=list|save_task|save_workflow|run|continue. List takes kind=tasks|workflows|runs and optional id/offset/limit. Save takes fields and expected_revision. Run/continue takes id and revision. Read tool_help harness for graph fields.'}},
+                'payload': {'type': 'string', 'description': 'JSON with mode=list|history|save_task|save_workflow|fork_workflow|restore_revision|focus_task|handoff|run|continue. Read tool_help harness for shared ownership, archive/restore, pinned revisions and run bindings.'}},
                 'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation in DOCUMENT_OPERATIONS:
         return document_schema(operation)
@@ -232,11 +264,19 @@ def operation_schema(operation):
     if operation in FABRICATION_OPERATIONS:
         return fabrication_schema(operation)
     if operation == 'tool_help':
+        try:
+            from .limits_policy import page_limit_schema
+        except ImportError:
+            from limits_policy import page_limit_schema
         return {'type': 'object', 'properties': {
             'operation': {'enum': ['tool_help']},
-            'id': {'type': 'string', 'pattern': '^[a-z_]+$', 'minLength': 1, 'maxLength': 80},
+            'id': {'type': 'string', 'pattern': '^[a-z_]+$', 'minLength': 1, 'maxLength': 80,
+                   'description': 'Exact workspace operation or vm_ route; the Pandora host also accepts exact top-level action IDs. Documentation only.'},
+            'mode': {'type': 'string', 'pattern': '^[A-Za-z][A-Za-z0-9_-]*$', 'minLength': 1, 'maxLength': 80,
+                     'description': 'Optional exact declared payload mode to document, e.g. research/create. Host documentation only; never executes it.'},
             'offset': {'type': 'integer', 'minimum': 0},
-            'limit': {'type': 'integer', 'minimum': 1, 'maximum': 5000}},
+            'limit': page_limit_schema('guide_read_chars', default=12000, maximum=24000,
+                description='Characters per page. Native guest guides use smaller default pages. Follow next_offset.')},
             'required': ['operation', 'id'], 'additionalProperties': False}
     if operation in BLENDER_SCENE_OPERATIONS:
         return blender_scene_schema(operation)
@@ -279,10 +319,23 @@ def operation_schema(operation):
         'url': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
         'find': {'type': 'string', 'minLength': 1, 'maxLength': 300,
                  'description': 'Case-insensitive literal text to locate at or after offset; not a regular expression.'},
+        'snapshot_id': {'type': 'string', 'pattern': '^[0-9a-f]{64}$',
+                        'description': 'Observed immutable in-memory response ID. Continuations retain it; unavailable snapshots fail without re-fetching.'},
+        'refresh': {'type': 'boolean', 'description': 'Fetch a fresh response instead of the URL cache; incompatible with snapshot_id.'},
+        'json_pointer': {'type': 'string', 'maxLength': 1000,
+                         'description': 'RFC 6901 pointer to an array; empty string selects root. offset/limit then count whole records (limit<=100, default50), not characters. Incompatible with find.'},
+        'fields': {'type': 'array', 'minItems': 1, 'maxItems': 32, 'uniqueItems': True,
+                   'items': {'type': 'string', 'minLength': 1, 'maxLength': 200},
+                   'description': 'Top-level keys to retain in each JSON object record; requires json_pointer. Missing keys are explicitly listed. Decimal JSON numbers remain exact strings.'},
         'offset': {'type': 'integer', 'minimum': 0, 'maximum': 2**63-1},
         'limit': {'type': 'integer', 'minimum': 1,
                   'maximum': (MAX_READ_LINES if operation == 'read_lines' else
-                              100 if operation in {'list', 'list_artifacts', 'web_search', 'audit_project'} else 5000)},
+                              100 if operation in {'list', 'list_artifacts', 'web_search', 'audit_project'} else
+                              MAX_FILE_READ_CHARS if operation in {'read', 'inspect_artifact'} else 5000),
+                  'description': ('Page size, capped by the operator File read size setting (default 32000). '
+                                  'Omit for the configured size; request less for a focused section. '
+                                  'Characters for read; bytes for inspect_artifact. Follow next_offset.'
+                                  if operation in {'read', 'inspect_artifact'} else 'Maximum items in this page.')},
         'args': {'type': 'array', 'items': {'type': 'string'},
                  'description': 'Arguments passed only to the script, never runner settings. For scene-aware runs, '
                                 'scene_input, expected_scene_sha256 and scene_output are reserved top-level JSON fields; '
@@ -295,18 +348,39 @@ def operation_schema(operation):
         'timeout_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 2**31-1},
     }
     required = ['operation', *WORKSPACE_REGISTRY[operation]['required']]
+    if operation not in {'read_lines', 'list', 'list_artifacts', 'web_search', 'audit_project'}:
+        fields['limit'] = text_limit_schema(operation)
     names = [*required, *WORKSPACE_REGISTRY[operation]['optional']]
     # A fixed order made a later field impossible once scene_output was written, so its value swallowed
     # '","timeout_seconds":900' and the run was rejected. Run options may come in any order.
-    return {'type': 'object', 'properties': {name: fields[name] for name in names},
-            'required': required, 'additionalProperties': False,
-            **({'x-pandora-any-order': True} if operation in RUN_OPERATIONS else {})}
+    schema = {'type': 'object', 'properties': {name: fields[name] for name in names},
+              'required': required, 'additionalProperties': False,
+              **({'x-pandora-any-order': True} if operation in RUN_OPERATIONS else {})}
+    if operation == 'read_web':
+        # Full branches keep the generated grammar and runtime schema aligned:
+        # record counts are not character counts, and a pin cannot refresh.
+        # Retain the top-level field catalog for existing documentation readers.
+        variants = []
+        for records in (False, True):
+            for pinned in (False, True):
+                required_fields = [*required, *(['snapshot_id'] if pinned else []),
+                                   *(['json_pointer'] if records else [])]
+                optional_fields = ['offset', 'limit', *(['fields'] if records else ['find']), 'refresh']
+                properties = {name: fields[name] for name in (*required_fields, *optional_fields)}
+                properties['limit'] = ({'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 50}
+                                       if records else text_limit_schema('read_web'))
+                if pinned:
+                    properties['refresh'] = {'type': 'boolean', 'enum': [False]}
+                variants.append({'type': 'object', 'properties': properties,
+                                 'required': required_fields, 'additionalProperties': False})
+        schema['anyOf'] = variants
+    return schema
 
 
 # Fixed host-side image history operations; no arbitrary host filesystem access.
 WORKSPACE_REGISTRY.update(DOCUMENT_OPERATIONS)
-WORKSPACE_REGISTRY['tool_help'] = {'required': ('id',), 'optional': ('offset', 'limit'),
-    'host_only': False, 'purpose': 'Read the exact registered workspace operation schema by id; documentation only, never a filesystem path or execution permission. Follow next_offset for remaining text.'}
+WORKSPACE_REGISTRY['tool_help'] = {'required': ('id',), 'optional': ('mode', 'offset', 'limit'),
+    'host_only': False, 'purpose': 'Read exact registered tool documentation by id: workspace operation/vm_ route, or host top-level action. Optional mode selects one declared payload schema on the host. Documentation only, never execution permission. Follow next_offset for remaining text.'}
 
 try:
     from .design_contract import DESIGN_OPERATIONS, design_schema

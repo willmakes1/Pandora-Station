@@ -88,6 +88,24 @@ def _total(rows, key):
             'recorded_sum': sum(available), 'recorded_rows': len(available), 'missing_rows': len(rows) - len(available)}
 
 
+def _decision_efficiency(row, segment):
+    """Describe each observed segment, including failed/incomplete visits."""
+    attempt = _number(row, 'level_attempt')
+    known = attempt is not None and attempt >= 1 and attempt.is_integer()
+    measures = {key: _number(row, key) if known else None
+                for key in ('moves', 'decision_calls', 'inference_seconds')}
+    def ratio(numerator, denominator):
+        a, b = measures[numerator], measures[denominator]
+        return a / b if a is not None and b is not None and b > 0 else None
+    outcome = row.get('outcome')
+    return {'segment': segment, 'boundary_known': known,
+        'outcome': outcome if outcome in {'completed', 'reset', 'loss', 'incomplete', 'error', 'running'} else 'unknown',
+        **measures,
+        'moves_per_decision': ratio('moves', 'decision_calls'),
+        'inference_seconds_per_decision': ratio('inference_seconds', 'decision_calls'),
+        'inference_seconds_per_move': ratio('inference_seconds', 'moves')}
+
+
 def _configuration(saved):
     profiles = {}
     for name, profile in saved.get('profiles', {}).items():
@@ -144,8 +162,13 @@ def report(ident, *, root=None):
             'outcomes': {outcome: sum(r.get('outcome') == outcome for r in rows)
                          for outcome in ('completed', 'reset', 'loss', 'incomplete', 'error', 'running')},
             'moves': _total(rows, 'moves')['total'], 'seconds': _total(rows, 'elapsed_seconds')['total'],
-            'coverage': {key: _total(rows, key) for key in ('moves', 'total_actions', 'elapsed_seconds', 'inference_seconds')},
+            'coverage': {key: _total(rows, key) for key in ('moves', 'total_actions', 'decision_calls', 'elapsed_seconds', 'inference_seconds')},
+            'decision_efficiency': [_decision_efficiency(row, index) for index, row in enumerate(rows, 1)],
+            'efficiency_measurement': 'Per recorded level segment, including resets and incomplete visits. '
+                'Descriptive ratios, not scores or proof of solution quality. Unknown boundaries, missing inputs '
+                'and zero denominators yield null; zero moves is not a successful completion.',
             'completed_moves': [v for r in complete if (v := _number(r, 'moves')) is not None],
+            'completed_decision_calls': [v for r in complete if (v := _number(r, 'decision_calls')) is not None],
             'completed_seconds': [v for r in complete if (v := _number(r, 'elapsed_seconds')) is not None]}
         level_metrics.append(entry)
     counts = {}

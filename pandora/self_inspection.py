@@ -17,6 +17,19 @@ MAX_RESULT_CHARS = 5500
 SOURCE_PAGE_CHARS = 3000
 
 
+def _result_budget():
+    from .limits_policy import limit_value
+    value = limit_value('self_result_chars')
+    return float('inf') if value is None else value
+
+
+def _source_budget(section=''):
+    from .limits_policy import limit_value, limit_mode
+    if section in {'tools', 'architecture'} and limit_mode('self_source_chars') == 'default':
+        return 4000
+    return limit_value('self_source_chars')
+
+
 def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
@@ -32,16 +45,17 @@ def normalize_self_read(params):
 
 def validate_self_read(params):
     params = normalize_self_read(params)
-    if not isinstance(params, dict) or set(params) - {'section', 'query', 'id', 'offset', 'limit', 'pointer', 'compare_to', 'view'} or 'section' not in params:
-        raise ValueError('Self inspection requires section and only query, id, offset, limit, pointer, compare_to and view options.')
+    if not isinstance(params, dict) or set(params) - {'section', 'query', 'id', 'offset', 'limit', 'pointer', 'compare_to', 'view', 'fields'} or 'section' not in params:
+        raise ValueError('Self inspection requires section and only query, id, offset, limit, pointer, compare_to, view and fields options.')
     section = params['section']
     if not isinstance(section, str) or section not in SECTIONS:
         raise ValueError('Unknown self-inspection section.')
     result = {'section': section, 'query': params.get('query', ''), 'id': params.get('id', ''),
               'offset': params.get('offset', 0), 'limit': params.get('limit', 5)}
-    for key, maximum in (('query', 300), ('id', 140)):
+    from .limits_policy import limit_value
+    for key, maximum in (('query', limit_value('query_chars')), ('id', 140)):
         value = result[key]
-        if not isinstance(value, str) or len(value) > maximum or any(ord(c) < 32 and c not in '\n\r\t' for c in value):
+        if not isinstance(value, str) or maximum is not None and len(value) > maximum or any(ord(c) < 32 and c not in '\n\r\t' for c in value):
             raise ValueError(f'{key} must be text of at most {maximum} characters.')
     if result['id'] and not re.fullmatch(r'[A-Za-z0-9_.:-]{1,140}', result['id']):
         raise ValueError('Self inspection accepts data identifiers, never paths or URLs.')
@@ -66,10 +80,19 @@ def validate_self_read(params):
             raise ValueError('Configuration comparison needs two distinct exact ids, offset0 and no query; pointer optionally selects the same field in both.')
         result['compare_to'] = other
     if 'view' in params:
-        if (params['view'] != 'fields' or section not in {'configuration', 'activities', 'work_items', 'harness_workflows', 'harness_runs'} or not result['id']
-                or 'pointer' in params or 'compare_to' in params):
-            raise ValueError('view=fields needs one exact configuration or activity id, without pointer or compare_to.')
-        result['view'] = 'fields'
+        if (not isinstance(params['view'], str) or params['view'] not in {'fields', 'records'} or section not in {'configuration', 'activities', 'work_items', 'harness_workflows', 'harness_runs'} or not result['id']
+                or 'compare_to' in params
+                or params['view'] == 'records' and result['query']):
+            raise ValueError('view=fields discovers paths (pointer optionally scopes the search); view=records pages values without query. Both need an exact record id and cannot use compare_to.')
+        result['view'] = params['view']
+    if 'fields' in params:
+        fields = params['fields']
+        if (result.get('view') != 'records' or not isinstance(fields, list) or not 1 <= len(fields) <= 20
+                or any(not isinstance(name, str) or not name or len(name) > 100
+                       or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name) for name in fields)
+                or len(set(fields)) != len(fields)):
+            raise ValueError('fields requires view=records and 1..20 unique direct property names of at most100characters.')
+        result['fields'] = list(fields)
     return result
 
 
@@ -85,14 +108,15 @@ def _page(base, rows, params, *, already_paged=False):
     result = dict(base, rows=[])
     for row in selected[:params['limit']]:
         encoded = _json(row)
-        if len(encoded) > 3000:
+        source_budget = _source_budget()
+        if source_budget is not None and len(encoded) > source_budget:
             # Keep the identifier discoverable even when its full value belongs
             # in the exact-id character pager.
-            row = {key: row[key] for key in ('id', 'name', 'provenance', 'source_identity') if key in row} | {
-                'record_chars': len(encoded), 'record_truncated': True, 'excerpt': encoded[:900],
+            row = {key: row[key] for key in ('id', 'name', 'provenance', 'source_identity', 'modes', 'mode_help') if key in row} | {
+                'record_chars': len(encoded), 'record_truncated': True, 'excerpt': encoded[:min(900, source_budget)],
                 'read_hint': 'Read this exact id to page its complete content.'}
         candidate = dict(result, rows=result['rows'] + [row])
-        if len(_json(candidate)) > MAX_RESULT_CHARS - 160:
+        if len(_json(candidate)) > _result_budget() - 160:
             break
         result = candidate
     consumed = len(result['rows'])
@@ -107,16 +131,16 @@ def _source_page(base, content, metadata, params):
     start = params['offset']
     # Current capability documentation grew with real operations. Keep complete
     # guide records together where they fit the same serialized result budget.
-    page_chars = 4000 if base.get('section') in {'tools', 'architecture'} else SOURCE_PAGE_CHARS
-    end = min(start + page_chars, len(content))
+    page_chars = _source_budget(base.get('section', ''))
+    end = len(content) if page_chars is None else min(start + page_chars, len(content))
     result = dict(base, **metadata, offset_unit='characters', content=content[start:end],
                   full_content_chars=len(content), sha256=hashlib.sha256(content.encode('utf-8')).hexdigest(),
                   source_complete=start == 0 and end == len(content),
                   next_offset=end if end < len(content) else None,
                   truncated=start != 0 or end < len(content))
     # Escaped characters can enlarge JSON more than their source character count.
-    while len(_json(result)) > MAX_RESULT_CHARS and result['content']:
-        end -= max(1, (len(_json(result)) - MAX_RESULT_CHARS + 1) // 2)
+    while len(_json(result)) > _result_budget() and result['content']:
+        end -= max(1, (len(_json(result)) - _result_budget() + 1) // 2)
         end = max(start, end)
         result.update(content=content[start:end], next_offset=end if end < len(content) else None,
                       source_complete=False, truncated=True)
@@ -149,13 +173,52 @@ def _configuration_document(metadata, row):
                 document_content_chars=len(row['content']))
 
 
+def _selected_value(value, pointer, params):
+    """Resolve a captured JSON address; never guess keys or change read scope."""
+    resolved = []
+    for encoded in pointer.split('/')[1:] if pointer else ():
+        key = encoded.replace('~1', '/').replace('~0', '~')
+        if isinstance(value, dict) and key in value:
+            value = value[key]
+        elif isinstance(value, list) and re.fullmatch(r'0|[1-9][0-9]*', key) and int(key) < len(value):
+            value = value[int(key)]
+        else:
+            hints = {'resolved_pointer': ''.join('/'+part for part in resolved), 'unresolved_segment': key}
+            if isinstance(value, dict):
+                hints['available_keys'] = []
+                for name in value:
+                    if len(hints['available_keys']) == 12: break
+                    if len(name) <= 100 and len(_json(hints['available_keys']+[name])) <= 1000:
+                        hints['available_keys'].append(name)
+                hints['keys_complete'] = len(hints['available_keys']) == len(value)
+            elif isinstance(value, list):
+                hints['array_length'] = len(value)
+            final_key = pointer.rsplit('/', 1)[-1]
+            hints['field_index_read'] = {'action': 'read_self', 'parameters': {
+                'section': params['section'], 'query': '' if final_key.isdecimal() else final_key,
+                'id': params['id'], 'offset': 0, 'limit': 5, 'view': 'fields'}}
+            return None, hints
+        resolved.append(encoded)
+    return value, None
+
+
 def _configuration_fields(base, row, metadata, params):
     """Bounded structural discovery; no values, expressions or host file reads."""
     metadata = dict(_configuration_document(metadata, row), view='fields',
                     scope=params['section'] + '_fields', source_complete=False, values_included=False)
+    pointer = params.get('pointer', '')
+    if 'pointer' in params:
+        metadata['pointer'] = pointer
     try: value = _configuration_json(row)
     except ValueError as exc:
         return dict(base, **metadata, selection_available=False, rows=[], reason=str(exc))
+    if 'pointer' in params:
+        value, missing = _selected_value(value, pointer, params)
+        if missing is not None:
+            return dict(base, **metadata, selection_available=True, found=False,
+                        field_found=False, rows=[], **missing,
+                        reason='The captured record exists, but this JSON pointer does not resolve.')
+        metadata['field_found'] = True
     rows, visited, complete = [], 0, True
     query = params['query'].strip().casefold()
 
@@ -186,45 +249,32 @@ def _configuration_fields(base, row, metadata, params):
             escaped = str(key).replace('~', '~0').replace('/', '~1')
             visit(child, pointer + '/' + escaped, depth + 1)
 
-    visit(value)
+    visit(value, pointer, pointer.count('/'))
     return _page(dict(base, **metadata, selection_available=True, field_index_complete=complete,
                       scanned_nodes=visited, matching_paths_in_scan=len(rows)), rows, params)
 
 
 def _configuration_selection(base, row, metadata, params):
     """Select data from the captured JSON, never a file path or expression."""
-    pointer = params['pointer']
+    pointer = params.get('pointer', '')
     metadata = dict(_configuration_document(metadata, row), pointer=pointer, scope='selected_json_value')
+    if 'pointer' not in params:
+        metadata.pop('pointer')
+    if params.get('view') == 'records':
+        metadata['view'] = 'records'
+        if 'fields' in params: metadata['fields'] = params['fields']
     try: value = _configuration_json(row)
     except ValueError as exc:
         return dict(base, **metadata, selection_available=False, field_found=None,
                     source_complete=False, reason=str(exc))
-    resolved = []
-    for encoded in pointer.split('/')[1:] if pointer else ():
-        key = encoded.replace('~1', '/').replace('~0', '~')
-        if isinstance(value, dict) and key in value:
-            value = value[key]
-        elif isinstance(value, list) and re.fullmatch(r'0|[1-9][0-9]*', key) and int(key) < len(value):
-            value = value[int(key)]
-        else:
-            hints = {'resolved_pointer': ''.join('/'+part for part in resolved), 'unresolved_segment': key}
-            if isinstance(value, dict):
-                hints['available_keys'] = []
-                for name in value:
-                    if len(hints['available_keys']) == 12: break
-                    if len(name) <= 100 and len(_json(hints['available_keys']+[name])) <= 1000:
-                        hints['available_keys'].append(name)
-                hints['keys_complete'] = len(hints['available_keys']) == len(value)
-            elif isinstance(value, list):
-                hints['array_length'] = len(value)
-            final_key = pointer.rsplit('/', 1)[-1]
-            hints['field_index_read'] = {'action': 'read_self', 'parameters': {
-                'section': params['section'], 'query': '' if final_key.isdecimal() else final_key,
-                'id': params['id'], 'offset': 0, 'limit': 5, 'view': 'fields'}}
-            return dict(base, **metadata, found=False, field_found=False, selection_available=True,
-                        **hints,
-                        reason='The captured record exists, but this JSON pointer does not resolve.')
-        resolved.append(encoded)
+    value, missing = _selected_value(value, pointer, params)
+    if missing is not None:
+        return dict(base, **metadata, found=False, field_found=False, selection_available=True,
+                    **missing, reason='The captured record exists, but this JSON pointer does not resolve.')
+    if params.get('view') == 'records':
+        from .saved_record_pages import record_page
+        return record_page(value, base, dict(metadata, found=True, field_found=True,
+                           selection_available=True), params, budget=_result_budget())
     return _source_page(base, _json(value), dict(metadata, found=True, field_found=True,
                                               selection_available=True), params)
 
@@ -232,6 +282,8 @@ def _configuration_selection(base, row, metadata, params):
 def _configuration_record(base, row, params):
     if row is None:
         return dict(base, rows=[], found=False, id=params['id'], record_found=False,
+                    **({'view': 'records', 'source_complete': False,
+                        **({'fields': params['fields']} if 'fields' in params else {})} if params.get('view') == 'records' else {}),
                     **({'view': 'fields', 'scope': 'configuration_fields', 'source_complete': False,
                         'values_included': False} if params.get('view') == 'fields' else {}),
                     **({'pointer': params['pointer'], 'field_found': None,
@@ -240,7 +292,7 @@ def _configuration_record(base, row, params):
                                         'provenance', 'source_identity', 'captured_at')}
     if params.get('view') == 'fields':
         return _configuration_fields(base, row, metadata, params)
-    return (_configuration_selection(base, row, metadata, params) if 'pointer' in params
+    return (_configuration_selection(base, row, metadata, params) if 'pointer' in params or params.get('view') == 'records'
             else _source_page(base, row['content'], metadata, params))
 
 
@@ -276,7 +328,7 @@ def _configuration_comparison(base, rows, params):
                   **({'pointer': params['pointer']} if 'pointer' in params else {}))
     # Never replace a complete value with an unlabeled prefix. Larger or heavily
     # escaped values retain identity/hashes and explicit per-record read calls.
-    if len(_json(result)) > MAX_RESULT_CHARS:
+    if len(_json(result)) > _result_budget():
         for row in snapshots:
             if 'content' in row or 'value' in row:
                 row.pop('content', None); row.pop('value', None)
@@ -447,7 +499,10 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
         kind = {'work_items': 'tasks', 'harness_workflows': 'workflows', 'harness_runs': 'runs'}[section]
         if params['id']:
             rows = memory.harness_records(kind, ident=params['id'])
-            if rows and ('pointer' in params or params.get('view') == 'fields'):
+            if not rows and params.get('view') == 'records':
+                return dict(base, id=params['id'], found=False, record_found=False, rows=[],
+                            source_complete=False, **{k: params[k] for k in ('pointer', 'view', 'fields') if k in params})
+            if rows and ('pointer' in params or params.get('view') in {'fields', 'records'}):
                 captured = {'format': 'json', 'content': _json(rows[0])}
                 metadata = {'id': params['id'], 'format': 'json', 'record_provenance': 'versioned_harness_record'}
                 if params.get('view') == 'fields':
@@ -471,7 +526,9 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
         if params['id']:
             result = read_library(params['id'], memory=memory, offset=params['offset'])
         else:
-            result = search_library(params['query'], memory=memory, offset=params['offset'], limit=params['limit'], max_chars=4500)
+            from .limits_policy import limit_mode
+            result = search_library(params['query'], memory=memory, offset=params['offset'], limit=params['limit'],
+                                    max_chars=4500 if limit_mode('library_search_chars') == 'default' else None)
         return dict(base, **result)
     if section in {'skills', 'tools', 'capabilities', 'workflows'}:
         from .workspace_registry import WORKSPACE_REGISTRY
@@ -544,7 +601,7 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
         for index, draft in enumerate(page['rows']):
             candidate = dict(rows[index], text=draft['text'], full_text_included=True)
             old = rows[index]; rows[index] = candidate
-            if len(_json(result)) > MAX_RESULT_CHARS: rows[index] = old
+            if len(_json(result)) > _result_budget(): rows[index] = old
         return result
     if section == 'activities':
         if params['id']:
@@ -557,7 +614,7 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
                 return value
             metadata = dict(base, excluded_fields=['run_token'])
             if record:
-                if 'pointer' in params or params.get('view') == 'fields':
+                if 'pointer' in params or params.get('view') in {'fields', 'records'}:
                     # Select only the public captured record; internal run
                     # tokens never become discoverable through JSON pointers.
                     captured = {'format': 'json', 'content': _json(public(record))}
@@ -569,9 +626,9 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
                 outcome = _activity_workspace_outcome(record)
                 if outcome is not None:
                     metadata['workspace_outcome'] = outcome
-            elif 'pointer' in params or params.get('view') == 'fields':
+            elif 'pointer' in params or params.get('view') in {'fields', 'records'}:
                 return dict(metadata, id=params['id'], found=False, record_found=False,
-                            source_complete=False, **{k: params[k] for k in ('pointer', 'view') if k in params})
+                            source_complete=False, **{k: params[k] for k in ('pointer', 'view', 'fields') if k in params})
             return _record_page(metadata, [public(record)] if record else [], params)
         candidates = _query_rows(memory,
             'MATCH (a:Activity) RETURN a.payload AS payload ORDER BY a.updated_epoch DESC,a.id', params)
@@ -591,7 +648,7 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
             if metadata:
                 row.update(metadata)
             if _matches(row, params):
-                if rows and len(_json(dict(base, rows=[*rows, row]))) > MAX_RESULT_CHARS - 160:
+                if rows and len(_json(dict(base, rows=[*rows, row]))) > _result_budget() - 160:
                     break
                 rows.append(row)
             consumed += 1
@@ -648,6 +705,7 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
         from .reflection import allowed_actions
         from .tool_manual import tool_manual, workspace_operation_manual
         from .workspace_registry import WORKSPACE_REGISTRY
+        from .tool_documentation import prepare_guide
         actions = allowed_actions(policy) + (['show_image'] if foreground else [])
         lookup = dict(params)
         # Every exact registered operation ID is a documentation address. In
@@ -665,10 +723,14 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
                                   'Keep this operation ID when paging; id=mini_task reads the general workspace guide.')
             if params['id']:
                 base['requested_id'] = params['id']
-            row = workspace_operation_manual(alias, actions)
+            row = prepare_guide(workspace_operation_manual(alias, actions, policy=policy, foreground=foreground))
+            if row.get('modes'):
+                base.update(documentation_modes=row['modes'],
+                            documentation_lookup={'action': 'mini_task', 'parameters': {'operation': 'tool_help', 'id': alias}},
+                            mode_hint='Add mode with an exact documentation_modes name to retrieve only its payload schema.')
             rows = [row] if _matches(row, lookup) else []
             return _record_page(base, rows if lookup['id'] else rows[lookup['offset']:], lookup)
-        rows = [row for row in tool_manual(actions, foreground=foreground) if _matches(row, lookup)]
+        rows = [prepare_guide(row) for row in tool_manual(actions, foreground=foreground) if _matches(row, lookup)]
         return _record_page(base, rows if lookup['id'] else rows[lookup['offset']:], lookup)
     if section == 'tasks':
         snapshot = tasks or {'active_count': 0, 'jobs': []}
@@ -844,6 +906,6 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
                 result = _source_page(base, _json(row['value']), {'id': row['id'], 'format': 'json'}, params)
             else:
                 result = _page(base, rows, params)
-    if len(_json(result)) > MAX_RESULT_CHARS:
-        raise ValueError('Self inspection evidence exceeds its fixed context budget.')
+    if len(_json(result)) > _result_budget():
+        raise ValueError('Self inspection evidence exceeds its configured context budget.')
     return result

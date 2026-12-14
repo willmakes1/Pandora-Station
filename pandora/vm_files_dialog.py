@@ -1,4 +1,4 @@
-"""Operator VM file browser for the Harley Qwen tab."""
+"""Operator VM file browser for the active agent workspace."""
 from datetime import datetime
 import os
 from pathlib import Path, PurePosixPath
@@ -22,6 +22,11 @@ from .workspace_backend import workspace_label
 from .website_catalog import SITES
 
 
+def _managed_site_url(key):
+    from .website_publisher import managed_site_url
+    return managed_site_url(key)
+
+
 def _size_label(size):
     for unit in ('B', 'KiB', 'MiB', 'GiB'):
         if size < 1024 or unit == 'GiB':
@@ -42,6 +47,7 @@ class _FileItem(QTreeWidgetItem):
 
 class VMFilesDialog(QDialog):
     result = pyqtSignal(object, object, str)
+    site_status = pyqtSignal(str, bool)
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -69,6 +75,8 @@ class VMFilesDialog(QDialog):
         self.client = None
         self.preview = None
         self.site_previews = {}
+        self._preview_lock = threading.RLock()
+        self._previews_stopped = False
         self.backend_label = workspace_label()
         self.busy = False
         self.folder = ''
@@ -85,7 +93,7 @@ class VMFilesDialog(QDialog):
         controls = QHBoxLayout()
         self.sessions = QComboBox()
         self.sessions.setAccessibleName('Workspace session')
-        self.sessions.setToolTip('Harley’s persistent workspace and earlier task workspaces. Each has separate files.')
+        self.sessions.setToolTip('The agent’s persistent workspace and earlier task workspaces. Each has separate files.')
         self.areas = QComboBox()
         self.areas.setAccessibleName('Workspace area')
         self.areas.addItem('Artifacts · /data', 'data')
@@ -106,14 +114,6 @@ class VMFilesDialog(QDialog):
         self.more = self._button(controls, 'More files', self._more)
         self.more.setToolTip('Load the next page of this folder’s entries. The name filter applies to loaded entries only.')
         layout.addLayout(controls)
-        sites = QHBoxLayout()
-        self.site_buttons = []
-        for key, site in SITES.items():
-            control = self._button(sites, site['label'], lambda checked=False, key=key: self._open_named_site(key))
-            control.setToolTip(site['purpose'] + '\n/work/' + site['entry'])
-            self.site_buttons.append(control)
-        sites.addStretch(1)
-        layout.addLayout(sites)
         address = QHBoxLayout()
         self.path = QLineEdit('/data')
         self.path.setAccessibleName('VM path')
@@ -195,13 +195,18 @@ class VMFilesDialog(QDialog):
         layout.addWidget(button)
         return button
 
-    def _start(self, status, work, apply):
+    def _start(self, status, work, apply, *, announce_site=False):
         if self.busy:
+            if announce_site:
+                self.site_status.emit('Workspace busy · finish the current file request, then try again.', False)
             return
         self.preview_timer.stop()
         self.busy = True
         self._active_status = status
+        self._announce_site = announce_site
         self.status.setText(status)
+        if announce_site:
+            self.site_status.emit(status, True)
         self._buttons()
         def background():
             try:
@@ -221,6 +226,8 @@ class VMFilesDialog(QDialog):
             elif self._active_status == 'Reading folder…':
                 self.connection.setText('Folder unavailable · ' + self.path.text())
             self.status.setText('Unable to complete request: ' + error)
+            if self._announce_site:
+                self.site_status.emit('Unable to open site: ' + error, False)
             if not self.files.topLevelItemCount():
                 self.viewer.setCurrentWidget(self.text)
                 self.text.setPlainText('VM files are unavailable.\n\n' + error + '\n\nUse Refresh to reconnect.')
@@ -262,8 +269,6 @@ class VMFilesDialog(QDialog):
     def _buttons(self):
         item = self._selection()
         enabled = not self.busy
-        for control in self.site_buttons:
-            control.setEnabled(enabled and self.client is not None)
         self.sessions.setEnabled(enabled)
         self.areas.setEnabled(enabled)
         self.files.setEnabled(enabled)
@@ -297,7 +302,7 @@ class VMFilesDialog(QDialog):
                 for row in rows:
                     stamp = row['last_used']
                     date = datetime.fromtimestamp(stamp).strftime('%b %d %H:%M') if stamp is not None else ''
-                    title = 'Harley’s workspace' if row['id'] == self.client.default_workspace else 'Earlier workspace'
+                    title = 'Agent workspace' if row['id'] == self.client.default_workspace else 'Earlier workspace'
                     self.sessions.addItem(f"{title} · {row['id'][:8]}" + (f' · {date}' if date else ''), row['id'])
                     self.sessions.setItemData(self.sessions.count() - 1, row['id'], Qt.ItemDataRole.ToolTipRole)
                 index = self.sessions.findData(selected or self.client.default_workspace)
@@ -310,7 +315,7 @@ class VMFilesDialog(QDialog):
                 self.total_entries = None
                 self.loaded_location = None
                 self.connection.setText('Connected · ' + self.backend_label + ' · No saved workspaces')
-                self.text.setPlainText('No saved VM workspaces. Files appear after Harley saves work in the VM.')
+                self.text.setPlainText('No saved VM workspaces. Files appear after your agent saves work in the VM.')
                 self.viewer.setCurrentWidget(self.text)
                 self.status.setText('No saved VM workspaces.')
                 self._buttons()
@@ -540,36 +545,63 @@ class VMFilesDialog(QDialog):
             return
         self._show_site(*self._scope(), self._file_path(entry))
 
-    def _open_named_site(self, key):
-        if self.busy or self.client is None:
-            return
-        site = SITES[key]
-        session = self.client.default_workspace
-        def check():
-            self.client.read(session, site['area'], site['entry'], maximum=1)
-        def opened(_):
-            self._show_site(session, site['area'], site['entry'])
-        self._start('Opening ' + site['label'].lower() + '…', check, opened)
+    def open_named_site(self, key):
+        """Open a generated site without connecting or changing the VM browser."""
+        if key not in SITES:
+            raise ValueError('Unknown project website.')
+        title = 'Progress' if key == 'status' else 'Profile'
+        def prepare():
+            return _managed_site_url(key)
+        def opened(url):
+            if self._previews_stopped:
+                return
+            try:
+                if not QDesktopServices.openUrl(QUrl(url)):
+                    raise OSError('The default browser could not open the local site.')
+                text = title + ' opened locally · nothing published online.'
+            except Exception as exc:
+                text = 'Unable to open site: ' + str(exc)
+            self.status.setText(text)
+            self.site_status.emit(text, False)
+        self._start('Opening ' + title.lower() + '…', prepare, opened, announce_site=True)
+
+    def _site_url(self, client, session, area, entry):
+        """Prepare a reusable preview off-thread, preserving shutdown ownership."""
+        key = (session, area, entry)
+        with self._preview_lock:
+            if self._previews_stopped:
+                raise RuntimeError('Site previews are shutting down.')
+            if key in self.site_previews:
+                return self.site_previews[key][1]
+        preview = site_preview(client, session, area, entry)
+        url = preview.__enter__()
+        with self._preview_lock:
+            stopped = self._previews_stopped
+            prior = self.site_previews.get(key)
+            if not stopped and prior is None:
+                self.site_previews[key] = (preview, url)
+                return url
+        preview.__exit__(None, None, None)
+        if stopped:
+            raise RuntimeError('Site previews are shutting down.')
+        return prior[1]
 
     def _show_site(self, session, area, entry):
-        key = (session, area, entry)
-        if key in self.site_previews:
-            QDesktopServices.openUrl(QUrl(self.site_previews[key][1]))
-            return
-        preview = site_preview(self.client, session, area, entry)
         try:
-            url = preview.__enter__()
-        except OSError as exc:
+            url = self._site_url(self.client, session, area, entry)
+        except (OSError, ValueError, RuntimeError) as exc:
             self.status.setText(str(exc))
             return
-        self.site_previews[key] = (preview, url)
         QDesktopServices.openUrl(QUrl(url))
         self.status.setText('Static preview opened on this PC.')
 
     def stop_preview(self):
-        for preview, _ in self.site_previews.values():
+        with self._preview_lock:
+            self._previews_stopped = True
+            previews = list(self.site_previews.values())
+            self.site_previews.clear()
+        for preview, _ in previews:
             preview.__exit__(None, None, None)
-        self.site_previews.clear()
         if self.preview is not None:
             self.preview.__exit__(None, None, None)
             self.preview = None

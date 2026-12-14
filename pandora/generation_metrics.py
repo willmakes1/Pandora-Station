@@ -12,7 +12,7 @@ MAX_BYTES = 512 * 1024
 _LOCK = threading.Lock()
 _LABELS = ('generation_id', 'model', 'provider', 'phase', 'generation_pass',
            'action', 'operation', 'state', 'finish_reason', 'runtime',
-           'agent_argument_field', 'agent_argument_operation')
+           'agent_argument_field', 'agent_argument_operation', 'generation_finish_reason')
 _NUMBERS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_characters',
             'context_capacity', 'prompt_tokens', 'output_tokens', 'tokens_per_second',
             'agent_metadata_seconds', 'agent_first_token_seconds', 'agent_total_seconds',
@@ -51,8 +51,10 @@ def _record(value):
     source = value.get('agent_prompt_cache_policy_source')
     if isinstance(source, str) and source in _CACHE_SOURCES:
         row['agent_prompt_cache_policy_source'] = source
-    if value.get('agent_failure_stage') in ('template_transport', 'thinking_prefix_mismatch'):
+    if value.get('agent_failure_stage') in ('template_transport', 'thinking_prefix_mismatch', 'response_validation'):
         row['agent_failure_stage'] = value['agent_failure_stage']
+    from .generation_diagnostics import _validation_receipt
+    _validation_receipt(value, row)
     for key in _LABELS:
         item = value.get(key)
         if (isinstance(item, str) and re.fullmatch(r'[A-Za-z0-9_.:/@+\-]{1,160}', item)

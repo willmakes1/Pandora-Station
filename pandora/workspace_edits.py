@@ -2,9 +2,11 @@
 import hashlib
 
 try:
-    from .mini_task_contract import MAX_READ_CHARS, validate_mini_task
+    from .mini_task_contract import validate_mini_task
+    from .workspace_registry import DEFAULT_FILE_READ_CHARS, MIN_FILE_READ_CHARS, MAX_FILE_READ_CHARS
 except ImportError:
-    from mini_task_contract import MAX_READ_CHARS, validate_mini_task
+    from mini_task_contract import validate_mini_task
+    from workspace_registry import DEFAULT_FILE_READ_CHARS, MIN_FILE_READ_CHARS, MAX_FILE_READ_CHARS
 
 
 def source_sha256(source):
@@ -25,7 +27,9 @@ class SourceEditError(ValueError):
                                       for index in range(max(0, anchor-2), min(len(rows), anchor+1))]
 
 
-def read_lines(source, request):
+def read_lines(source, request, *, read_chars=5000):
+    if type(read_chars) is not int or read_chars < 0:
+        raise ValueError('File read size is outside the supported range.')
     params = validate_mini_task({key: value for key, value in request.items()
                                 if key not in {'session_id', 'request_id'}})
     if params['operation'] != 'read_lines':
@@ -38,13 +42,13 @@ def read_lines(source, request):
     selected, characters = [], 0
     for index in range(start-1, min(len(rows), start-1+limit)):
         row = rows[index]
-        if characters + len(row) > MAX_READ_CHARS:
+        if read_chars and characters + len(row) > read_chars:
             if not selected:
                 offset = sum(map(len, rows[:index]))
                 raise SourceEditError('This source line exceeds a numbered page; use read with the supplied character offset.',
                     'line_too_long', source, line=start,
                     read={'action': 'mini_task', 'parameters': {'operation': 'read', 'path': params['path'],
-                                                              'offset': offset, 'limit': MAX_READ_CHARS}})
+                                                              'offset': offset, 'limit': read_chars}})
             break
         selected.append({'line': index+1, 'text': row})
         characters += len(row)
@@ -53,7 +57,7 @@ def read_lines(source, request):
     return {'source_kind': 'workspace_numbered_source', 'content_sha256': source_sha256(source),
             'start_line': start, 'end_line': end, 'total_lines': len(rows),
             'character_offset': sum(map(len, rows[:start-1])),
-            'lines': selected, 'characters_read': characters, 'offset_unit': 'lines',
+            'lines': selected, 'characters_read': characters, 'offset_unit': 'lines', 'page_character_limit': read_chars,
             'next_line': next_line, 'next_call': ({'action': 'mini_task', 'parameters': {
                 'operation': 'read_lines', 'path': params['path'], 'start_line': next_line, 'limit': limit}}
                 if next_line is not None else None)}

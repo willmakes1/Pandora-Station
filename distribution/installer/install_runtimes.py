@@ -5,6 +5,10 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import shutil
+try:
+    from profile_paths import resolve_paths
+except ModuleNotFoundError:
+    from distribution.installer.profile_paths import resolve_paths
 
 
 def safe(root, relative):
@@ -29,14 +33,18 @@ def verify(path, expected):
 
 def install(app_root, payload_root, download_root=None):
     app_root, payload_root = Path(app_root).resolve(), Path(payload_root).resolve()
+    shared_root = Path(resolve_paths(app_root)['shared_root'])
+    def runtime_target(value):
+        relative = PurePosixPath(value)
+        if relative.parts[:2] != ('user_data', 'runtime'):
+            raise ValueError('Software target outside runtime tree')
+        return safe(shared_root, relative.relative_to('user_data').as_posix())
     manifest = json.loads((payload_root.parent / 'runtime_manifest.json').read_text(encoding='utf8'))
     if manifest.get('schema_version') != 1 or manifest.get('models_included') is not False:
         raise ValueError('Unsupported runtime payload manifest')
     pending = []
     for component in manifest['components']:
-        target = safe(app_root, component['target'])
-        if not target.is_relative_to(app_root / 'user_data/runtime'):
-            raise ValueError('Software target outside runtime tree')
+        target = runtime_target(component['target'])
         for relative, expected in component['files'].items():
             source = safe(payload_root / 'runtimes' / component['id'], relative)
             if not source.exists() and download_root is not None:
@@ -47,7 +55,8 @@ def install(app_root, payload_root, download_root=None):
                 verify(destination, expected)  # Preserve unexpected recipient changes.
             else:
                 pending.append((source, destination))
-    free = shutil.disk_usage(app_root).free
+    disk_root = next(path for path in (shared_root, *shared_root.parents) if path.exists())
+    free = shutil.disk_usage(disk_root).free
     needed = sum(source.stat().st_size for source, _ in pending)
     if free < needed + 512 * 1024**2:
         raise OSError('Insufficient disk space for bundled runtimes and working headroom')
@@ -58,8 +67,8 @@ def install(app_root, payload_root, download_root=None):
     # 9B's generic launcher uses this stable path; Qwen4 retains the pinned
     # alternative-runtime path. Hardlinks avoid duplicate bundled DLL storage.
     llama = next(c for c in manifest['components'] if c['id'] == 'llama_cpp_qwen4')
-    source_root = safe(app_root, llama['target'])
-    alias_root = app_root / 'user_data/runtime/llama.cpp'
+    source_root = runtime_target(llama['target'])
+    alias_root = shared_root / 'runtime/llama.cpp'
     alias_root.mkdir(parents=True, exist_ok=True)
     for relative, expected in llama['files'].items():
         if relative == 'verified.json':
@@ -75,7 +84,7 @@ def install(app_root, payload_root, download_root=None):
             shutil.copyfile(source, target)
 
     gpu = next(c for c in manifest['components'] if c['id'] == 'image_vulkan')
-    folder = safe(app_root, gpu['target'])
+    folder = runtime_target(gpu['target'])
     artifacts = {}
     for relative, expected in gpu['files'].items():
         if not relative.startswith('bin/') or Path(relative).suffix.lower() not in {'.dll', '.exe'}:

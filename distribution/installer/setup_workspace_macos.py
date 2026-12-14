@@ -19,12 +19,19 @@ import subprocess
 import sys
 import tarfile
 import uuid
+try:
+    from profile_paths import resolve_paths, verify_workspace_owner, record_workspace_ready
+except ModuleNotFoundError:
+    from distribution.installer.profile_paths import resolve_paths, verify_workspace_owner, record_workspace_ready
 
 
 ENTRY = '/opt/mini-harley/local_workspace_entry.sh'
 
 
 def atomic_json(path, value):
+    for item in (path, *path.parents):
+        if item.is_symlink():
+            raise ValueError('Workspace setup paths cannot contain symbolic links.')
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.tmp')
     temporary.write_text(json.dumps(value, indent=2) + '\n', encoding='utf8')
@@ -67,6 +74,9 @@ def public_payload(root):
     files.extend((workspace / name, 'workspace/' + name) for name in
                  ('provision.sh', 'local_workspace_entry.sh', 'install_smoke.py',
                   'install_slicer.py', 'create_avatar_source.py'))
+    required = {'pandora/mini_task_executor.py', 'pandora/install_document_runtime.sh'}
+    if not required.issubset({name for _, name in files}):
+        raise ValueError('Workspace source package is incomplete; no VM was created.')
     avatar = root / 'assets/avatar/harley/harley.glb'
     if avatar.is_file() and not avatar.is_symlink():
         files.append((avatar, 'assets/harley.glb'))
@@ -84,14 +94,16 @@ def public_payload(root):
     return output.getvalue()
 
 
-def load_receipt(path, root, disk_gib):
+def load_receipt(path, root, disk_gib, *, profile_id='legacy'):
     if not path.exists():
         instance = str(uuid.uuid4())
         return {'schema': 1, 'backend': 'lima', 'state': 'preparing',
-                'install_root': str(root), 'instance_id': instance,
+                'install_root': str(root), 'profile_id': profile_id, 'instance_id': instance,
                 'distro': 'pandora-' + instance[:8], 'work_disk_gib': disk_gib,
                 'vm_disk_gib': disk_gib + 16}
     receipt = json.loads(path.read_text('utf8'))
+    if receipt.get('profile_id', 'legacy') != profile_id:
+        raise ValueError('Workspace receipt belongs to another agent profile.')
     if (receipt.get('backend') != 'lima' or receipt.get('state') not in {'preparing', 'verified'}
             or Path(receipt.get('install_root', '')).resolve() != root
             or not isinstance(receipt.get('instance_id'), str)
@@ -115,6 +127,8 @@ def setup(root, *, disk_gib=32, cpus=2, memory_gib=4):
         raise ValueError('Choose the extracted Pandora Station source folder.')
     if not 1 <= disk_gib <= 372 or not 1 <= cpus <= 64 or not 2 <= memory_gib <= 128:
         raise ValueError('Invalid workspace disk, CPU or RAM allocation.')
+    # Check all required source files before downloads, VM creation or repair.
+    payload = public_payload(root)
     limactl = find_executable('limactl')
     if not limactl:
         brew = find_executable('brew')
@@ -128,10 +142,13 @@ def setup(root, *, disk_gib=32, cpus=2, memory_gib=4):
     found = re.search(r'\b(\d+)\.(\d+)\.(\d+)', version)
     if not found or int(found.group(1)) < 2:
         raise RuntimeError('Lima 2.0 or later is required. Run brew upgrade lima.')
-    receipt_path = root / 'user_data/install/workspace.json'
-    receipt = load_receipt(receipt_path, root, disk_gib)
+    paths = resolve_paths(root)
+    data = Path(paths['data_root'])
+    receipt_path = data / 'install/workspace.json'
+    receipt = load_receipt(receipt_path, root, disk_gib, profile_id=paths['profile_id'])
     name = receipt['distro']
-    config_path = root / 'user_data/local_vm/config.json'
+    verify_workspace_owner(root, paths, 'lima', name)
+    config_path = data / 'local_vm/config.json'
     config = json.loads(config_path.read_text('utf8')) if config_path.exists() else {}
     if config and (config.get('backend') != 'lima' or config.get('distro') != name
                    or config.get('location') != 'this_pc'):
@@ -157,8 +174,15 @@ def setup(root, *, disk_gib=32, cpus=2, memory_gib=4):
         'import subprocess; m=subprocess.check_output(["findmnt","-rn","-o","FSTYPE"],text=True).splitlines(); '
         'assert not {"virtiofs","9p","fuse.sshfs"}&set(m), "Host directory sharing must be disabled"',
         capture_output=True)
+    guest('/usr/bin/python3', '-c',
+        'from pathlib import Path;import sys;'
+        'p=Path("/var/lib/pandora-install/instance");'
+        'assert (p.is_file() and p.read_text().strip()==sys.argv[1]) if p.exists() else '
+        '(not Path("/opt/mini-harley/config.json").exists() and not Path("/var/lib/pandora-data.ext4").exists()),'
+        '"Guest installation identity differs; no source was transferred"',
+        receipt['instance_id'], capture_output=True)
     guest('/usr/bin/install', '-d', '-m', '0755', '/var/lib/pandora-install/source')
-    guest('/usr/bin/tar', '-xzf', '-', '-C', '/var/lib/pandora-install/source', input=public_payload(root))
+    guest('/usr/bin/tar', '-xzf', '-', '-C', '/var/lib/pandora-install/source', input=payload)
     guest('/bin/bash', '/var/lib/pandora-install/source/workspace/provision.sh',
           str(disk_gib), receipt['instance_id'], 'lima')
     guest('/bin/sh', ENTRY, '--install-check')
@@ -183,6 +207,7 @@ def setup(root, *, disk_gib=32, cpus=2, memory_gib=4):
     receipt.update(state='verified', verification=verification,
                    verified_at=datetime.now(timezone.utc).isoformat())
     atomic_json(receipt_path, receipt)
+    record_workspace_ready(root, paths, receipt['instance_id'])
     print(json.dumps({'state': 'verified', 'instance': name,
         'work_disk_gib': disk_gib, 'vm_disk_gib': disk_gib + 16,
         'capabilities': verification.get('capabilities', {}), 'model_downloads': False}, indent=2))

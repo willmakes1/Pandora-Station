@@ -35,13 +35,37 @@ apt-get install -y --no-install-recommends \
 # Use only distribution-supplied bubblewrap profiles when AppArmor is active;
 # never globally disable user-namespace restrictions or AppArmor to pass setup.
 if [ -d /sys/kernel/security/apparmor ]; then
+    bwrap_profile_found=false
     for profile in /etc/apparmor.d/bwrap /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/usr.bin.bwrap; do
-        if [ -f "$profile" ]; then apparmor_parser -r "$profile"; fi
+        if [ -f "$profile" ]; then
+            apparmor_parser -r "$profile"
+            bwrap_profile_found=true
+        fi
     done
+    if [ "$bwrap_profile_found" = false ]; then
+        # Ubuntu 24.04 keeps this packaged policy in extra-profiles; installing
+        # apparmor-profiles alone does not load it. Preserve its child-process
+        # restrictions instead of writing an unconfined replacement policy.
+        profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+        test -f "$profile" || { echo 'Missing distribution bubblewrap AppArmor policy.' >&2; exit 1; }
+        install -o root -g root -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+        apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+    fi
 fi
 if ! id miniharley >/dev/null 2>&1; then
     useradd --system --create-home --home-dir /home/miniharley --shell /usr/sbin/nologin miniharley
 fi
+# Fail before the larger runtime installs if this kernel/policy cannot create
+# the same unprivileged private namespaces used for agent execution. Never
+# retry with shared networking, root execution or relaxed global restrictions.
+if ! /usr/bin/timeout 30 /usr/sbin/runuser -u miniharley -- /usr/bin/bwrap \
+    --unshare-all --die-with-parent --new-session --cap-drop ALL \
+    --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --proc /proc --dev /dev --chdir / -- /usr/bin/true; then
+    echo 'The unprivileged workspace namespace check failed; sandbox protections were not relaxed.' >&2
+    exit 1
+fi
+echo 'Unprivileged workspace namespace check passed.'
 # No sudo group, password login, SSH service, listening inference process or
 # copied identity data. Only the fixed root entry can mount the work disk.
 install -d -m 0755 /opt/mini-harley /srv/mini-harley-data
@@ -114,21 +138,17 @@ elif [ "$backend" != lima ]; then
 else
     printf '%s\n' 'CadQuery native wheels unavailable; Python, Blender and document tools remain enabled.'
 fi
-if [ "$arch" = x86_64 ]; then
-    install -d -m 0755 /opt/pandora-slicer
-    touch /opt/pandora-slicer/.install-incomplete
-    if python3 "$source_root/workspace/install_slicer.py" --payloads "$source_root/payloads"; then
-        rm /opt/pandora-slicer/.install-incomplete
-    elif [ "$backend" != lima ]; then
-        exit 1
-    else
-        printf '%s\n' 'OrcaSlicer setup failed; slicing stays disabled. Other verified tools remain usable.'
-    fi
+install -d -m 0755 /opt/pandora-slicer
+touch /opt/pandora-slicer/.install-incomplete
+if python3 "$source_root/workspace/install_slicer.py" --payloads "$source_root/payloads"; then
+    rm /opt/pandora-slicer/.install-incomplete
+elif [ "$backend" != lima ]; then
+    exit 1
 else
-    printf '%s\n' 'OrcaSlicer Linux ARM64 binary is not bundled; slicing remains unavailable.'
+    printf '%s\n' 'OrcaSlicer setup failed; slicing stays disabled. Repair setup to retry the verified native runtime.'
 fi
 if [ "$backend" = lima ]; then
-    printf '%s\n' '{"backend":"lima","required":["execution_available","blender_available","documents_available"],"host_mounts":false}' \
+    printf '%s\n' '{"backend":"lima","required":["execution_available","blender_available","cad_available","slicer_available","documents_available"],"host_mounts":false}' \
         > /var/lib/pandora-install/capabilities.json
 fi
 if [ -f "$source_root/assets/harley.glb" ]; then

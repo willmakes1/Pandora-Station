@@ -13,6 +13,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $PacketRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 
+function Get-InstallSha256([string]$LiteralPath) {
+    $stream = [IO.File]::OpenRead($LiteralPath)
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $algorithm.Dispose(); $stream.Dispose() }
+}
+
 function Assert-Packet {
     $manifest = Join-Path $PacketRoot 'FILES.sha256'
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw 'Extract the complete installer ZIP before running Pandora.cmd.' }
@@ -25,7 +32,7 @@ function Assert-Packet {
         if (-not $candidate.StartsWith($PacketRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Package path escapes its root.' }
         if (-not $seen.Add($candidate)) { throw 'Duplicate package manifest path.' }
         if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Missing package file: $relative" }
-        if ((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) { throw "Package checksum mismatch: $relative" }
+        if ((Get-InstallSha256 $candidate) -ne $hash) { throw "Package checksum mismatch: $relative" }
     }
     foreach ($entry in Get-ChildItem -LiteralPath $PacketRoot -Recurse -Force) {
         if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked files/directories are not accepted in the package.' }

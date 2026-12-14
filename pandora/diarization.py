@@ -6,10 +6,10 @@ import json
 import math
 from pathlib import Path
 
-from .config import ROOT, DATA
+from .config import ROOT, DATA, SHARED_DATA
 
 BACKENDS = ("off", "sherpa", "diart", "whisperx")
-MODEL_CACHE = DATA / "models" / "approved-20261107"
+MODEL_CACHE = SHARED_DATA / "models" / "approved-20261107"
 _MODELS = {
     "sherpa": {
         "segmentation": ("sherpa/segmentation/model.int8.onnx", 1540506,
@@ -48,7 +48,8 @@ def runtime_python(backend):
     validate_options(backend)
     if backend == "off":
         return ""
-    return str(ROOT / f".venv-diarization-{backend}" / "Scripts" / "python.exe")
+    from .platform_runtime import venv_python
+    return str(venv_python(ROOT, f'.venv-diarization-{backend}'))
 
 
 def model_fingerprint(backend):

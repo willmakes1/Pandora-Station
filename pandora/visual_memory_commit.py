@@ -1,0 +1,113 @@
+"""Explicitly independent actions may defer an invalid optional memory group.
+
+This is a transaction boundary, not a reference repair. Actions and their retained
+references must validate unchanged. Deferred data is never treated as a saved
+belief, resolved review or current working note, and never carries replay actions.
+"""
+from copy import deepcopy
+import hashlib
+import json
+import re
+
+from jsonschema import Draft202012Validator
+
+
+_GROUP = ('belief_updates', 'outcome_review')
+
+
+def _encoded(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                      separators=(',', ':'))
+
+
+def _mentions_alias(value, aliases):
+    if isinstance(value, dict):
+        return any(_mentions_alias(item, aliases) for item in value.values())
+    if isinstance(value, list):
+        return any(_mentions_alias(item, aliases) for item in value)
+    if isinstance(value, str):
+        return any(re.search(r'(?<![\w@])@' + re.escape(alias) + r'(?![\w-])', value)
+                   for alias in aliases)
+    return False
+
+
+def candidate_for_independent_commit(value, effective_schema, ledger, action_schema, *, notes_before):
+    """Return a validated core plus uncommitted draft, or None (remain atomic).
+
+Only the model's explicit ``memory_commit: independent`` declaration permits a
+split. Unknown fields, invalid actions/recall/prediction, custom schema constraints
+and dependencies on the proposed memory still block the whole decision. The full
+memory group and its notes are deferred together; no valid subset is cherry-picked.
+The caller must retain its ordinary execution checks and persist the receipt.
+    """
+    from .structured_response import schema_diagnostics
+    from .visual_decision import BELIEF_UPDATES_SCHEMA, RECALL_SCHEMA
+    from .visual_predictions import validate_prediction_fields
+
+    if (not isinstance(value, dict) or value.get('memory_commit') != 'independent'
+            or not isinstance(value.get('actions'), list) or not value['actions']
+            or not isinstance(value.get('notes'), str) or not isinstance(notes_before, str)
+            or ledger is None):
+        return None
+    fields = [field for field in _GROUP if field in value]
+    if not fields:
+        return None
+    updates = value.get('belief_updates', [])
+    if (not isinstance(updates, list) or any(not isinstance(row, dict) for row in updates)
+            or any(key in row and not isinstance(row[key], str)
+                   for row in updates for key in ('id', 'alias'))):
+        return None  # Cannot establish identity/dependency independence.
+    try:
+        source = _encoded(value)
+        core = {key: deepcopy(item) for key, item in value.items() if key not in _GROUP}
+        core['notes'] = notes_before
+        # Preserve unknown root fields: validation must reject, not discard, them.
+        if not Draft202012Validator(effective_schema).is_valid(core):
+            return None
+        action_validator = Draft202012Validator(action_schema)
+        if any(not action_validator.is_valid(action) for action in core['actions']):
+            return None
+        aliases = {row['alias'] for row in updates if 'alias' in row}
+        if _mentions_alias(core, aliases):
+            return None
+        revised = {row['id'] for row in updates if 'id' in row}
+        prediction = core.get('prediction') or {}
+        pending, visited = list(prediction.get('depends_on', [])), set()
+        while pending:
+            identifier = pending.pop()
+            if identifier in revised:
+                return None
+            if identifier not in visited:
+                visited.add(identifier)
+                row = ledger.lookup('beliefs', ids=[identifier], limit=1)['items'][0]
+                pending.extend(row.get('depends_on', []))
+        recall = core.get('recall')
+        if recall is not None:
+            if not Draft202012Validator(RECALL_SCHEMA).is_valid(recall):
+                return None
+            ledger.lookup(**recall)
+        validate_prediction_fields(core, ledger, planned_actions=len(core['actions']))
+
+        # A valid optional group commits normally; independent is not a command
+        # to discard memory. Discover failures without mutating the ledger.
+        diagnostic = schema_diagnostics(value, effective_schema)
+        if diagnostic is None or not diagnostic:
+            try:
+                if not Draft202012Validator(BELIEF_UPDATES_SCHEMA).is_valid(updates):
+                    return None
+                ledger.validate_belief_updates(updates)
+                validate_prediction_fields(value, ledger, planned_actions=len(core['actions']))
+            except (ValueError, KeyError, TypeError) as exc:
+                diagnostic = deepcopy(getattr(exc, 'diagnostic', None)) or {
+                    'category': 'memory_commit', 'message': str(exc)}
+        if not diagnostic:
+            return None
+    except (ValueError, KeyError, TypeError, IndexError, RecursionError):
+        return None
+    receipt = {
+        'status': 'uncommitted', 'fields': fields + ['notes'],
+        'proposed': {**{field: deepcopy(value[field]) for field in fields}, 'notes': value['notes']},
+        'diagnostic': diagnostic,
+        'source_sha256': hashlib.sha256(source.encode('utf-8', errors='surrogatepass')).hexdigest(),
+    }
+    return core, receipt

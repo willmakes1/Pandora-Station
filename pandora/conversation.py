@@ -159,7 +159,7 @@ class OllamaClient:
             return self._opener.open(request, timeout=timeout or self.timeout)
         except (HTTPError, URLError, TimeoutError, OSError) as exc:
             if isinstance(getattr(exc, "reason", None), ConnectionRefusedError):
-                hint = ("Use Start Ollama in AI Agents or start your configured service." if self.service_name == "Ollama"
+                hint = ("Use Start Ollama in Agent Config or start your configured service." if self.service_name == "Ollama"
                         else "Choose llama.cpp ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· cached models to launch locally, or start your external server.")
                 raise LocalServiceError(f"No {self.service_name} server at {self.base_url}. {hint}") from exc
             raise LocalServiceError(f"Local {self.service_name} request failed: {exc}") from exc
@@ -457,12 +457,15 @@ class OllamaClient:
                 yield tail
 
     def stream_route_summary(self, model, messages, cancel, actions=None, *, allow_unavailable=False):
-        from .conversation_router import ROUTE_ACTIONS
+        from .conversation_router import ROUTE_ACTIONS, route_summary_limit
         from .conversation_tools import _enabled
         names = sorted(_enabled(ROUTE_ACTIONS - {'reply'} if actions is None else actions) | {'reply'})
         if allow_unavailable:
             names.append('unavailable')
-        schema = _object_schema(request={'type': 'string', 'minLength': 1, 'maxLength': 180}, action={'type': 'string', 'enum': names})
+        limit = route_summary_limit()
+        schema = _object_schema(request={'type': 'string', 'minLength': 1,
+            **({'maxLength': limit} if limit is not None else {})},
+            action={'type': 'string', 'enum': names})
         value = self._structured_json(model, messages, cancel, schema)
         if value is not None:
             yield json.dumps(value, ensure_ascii=False)
@@ -475,16 +478,19 @@ class OllamaClient:
     def stream_grounded_plan(self, model, messages, cancel, *, catalog, actions=None):
         from .reflection_grammar import IDLE_PLAN_ACTIONS, grounded_idle_grammar
         from .reflection import validate_plan
+        from .operation_routes import pinned_operation, validate_operation_binding
+        operation = pinned_operation(actions)
         grounded_idle_grammar(catalog, actions)  # Validate the same host action/catalog contract.
         names = sorted(IDLE_PLAN_ACTIONS if actions is None else actions)
         from .capability_registry import parameter_schema
         from .reflection_grammar import IDLE_APPRAISAL_FIELDS
         appraisal={'type':'object','properties':{k:{'type':'number','minimum':-.08,'maximum':.08} for k in IDLE_APPRAISAL_FIELDS},'additionalProperties':False}
         schema={'anyOf':[_object_schema(intent={'type':'string'},action={'type':'string','enum':[name]},
-            parameters=parameter_schema(name,catalog=catalog,idle=True),appraisal=appraisal,summary={'type':'string'}) for name in names]}
+            parameters=parameter_schema(name,operation=operation,catalog=catalog,idle=True),appraisal=appraisal,summary={'type':'string'}) for name in names]}
         value = self._structured_json(model, messages, cancel, schema)
         if value is not None:
             value = validate_plan(value)
+            validate_operation_binding(value, operation)
             if value['action'] not in names:
                 raise LocalServiceError('The local model selected an unavailable planning action.')
             yield json.dumps(value, ensure_ascii=False)
@@ -497,14 +503,8 @@ class OllamaClient:
             yield json.dumps(value, ensure_ascii=False)
 
     def stream_goal_assessment(self, model, messages, cancel, choices, evidence_ids):
-        from .goal_review import grammar
-        grammar(choices, evidence_ids)
-        evidence_schema = {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 0}
-        if evidence_ids:
-            evidence_schema = {'type': 'array', 'items': {'type': 'string', 'enum': evidence_ids}, 'maxItems': 3}
-        schema = _object_schema(choice={'type': 'string', 'enum': choices}, reason={'type': 'string'},
-            evidence_ids=evidence_schema,
-            goal={'type': 'string'})
+        from .goal_review import assessment_schema
+        schema = assessment_schema(choices, evidence_ids)
         yield from self._structured_evidence(model, messages, cancel, schema)
 
     def stream_draft_review(self, model, messages, cancel, criteria_count, passage_count):

@@ -107,9 +107,10 @@ class KanbanController(QObject):
         if self.loading or not self.panel.isVisible() or getattr(self.controller, '_closed', False):
             return
         self.loading = True; memory = self.controller.memory; offset = self.task_offset
+        agent_name = self.controller.current().get('persona_name') or 'Agent'
         def read():
             tasks = memory.harness_records(offset=offset, limit=101)
-            return {'tasks': tasks[:100], 'task_offset': offset, 'task_has_next': len(tasks) > 100,
+            return {'tasks': tasks[:100], 'task_offset': offset, 'task_has_next': len(tasks) > 100, 'agent_name': agent_name,
                 'workflows': memory.harness_records('workflows', limit=100),
                 'runs': [receipt_card(row, 'run') for row in memory.harness_records('runs', limit=50)],
                 'skills': memory.list_skills(include_disabled=True, limit=200),
@@ -140,6 +141,17 @@ class KanbanController(QObject):
                 return self._review_pending()
             if command in {'templates', 'workspace_templates'}:
                 return self._templates()
+            if command == 'phase_starters':
+                from PyQt6.QtWidgets import QInputDialog
+                from .research_workflows import phase_starters
+                starters = phase_starters()
+                title, selected = QInputDialog.getItem(self.panel, 'Phase starters', 'Open a draft',
+                    [entry['title'] for entry in starters], editable=False)
+                if selected:
+                    draft = deepcopy(next(entry for entry in starters if entry['title'] == title))
+                    draft.pop('id', None)
+                    return self._workflow(draft)
+                return
             if command in {'export_package', 'import_package'}:
                 from .harness_packages_ui import HarnessPackageDialog
                 dialog = HarnessPackageDialog(self.controller, mode='export' if command == 'export_package' else 'import',
@@ -147,6 +159,10 @@ class KanbanController(QObject):
                 dialog.exec(); return
             if command == 'trials':
                 return self.controller.open_visual_trials()
+            if command == 'limits':
+                window = self.controller.window
+                window._navigate('agent')
+                return window.agent_sections.reveal(window.limits_panel)
             if command in {'profile', 'workspace_harness'}:
                 if command == 'profile':
                     self.panel.show_editor(0)
@@ -174,8 +190,15 @@ class KanbanController(QObject):
                     on_edit=lambda: self.panel.open_records(1))
             if command == 'new_task':
                 return self._task({})
+            if command == 'phase':
+                if row.get('record_type') != 'task': raise ValueError('Select a task first.')
+                return self._phase(row)
             if command == 'new_workflow':
                 return self._workflow({})
+            if command == 'history':
+                return self._history(row)
+            if command == 'fork':
+                return self._fork(row)
             if command == 'move':
                 found = next((r for r in self.panel.snapshot.get('tasks', []) if r['id'] == row['id']), None)
                 if found:
@@ -207,7 +230,8 @@ class KanbanController(QObject):
 
     def _task(self, row):
         from .kanban_ui import TaskDialog
-        dialog = TaskDialog(row, self.panel.snapshot.get('tasks', []), self.controller.window)
+        dialog = TaskDialog(row, self.panel.snapshot.get('tasks', []), self.controller.window,
+                            agent_name=self.panel.agent_name)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             fields = dialog.fields()
             self._background(lambda: self.controller.memory.save_work_item(fields, expected_revision=row.get('revision', 0)))
@@ -217,11 +241,12 @@ class KanbanController(QObject):
         if not self._can_replace_graph():
             return
         row = deepcopy(row)
-        fields = {key: deepcopy(row[key]) for key in ('id', 'title', 'description', 'graph') if key in row}
+        fields = {key: deepcopy(row[key]) for key in ('id', 'title', 'description', 'graph', 'lifecycle',
+            'managed_by', 'origin', 'created_by', 'last_editor', 'forked_from') if key in row}
         editor = HarnessEditor(fields if row else None, self.panel, embedded=True)
         def save(value):
             definition = {key: field for key, field in value.items()
-                          if key in {'id', 'title', 'description', 'graph'}}
+                          if key in {'id', 'title', 'description', 'graph', 'managed_by', 'lifecycle'}}
             if row.get('id'): definition['id'] = row['id']
             editor.setEnabled(False)
             def done(saved, error):
@@ -231,6 +256,87 @@ class KanbanController(QObject):
             self._background(lambda: self.controller.memory.save_harness_workflow(definition, expected_revision=row.get('revision', 0)), done)
         editor.saved.connect(save)
         self.panel.embed_harness_editor(editor, activate=True)
+
+    def _fork(self, row):
+        if row.get('record_type') != 'workflow':
+            raise ValueError('Select a saved workflow to copy.')
+        if not self._can_replace_graph(): return
+        def done(value, error):
+            if error:
+                self.panel.status.setText(error); return
+            self._workflow(value); self.refresh()
+            self.panel.status.setText('Linked draft copy saved. Activate it in workflow Settings when ready; no work started.')
+        self._background(lambda: self.controller.memory.fork_harness_workflow(row['id'], row['revision'], source='user'), done)
+
+    def _history(self, row):
+        from .harness_history_ui import HarnessHistoryDialog
+        kind = {'task': 'tasks', 'workflow': 'workflows'}.get(row.get('record_type'))
+        if kind is None: raise ValueError('Select a task or workflow to inspect its history.')
+        row = deepcopy(row)
+        dialog = HarnessHistoryDialog(row, self.panel, agent_name=self.panel.agent_name)
+        self.dialogs.append(dialog)
+        alive = [True]; ticket = [0]
+        def load(offset):
+            ticket[0] += 1; request = ticket[0]
+            dialog.status.setText('Loading saved revisions…'); dialog.restore.setEnabled(False)
+            def read():
+                memory = self.controller.memory
+                current = memory.harness_records(kind, ident=row['id'])
+                if not current: raise ValueError('This saved record is no longer available.')
+                records = memory.harness_history(kind, row['id'], offset=offset, limit=101)
+                related = [receipt_card(run, 'run') for run in memory.harness_records('runs', limit=500)
+                    if run.get('task_id' if kind == 'tasks' else 'workflow_id') == row['id']]
+                return records, related, current[0]
+            def done(value, error):
+                if not alive[0] or request != ticket[0]: return
+                if error: dialog.status.setText(error)
+                else:
+                    row.update(value[2]); dialog.row.update(value[2])
+                    dialog.set_records(value[0], offset, value[1])
+            self._background(read, done)
+        def restore(revision):
+            answer = QMessageBox.question(dialog, 'Restore saved revision',
+                'Create a new draft workflow or paused task from this revision? Existing runs stay unchanged; completion evidence will not be restored.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes: return
+            dialog.setEnabled(False)
+            def done(value, error):
+                if not alive[0]: return
+                dialog.setEnabled(True)
+                if error:
+                    dialog.status.setText(error + ' Use Refresh to review the latest saved revision before trying again.'); return
+                row.update(value); dialog.row.update(value); self.refresh(); load(0)
+            self._background(lambda: self.controller.memory.restore_harness_revision(kind, row['id'], revision,
+                expected_revision=row['revision'], source='user'), done)
+        dialog.load_requested.connect(load); dialog.restore_requested.connect(restore)
+        load(0)
+        try: dialog.exec()
+        finally:
+            alive[0] = False; self.dialogs.remove(dialog); dialog.deleteLater()
+
+    def _phase(self, row):
+        from .phase_workflow_ui import TaskPhaseDialog
+        dialog = TaskPhaseDialog(row, self.panel.snapshot.get('workflows', []), self.controller.window)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        request = dialog.request()
+        state = row.get('phase_state') or {}
+        def work():
+            from .harness_workflows import execute_harness
+            if state.get('active_run_id'):
+                runs = self.controller.memory.harness_records('runs', ident=state['active_run_id'])
+                if not runs: raise ValueError('The source run is unavailable; refresh this task.')
+                request.update(from_run_id=runs[0]['id'], from_run_revision=runs[0]['revision'])
+            elif not state:
+                runs = [r for r in self.controller.memory.harness_all_records('runs') if r.get('task_id') == row['id']]
+                if runs:
+                    latest = max(runs, key=lambda run: (run.get('updated_at', ''), run['id']))
+                    request.update(from_run_id=latest['id'], from_run_revision=latest['revision'])
+            return execute_harness(self.controller.memory, request, source='user')
+        def done(value, error):
+            self.panel.status.setText(error or 'Phase saved. Work is not started or interrupted.')
+            if not error: self.refresh()
+        self._background(work, done)
 
     def _profile(self, profile, baseline):
         from .harness_editor import HarnessEditor
@@ -275,7 +381,8 @@ class KanbanController(QObject):
         editor.setEnabled(True)
         if not error:
             definition = {k: deepcopy(v) for k, v in saved.items()
-                          if k in {'id', 'title', 'description', 'graph', 'mode'}}
+                          if k in {'id', 'title', 'description', 'graph', 'mode', 'managed_by', 'lifecycle',
+                                   'origin', 'created_by', 'last_editor', 'forked_from'}}
             editor.mark_saved(definition)
             self.refresh()
         editor.status.setText(error or message)
@@ -489,13 +596,19 @@ class KanbanController(QObject):
         if getattr(c, '_visual_trial_token', None) is not None:
             raise ValueError('Wait for the visual trial batch or stop it explicitly before executing project work.')
         request = {'mode': 'run' if row['record_type'] == 'workflow' else 'continue', 'id': row['id'], 'revision': row['revision']}
+        if row['record_type'] == 'workflow':
+            from .phase_workflow_ui import WorkflowRunDialog
+            dialog = WorkflowRunDialog(self.panel.snapshot.get('tasks', []), c.window)
+            if dialog.exec() != QDialog.DialogCode.Accepted: return
+            request.update(dialog.value())
         invocation = uuid.uuid4().hex
         def work(cancel):
             from .harness_workflows import execute_harness
             from .mini_task import execute_mini_task
             from .sequence_activity import record_sequence_step
             def dispatch(params, child):
-                result = execute_mini_task(params, activity_id=child, cancel=cancel, controller=c)
+                result = execute_mini_task(params, activity_id=child, cancel=cancel, controller=c,
+                                           invocation_source='user')
                 return record_sequence_step(c.memory, child, params, result, parent_request_activity_id=invocation)
             execute_harness(c.memory, request, dispatch=dispatch, cancel=cancel, invocation_id=invocation, source='user')
         c.run(work, 'Running saved sandbox workflow', kind='action')

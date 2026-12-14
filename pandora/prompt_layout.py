@@ -22,7 +22,7 @@ _SUFFIX = ('agenda', 'current_goal', 'my_agenda', 'saved_agenda', 'items',
 _CONTEXT_SUFFIX = ('design_followthrough', 'visual_projects', 'workspace_inspections', 'workspace_inspection_index', 'workspace_runs',
                    'workspace_scene_revisions',
                    'storage_budget', 'recent_reflections', 'recent_activities', 'workspace_receipts',
-                   'activity_outcome', 'inspection_result', 'agenda_progress', 'goal_reconsideration',
+                   'activity_outcome', 'inspection_result', 'agenda_progress', 'goal_reconsideration', 'routine_read',
                    'last_plan_rejection', 'working_record')
 
 

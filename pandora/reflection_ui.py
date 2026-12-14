@@ -16,38 +16,44 @@ class ReflectionPanel(QWidget):
         self._sections_layout.setContentsMargins(0, 0, 0, 0)
         self._sections_layout.setSpacing(14)
         self.overview, overview = self._section('Activity')
-        self.policy, policy = self._section('Activity permissions and schedule')
+        self.policy, policy = self._section('Permissions')
+        self.schedule, schedule_layout = self._section('Schedule')
         self.integrations, integrations = self._section('Connected services')
         self.resources, resources = self._section('Skills and saved work')
         self.instructions, instructions = self._section('Activity instructions and agenda')
         head = QHBoxLayout()
-        self.enabled = QCheckBox('Enable')
+        self.enabled = QCheckBox('Run autonomous activity')
         self.enabled.setToolTip('Continue choosing and executing work or self-assessment while enabled. Zero Idle and Interval remove routine pauses. Foreground requests and explicit Pause/Stop take priority.')
         head.addWidget(self.enabled); head.addStretch(); overview.addLayout(head)
         permissions = QHBoxLayout()
-        self.images = QCheckBox('Images')
+        self.images = QCheckBox('Generate images')
         self.images.setToolTip('Allow cached local image generation during idle work. Compute settings control GPU sharing and model swapping; this does not authorize new model downloads.')
         self.knowledge = QCheckBox('Read knowledge bridge')
         self.knowledge.setToolTip('Allow read-only searches of the source selected in Knowledge bridge. Imported text is reference material, not instructions or trusted facts.')
         self.knowledge_setup = QPushButton('Knowledge bridge…')
         self.knowledge_setup.setToolTip('Connect your own local JSON/JSONL knowledge export without copying or changing the source. Disabled until you configure it.')
         self.knowledge_setup.clicked.connect(self._knowledge_setup)
-        self.owner_email = QCheckBox('Email owner')
+        self.owner_email = QCheckBox('Allow email updates')
         self.owner_email.setToolTip('Permit the agent to send relevant updates and owned images/documents to your one configured recipient during conversation or idle work. Configure your account with Email setup. Uncheck to disable future sends; already-sent mail cannot be recalled.')
         self.email_setup = QPushButton('Email setup…')
         self.email_setup.setToolTip('Configure your SMTP account, fixed recipient and OS-stored app password. Save and connection checks never send a message.')
         self.email_setup.clicked.connect(self._email_setup)
         self._refresh_integrations()
         self.learning = QCheckBox('Adapt own memory')
-        self.learning.setToolTip('Allow sourced additions to Pandora’s graph, agenda revisions, and new or revised local skill definitions.')
+        self.learning.setToolTip('Master permission for sourced additions to Pandora’s graph, task research saves, agenda revisions, and new or revised local skill definitions. Turning this off also blocks user-requested research saves.')
+        self.research = QCheckBox('Save task research')
+        self.research.setToolTip('Allow autonomous saves of task research evidence, assessments and reports when Adapt own memory is on. User-requested research saves still require Adapt own memory. This is independent of the optional read-only knowledge bridge and grants no additional persona or knowledge permissions.')
         self.skills = QCheckBox('Run skills')
         self.skills.setToolTip('Allow saved workflows and isolated JavaScript skills to run. Their requested actions still obey each permission and budget.')
-        permissions.addWidget(self.images); permissions.addWidget(self.knowledge); permissions.addWidget(self.owner_email); permissions.addStretch()
+        permissions.addWidget(self.images); permissions.addStretch()
         policy.addLayout(permissions)
-        connections = QHBoxLayout()
-        connections.addWidget(self.knowledge_setup); connections.addWidget(self.email_setup); connections.addStretch()
-        integrations.addLayout(connections)
-        adaptation = QHBoxLayout(); adaptation.addWidget(self.learning); adaptation.addWidget(self.skills); adaptation.addStretch()
+        # Permissions live beside the connection they control. Widgets keep
+        # their original settings keys and signals when Settings reparents them.
+        for checkbox, setup in ((self.owner_email, self.email_setup), (self.knowledge, self.knowledge_setup)):
+            connection = QHBoxLayout()
+            connection.addWidget(checkbox, 1); connection.addWidget(setup)
+            integrations.addLayout(connection)
+        adaptation = QVBoxLayout(); adaptation.addWidget(self.learning); adaptation.addWidget(self.research); adaptation.addWidget(self.skills)
         policy.addLayout(adaptation)
         self.autonomous_decisions = QCheckBox('Decide independently')
         self.autonomous_decisions.setToolTip('The agent chooses routine details independently in chat and idle work, without waiting for answers in Questions. Missing credentials or permissions do not become approval.')
@@ -70,7 +76,7 @@ class ReflectionPanel(QWidget):
             schedule.addWidget(QLabel(title), index // 2, (index % 2) * 2)
             schedule.addWidget(spin, index // 2, (index % 2) * 2 + 1)
             self.numbers[key] = spin
-        policy.addLayout(schedule)
+        schedule_layout.addLayout(schedule)
         buttons = QHBoxLayout()
         self.reflect = self._button('Reflect now', 'reflection_now')
         self.reflect.setToolTip('Run one local self-assessment now (Ctrl+Shift+R).')
@@ -137,7 +143,7 @@ class ReflectionPanel(QWidget):
         for widget in self.findChildren(QWidget):
             if widget.toolTip():
                 widget.setToolTipDuration(15000)
-        for checkbox in (self.enabled, self.images, self.knowledge, self.owner_email, self.learning, self.skills, self.autonomous_decisions):
+        for checkbox in (self.enabled, self.images, self.knowledge, self.owner_email, self.learning, self.research, self.skills, self.autonomous_decisions):
             checkbox.toggled.connect(lambda _: self.action_requested.emit('reflection_policy_changed', self.settings()))
 
     def _section(self, title):
@@ -212,6 +218,7 @@ class ReflectionPanel(QWidget):
                 'reflection_allow_knowledge': self.knowledge.isEnabled() and self.knowledge.isChecked(),
                 'owner_email_enabled': self.owner_email.isEnabled() and self.owner_email.isChecked(),
                 'reflection_allow_learning': self.learning.isChecked(),
+                'reflection_allow_research': self.research.isChecked(),
                 'reflection_allow_skills': self.skills.isChecked(),
                 'reflection_instruction': self.instruction.toPlainText(),
                 **{key: spin.value() for key, spin in self.numbers.items()}}
@@ -219,7 +226,7 @@ class ReflectionPanel(QWidget):
     def apply_settings(self, settings):
         for key, checkbox in (('reflection_enabled', self.enabled), ('reflection_allow_images', self.images),
                               ('owner_email_enabled', self.owner_email), ('reflection_allow_knowledge', self.knowledge), ('reflection_allow_learning', self.learning),
-                              ('reflection_allow_skills', self.skills), ('autonomous_decisions', self.autonomous_decisions)):
+                              ('reflection_allow_research', self.research), ('reflection_allow_skills', self.skills), ('autonomous_decisions', self.autonomous_decisions)):
             if key in settings:
                 blocker = QSignalBlocker(checkbox); checkbox.setChecked(bool(settings[key])); del blocker
         for key, spin in self.numbers.items():

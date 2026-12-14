@@ -12,7 +12,8 @@ except ModuleNotFoundError as exc:
 
 
 def private_capabilities():
-    if _private is None:
+    from .config import PROFILE_ID
+    if _private is None or PROFILE_ID != 'legacy':
         return {'knowledge': False, 'email': False, 'knowledge_label': 'Read knowledge bridge'}
     return _private.capabilities()
 

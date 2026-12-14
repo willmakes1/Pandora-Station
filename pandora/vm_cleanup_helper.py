@@ -190,8 +190,15 @@ def _inventory(root):
     return rows, skipped
 
 
+def _require_data_volume(data_mount):
+    if not os.path.ismount(data_mount):
+        raise RuntimeError('Workspace data volume is not mounted. No cleanup can continue; retry after the volume is available.')
+
+
 def plan_cleanup(state_root, data_mount, *, project_roots=(), keep_tools=True, preserve_work=(), preserve_data=(),
-                 preserve_unknown_tool_dependencies=False):
+                 preserve_unknown_tool_dependencies=False, require_mount=False):
+    if require_mount:
+        _require_data_volume(data_mount)
     if type(keep_tools) is not bool or type(preserve_unknown_tool_dependencies) is not bool:
         raise ValueError('Cleanup options must be booleans.')
     state, data = _root(state_root), _root(data_mount)
@@ -332,6 +339,8 @@ def execute_cleanup(state_root, data_mount, *, confirmation, source, workers_sto
     removed = []
     for target in plan['targets']:
         try:
+            if options.get('require_mount'):
+                _require_data_volume(data_mount)
             if target['area'] == 'data':
                 _remove(Path(data_mount) / 'sessions' / target['session'], target)
             else:
@@ -399,6 +408,10 @@ def operator_request(request):
             os.close(fd)
     options = {key: request[key] for key in ('project_roots', 'keep_tools', 'preserve_work', 'preserve_data',
                 'preserve_unknown_tool_dependencies') if key in request}
+    # A successful mount command is not sufficient: the volume may have gone
+    # away before inventory. Never mistake its underlying directory for an
+    # empty data volume, or then wipe the matching text/graph ownership records.
+    options['require_mount'] = True
     if request['mode'] == 'preview':
         return plan_cleanup('/var/lib/mini-harley/tasks', '/srv/mini-harley-data', **options)
     return execute_cleanup('/var/lib/mini-harley/tasks', '/srv/mini-harley-data', **options,

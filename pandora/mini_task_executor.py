@@ -301,24 +301,51 @@ def manifest(files):
     return {path: hashlib.sha256(content.encode()).hexdigest() for path, content in sorted(files.items())}
 
 
-def text_page(content, request):
-    offset, limit = request.get('offset', 0), request.get('limit', 3000)
+def text_page(content, request, *, read_chars=None, legacy_read_defaults=False):
+    try:
+        from .workspace_registry import DEFAULT_FILE_READ_CHARS
+        from .limits_policy import request_limit, limit_mode
+    except ImportError:
+        from workspace_registry import DEFAULT_FILE_READ_CHARS
+        from limits_policy import request_limit, limit_mode
+    file_read = request['operation'] == 'read'
+    read_chars = DEFAULT_FILE_READ_CHARS if read_chars is None else read_chars
+    offset = request.get('offset', 0)
+    if file_read:
+        chosen = request.get('limit', 3000 if legacy_read_defaults else read_chars)
+        limit = min(chosen, read_chars) if read_chars else (chosen or max(1, len(content)))
+    else:
+        limit = request_limit('guide_read_chars', request.get('limit'), default=3000,
+                              maximum=24000 if request['operation'] == 'tool_help' else 5000)
+        limit = max(1, len(content)) if limit is None else limit
     end = min(offset + limit, len(content))
     next_offset = end if end < len(content) else None
     parameters = {'operation': request['operation'], **({'path': request['path']} if 'path' in request else {}),
                   **({'id': request['id']} if request['operation'] == 'tool_help' else {}),
                   **({'topic': request['topic']} if request['operation'] == 'document_help' and 'topic' in request else {}),
-                  'offset': next_offset, 'limit': 5000}
+                  'offset': next_offset, 'limit': limit if (file_read and not legacy_read_defaults or
+                      not file_read and limit_mode('guide_read_chars') != 'default') else 5000}
     return {'content': content[offset:end], 'offset': offset, 'offset_unit': 'characters',
             'total_characters': len(content), 'next_offset': end if end < len(content) else None,
             'content_sha256': hashlib.sha256(content.encode('utf8')).hexdigest(),
             'page_parameter_units': {'offset': 'characters', 'limit': 'characters'},
             'source_kind': 'installed_guide_not_workspace_file' if request['operation'] in {'tool_help', 'blender_help', 'cad_help', 'document_help'} else 'workspace_text_file',
+            **({'page_limit': limit} if file_read or limit_mode('guide_read_chars') != 'default' else {}),
             'next_call': {'action': 'mini_task', 'parameters': parameters} if next_offset is not None else None}
 
 
 class MiniTaskExecutor:
-    def __init__(self, state_root, *, enabled=False, data_mount=None):
+    def __init__(self, state_root, *, enabled=False, data_mount=None, read_chars=None, legacy_read_defaults=False):
+        try:
+            from .workspace_registry import DEFAULT_FILE_READ_CHARS, MIN_FILE_READ_CHARS, MAX_FILE_READ_CHARS
+        except ImportError:
+            from workspace_registry import DEFAULT_FILE_READ_CHARS, MIN_FILE_READ_CHARS, MAX_FILE_READ_CHARS
+        # An older worker may import this module during a rolling upgrade.
+        # Explicit operator metadata opts into the new page contract.
+        self.read_chars = 5000 if read_chars is None else read_chars
+        self.legacy_read_defaults = legacy_read_defaults or read_chars is None
+        if type(self.read_chars) is not int or self.read_chars < 0:
+            raise ValueError('File read size is outside the supported range.')
         if type(enabled) is not bool:
             raise ValueError("Executor capability must be an exact boolean")
         self.root = Path(state_root).resolve()
@@ -607,7 +634,11 @@ class MiniTaskExecutor:
                         report_bytes.extend(chunk)
                     else:
                         report_bytes = None
-            offset, limit = request.get('offset', 0), request.get('limit', 3000)
+            offset = request.get('offset', 0)
+            chosen = request.get('limit', 3000 if self.legacy_read_defaults else self.read_chars)
+            limit = min(chosen, self.read_chars) if self.read_chars else (chosen or MAX_WORKSPACE_BYTES)
+            # Resource/transport bound, independent of optional context caps.
+            limit = min(limit, MAX_WORKSPACE_BYTES)
             stream.seek(offset)
             preview = stream.read(limit)
             final = os.fstat(stream.fileno())
@@ -843,6 +874,9 @@ class MiniTaskExecutor:
                 guide = {'id': target, 'purpose': WORKSPACE_REGISTRY[target]['purpose'],
                          'parameters': operation_schema(target),
                          'note': 'Documentation only. This schema grants no permission to execute the operation.'}
+                if self.legacy_read_defaults and target in {'read', 'inspect_artifact'}:
+                    guide['parameters']['properties']['limit'].update(maximum=5000,
+                        description='Page size for the connected host; maximum 5000. Follow next_offset.')
                 documentation = self._tool_documentation(session, target, guide, params.get('offset', 0))
                 result.update(text_page(documentation, request),
                               documentation_only=True, documentation_id=target)
@@ -904,7 +938,9 @@ class MiniTaskExecutor:
                 result.update(workspace_file_location('work', path))
                 if path not in files:
                     raise FileNotFoundError('No saved file at /work/' + path)
-                result.update(text_page(files[path], request) if operation == 'read' else read_lines(files[path], request))
+                result.update(text_page(files[path], request, read_chars=self.read_chars,
+                                       legacy_read_defaults=self.legacy_read_defaults) if operation == 'read'
+                              else read_lines(files[path], request, read_chars=self.read_chars))
             elif operation == 'list_artifacts': result.update(self._list_artifacts(data_directory, request))
             elif operation == 'inspect_artifact': result.update(self._inspect_artifact(data_directory, request))
             elif operation in DOCUMENT_OPERATIONS:

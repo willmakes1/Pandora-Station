@@ -14,6 +14,7 @@ from .conversation_tools import (ConversationToolStream, ConversationToolError, 
                                  tool_instruction, tool_result_message, conversation_policy, conversation_action_names)
 from .generation_recovery import (IncompleteToolGeneration, GenerationRecovery, SOURCE_OPERATIONS,
                                   persist_generation_draft, recovery_message, partial_fields)
+from .user_updates_controller import UserUpdatePending, append_user_updates
 
 
 def with_verified_prefix(stream, prefix):
@@ -57,6 +58,10 @@ class ConversationControllerMixin:
                 emit('generation_progress', epoch=epoch, progress=snapshot)
         with bind_progress(client, progress, phase=phase, action=action, operation=operation):
             yield from stream
+        if phase in {'route', 'arguments'}:
+            boundary = getattr(self, 'conversation_user_update_boundary', None)
+            if boundary is not None:
+                boundary(epoch)
 
     def initialize_conversation_tools(self):
         self._conversation_image_receipts = {}
@@ -81,8 +86,9 @@ class ConversationControllerMixin:
 
     def _conversation_ui_call(self, callback, cancel, epoch):
         done, holder = threading.Event(), {}
+        from .limits_policy import policy_settings
         self.emit('conversation_ui_call', callback=callback, done=done, holder=holder,
-                  cancel=cancel, epoch=epoch)
+                  cancel=cancel, epoch=epoch, character_limit_policy=policy_settings())
         deadline = time.monotonic() + 30
         while not done.wait(.025):
             if cancel.is_set() or self._closed or epoch != self.chat_epoch:
@@ -104,13 +110,20 @@ class ConversationControllerMixin:
                     or not self.current().get('conversation_tools_enabled', True)
                     or event.get('_generation', self._event_generation) != self._event_generation):
                 raise ConversationActionCancelled('Conversation action interrupted.')
-            holder['result'] = event['callback']()
+            from .limits_policy import limit_scope
+            with limit_scope(event.get('character_limit_policy', self.current())):
+                holder['result'] = event['callback']()
         except Exception as exc:
             holder['error'] = exc
         finally:
             event['done'].set()
 
     def stream_conversation(self, client, settings, messages, cancel, epoch, controls, *, turn_context=None):
+        from .limits_policy import limit_scope
+        with limit_scope(settings):
+            yield from self._stream_conversation_with_limits(client, settings, messages, cancel, epoch, controls, turn_context=turn_context)
+
+    def _stream_conversation_with_limits(self, client, settings, messages, cancel, epoch, controls, *, turn_context=None):
         from .runtime_charter import with_runtime_charter
         messages = with_runtime_charter(messages)
         prepare_context = getattr(type(client), 'prepare_context', None)
@@ -120,9 +133,19 @@ class ConversationControllerMixin:
         client = prepare_conversation_client(client, settings, messages)
         if not settings.get('conversation_tools_enabled', True):
             reply, fast = self._conversation_reply_method(client, settings, direct=True)
-            yield from self._conversation_generation_stream(client,
-                reply(settings['agent_model'], messages, cancel), epoch, 'reply')
-            client.last_metrics['agent_fast_spoken_reply'] = fast
+            while not cancel.is_set() and epoch == self.chat_epoch:
+                target = getattr(self, '_chat_user_update_target', None)
+                updates = self.take_user_updates(target) if target else []
+                messages = append_user_updates(messages, updates)
+                yield from self._conversation_generation_stream(client,
+                    reply(settings['agent_model'], messages, cancel), epoch, 'reply')
+                client.last_metrics['agent_fast_spoken_reply'] = fast
+                if cancel.is_set() or epoch != self.chat_epoch:
+                    return
+                finish = getattr(self, 'complete_user_update_turn', None)
+                if finish is None or finish(epoch):
+                    return
+                yield '\n\n'
             return
         actions = conversation_action_names(settings)
         from .skill_input_sources import input_sources, current_request
@@ -197,11 +220,35 @@ class ConversationControllerMixin:
             completion = None
         inspection_failure = None
         context_checkpoint = None
+        def absorb_updates():
+            nonlocal messages, working, request, actions, project_image_binding, force_reply, terminal_report
+            nonlocal guide, guide_call, proposal_call, design
+            target = getattr(self, '_chat_user_update_target', None)
+            updates = self.take_user_updates(target) if target else []
+            if not updates:
+                return False
+            messages = append_user_updates(messages, updates)
+            working = append_user_updates(working, updates)
+            request = current_request(messages)
+            dispatcher.request_context = request
+            dispatcher.input_sources = input_sources(messages)
+            budget.update_input_sources(dispatcher.input_sources)
+            handoff.current_request = request
+            actions = scope_image_actions(conversation_action_names(settings), request)
+            project_image_binding = explicit_project_images(request, getattr(self, 'memory', None))
+            actions = scoped_actions(actions, project_image_binding)
+            design = 'mini_task' in actions and bool(re.search(r'\b(?:blender|bpy)\b|\b3d (?:model|design|sculpture|scene)\b', request, re.I))
+            # Preserve completed receipts, duplicate protection and used budget.
+            # Prior automatic guide/proposal choices have not executed yet.
+            guide = guide_call = proposal_call = None
+            force_reply, terminal_report = False, None
+            return True
         # Retain bounded observations; only verified complete source assemblies
         # can replace earlier page copies. Older conversation may be omitted.
         for turn in count():
             if cancel.is_set() or epoch != self.chat_epoch or getattr(self, '_closed', False):
                 return
+            absorb_updates()
             try:
                 if proposal_call is not None:
                     call, proposal_call = proposal_call, None
@@ -215,6 +262,8 @@ class ConversationControllerMixin:
                         project_image_binding=project_image_binding,
                         **({'completion': completion} if completion is not None else {}))
                     call = yield from with_verified_prefix(choice, reply_prefix)
+            except UserUpdatePending:
+                continue
             except SelectionReconsideration as exc:
                 if cancel.is_set() or epoch != self.chat_epoch or getattr(self, '_closed', False): return
                 metrics = getattr(client, 'last_metrics', None)
@@ -273,6 +322,8 @@ class ConversationControllerMixin:
                 # The bounded correction attempt already failed. Keep earlier
                 # verified work visible, but never dispatch or claim this step.
                 if cancel.is_set() or epoch != self.chat_epoch: return
+                if absorb_updates():
+                    continue
                 metrics = getattr(client, 'last_metrics', None)
                 if not isinstance(metrics, dict): metrics = {}
                 metrics['agent_tool_error'] = str(exc)[:500]
@@ -294,7 +345,16 @@ class ConversationControllerMixin:
                 return
             if cancel.is_set() or epoch != self.chat_epoch:
                 return
+            if absorb_updates():
+                # The proposed call has not executed. Reconsider with the update.
+                if call is None:
+                    yield '\n\n'
+                continue
             if call is None:
+                finish = getattr(self, 'complete_user_update_turn', None)
+                if finish is not None and not finish(epoch):
+                    yield '\n\n'
+                    continue
                 return
             try:
                 budget.consume(call)
@@ -372,11 +432,12 @@ class ConversationControllerMixin:
                 vm_read = (call['action'] == 'mini_task' and call['parameters'].get('operation') in
                            {'audit_project', 'browser_test', 'geometry_check', 'verify_project', 'list', 'read', 'read_lines', 'blender_help', 'blender_api', 'cad_help', 'cad_api', 'inspect_artifact', 'list_artifacts',
                             'review_artifact', 'web_search', 'read_web', 'execute_code', 'replace_lines_and_run',
-                            'run_python', 'run_blender'})
+                            'run_python', 'run_blender', 'research', 'market_research'})
                 vm_read |= call['action']=='mini_task' and str(call['parameters'].get('operation','')).startswith('design_')
-                from .conversation_tools import WORKSPACE_RESULT_CHARS
-                evidence = tool_result_message(call, result, max_chars=WORKSPACE_RESULT_CHARS if vm_read else 6000 if reading is not None or call['action'] == 'read_skill'
-                    or call['action']=='compare_plan' or call['action']=='code_assist' and call['parameters'].get('operation')=='compare' else 2200,
+                from .limits_policy import limit_value
+                result_key = ('workspace_result_chars' if vm_read else 'tool_result_chars' if reading is not None or call['action'] == 'read_skill'
+                    or call['action']=='compare_plan' or call['action']=='code_assist' and call['parameters'].get('operation')=='compare' else 'chat_feedback_chars')
+                evidence = tool_result_message(call, result, max_chars=limit_value(result_key) or 0,
                                                previous_messages=working)
                 if (failed and call['action'] == 'mini_task' and inner.get('execution_started') is True
                         and dispatcher.engine.policy.allow_learning):
@@ -600,6 +661,9 @@ class ConversationControllerMixin:
                     yield terminal_report if terminal_report is not None else parser.drain_reply_tail()
                 return call
             except ConversationToolError:
+                boundary = getattr(self, 'conversation_user_update_boundary', None)
+                if boundary is not None:
+                    boundary(epoch)
                 if emitted or attempt or cancel.is_set():
                     raise
                 working = list(messages) + [{'role': 'user', 'content':

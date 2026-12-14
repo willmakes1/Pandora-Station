@@ -22,7 +22,8 @@ import threading
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-STORE = ROOT / 'user_data' / 'harness_templates'
+from .agent_profiles import startup_paths
+STORE = startup_paths(ROOT)[0] / 'harness_templates'
 _scope = ContextVar('harness_template_snapshot', default=None)
 _request_depth = ContextVar('harness_template_request_depth', default=0)
 _lock = threading.RLock()
@@ -30,7 +31,8 @@ _runtime_schemas = {}
 _runtime_messages = {}
 _NAME = re.compile(r'PROMPT|INSTRUCTION|GUIDE|PROTOCOL|SCHEMA|TEMPLATE', re.I)
 _ANNOTATIONS = {'title', 'description', 'examples', 'default', '$comment'}
-_ASSEMBLY_BOUND = frozenset({'visual_decision:SYSTEM_PROMPT', 'visual_predictions:PREDICTION_PROTOCOL'})
+_ASSEMBLY_BOUND = frozenset({'visual_decision:SYSTEM_PROMPT', 'visual_predictions:PREDICTION_PROTOCOL',
+                           'visual_workflow:COMPACT_SYSTEM_PROMPT', 'visual_workflow:COMPACT_EVIDENCE_PROMPT'})
 
 
 def _hash(value):

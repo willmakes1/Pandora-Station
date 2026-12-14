@@ -18,6 +18,7 @@ from .group_control import GroupControlWatcher
 from .peer_planning import JSONCommandRemote, json_digest
 from .peer_work_protocol import PROTOCOL_VERSION, parse_action, recent_history, work_messages
 from .mini_task_contract import WORKSPACE_OPERATIONS as TOOLS, RUN_OPERATIONS, validate_mini_task
+from .workspace_registry import MIN_FILE_READ_CHARS, MAX_FILE_READ_CHARS
 
 ACTORS = ('harley-pc', 'mini-harley')
 
@@ -71,15 +72,24 @@ class SandboxClient:
         # cancellable task/inference transport has been latched off.
         return self.remote.request({'op': 'task_snapshot', 'session_id': session_id})
 
-    def invoke(self, params, cancel=None, request_id=None, actor='harley-pc', session_id=None):
+    def invoke(self, params, cancel=None, request_id=None, actor='harley-pc', session_id=None,
+               *, workspace_read_chars=None, character_policy=None):
         if actor not in ACTORS or not isinstance(params, dict) or params.get('operation') not in TOOLS:
             raise ValueError('Unknown work actor or operation.')
         params = validate_mini_task(params)
+        if workspace_read_chars is not None and (type(workspace_read_chars) is not int or workspace_read_chars < 0):
+            raise ValueError('Workspace read size must be a nonnegative integer; 0 disables its optional cap.')
         session = str(uuid.UUID(session_id or self.session_id))
         identifier = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
         if cancel is not None and cancel.is_set():
             raise InterruptedError('Sandbox work was cancelled before admission.')
         request = {'session_id': session, 'request_id': identifier, **params}
+        envelope = {'op': 'task_execute', 'request': request, 'actor': actor}
+        if workspace_read_chars is not None:
+            envelope['workspace_read_chars'] = workspace_read_chars
+        if character_policy is not None:
+            from .limits_policy import policy_settings
+            envelope['character_policy'] = policy_settings(character_policy)
         self._active = (session, identifier)
         monitor_done = threading.Event()
         def observe_cancel():
@@ -94,7 +104,7 @@ class SandboxClient:
         if cancel is not None:
             monitor.start()
         try:
-            receipt = self.remote.request({'op': 'task_execute', 'request': request, 'actor': actor})
+            receipt = self.remote.request(envelope)
         except Exception:
             # One read-only reconciliation; never resubmit an uncertain mutation.
             receipt = self.result(session, identifier)
@@ -126,6 +136,9 @@ def configured_sandbox_client(config_path=None):
     config = json.loads(path.read_text('utf8'))
     if config.get('executor_available') is not True:
         raise PermissionError('The owner has not enabled the VM sandbox executor.')
+    if config_path is None:
+        from .sandbox_runtime_sync import ensure_local_runtime
+        ensure_local_runtime(path)
     session = config.get('task_session_id')
     if session is not None:
         session = str(uuid.UUID(session))
@@ -260,7 +273,7 @@ def run_work_session(client, remote, sandbox, *, context, system_prompt, artifac
     # The headless runner is a separate process from the GUI. Use its own
     # reservation ledger, counting the same whole-project storage inventory.
     if budget is None and directory.resolve().is_relative_to(DATA.resolve()):
-        budget = StorageBudget(ROOT, metadata_path=directory / 'storage_budget.json')
+        budget = StorageBudget(ROOT if DATA.is_relative_to(ROOT) else DATA, metadata_path=directory / 'storage_budget.json')
     report = {'session_id': session, 'protocol_version': PROTOCOL_VERSION,
         'started_epoch': time.time(), 'max_turns_per_actor': max_turns_per_actor,
         'max_seconds': max_seconds, 'context_sha256': json_digest(context), 'turns': [],

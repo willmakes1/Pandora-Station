@@ -8,7 +8,8 @@ import tarfile
 def build(app: Path, installer: Path, payloads: Path | None, output: Path):
     sources = []
     for path in sorted((app / 'pandora').glob('*')):
-        if path.is_file() and not path.is_symlink() and (path.suffix in {'.py', '.md'} or path.name == 'install_document_runtime.sh'):
+        if (path.is_file() and not path.is_symlink() and not path.name.startswith(('.', 'private_', '_private'))
+                and (path.suffix in {'.py', '.md'} or path.name == 'install_document_runtime.sh')):
             sources.append((path, 'pandora/' + path.name))
     for path in sorted((installer / 'workspace').glob('*')):
         if path.is_file() and not path.is_symlink() and path.suffix in {'.py', '.sh', '.json', '.md'}:

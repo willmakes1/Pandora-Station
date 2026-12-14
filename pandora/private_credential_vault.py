@@ -16,7 +16,9 @@ from .email_settings import WindowsCredentialStore
 
 
 _ID = re.compile(r'credential-[a-f0-9]{32}\Z')
-_PREFIX = 'PandoraStation/Browser/'
+from .config import PROFILE_ID
+_SERVICE = 'PandoraStation/Browser' if PROFILE_ID == 'legacy' else 'PandoraStation/Profiles/' + PROFILE_ID + '/Browser'
+_PREFIX = _SERVICE + '/'
 
 
 def _origin(url):
@@ -62,7 +64,7 @@ class WindowsBrowserCredentialStore(WindowsCredentialStore):
 class MacOSBrowserCredentialStore:
     """Use the explicit macOS Keychain backend, never an environment fallback."""
     max_bytes = None
-    service = 'PandoraStation/Browser'
+    service = _SERVICE
 
     def __init__(self):
         self._backend = None

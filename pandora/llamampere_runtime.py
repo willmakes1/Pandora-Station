@@ -1,7 +1,7 @@
 """Pinned optional llamAmpere runtime. Inference never downloads anything."""
 from pathlib import Path
 
-from .config import DATA, read_json
+from .config import DATA, SHARED_DATA, read_json
 from .cache import CacheMissing, ModelCache, SPECS
 
 MODEL_ID = 'qwen38-27b-ai3'
@@ -12,7 +12,7 @@ VERSION = 'v0.7.5.1'
 # after the observed NVIDIA scheduler local-memory-size fault; do not shrink the
 # reasoning context or change model quantization as a substitute for this fix.
 CUDA_STACK_LIMIT_BYTES = 1024
-RUNTIME_DIR = DATA / 'runtime' / 'llamampere' / VERSION
+RUNTIME_DIR = SHARED_DATA / 'runtime' / 'llamampere' / VERSION
 ARCHIVE_NAME = 'llamampere-v0.7.5.1-windows-x86_64-cuda12-server.zip'
 ARCHIVE_BYTES = 911155408
 ARCHIVE_SHA256 = '417c28510e67291cb5c44e794a2e2e95b9411ee12eb223ef91450aeb5f4ef77a'

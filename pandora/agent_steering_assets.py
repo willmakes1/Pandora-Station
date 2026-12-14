@@ -13,17 +13,17 @@ import struct
 
 import numpy as np
 
-from .config import DATA, atomic_json
+from .config import DATA, SHARED_DATA, atomic_json
 from .gguf_metadata import _Reader, inspect_gguf, sha256_file
 
 PROFILE_ID = "qwen35-4b-neurons-v1"
-ASSET_ROOT = DATA / "models/agent-steering/qwen35-4b-851bf6e"
+ASSET_ROOT = SHARED_DATA / "models/agent-steering/qwen35-4b-851bf6e"
 PROFILE_PATH = ASSET_ROOT / "profile.json"
-QUANTIZED_ASSET_ROOT = DATA / "models/agent-steering/qwen35-4b-851bf6e-q4_k_m"
+QUANTIZED_ASSET_ROOT = SHARED_DATA / "models/agent-steering/qwen35-4b-851bf6e-q4_k_m"
 QUANTIZED_PROFILE_PATH = QUANTIZED_ASSET_ROOT / "profile.json"
 QUANTIZED_TYPE = "Q4_K_M+BF16-controls"
 HUIHUI_PROFILE_ID = "qwen35-4b-huihui-v1"
-HUIHUI_ASSET_ROOT = DATA / "models/agent-steering/qwen35-4b-huihui-q4_k_m"
+HUIHUI_ASSET_ROOT = SHARED_DATA / "models/agent-steering/qwen35-4b-huihui-q4_k_m"
 HUIHUI_PROFILE_PATH = HUIHUI_ASSET_ROOT / "profile.json"
 HUIHUI_SOURCE_REPO = "mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF"
 HUIHUI_SOURCE_REVISION = "9d3aebb998fcf084086a3d1c60c31035fcfbf8e1"

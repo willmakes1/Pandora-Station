@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from filelock import FileLock
 from pandora.alternative_runtime import (RUNTIMES, RuntimeUnsupported, runtime_spec,
     runtime_directory, runtime_files, _sha)
-from pandora.config import DATA, atomic_json
+from pandora.config import SHARED_DATA, DATA, atomic_json
 from pandora.storage_budget import StorageBudget
 
 MAX_EXTRACT_BYTES = 4 * 1024**3
@@ -151,7 +151,7 @@ def install_runtime(engine, *, runtime_root=None, download_root=None):
     if not spec.assets:
         raise RuntimeUnsupported('; '.join(spec.notes))
     target = runtime_directory(engine, runtime_root).resolve()
-    downloads = Path(download_root or DATA / 'runtime' / 'downloads') / spec.id / spec.version
+    downloads = Path(download_root or SHARED_DATA / 'runtime' / 'downloads') / spec.id / spec.version
     target.parent.mkdir(parents=True, exist_ok=True)
     downloads.mkdir(parents=True, exist_ok=True)
     with FileLock(str(target) + '.install.lock'):
@@ -199,7 +199,7 @@ def main():
         'files': [a.filename for a in spec.assets], 'notes': spec.notes}, indent=2), flush=True)
     if not args.install:
         return
-    budget = StorageBudget(ROOT)
+    budget = StorageBudget(ROOT if SHARED_DATA.is_relative_to(ROOT) else SHARED_DATA)
     budget.scan_now()
     reservation = budget.reserve(sum(a.size for a in spec.assets) + MAX_EXTRACT_BYTES)
     try:

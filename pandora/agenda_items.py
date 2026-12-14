@@ -78,17 +78,21 @@ def agenda_items(agenda_text, *, skill_ids, receipts):
     or quality requirements beyond what the small receipt can establish.
     """
     result = {'items': [], 'notes': []}
-    if len(agenda_text) > 2000:
-        result['truncated'] = True
     ids = {}
     for name in skill_ids:
         previous = ids.setdefault(name.casefold(), name)
         if previous != name:
             ids[name.casefold()] = None
-    for clause in _split(agenda_text[:2000]):
-        if len(result['items']) + len(result['notes']) >= 8 or len(clause) > 360:
+    for clause in _split(agenda_text):
+        if len(result['items']) + len(result['notes']) >= 8:
             result['truncated'] = True
             break
+        if len(clause) > 360:
+            # Never turn a partial clause into a complete task or hide all later
+            # clauses behind one long specification. The saved goal stays whole.
+            result['truncated'] = True
+            result['long_clauses_omitted'] = result.get('long_clauses_omitted', 0) + 1
+            continue
         if _LIMIT.search(clause):
             result['notes'].append(clause)
             continue
@@ -104,4 +108,8 @@ def agenda_items(agenda_text, *, skill_ids, receipts):
             elif _WRITE.search(statement) and ('draft' in words or statement.casefold().startswith(('write ', 'compose '))):
                 item = _draft_item(clause, receipts)
         result['items'].append(item)
+    if result.get('truncated'):
+        result.update(source_characters=len(agenda_text),
+                      meaning='Partial receipt overview, not the complete requirements. '
+                              'Use the full saved agenda before deciding that all work is complete.')
     return result

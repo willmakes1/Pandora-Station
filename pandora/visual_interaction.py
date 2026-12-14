@@ -106,6 +106,7 @@ class VisualSession:
                 return None
             self.last_sequence_receipts = []
             inference_started = time.perf_counter()
+            deferred_memory = None
             try:
                 try:
                     evidence = {}
@@ -168,6 +169,8 @@ class VisualSession:
                         raise VisualDecisionError(str(exc)) from exc
                 if decision.get('next_reasoning', 'auto') not in ('auto', 'deep', 'routine'):
                     raise VisualDecisionError('next_reasoning must be auto, deep or routine.')
+                if decision.get('memory_commit', 'atomic') not in ('atomic', 'independent'):
+                    raise VisualDecisionError('memory_commit must be atomic or independent.')
                 if (not isinstance(actions, list) or not actions and recall is None and not belief_updates
                         and not decision.get('outcome_review') and decision.get('next_reasoning') != 'deep'):
                     raise VisualDecisionError('Select a nonempty action sequence.')
@@ -187,6 +190,16 @@ class VisualSession:
                     except (ValueError, KeyError, TypeError) as exc:
                         if isinstance(getattr(exc, 'diagnostic', None), dict):
                             self.planner.last_receipt['response_validation'] = deepcopy(exc.diagnostic)
+                        raise VisualDecisionError(str(exc)) from exc
+                draft = (getattr(self.planner, 'last_receipt', {}) or {}).get('deferred_memory')
+                if draft is not None:
+                    if (decision.get('memory_commit') != 'independent' or not actions
+                            or any(key in decision for key in ('belief_updates', 'outcome_review'))
+                            or not getattr(self.planner, 'supports_evidence_recall', False)):
+                        raise VisualDecisionError('Deferred memory requires independent actions without committed bookkeeping.')
+                    try:
+                        deferred_memory = self.evidence.validate_deferred_memory(draft, planned_actions=len(actions))
+                    except (ValueError, TypeError) as exc:
                         raise VisualDecisionError(str(exc)) from exc
             except VisualDecisionError as exc:
                 if cancel.is_set():
@@ -214,7 +227,7 @@ class VisualSession:
                 return None
             evidence_decision = self.evidence.begin_decision(decision['notes'], belief_updates=belief_updates,
                 prediction=decision.get('prediction'), outcome_review=decision.get('outcome_review'),
-                planned_actions=len(actions))
+                planned_actions=len(actions), deferred_memory=deferred_memory)
             saved_decision = self.evidence.lookup('decisions', ids=[evidence_decision])['items'][0]
             revision_ids = [row['revision_id'] for row in saved_decision.get('belief_updates', [])]
             belief_revisions = (self.evidence.lookup('belief_revisions', ids=revision_ids,
@@ -222,7 +235,7 @@ class VisualSession:
             self.planner.last_receipt.update(evidence_decision_id=evidence_decision,
                                             belief_revisions=deepcopy(belief_revisions))
             committed = {'evidence_decision_id': evidence_decision, 'belief_revisions': deepcopy(belief_revisions)}
-            for key in ('prediction', 'outcome_review'):
+            for key in ('prediction', 'outcome_review', 'deferred_memory'):
                 if key in saved_decision:
                     committed[key] = deepcopy(saved_decision[key])
                     self.planner.last_receipt[key] = deepcopy(saved_decision[key])

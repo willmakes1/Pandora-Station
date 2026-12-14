@@ -14,7 +14,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSignalBlocker, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen, QLinearGradient, QRadialGradient, QPixmap, QDesktopServices, QShortcut, QKeySequence
+from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QLinearGradient, QRadialGradient, QPixmap, QDesktopServices, QShortcut, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow, QPushButton, QScrollArea, QSizePolicy,
@@ -32,71 +32,7 @@ from .vision_messages import provider_supports_images
 from .vision_defaults import OBSERVER_CONTEXT
 
 
-STYLE = """
-QWidget { color: #E2E6EC; font-family: 'Segoe UI'; font-size: 13px; }
-QMainWindow, QDialog, QWidget#root { background: #10131A; }
-QFrame#rail { background: #141821; border-right: 1px solid #252C3A; }
-QFrame#header { border-bottom: 1px solid #252C3A; background: #10131A; }
-QFrame#card { background: #181D28; border: 1px solid #2B3344; border-radius: 14px; }
-QFrame#subtleCard { background: #141923; border: 1px solid #252D3C; border-radius: 12px; }
-QLabel { background: transparent; }
-QToolTip { background: #202838; color: #E2E6EC; border: 1px solid #52627F; padding: 7px; }
-QLabel#brand { font-size: 19px; font-weight: 700; letter-spacing: 1px; color: #F1F3FA; }
-QLabel#brandStation { font-size: 12px; font-weight: 600; letter-spacing: 4px; color: #A6B5D0; }
-QLabel#title { font-size: 26px; font-weight: 600; color: #F1F3FA; }
-QLabel#section { font-size: 15px; font-weight: 600; color: #EEF0FA; }
-QLabel#eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 2px; color: #8F9CB8; }
-QLabel#muted { color: #929FB5; font-size: 12px; }
-QLabel#pill { color: #91DCC9; background: #182E2D; border: 1px solid #294B45; border-radius: 11px; padding: 5px 10px; font-size: 11px; }
-QLabel#tag { color: #A7B5F8; background: #232B49; border-radius: 7px; padding: 4px 8px; font-size: 11px; }
-QLabel#status { color: #9CAEC7; font-size: 12px; }
-QPushButton { background: #252E40; color: #DCE3F5; border: 1px solid #35405A; border-radius: 8px; padding: 9px 14px; font-weight: 500; }
-QPushButton:hover { background: #303D58; border-color: #596B94; }
-QPushButton:pressed { background: #39496C; }
-QPushButton:disabled { color: #617087; background: #1B2230; border-color: #293143; }
-QPushButton#primary { background: #6879E8; color: white; border: 1px solid #7F90FC; font-weight: 600; }
-QPushButton#primary:hover { background: #7A89F4; }
-QPushButton#primary:disabled { background: #354068; color: #7B89AD; border-color: #424D78; }
-QPushButton#quiet { background: transparent; border-color: #303A4E; color: #A8B6D0; }
-QPushButton#quiet:checked { background: #2E395C; border-color: #8B9AFF; color: #E3E8FF; }
-QPushButton[headerAction="true"] { font-size: 12px; padding: 5px 10px; min-height: 18px; border-radius: 7px; }
-QPushButton#nav { text-align: left; background: transparent; border: none; padding: 12px 14px; color: #929FB5; }
-QPushButton#nav:checked { background: #26304D; color: #CFD8FF; border-left: 3px solid #8B9AFF; border-radius: 7px; }
-QPushButton#nav:hover { background: #1C2435; color: #DFE5F3; }
-QLineEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: #111722; color: #E0E7F5; border: 1px solid #313C51; border-radius: 7px; padding: 8px; selection-background-color: #465FA1; }
-QLineEdit:focus, QTextEdit:focus, QComboBox:focus { border-color: #7A8CE7; }
-QComboBox { padding-right: 25px; min-height: 19px; }
-QComboBox::drop-down { border: none; width: 24px; }
-QComboBox QAbstractItemView { background: #1C2434; color: #E2E6EC; selection-background-color: #3D4F80; outline: none; }
-QCheckBox { color: #AEBBD0; spacing: 8px; }
-QCheckBox::indicator { width: 15px; height: 15px; background: #111722; border: 1px solid #465573; border-radius: 4px; }
-QCheckBox::indicator:checked { background: #6879E8; border: 2px solid #A5B3FF; }
-QSlider::groove:horizontal { height: 5px; background: #303A50; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: #7183E7; border-radius: 2px; }
-QSlider::handle:horizontal { background: #C4CEFF; border: 2px solid #7183E7; width: 13px; margin: -6px 0; border-radius: 7px; }
-QSlider::sub-page:horizontal:disabled { background: #3B455A; }
-QSlider::handle:horizontal:disabled { background: #657088; border-color: #475168; }
-QScrollArea { border: none; background: transparent; }
-QScrollArea > QWidget > QWidget { background: transparent; }
-QTabWidget::pane { border: 1px solid #2B3344; border-radius: 10px; background: #181D28; }
-QTabBar::tab { background: #141923; color: #929FB5; padding: 10px 16px; border-bottom: 2px solid transparent; }
-QTabBar::tab:selected { color: #DFE5FF; background: #26304D; border-bottom-color: #8B9AFF; }
-QTabBar::tab:hover { color: #DFE5F3; }
-QSplitter::handle { background: #252D3C; }
-QScrollBar:vertical { background: #1B2332; width: 15px; margin: 2px; border-radius: 6px; }
-QScrollBar::handle:vertical { background: #667BA4; min-height: 38px; border-radius: 5px; }
-QScrollBar::handle:vertical:hover { background: #8D9FCA; }
-QScrollBar::handle:vertical:disabled { background: #354258; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QTableWidget { background: #151B26; alternate-background-color: #1A2230; border: 1px solid #2D374B; border-radius: 9px; gridline-color: #293346; color: #CFD8EA; selection-background-color: #30446B; }
-QHeaderView::section { background: #202A3B; color: #AEBAD0; border: none; padding: 12px 8px; font-size: 11px; font-weight: 600; }
-QTableWidget::item { padding: 8px; }
-QTableWidget::indicator { width: 16px; height: 16px; background: #111722; border: 1px solid #6B7B9B; border-radius: 4px; }
-QTableWidget::indicator:checked { background: #6879E8; border: 2px solid #BBC6FF; }
-QProgressBar { background: #111722; border: 1px solid #313C51; border-radius: 5px; text-align: center; min-height: 18px; }
-QProgressBar::chunk { background: #5265B9; border-radius: 4px; }
-"""
+from .ui_theme import STYLE, ensure_fonts
 
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
@@ -349,6 +285,9 @@ class TrainingDialog(QDialog):
         self.device = QComboBox()
         self.device.addItem("CPU · recommended", "cpu")
         self.device.addItem("CUDA · memory check required", "cuda")
+        if sys.platform == 'darwin':
+            self.device.model().item(self.device.findData('cuda')).setEnabled(False)
+            self.device.setItemData(self.device.findData('cuda'), 'CUDA requires an NVIDIA runtime; use CPU on this Mac.', Qt.ItemDataRole.ToolTipRole)
         self.device.setAccessibleName("Training device")
         self.device.setToolTip("CPU training can be slow. CUDA training needs sufficient free video memory and must pass its allocation check; it will not silently fall back. Time estimates require measured steps.")
         device_layout.addWidget(self.device)
@@ -376,15 +315,10 @@ class TrainingDialog(QDialog):
             self.selection_errors.append("Each clip must be at least 8 seconds; replace shorter clips.")
         if sum(durations) > 200:
             self.selection_errors.append("Selected audio exceeds the 200-second total limit.")
+        from .training import portrayal_group
         groups = {"primary": 0, "secondary": 0, "other": 0}
         for row in self.samples:
-            portrayal = str(row.get("portrayal", "")).casefold()
-            primary = "primary" in portrayal
-            classic = "secondary" in portrayal or bool(re.search(r"\bclassic\b", portrayal))
-            if "other" in portrayal or primary == classic:
-                groups["other"] += 1
-            else:
-                groups["primary" if primary else "secondary"] += 1
+            groups[portrayal_group(str(row.get("portrayal", "")))] += 1
         self.mix.blockSignals(True)
         if groups["primary"] and not groups["secondary"] and not groups["other"]:
             self.mix.setValue(100)
@@ -540,6 +474,8 @@ class MainWindow(QMainWindow):
     speech_muted_requested = pyqtSignal(bool)
     speech_models_enabled_requested = pyqtSignal(bool)
     installation_setup_requested = pyqtSignal()
+    agent_profiles_requested = pyqtSignal()
+    save_workspace_requested = pyqtSignal(dict)
     train_voice_requested = pyqtSignal(list, dict)
     training_cancel_requested = pyqtSignal()
     trained_voice_requested = pyqtSignal(str)
@@ -557,6 +493,7 @@ class MainWindow(QMainWindow):
     image_compute_mode_requested = pyqtSignal(str)
     memory_action_requested = pyqtSignal(str, dict)
     activity_overview_requested = pyqtSignal()
+    user_updates_requested = pyqtSignal()
     save_memory_requested = pyqtSignal(dict)
     save_avatar_requested = pyqtSignal(dict)
     character_state_changed = pyqtSignal(dict)
@@ -565,23 +502,28 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        # Windows' offscreen Qt plugin omits the system font database. Explicit
-        # registration keeps screenshot QA faithful to the native window.
-        if not QFontDatabase.families():
-            for font in ("segoeui.ttf", "seguisb.ttf", "seguisym.ttf"):
-                path = Path("C:/Windows/Fonts") / font
-                if path.exists():
-                    QFontDatabase.addApplicationFont(str(path))
+        self._platform_name = sys.platform
+        ensure_fonts()
         self.setWindowTitle("Pandora Station")
         QApplication.setApplicationDisplayName("Pandora Station")
         self.resize(1430, 940)
         self.setMinimumSize(1050, 740)
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            # Respect macOS menu-bar/Dock space and smaller laptop desktops.
+            # Settings pages retain their own scrolling when space is limited.
+            self.setMinimumSize(min(1050, max(760, available.width() - 32)),
+                                min(740, max(560, available.height() - 32)))
+            self.resize(min(1430, max(760, available.width() - 32)),
+                        min(940, max(560, available.height() - 32)))
         self.setStyleSheet(STYLE)
         self._assistant = None
         self._samples = []
         self._training_selection = {}
         self._collection_initialised = False
         self._busy = False
+        self._user_update_target = None
         self._activating_harley = False
         self._training_active = False
         self._active_trained_voice = ""
@@ -622,33 +564,67 @@ class MainWindow(QMainWindow):
         self.set_busy(False)
         from .gui_help import apply_main_window_help
         apply_main_window_help(self)
-        if sys.platform == 'darwin':
-            self._apply_macos_capabilities()
         self.persona_name.textChanged.connect(self._sync_agent_identity)
         self._sync_agent_identity()
+        self._apply_platform_capabilities()
 
-    def _apply_macos_capabilities(self):
-        self.desktop_control_button.setEnabled(False)
-        self.desktop_control_button.setToolTip('Native browser keyboard/mouse control and its global stop hotkey currently require Windows. ARC trials use a separate supported sandbox workflow.')
-        self.browser_shortcut.setEnabled(False)
-        # Preserve the controls for supported CPU speech; do not offer CUDA on Macs.
-        for box in self.findChildren(QComboBox):
-            for index in range(box.count() - 1, -1, -1):
-                if box.itemData(index) == 'cuda':
-                    box.removeItem(index)
+    def _apply_platform_capabilities(self):
+        if self._platform_name != 'darwin':
+            return
+
+        def unavailable(box, value, explanation):
+            index = box.findData(value)
+            if index < 0:
+                return
+            item = box.model().item(index)
+            if item is not None:
+                item.setEnabled(False)
+            box.setItemData(index, explanation, Qt.ItemDataRole.ToolTipRole)
+
+        # An explicit imported choice remains visible, never silently replaced
+        # by another model/runtime. Fresh Mac defaults choose supported routes.
         for provider in ('native_steering', 'gemma_local', 'qwen3_omni'):
-            index = self.agent_provider.findData(provider)
-            if index >= 0:
-                self.agent_provider.removeItem(index)
-        self.reasoning_gpu_device.setItemText(self.reasoning_gpu_device.findData('auto'), 'Auto · native Metal')
-        self.reasoning_gpu_device.setToolTip('Use automatic device selection for native llama.cpp Metal acceleration. CPU disables GPU offload. External servers manage their own placement.')
+            unavailable(self.agent_provider, provider,
+                'This provider is not packaged for macOS. Choose cached llama.cpp, Ollama or a local server.')
+        for name in ('device', 'asr_device', 'kokoro_device'):
+            unavailable(getattr(self, name), 'cuda', 'CUDA requires NVIDIA hardware. Use CPU on macOS.')
+        reasoning = self.reasoning_gpu_device
+        index = reasoning.findData('auto')
+        if index >= 0:
+            reasoning.setItemText(index, 'Automatic · Metal / CPU')
+        reasoning.setToolTip('Native llama.cpp chooses available Metal acceleration. CPU disables GPU offload. External model servers manage their own hardware.')
+        for index in range(reasoning.count()):
+            value = reasoning.itemData(index)
+            if value not in {'auto', 'cpu'}:
+                unavailable(reasoning, value, 'This saved NVIDIA device is unavailable on macOS. Choose CPU or Automatic for native Metal.')
         for role in ('speech', 'image', 'studio'):
-            box = getattr(self, role + '_gpu_device', None)
-            if box is not None:
-                box.clear()
-                box.addItem('CPU', 'cpu')
-                box.setEnabled(False)
-                box.setToolTip('This Mac package does not include the Windows CUDA/Vulkan worker for this feature.')
+            box = getattr(self, role + '_gpu_device')
+            index = box.findData('auto')
+            if index >= 0:
+                box.setItemText(index, 'Automatic · Metal / CPU' if role == 'image' else 'Automatic · CPU on macOS')
+            for index in range(box.count()):
+                value = box.itemData(index)
+                if value not in {'auto', 'cpu'}:
+                    unavailable(box, value, 'This saved NVIDIA device is unavailable on macOS. Choose CPU or Automatic.')
+            box.setToolTip('Image compute selects native Metal on Apple Silicon or CPU. No NVIDIA device is used.' if role == 'image' else
+                'CPU is supported for this role in the Mac package. Automatic selects its CPU route; the reasoning model can separately use native Metal.')
+        mode = self.image_compute_mode
+        if mode.findData('metal') < 0:
+            mode.addItem('Metal · Apple Silicon', 'metal')
+        for value in ('gpu_shared', 'gpu_image_priority'):
+            unavailable(mode, value, 'This NVIDIA policy is unavailable on macOS. Select Automatic, CPU or Metal.')
+        import platform
+        silicon = platform.machine().lower() in {'arm64', 'aarch64'}
+        if not silicon:
+            unavailable(mode, 'metal', 'Metal image generation requires Apple Silicon and the native image runtime. Use CPU on Intel.')
+        mode.setItemData(mode.findData('auto'), 'Use native Metal on Apple Silicon and CPU on Intel; requires the optional image runtime.', Qt.ItemDataRole.ToolTipRole)
+        mode.setItemData(mode.findData('cpu'), 'Generate images on the CPU using the optional native image runtime.', Qt.ItemDataRole.ToolTipRole)
+        if silicon:
+            mode.setItemData(mode.findData('metal'), 'Use the native stable-diffusion.cpp Metal build on Apple Silicon; model files stay local.', Qt.ItemDataRole.ToolTipRole)
+        mode.setToolTip(mode.currentData(Qt.ItemDataRole.ToolTipRole) or '')
+        # The dedicated agent browser is not native Windows desktop control.
+        # Keep browser navigation, monitoring and its in-app pause available.
+        self.desktop_control_button.setToolTip('Open the dedicated Agent Browser monitor. Web access and allowed sites are in Settings → Connections. Use its Pause or Take control controls to stop agent interaction; a global stop shortcut depends on platform support.')
 
     def _sync_agent_identity(self, *_args):
         """Refresh presentation without changing saved keys or navigation routes."""
@@ -677,9 +653,9 @@ class MainWindow(QMainWindow):
         brand_layout.addWidget(label("STATION", "brandStation"))
         rail_layout.addWidget(brand)
         rail_layout.addSpacing(22)
-        self.nav_buttons = [None] * 8
-        self.page_ids = ('harley', 'samples', 'models', 'persona', 'agent', 'images', 'memory', 'kanban')
-        self.sidebar_order = ('harley', 'kanban', 'persona', 'agent', 'models', 'memory', 'images', 'samples')
+        self.page_ids = ('harley', 'samples', 'models', 'persona', 'agent', 'images', 'memory', 'kanban', 'settings')
+        self.nav_buttons = [None] * len(self.page_ids)
+        self.sidebar_order = ('harley', 'kanban', 'persona', 'agent', 'models', 'memory', 'images', 'samples', 'settings')
         navigation = {
             'harley': ('◉   Agent', 'Conversation, avatar and live activity.'),
             'kanban': ('▥   Kanban', 'Basic: tasks, workflows and run records. Advanced: node editor, Harness controls, prompts and schemas. Import/export remains available above both views.'),
@@ -689,6 +665,7 @@ class MainWindow(QMainWindow):
             'memory': ('▤   Memory', 'Knowledge, skills, recovery and project cleanup.'),
             'images': ('▧   Images', 'Generate images and browse saved work.'),
             'samples': ('♫   Voice samples', 'Optional reference audio and voice training.'),
+            'settings': ('⚙   Settings', 'Activity, web access, email, knowledge connections, agent profiles and workspace preferences.'),
         }
         for key in self.sidebar_order:
             index = self.page_ids.index(key)
@@ -702,6 +679,13 @@ class MainWindow(QMainWindow):
             rail_layout.addWidget(nav)
             self.nav_buttons[index] = nav
         rail_layout.addStretch()
+        self.profile_status = label('Current profile', 'muted', True)
+        self.profile_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.profile_status.setToolTip('Active agent data profile. Changing profiles takes effect on the next launch.')
+        rail_layout.addWidget(self.profile_status)
+        self.manage_agents_button = button('Manage agents…', self.agent_profiles_requested.emit, 'quiet')
+        self.manage_agents_button.setToolTip('Create or switch agent profiles and manage private backups. The current agent continues until you close the application.')
+        rail_layout.addWidget(self.manage_agents_button)
         outer.addWidget(rail)
         content = QVBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
@@ -727,7 +711,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._lab_page())
         self.pages.addWidget(self._agent_page())
         self.pages.addWidget(self._images_page())
-        self.memory_panel = MemoryPanel(DEFAULTS)
+        self.memory_panel = MemoryPanel(DEFAULTS, external_settings=True)
         self.memory_buffer_pool_mib = self.memory_panel.buffer_pool_mib
         self.memory_panel.action_requested.connect(self.memory_action_requested.emit)
         self.memory_panel.save_requested.connect(lambda: self.save_memory_requested.emit(self.settings()))
@@ -735,6 +719,7 @@ class MainWindow(QMainWindow):
         from .kanban_ui import KanbanPanel
         self.kanban_panel = KanbanPanel()
         self.pages.addWidget(self.kanban_panel)
+        self.pages.addWidget(self._settings_page())
         content.addWidget(self.pages, 1)
         footer = QHBoxLayout()
         footer.setContentsMargins(27, 9, 27, 12)
@@ -750,6 +735,31 @@ class MainWindow(QMainWindow):
         content.addLayout(footer)
         outer.addLayout(content, 1)
         self._navigate(0)
+
+    def _settings_page(self):
+        from .settings_workspace_ui import SettingsWorkspace
+        self.settings_workspace = SettingsWorkspace(self.memory_panel.reflection,
+            self.agent_web_controls, self.project_websites_card)
+        self.settings_workspace.save_requested.connect(lambda: self.save_workspace_requested.emit(self.settings()))
+        self.settings_workspace.profiles_requested.connect(self.agent_profiles_requested.emit)
+        self.settings_workspace.setup_requested.connect(self.installation_setup_requested.emit)
+        self.settings_workspace.location_requested.connect(self._settings_location)
+        self.memory_panel.settings_requested.connect(self.open_settings)
+        # Original widgets keep their original signal and persistence bindings.
+        self.persona_sections.add_card(self.personality_card, advanced=True)
+        self.persona_sections.add_card(self.memory_panel.character_state_card, advanced=True)
+        return self.settings_workspace
+
+    def open_settings(self, category='activity', advanced=False):
+        self._navigate('settings')
+        self.settings_workspace.show_category(category, advanced)
+
+    def _settings_location(self, key):
+        if key == 'storage':
+            self._navigate('memory')
+            self.memory_panel.sections.reveal(self.memory_buffer_pool_mib)
+        else:
+            self._navigate(key)
 
     def _navigate(self, index):
         # Retain the old Avatar page route for local preview/desktop launchers.
@@ -843,6 +853,13 @@ class MainWindow(QMainWindow):
         self.vm_files_button = button("VM Files", self.open_vm_files, "quiet")
         self.vm_files_button.setToolTip("Browse the agent’s saved VM files, save copies, or preview HTML in your browser.")
         self.harley_controls.addWidget(self.vm_files_button)
+        from .website_catalog import SITES
+        self.site_buttons = {}
+        for key, title in (('status', 'Progress'), ('portfolio', 'Profile')):
+            control = button(title, lambda checked=False, key=key: self.open_project_site(key), 'quiet')
+            control.setToolTip(SITES[key]['purpose'] + '\nOpen the local site in your browser; nothing is published online.')
+            self.harley_controls.addWidget(control)
+            self.site_buttons[key] = control
         self.visual_trials_button = button("Trials", self.visual_trials_requested.emit, "quiet")
         self.visual_trials_button.setToolTip("Watch local visual-agent trials and compare cached models. Projects stay paused until you resume them.")
         self.harley_controls.addWidget(self.visual_trials_button)
@@ -1006,6 +1023,18 @@ class MainWindow(QMainWindow):
         self.prompt.setFixedHeight(72)
         self.prompt.textChanged.connect(self._sync_send_button)
         conversation_layout.addWidget(self.prompt)
+        self.user_update_status = label('', 'muted')
+        self.user_update_status.setAccessibleName('Queued update status')
+        self.user_update_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.user_update_status.hide()
+        update_row = QHBoxLayout()
+        update_row.addWidget(self.user_update_status, 1)
+        self.user_updates_button = button('Updates', self.user_updates_requested.emit, 'quiet')
+        self.user_updates_button.setProperty('headerAction', True)
+        self.user_updates_button.setToolTip('Review queued updates and dismiss updates that are no longer needed.')
+        update_row.addStretch()
+        update_row.addWidget(self.user_updates_button)
+        conversation_layout.addLayout(update_row)
         controls = QHBoxLayout()
         self.record_button = button("Record", self.record_requested.emit, "quiet")
         self.record_button.setToolTip('Record one microphone turn for transcription. Review the text, then Send.')
@@ -1088,7 +1117,7 @@ class MainWindow(QMainWindow):
         self.kokoro_voice.setToolTip("Kokoro stock voice; this does not clone a reference or apply a trained VoxCPM voice.")
         self.kokoro_voice.currentIndexChanged.connect(self._sync_live_voice_labels)
         self.agent_model = QComboBox()
-        self.agent_model.addItem("No local agent discovered", "")
+        self.agent_model.addItem("No model found for this provider", "")
         self.device = QComboBox()
         self.device.addItem("CPU · compatibility", "cpu")
         self.device.addItem("CUDA · GPU", "cuda")
@@ -1443,6 +1472,19 @@ class MainWindow(QMainWindow):
         self.kokoro_device.addItem('Fast voice · CPU', 'cpu')
         self.kokoro_device.addItem('Fast voice · Speech device (CUDA)', 'cuda')
         self.kokoro_device.setToolTip('CUDA uses the Speech device selected in Agent Config → Advanced. Studio has its own device selection.')
+        reasoning, reasoning_layout = panel()
+        reasoning_layout.addWidget(label('Reasoning model', 'section'))
+        reasoning_layout.addWidget(label('Start with Setup to review hardware and model downloads. Choose the installed model in Agent Config. Speech and creative models are optional.', 'muted', True))
+        reasoning_actions = QHBoxLayout()
+        self.models_setup_shortcut = button('Set up models…', self.installation_setup_requested.emit, 'primary')
+        self.models_setup_shortcut.setToolTip('Review hardware recommendations, software readiness and exact model download sizes. Nothing downloads without approval.')
+        reasoning_actions.addWidget(self.models_setup_shortcut)
+        self.models_config_shortcut = button('Choose reasoning model', lambda: self._navigate('agent'), 'quiet')
+        self.models_config_shortcut.setToolTip('Open Agent Config to choose a provider and its installed model, then save. This does not download or start a model.')
+        reasoning_actions.addWidget(self.models_config_shortcut)
+        reasoning_actions.addStretch()
+        reasoning_layout.addLayout(reasoning_actions)
+        self.models_sections.add_card(reasoning)
         basic, basic_layout = panel()
         basic_layout.addWidget(label("Speech defaults", "section"))
         basic_columns = QHBoxLayout()
@@ -1459,9 +1501,6 @@ class MainWindow(QMainWindow):
         voice_controls = button("Voice controls", lambda: (self._navigate(0), self.harley_details.setCurrentWidget(self.inspector_scroll)), "quiet")
         voice_controls.setToolTip("Open the agent's Voice panel for voice selection and auditions. Enable optional speech from the main workspace or Models → Setup.")
         basic_actions.addWidget(voice_controls)
-        open_agent = button("Open Agent Config  →", lambda: self._navigate(4), "quiet")
-        open_agent.setProperty("nextTurnPreference", True)
-        basic_actions.addWidget(open_agent)
         basic_actions.addStretch()
         basic_layout.addLayout(basic_actions)
         self.models_sections.add_card(basic)
@@ -1611,7 +1650,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(18)
         heading = QHBoxLayout()
         heading.addWidget(section("Persona Lab"), 1)
-        self.save_prompts_button = button("Save persona settings", lambda: self.save_requested.emit(self.settings()), "primary")
+        self.save_prompts_button = button("Save settings", lambda: self.save_requested.emit(self.settings()), "primary")
         self.save_prompts_button.setToolTip("Save identity, personality, voice controls and all initialization prompt settings from both tabs.")
         heading.addWidget(self.save_prompts_button)
         layout.addLayout(heading)
@@ -1661,10 +1700,10 @@ class MainWindow(QMainWindow):
         self.persona_prompts_button = button("Edit full prompts", self._show_prompt_editor, "quiet")
         identity_actions.addWidget(self.persona_prompts_button)
         def show_personality():
-            self._navigate("agent")
-            self.agent_sections.reveal(self.persona_sliders["warmth"])
+            self._navigate("persona")
+            self.persona_sections.reveal(self.persona_sliders["warmth"])
         self.persona_personality_button = button("Personality sliders", show_personality, "quiet")
-        self.persona_personality_button.setToolTip("Open the existing personality controls in Agent Config → Advanced. Exact prompts bypass these sliders.")
+        self.persona_personality_button.setToolTip("Open personality controls in Persona Lab → Advanced. Exact prompts bypass these sliders.")
         identity_actions.addWidget(self.persona_personality_button)
         identity_actions.addStretch()
         identity_layout.addLayout(identity_actions)
@@ -1674,7 +1713,7 @@ class MainWindow(QMainWindow):
         conversation_layout.addWidget(label("Conversation", "section"))
         self.conversation_tools_enabled = QCheckBox("Use tools in conversation")
         self.conversation_tools_enabled.setChecked(DEFAULTS["conversation_tools_enabled"])
-        self.conversation_tools_enabled.setToolTip("Let the reasoner select enabled local actions from the conversation and current state. This does not start idle activity, browser control or the microphone. Knowledge, learning and skills permissions remain in Memory.")
+        self.conversation_tools_enabled.setToolTip("Let the reasoner select enabled local actions from the conversation and current state. This does not start idle activity, browser control or the microphone. Knowledge, learning and skills permissions are in Settings.")
         conversation_layout.addWidget(self.conversation_tools_enabled)
         self.persona_tools_button = button("Tool guidance and protocol", lambda: self.persona_sections.reveal(self.conversation_tool_instruction), "quiet")
         conversation_layout.addWidget(self.persona_tools_button, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -1802,7 +1841,7 @@ class MainWindow(QMainWindow):
         agent_heading.findChild(QLabel, "title").setWordWrap(True)
         agent_heading.setMinimumWidth(0)
         heading.addWidget(agent_heading, 1)
-        self.save_agent_button = button("Save agent settings", lambda: self.save_agent_requested.emit(self.settings()), "primary")
+        self.save_agent_button = button("Save settings", lambda: self.save_agent_requested.emit(self.settings()), "primary")
         self.save_agent_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         heading.addWidget(self.save_agent_button)
         layout.addLayout(heading)
@@ -1825,7 +1864,7 @@ class MainWindow(QMainWindow):
         connection_layout.addWidget(label('Model services', 'section'))
         connection_layout.addWidget(label('Endpoints are used only by the selected external provider.', 'muted', True))
         self.agent_tab_model = QComboBox()
-        self.agent_tab_model.addItem("No local agent discovered", "")
+        self.agent_tab_model.addItem("No model found for this provider", "")
         self.agent_qwen4_engine = QComboBox()
         self.agent_qwen4_engine.setProperty('nextTurnPreference', True)
         self._agent_qwen4_engine_setting = DEFAULTS['agent_qwen4_engine']
@@ -2022,10 +2061,19 @@ class MainWindow(QMainWindow):
         native_layout.addWidget(self.agent_compute_note)
         acceleration_layout.addWidget(self.agent_native_options)
         self.agent_provider.setToolTip("Settings apply on the next reply. Models stay resident between turns. Changing model, compute or context may reload the runtime. Saving never downloads a model.")
+        self.agent_model_empty = QWidget()
+        empty_layout = QHBoxLayout(self.agent_model_empty)
+        empty_layout.setContentsMargins(0, 0, 0, 0)
+        empty_layout.addWidget(label('No model found for this provider. Set one up, or refresh after starting its local service.', 'muted', True), 1)
+        self.agent_model_setup_button = button('Set up models…', self.installation_setup_requested.emit, 'quiet')
+        self.agent_model_setup_button.setToolTip('Review available model and runtime setup. For an existing model, choose its provider above and Refresh models instead.')
+        empty_layout.addWidget(self.agent_model_setup_button)
+        runtime_layout.addWidget(self.agent_model_empty)
         shortcuts = QHBoxLayout()
         shortcuts.addWidget(button('Refresh models', self.refresh_requested.emit, 'quiet'))
         shortcuts.addWidget(button('Devices…', lambda: self.agent_sections.reveal(self.reasoning_gpu_device), 'quiet'))
         shortcuts.addWidget(button('Image understanding…', lambda: self.agent_sections.reveal(self.agent_observer_auto), 'quiet'))
+        shortcuts.addWidget(button('Limits…', lambda: self.agent_sections.reveal(self.limits_panel), 'quiet'))
         runtime_layout.addLayout(shortcuts)
         self.agent_sections.add_card(runtime)
         from .agent_web_ui import AgentWebControls
@@ -2036,7 +2084,32 @@ class MainWindow(QMainWindow):
         self.agent_browser_button = self.agent_web_controls.open_browser
         self.agent_web_controls.policy_changed.connect(self.agent_web_policy_changed.emit)
         self.agent_web_controls.browser_requested.connect(self.agent_browser_requested.emit)
-        self.agent_sections.add_card(self.agent_web_controls)
+        from .website_themes import DEFAULT_WEBSITE_THEME, WEBSITE_THEMES
+        websites, websites_layout = panel()
+        self.project_websites_card = websites
+        websites_layout.addWidget(label('Project websites', 'section'))
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(label('Shared theme', 'muted'))
+        self.website_theme = QComboBox()
+        self.website_theme.setAccessibleName('Progress and Profile website theme')
+        self.website_theme.setProperty('nextTurnPreference', True)
+        for theme_id, theme in WEBSITE_THEMES.items():
+            self.website_theme.addItem(theme['label'], theme_id)
+            self.website_theme.setItemData(self.website_theme.count() - 1, theme['style'], Qt.ItemDataRole.ToolTipRole)
+        self.website_theme.setCurrentIndex(self.website_theme.findData(DEFAULT_WEBSITE_THEME))
+        self.website_theme.setToolTip('Shared appearance for Progress and Profile. Save settings to retain this choice. '
+            'The local website updater applies this theme to both generated sites. '
+            'Research tables, charts, software and 3D work share the same theme. Legacy HTML is preserved; nothing is published online.')
+        theme_row.addWidget(self.website_theme, 1)
+        websites_layout.addLayout(theme_row)
+        self.website_auto_update = QCheckBox('Auto update websites')
+        self.website_auto_update.setChecked(True)
+        self.website_auto_update.setProperty('nextTurnPreference', True)
+        self.website_auto_update.setToolTip('Build local Progress and Profile pages from saved work without model inference. '
+            'Save settings to apply. Turning this off preserves the last generated pages. '
+            'The updater never publishes online or changes the agent’s research files.')
+        websites_layout.addWidget(self.website_auto_update)
+        websites_layout.addWidget(label('Saved work updates both local sites.', 'muted'))
         sampler, sampler_layout = panel()
         sampler_layout.addWidget(label("Generation tuning", "section"))
         self.agent_samplers = {}
@@ -2075,7 +2148,16 @@ class MainWindow(QMainWindow):
             sampler_layout.addWidget(field)
         for card in (sampler, acceleration, devices, observer, specialist, connections):
             self.agent_sections.add_card(card, advanced=True)
+        from .limits_ui import LimitsPanel
+        limits_card, limits_layout = panel()
+        limits_layout.addWidget(label("Limits & context", "section"))
+        self.limits_panel = LimitsPanel()
+        self.limits_panel.generationRequested.connect(lambda: self.agent_sections.reveal(self.agent_context))
+        self.workspace_read_chars = self.limits_panel.rows['workspace_read_chars'][1]
+        limits_layout.addWidget(self.limits_panel)
+        self.agent_sections.add_card(limits_card, advanced=True)
         behavior, behavior_layout = panel()
+        self.personality_card = behavior
         behavior_layout.addWidget(label("Personality", "section"))
         self.agent_style_note = label("Generated prompt active", "muted", True)
         self.agent_style_note.setToolTip("These sliders shape the generated system prompt. They do not edit neurons or replace accuracy instructions. An exact system prompt bypasses them.")
@@ -2094,7 +2176,6 @@ class MainWindow(QMainWindow):
             ("formality", "Formality", "Conversational", "Formal", 15),
         ):
             self._add_slider(behavior_layout, self.persona_sliders, key, name, low, high, default)
-        self.agent_sections.add_card(behavior, advanced=True)
         self._build_neural_card(self.agent_sections.advanced)
         layout.addWidget(self.agent_sections, 1)
         self.agent_provider.currentIndexChanged.connect(self._agent_provider_changed)
@@ -3434,6 +3515,16 @@ class MainWindow(QMainWindow):
             self.send_requested.emit(text)
             self.prompt.clear()
             return
+        if self._user_update_target:
+            if self._chat_file_paths or self._chat_image_paths:
+                self.set_user_update_status('Text updates only · remove attachments to queue')
+                return
+            if text:
+                self._user_update_send_rejected = False
+                self.send_requested.emit(text)
+                if not self._user_update_send_rejected:
+                    self.prompt.clear()
+            return
         if self._chat_file_paths and not text:
             text = 'Inspect the attached files and explain what they contain.'
         if self._chat_image_paths and not text:
@@ -3456,8 +3547,30 @@ class MainWindow(QMainWindow):
 
     def _sync_send_button(self):
         text = self.prompt.toPlainText()
-        self.send_button.setEnabled(not self._busy or self.desktop_control_button.isChecked()
-                                    or is_deactivate_command(text) or bool(desktop_control_command(text)))
+        control_command = (self.desktop_control_button.isChecked()
+                           or is_deactivate_command(text) or bool(desktop_control_command(text)))
+        queue_update = bool(self._user_update_target) and not control_command
+        has_attachments = bool(self._chat_file_paths or self._chat_image_paths)
+        self.send_button.setText('Queue update' if queue_update else 'Send  ↗')
+        self.send_button.setToolTip(
+            'Queue text updates only. Remove attachments before queuing an update.'
+            if queue_update else 'Send this message and its attachments to the agent.')
+        self.send_button.setEnabled(bool(text.strip()) and not has_attachments
+                                    if queue_update else not self._busy or control_command)
+        self.clear_attachment_button.setEnabled(not self._busy or bool(self._user_update_target))
+
+    def set_user_update_target(self, target: str | None):
+        self._user_update_target = str(target or '').strip() or None
+        self._sync_send_button()
+
+    def set_user_update_status(self, text: str):
+        self.user_update_status.setText(text)
+        self.user_update_status.setVisible(bool(text))
+
+    def reject_user_update(self, text: str):
+        """Synchronous queue rejection keeps the unsaved input in the composer."""
+        self._user_update_send_rejected = True
+        self.set_user_update_status(text)
 
     def set_desktop_control(self, active):
         blocker = QSignalBlocker(self.desktop_control_button)
@@ -3479,6 +3592,7 @@ class MainWindow(QMainWindow):
         self.attach_image_button.setText(f'{len(paths)} image'+('s' if len(paths)>1 else ''))
         self.attach_image_button.setToolTip('\n'.join(Path(path).name for path in paths))
         self.clear_attachment_button.show()
+        self._sync_send_button()
 
     def _attach_chat_files(self):
         from .prompt_files import PICKER_FILTER
@@ -3489,6 +3603,7 @@ class MainWindow(QMainWindow):
         self.attach_file_button.setText(f'{len(self._chat_file_paths)} file' + ('s' if len(self._chat_file_paths) != 1 else ''))
         self.attach_file_button.setToolTip('\n'.join(Path(p).name for p in self._chat_file_paths))
         self.clear_attachment_button.show()
+        self._sync_send_button()
 
     def _think_about_file(self):
         from .private_file_ui import FILE_FILTER
@@ -3504,6 +3619,7 @@ class MainWindow(QMainWindow):
         self.attach_image_button.setText('Image')
         self.attach_image_button.setToolTip('Local vision: up to two PNG, JPEG or WebP images.')
         self.clear_attachment_button.hide()
+        self._sync_send_button()
 
     def _preview(self):
         text = self.preview_text.text().strip()
@@ -3657,8 +3773,9 @@ class MainWindow(QMainWindow):
         self.preview_button.setFocus(Qt.FocusReason.OtherFocusReason)
         QTimer.singleShot(0, lambda: self.inspector_scroll.ensureWidgetVisible(self.preview_button, 0, 24))
 
-    def append_message(self, role: str, text: str):
+    def append_message(self, role: str, text: str, *, preserve_stream=False):
         self._flush_chat_stream()
+        active_body = self._assistant if preserve_stream else None
         text = chat_preview(text)
         if (role.lower() == 'assistant' or role.lower().startswith('harley')) and hasattr(self, 'state_dashboard'):
             self.state_dashboard.set_response(text)
@@ -3677,7 +3794,7 @@ class MainWindow(QMainWindow):
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(body)
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, card)
-        self._assistant = body if role.lower() == "assistant" else None
+        self._assistant = active_body if active_body is not None else body if role.lower() == "assistant" else None
         self._trim_chat_display()
         QTimer.singleShot(0, lambda: self.chat_scroll.verticalScrollBar().setValue(self.chat_scroll.verticalScrollBar().maximum()))
 
@@ -3811,12 +3928,13 @@ class MainWindow(QMainWindow):
                 if model == OMNI_MODEL:
                     combo.setItemData(combo.count() - 1, PROFILE_NOTE, Qt.ItemDataRole.ToolTipRole)
             if not models:
-                combo.addItem("No local agent discovered", "")
+                combo.addItem("No model found for this provider", "")
             index = combo.findData(previous)
             if index >= 0:
                 combo.setCurrentIndex(index)
             del blocker
         self._sync_agent_controls()
+        self.agent_model_empty.setVisible(not bool(models))
 
     def set_cached_agent_models(self, models: list[str]):
         """Keep offline GGUF discovery separate from the current chat provider."""
@@ -3977,11 +4095,19 @@ class MainWindow(QMainWindow):
         dialog.activateWindow()
         dialog.refresh()
 
-    def open_vm_files(self):
+    def _vm_file_browser(self):
         from .vm_files_dialog import VMFilesDialog
         dialog = getattr(self, 'vm_files_dialog', None)
         if dialog is None:
             self.vm_files_dialog = dialog = VMFilesDialog(self)
+            dialog.site_status.connect(lambda text, ongoing: self.set_status(text, ongoing=ongoing))
+        return dialog
+
+    def open_project_site(self, key):
+        self._vm_file_browser().open_named_site(key)
+
+    def open_vm_files(self):
+        dialog = self._vm_file_browser()
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
@@ -3997,7 +4123,7 @@ class MainWindow(QMainWindow):
         self.attach_image_button.setEnabled(not busy and self._chat_supports_images())
         self.attach_file_button.setEnabled(not busy)
         self.think_about_file_button.setEnabled(not busy)
-        self.clear_attachment_button.setEnabled(not busy)
+        self.clear_attachment_button.setEnabled(not busy or bool(self._user_update_target))
         self.preview_button.setEnabled(not busy)
         self.warmup_button.setEnabled(not busy)
         self.activate_harley_button.setEnabled(not busy and not self._activating_harley)
@@ -4077,7 +4203,7 @@ class MainWindow(QMainWindow):
         self.avatar_tool_contract.setText(current_wardrobe_instruction())
 
     def _reflect_from_shortcut(self):
-        self._navigate(6)
+        self.open_settings('activity')
         self.memory_action_requested.emit('reflection_now', {})
 
     def _microphone_from_shortcut(self):
@@ -4167,6 +4293,8 @@ class MainWindow(QMainWindow):
         return {
             **self.memory_panel.settings(),
             **self.agent_web_controls.settings(),
+            "website_theme": self.website_theme.currentData() or "blueprint",
+            "website_auto_update": self.website_auto_update.isChecked(),
             "avatar_enabled": self.avatar_enabled.isChecked(),
             "avatar_instruction": self.avatar_instruction.toPlainText(),
             "persona_name": self.persona_name.text().strip(),
@@ -4240,6 +4368,8 @@ class MainWindow(QMainWindow):
             "agent_min_p": self.agent_samplers["agent_min_p"].value() / 100,
             "agent_max_tokens": self.agent_max_tokens.value(),
             "agent_context": self.agent_context.value(),
+            "workspace_read_chars": self.limits_panel.legacy_workspace_value(),
+            "character_limits": self.limits_panel.values(),
             "memory_buffer_pool_mib": self.memory_buffer_pool_mib.value(),
             "agent_steering_profile": self.agent_steering_profile.currentData(),
             "agent_steering_l14": self.agent_steering_sliders["agent_steering_l14"].value() / 100,
@@ -4295,6 +4425,11 @@ class MainWindow(QMainWindow):
             self._strata_vision_devices.update(settings.get('agent_strata_vision_devices') or {})
             self._strata_vision_model = None
         self.agent_web_controls.apply_settings(settings)
+        if 'website_theme' in settings:
+            from .website_themes import normalize_website_theme
+            self.website_theme.setCurrentIndex(self.website_theme.findData(normalize_website_theme(settings['website_theme'])))
+        if 'website_auto_update' in settings:
+            self.website_auto_update.setChecked(bool(settings['website_auto_update']))
         if isinstance(settings.get('visual_observer_overrides'), dict):
             from .vision_defaults import copy_overrides
             self._vision_observer_overrides = copy_overrides(settings['visual_observer_overrides'])
@@ -4386,6 +4521,9 @@ class MainWindow(QMainWindow):
         for key in ("agent_max_tokens", "agent_context", "agent_reasoning_budget", "agent_native_threads", "agent_native_batch_threads", "agent_gpu_layers", "memory_buffer_pool_mib"):
             if key in settings:
                 getattr(self, key).setValue(int(settings[key]))
+        if 'character_limits' in settings or 'workspace_read_chars' in settings:
+            self.limits_panel.set_settings({'workspace_read_chars': self.limits_panel.legacy_workspace_value(),
+                'character_limits': self.limits_panel.values()} | settings)
         if "agent_steering_profile" in settings:
             index = self.agent_steering_profile.findData(settings["agent_steering_profile"])
             if index >= 0:
@@ -4448,6 +4586,7 @@ class MainWindow(QMainWindow):
         self._sync_prompt_editors()
         self._sync_agent_controls()
         self._sync_speech_controls()
+        self._apply_platform_capabilities()
 
     def set_agent_web_settings(self, settings):
         """Synchronize persisted browser policy without confirmations or signals."""
@@ -4465,15 +4604,16 @@ def main():
     if "--page" in sys.argv:
         window._navigate(int(sys.argv[sys.argv.index("--page") + 1]))
     window.showMaximized()
+    screenshot_result = [1 if "--screenshot" in sys.argv else 0]
     if "--screenshot" in sys.argv:
+        from .avatar_view import capture_ready_window
         index = sys.argv.index("--screenshot")
         target = Path(sys.argv[index + 1]).resolve()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        def capture():
-            window.grab().save(str(target))
+        def capture_finished(success):
+            screenshot_result[0] = 0 if success else 1
             app.quit()
-        QTimer.singleShot(350, capture)
-    return app.exec()
+        window._screenshot_capture = capture_ready_window(window, target, capture_finished)
+    return app.exec() or screenshot_result[0]
 
 
 if __name__ == "__main__":

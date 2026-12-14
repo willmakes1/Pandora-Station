@@ -1,17 +1,19 @@
 """Offline character stage. Browser receives only bounded presentation data."""
 from __future__ import annotations
+from .config import DATA
 
 import json
 import mimetypes
 import os
 import secrets
+import sys
 import threading
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlencode, urlsplit
 
-from PyQt6.QtCore import QObject, QUrl, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QUrl, Qt, QTimer, QElapsedTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
@@ -53,16 +55,69 @@ def configure_avatar_renderer() -> None:
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
 
 
-def retire_webengine_view(view, page, profile):
-    """Retire native objects in order and report their completed destruction.
+def capture_ready_window(window, target, finished, *, timeout_ms=60_000):
+    """Capture only after the visible avatar's first rendered frame, or fail.
 
-    A parent's child-destruction order is independent of deleteLater ordering.
-    In particular, deleting AvatarWidget can otherwise destroy its profile
-    before the view/page, even after both have been scheduled for retirement.
+    This belongs to explicit screenshot mode, never ordinary application startup.
+    A timeout still saves a diagnostic image and receipt, but reports failure to
+    the launcher. The caller closes through its normal drain/retirement path.
     """
+    target = Path(target)
+    timer = QTimer(window)
+    timer.setInterval(100)
+    elapsed = QElapsedTimer(); elapsed.start()
+    state = {'ready_since': None, 'finished': False}
+
+    def poll():
+        if state['finished']:
+            return
+        expected = window.pages.currentIndex() == 0 and window.avatar_enabled.isChecked()
+        stage = window.avatar_widget
+        ready = bool(stage is not None and stage.loaded and not stage.closed
+                     and stage.view is not None and stage.view.isVisible()) if expected else None
+        now = elapsed.elapsed()
+        if not expected or ready:
+            if state['ready_since'] is None:
+                state['ready_since'] = now
+            # Let WebEngine's rendered frame reach Qt's compositor before grab.
+            # This short settle interval applies only after actual readiness.
+            settled = now - state['ready_since'] >= 200
+        else:
+            state['ready_since'] = None
+            settled = False
+        if not settled and now < timeout_ms:
+            return
+        state['finished'] = True
+        timer.stop()
+        success = settled
+        receipt = {'avatar_expected': expected, 'avatar_ready': ready,
+                   'elapsed_ms': now, 'success': success}
+        if not success:
+            receipt['error'] = 'Avatar did not present a ready frame before the screenshot deadline.'
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not window.grab().save(str(target)):
+                raise OSError('Could not save screenshot image.')
+            target.with_suffix('.status.json').write_text(
+                json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+        except (OSError, RuntimeError, ValueError) as exc:
+            success = False
+            receipt.update(success=False, error=str(exc))
+        print('Pandora screenshot: ' + json.dumps(receipt),
+              file=sys.stdout if success else sys.stderr, flush=True)
+        timer.deleteLater()
+        finished(success)
+
+    timer.timeout.connect(poll)
+    timer.start()
+    return timer
+
+
+def retire_webengine_view(view, page, profile):
+    """Retire native objects in order and report their completed destruction."""
     completed = threading.Event()
-    # setParent(None) transfers ownership back to Python. Keep the wrappers
-    # alive until the caller observes completion, even if AvatarWidget dies.
+    # Reparenting transfers ownership back to Python; retain the wrappers until
+    # the GUI observes completion, even if the avatar parent is deleted first.
     completed._webengine_owners = (view, page, profile)
     if profile is not None:
         profile.setParent(None)
@@ -194,12 +249,12 @@ class AvatarWidget(QWidget):
         self.popout = None
         self.desktop_overlay = None
         self.desktop_active = False
-        self.desktop_preferences = DesktopPreferences.load(ROOT / "user_data/avatar_desktop.json")
+        self.desktop_preferences = DesktopPreferences.load(DATA / "avatar_desktop.json")
         self.last_state = {}
         self.speaking = False
         self.outfit = DEFAULT_OUTFIT
         self.designed_revision = None
-        self.wardrobe_path = Path(appearance_path) if appearance_path is not None else ROOT / 'user_data/avatar_wardrobe.json'
+        self.wardrobe_path = Path(appearance_path) if appearance_path is not None else DATA / 'avatar_wardrobe.json'
         wardrobe = load_wardrobe(self.wardrobe_path)
         self.requested_outfit = selection_token(wardrobe['items'])
         self.palette_defaults = wardrobe['defaults']
@@ -399,7 +454,7 @@ class AvatarWidget(QWidget):
     @staticmethod
     def _load_motion_strength():
         try:
-            value = json.loads((ROOT / "user_data/avatar_motion.json").read_text()).get("strength", .55)
+            value = json.loads((DATA / "avatar_motion.json").read_text()).get("strength", .55)
             return round(max(0, min(1, float(value))) * 100)
         except (OSError, ValueError, TypeError, OverflowError):
             return 55
@@ -414,7 +469,7 @@ class AvatarWidget(QWidget):
         from .config import atomic_json
         context = getattr(self, '_motion_save_context', None) or appearance_provenance('avatar_motion_slider', self)
         with modification_context(**context):
-            atomic_json(ROOT / "user_data/avatar_motion.json", {"strength": self.physics.value() / 100})
+            atomic_json(DATA / "avatar_motion.json", {"strength": self.physics.value() / 100})
 
     def _desktop_preferences_changed(self, *_args):
         self._desktop_save_context = appearance_provenance('avatar_desktop_slider', self)
@@ -429,7 +484,7 @@ class AvatarWidget(QWidget):
     def _save_desktop_preferences(self):
         context = getattr(self, '_desktop_save_context', None) or appearance_provenance('avatar_desktop_slider', self)
         with modification_context(**context):
-            self.desktop_preferences.save(ROOT / "user_data/avatar_desktop.json")
+            self.desktop_preferences.save(DATA / "avatar_desktop.json")
 
     def _toggle_desktop(self, enabled):
         if enabled:
@@ -621,6 +676,9 @@ class AvatarWidget(QWidget):
         self.profile.downloadRequested.connect(lambda item: item.cancel())
         self.view = QWebEngineView(self)
         self.page = Page(self.profile, self.view)
+        # Paint the initial blank document like the stage while Chromium loads.
+        # Desktop mode still changes this page to transparent when attaching it.
+        self.page.setBackgroundColor(QColor("#10151e"))
         self.view.setPage(self.page)
         settings = self.page.settings()
         for option in (QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls,

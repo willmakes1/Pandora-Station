@@ -16,7 +16,7 @@ import sys
 import time
 
 from .cache import CacheMissing, ModelCache, SPECS
-from .config import DATA
+from .config import DATA, SHARED_DATA
 
 VERSION = 'v0.2.26'
 ENGINE_VERSION = '0.1.74'
@@ -28,8 +28,8 @@ PORTABLE_DERIVED_RECEIPT_SHA256 = '043b07ef050322a0f355ebfe8130976f82b2adb1a9d9d
 PORTABLE_SOURCE_RECEIPT_SHA256 = '39e55357d60ffdf40f75574e1065fc4b5daa48a5c5b1cf685a7aa5d0c5a2e519'
 MODEL_ID = 'qwen4-35b-a3b-q4'
 PROJECTOR_ID = 'qwen4-projector-f16'
-ROOT = DATA / 'runtime' / 'alternative'
-DERIVED = DATA / 'models' / 'strata-qwen4-derived'
+ROOT = SHARED_DATA / 'runtime' / 'alternative'
+DERIVED = SHARED_DATA / 'models' / 'strata-qwen4-derived'
 PROMPT_CACHE_EVERY_ENV = 'PANDORA_STRATA_PROMPT_CACHE_EVERY'
 # User-selected spacing, persistent across ordinary IDE launches. The earlier
 # 512-token experiment demonstrated reuse; 1,024 is the requested next trial,

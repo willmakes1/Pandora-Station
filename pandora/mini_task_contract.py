@@ -3,9 +3,9 @@ from pathlib import PurePosixPath
 import re
 
 try:
-    from .workspace_registry import WORKSPACE_REGISTRY, MAX_TEXT_CHARS, MAX_READ_LINES, operation_schema
+    from .workspace_registry import WORKSPACE_REGISTRY, MAX_TEXT_CHARS, MAX_READ_LINES, MAX_FILE_READ_CHARS, operation_schema
 except ImportError:  # Root-owned guest installation has flat modules.
-    from workspace_registry import WORKSPACE_REGISTRY, MAX_TEXT_CHARS, MAX_READ_LINES, operation_schema
+    from workspace_registry import WORKSPACE_REGISTRY, MAX_TEXT_CHARS, MAX_READ_LINES, MAX_FILE_READ_CHARS, operation_schema
 MAX_READ_CHARS = 5000
 COMBINED_RUN_OPERATIONS = frozenset({'execute_code', 'replace_lines_and_run'})
 RUN_OPERATIONS = frozenset({'run_python', 'run_blender', 'run_script'}) | COMBINED_RUN_OPERATIONS
@@ -77,7 +77,17 @@ def validate_recorded_mini_task(params):
     Older runners accepted scene options in argv without applying them. Keep
     those recorded calls readable as they actually ran; do not reinterpret argv.
     """
-    return _validate_mini_task(params, recorded=True)
+    try:
+        from .limits_policy import limit_scope, policy_settings
+    except ImportError:
+        from limits_policy import limit_scope, policy_settings
+    settings = policy_settings()
+    # A later operator page preference cannot invalidate a saved receipt.
+    # Types, accepted fields, paths, hashes and references remain validated.
+    settings['character_limits'].update({key: 0 for key in
+        ('workspace_read_chars', 'guide_read_chars', 'web_read_chars', 'browser_read_chars')})
+    with limit_scope(settings):
+        return _validate_mini_task(params, recorded=True)
 
 
 def _validate_mini_task(params, *, recorded=False):
@@ -117,6 +127,10 @@ def _validate_mini_task(params, *, recorded=False):
     if not required <= set(params) <= allowed:
         raise ValueError('mini_task accepts only fields for its selected workspace operation.')
     params = dict(params)
+    if operation in {'research', 'market_research'}:
+        from .research_tools import parse_request
+        parse_request(operation, params['payload'])
+        return params
     if operation in {'browser_open', 'browser_observe', 'browser_action', 'browser_close', 'browser_login'}:
         try:
             from .contract_validation import validate_contract
@@ -193,13 +207,34 @@ def _validate_mini_task(params, *, recorded=False):
     if operation == 'tool_help':
         try:
             from .contract_validation import validate_contract
+            from .limits_policy import request_limit
         except ImportError:
             from contract_validation import validate_contract
-        if type(params.get('limit')) is int and params['limit'] > 5000:
-            params['limit'] = 5000
+            from limits_policy import request_limit
+        if type(params.get('limit')) is int and params['limit'] > 0:
+            params['limit'] = request_limit('guide_read_chars', params['limit'], maximum=24000)
         validate_contract(params, operation_schema(operation))
+        if 'mode' in params and not __package__:
+            raise ValueError('Mode-specific tool documentation is available through the Pandora host; the guest cannot filter modes. Omit mode for the complete guest guide.')
+        # Resolve only exact registry route aliases, before choosing page limits.
+        if params['id'].startswith('vm_') and params['id'][3:] in WORKSPACE_REGISTRY:
+            params['id'] = params['id'][3:]
+        host_documentation = False
+        if __package__:
+            from .tool_documentation import uses_host_documentation
+            host_documentation = uses_host_documentation(params['id'], params.get('mode'))
+        if not host_documentation and type(params.get('limit')) is int:
+            params['limit'] = request_limit('guide_read_chars', params['limit'], maximum=5000)
         if params['id'] not in WORKSPACE_REGISTRY:
-            raise ValueError('Unknown tool id. Discover registered operations with read_self section=tools first.')
+            if __package__:
+                # Flat VM installs remain workspace-only: no host policy imports.
+                from .tool_documentation import registered_action_id
+                if registered_action_id(params['id']):
+                    return params
+            raise ValueError('Unknown tool documentation id ' + repr(params['id']) +
+                '. tool_help accepts exact registered workspace operation IDs (or vm_ routes); '
+                'the Pandora host also accepts top-level action IDs. Use read_self section=tools '
+                'with the exact observed id; workflow guide IDs belong to section=workflows.')
         return params
     if operation in {'blender_inspect', 'blender_edit', 'blender_preview'}:
         try:
@@ -348,6 +383,31 @@ def _validate_mini_task(params, *, recorded=False):
         if not isinstance(value, str) or not value.strip() or len(value) > MAX_TEXT_CHARS or '\x00' in value:
             raise ValueError('Public web research needs a nonempty text query or HTTPS URL')
         value.encode('utf8')
+    if operation == 'read_web':
+        snapshot = params.get('snapshot_id')
+        if 'snapshot_id' in params and (not isinstance(snapshot, str) or not re.fullmatch(r'[a-f0-9]{64}', snapshot)):
+            raise ValueError('Web snapshot_id must be an observed 64-character hexadecimal ID.')
+        if 'refresh' in params and type(params['refresh']) is not bool:
+            raise ValueError('Web refresh must be boolean.')
+        if snapshot is not None and params.get('refresh'):
+            raise ValueError('Web refresh cannot be combined with snapshot_id.')
+        if 'json_pointer' in params:
+            pointer = params['json_pointer']
+            if (not isinstance(pointer, str) or len(pointer) > 1000 or pointer and not pointer.startswith('/')
+                    or isinstance(pointer, str) and (re.search(r'~(?![01])', pointer) or any(ord(c) < 32 for c in pointer))):
+                raise ValueError('Web json_pointer must be an RFC 6901 pointer of at most 1000 characters.')
+            pointer.encode('utf8')
+            if 'find' in params:
+                raise ValueError('Web find cannot be combined with JSON record paging.')
+        if 'fields' in params:
+            fields = params['fields']
+            if ('json_pointer' not in params or not isinstance(fields, list) or not 1 <= len(fields) <= 32
+                    or any(not isinstance(field, str) or not 1 <= len(field) <= 200
+                           or any(ord(c) < 32 for c in field) for field in fields)
+                    or len(set(fields)) != len(fields)):
+                raise ValueError('Web fields requires json_pointer and 1–32 unique record keys of 1–200 characters.')
+            for field in fields:
+                field.encode('utf8')
     if 'find' in params:
         value = params['find']
         if (not isinstance(value, str) or not value.strip() or len(value) > 300
@@ -357,10 +417,16 @@ def _validate_mini_task(params, *, recorded=False):
     if 'offset' in params and (type(params['offset']) is not int or not 0 <= params['offset'] <= 2**63 - 1):
         raise ValueError('Mini read offset must be a nonnegative integer.')
     if 'limit' in params:
+        try:
+            from .workspace_registry import text_limit_schema
+        except ImportError:
+            from workspace_registry import text_limit_schema
         maximum = (MAX_READ_LINES if operation == 'read_lines' else
-                   100 if operation in {'list', 'list_artifacts', 'web_search', 'audit_project'} else MAX_READ_CHARS)
-        if type(params['limit']) is not int or not 1 <= params['limit'] <= maximum:
-            raise ValueError(f'Mini page limit must be an integer from 1 to {maximum}.')
+                   100 if operation == 'read_web' and 'json_pointer' in params else
+                   100 if operation in {'list', 'list_artifacts', 'web_search', 'audit_project'} else
+                   text_limit_schema(operation).get('maximum'))
+        if type(params['limit']) is not int or params['limit'] < 1 or maximum is not None and params['limit'] > maximum:
+            raise ValueError('Mini page limit must be a positive integer within the configured page size.')
     if 'args' in params:
         args = params['args']
         if (not isinstance(args, list) or any(not isinstance(arg, str) or '\x00' in arg for arg in args)

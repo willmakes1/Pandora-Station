@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 import os
 
-from .config import DATA, atomic_json, read_json
+from .config import DATA, SHARED_DATA, atomic_json, read_json
 from .omni_cache import MODEL_ID as OMNI_ID, REPOSITORY as OMNI_REPO, REVISION as OMNI_REVISION, FILES as OMNI_FILES, MARKER as OMNI_MARKER
 
 
@@ -158,7 +158,7 @@ class CacheMissing(RuntimeError):
 
 
 class ModelCache:
-    def __init__(self, root: Path = DATA / "models", manifest: Path | None = None,
+    def __init__(self, root: Path = SHARED_DATA / "models", manifest: Path | None = None,
                  shared_hub: Path | None = None):
         self.root = Path(root).resolve()
         self.manifest = manifest or self.root / "manifest.json"
@@ -267,7 +267,7 @@ class ModelCache:
             atomic_json(self.manifest, entries)
         return resolved
 
-    def download(self, model_id: str, progress=print) -> Path:
+    def download(self, model_id: str, progress=print, *, approved_bytes=None) -> Path:
         # Must be called in the acquisition subprocess, never an inference worker.
         if model_id in MESH_VARIANTS:
             try:
@@ -294,10 +294,14 @@ class ModelCache:
             # This approved multi-shard package has its own resumable acquisition
             # and per-file checksums. The single-GGUF branch below is unsuitable.
             from scripts.download_omni import main, TARGET
+            from .omni_cache import TOTAL_BYTES
+            if type(approved_bytes) is not int or approved_bytes != TOTAL_BYTES:
+                raise CacheMissing(f'Omni requires explicit approval for {TOTAL_BYTES:,} model bytes. '
+                                   'Use Download in Models or CLI --approve-bytes with that total.')
             if self.root.resolve() != TARGET.parent.resolve():
                 raise CacheMissing('Omni acquisition uses its approved Pandora cache folder.')
             progress('Acquiring the approved pinned Omni bundle; inference stays offline.')
-            main([])
+            main(['--approve-bytes', str(approved_bytes)])
             return self.register(model_id, TARGET)
         from huggingface_hub import snapshot_download
         spec = SPECS[model_id]

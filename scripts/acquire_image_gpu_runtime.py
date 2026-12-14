@@ -17,7 +17,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from pandora.config import DATA, atomic_json
+from pandora.config import SHARED_DATA, DATA, atomic_json
 
 RELEASE = "master-1053-5a1ba5d"
 COMMIT = "5a1ba5d895bec4e07deab80d6d791721cd59d9c2"
@@ -41,7 +41,7 @@ ARCHIVES = {
 def runtime_folder(backend: str) -> Path:
     if backend not in ARCHIVES:
         raise ValueError("Choose vulkan or cuda.")
-    return DATA / "runtime" / ("image-vulkan" if backend == "vulkan" else "image-cuda12")
+    return SHARED_DATA / "runtime" / ("image-vulkan" if backend == "vulkan" else "image-cuda12")
 
 
 def runtime_manifest_path(backend: str) -> Path:

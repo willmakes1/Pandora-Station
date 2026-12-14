@@ -39,6 +39,23 @@ def _label(value):
     return str(value).replace('_', ' ').strip().capitalize()
 
 
+class _WrappedLabel(QLabel):
+    """Keep scroll-pane prose tall enough after the inspector changes width."""
+    def _fit_text(self):
+        if self.wordWrap() and self.width() > 0:
+            height = max(0, self.heightForWidth(self.width()))
+            if self.minimumHeight() != height:
+                self.setMinimumHeight(height)
+
+    def setText(self, text):
+        super().setText(text)
+        self._fit_text()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_text()
+
+
 def node_category(data):
     """Presentation roles only; never add UI metadata to a stored graph."""
     if data['kind'] != 'stage':
@@ -95,7 +112,8 @@ class _ValueForm(QWidget):
             if 'enum' in rule:
                 widget = QComboBox()
                 for choice in rule['enum']:
-                    widget.addItem(str(choice), deepcopy(choice))
+                    titles = rule.get('enum_titles', {})
+                    widget.addItem(str(titles.get(str(choice), choice)), deepcopy(choice))
                 index = next((i for i in range(widget.count()) if widget.itemData(i) == value), -1)
                 if present and index < 0:
                     widget.addItem(str(value) + ' (unrecognized)', deepcopy(value)); index = widget.count() - 1
@@ -121,14 +139,15 @@ class _ValueForm(QWidget):
             else:
                 widget = QLineEdit(str(value))
                 getter = (lambda w=widget: int(w.text())) if kind == 'integer' else widget.text
-            widget.setAccessibleName(_label(key))
+            field_title = rule.get('title') or _label(key)
+            widget.setAccessibleName(field_title)
             if isinstance(widget, QPlainTextEdit):
                 widget.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
                 widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
                 widget.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
             detail = rule.get('description', '') or ('Structured data. Edit valid JSON.' if kind in {'object', 'array'} else _label(key))
             widget.setToolTip(detail)
-            title = QLabel(_label(key) + (' *' if key in required else ''))
+            title = QLabel(field_title + (' *' if key in required else ''))
             title.setToolTip(detail + (' Required.' if key in required else ' Optional; unchecked uses the tool default.'))
             flag = None
             locked = readonly or bool(rule.get('readonly') or rule.get('readOnly')) or (declared_only and key not in props)
@@ -235,6 +254,8 @@ class _Edge(QGraphicsPathItem):
                      'Core connection defined in application code.' if source.editor.mode == 'profile' else
                      'Connection in a read-only snapshot.')
         self.setToolTip(f"{source.data['id']} · {port} → {target.data['id']}\n{edit_hint}")
+        if data.get('condition'):
+            self.setToolTip(self.toolTip() + '\nConditional: ' + data['condition'])
         source.edges.append(self); target.edges.append(self)
         self.update_path()
 
@@ -244,7 +265,8 @@ class _Edge(QGraphicsPathItem):
 
     def paint(self, painter, option, widget=None):
         color = QColor('#E6B877' if self.isSelected() else '#7395C0')
-        painter.setPen(QPen(color, 3 if self.isSelected() else 2)); painter.setBrush(Qt.BrushStyle.NoBrush)
+        style = Qt.PenStyle.DashLine if self.data.get('condition') else Qt.PenStyle.SolidLine
+        painter.setPen(QPen(color, 3 if self.isSelected() else 2, style)); painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(self.path())
         end, before = self.path().pointAtPercent(1.), self.path().pointAtPercent(.97)
         angle = math.atan2(end.y()-before.y(), end.x()-before.x())
@@ -390,6 +412,7 @@ class HarnessEditor(QDialog):
                                                   'graph': {'nodes': [], 'edges': []}})
         self.graph = self._definition.setdefault('graph', {'nodes': [], 'edges': []})
         self.nodes, self.edges, self.selected, self.form = {}, [], None, None
+        self.bindings_form = None
         self._changing = False
         self.setWindowTitle('Harness editor' if mode == 'workflow' else 'Harness controls')
         self.setStyleSheet(STYLE); self.resize(1320, 820)
@@ -404,17 +427,23 @@ class HarnessEditor(QDialog):
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.title.setAccessibleName('Workflow title'); self.title.setToolTip('A short name for this saved workflow or harness profile.')
         self.title.setReadOnly(readonly or mode == 'profile'); top.addWidget(self.title, 1)
+        if mode == 'workflow':
+            phase_button = QPushButton('Phase…')
+            phase_button.setToolTip('Edit optional reusable phase guidance and completion criteria. Included in Harness exports; no automatic routing or model calls.')
+            phase_button.clicked.connect(self._edit_phase); top.addWidget(phase_button)
+            details_button = QPushButton('Settings…')
+            details_button.setToolTip('Origin, management and lifecycle. Changes stay in this draft until Save; permissions and running revisions are unchanged.')
+            details_button.clicked.connect(self._edit_management); top.addWidget(details_button)
         if mode == 'profile' and self._definition.get('id') == 'core-harness':
             templates = QPushButton('Prompts…')
             self.templates_button = templates
             templates.setToolTip('Select the Prompts & Schemas pane for this stage. This graph draft stays open.')
-            templates.clicked.connect(lambda: self.templates_requested.emit(
-                self.selected.data.get('template_filter', self.selected.data['id']) if self.selected else ''))
+            templates.clicked.connect(self._request_templates)
             top.addWidget(templates)
         for label, callback, tip in (
             ('−', lambda: self.canvas.zoom(1/1.2), 'Zoom out'),
             ('+', lambda: self.canvas.zoom(1.2), 'Zoom in'),
-            ('Fit', self.fit_graph, 'Fit all nodes in the visible canvas'),
+            ('Fit', self.fit_graph, 'Fit the visible nodes in the canvas'),
             ('Arrange', self.arrange, 'Arrange the current nodes; connections and values stay unchanged'),
             ('Delete', self.delete_selection, 'Delete selected nodes or connections. Saving does not execute the workflow.')):
             button = QPushButton(label); button.setToolTip(tip); button.clicked.connect(callback)
@@ -434,6 +463,23 @@ class HarnessEditor(QDialog):
         self.inspector_toggle.setToolTip('Show or hide the selected node’s editable properties. Hidden values and unsaved edits are retained.')
         top.addWidget(self.inspector_toggle)
         layout.addLayout(top)
+        self.focus = None
+        if mode == 'profile' and self._definition.get('id') == 'core-harness':
+            focus_row = QHBoxLayout()
+            self.focus = QComboBox()
+            self.focus.addItem('All flows', 'all'); self.focus.addItem('Visual trials', 'visual')
+            self.focus.setAccessibleName('Harness view')
+            self.focus.setToolTip('Focus the view without changing the Harness. Visual trials shows observation, memory, decision, validation and checkpoints; dashed paths are conditional.')
+            self.focus.currentIndexChanged.connect(self._focus_changed)
+            focus_row.addWidget(self.focus)
+            self.workflow_scope = QLabel(); self.workflow_scope.setWordWrap(True)
+            self.workflow_scope.setMinimumWidth(0)
+            scope_policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            scope_policy.setHeightForWidth(True)
+            self.workflow_scope.setSizePolicy(scope_policy)
+            self.workflow_scope.setToolTip('The Visual decision node edits the workflow for new trial batches. Existing batches retain their snapshot. Model, reasoning, scoring and other agent workflows stay unchanged.')
+            focus_row.addWidget(self.workflow_scope, 1)
+            layout.addLayout(focus_row)
         self.description = QLineEdit(self._definition.get('description', ''))
         self.description.setPlaceholderText('What does this workflow accomplish?')
         self.description.setToolTip('Optional purpose or usage note saved with this workflow revision.')
@@ -448,12 +494,16 @@ class HarnessEditor(QDialog):
             hint = 'Read-only snapshot. Select a node to inspect its saved properties.'
         short_hint = ('Read-only snapshot.' if readonly else 'Connect blocks; select a node to edit.' if mode == 'workflow'
                       else 'Select a stage to inspect its controls. Core connections are fixed.')
+        self._default_hint = short_hint
         self.hint = QLabel(short_hint); self.hint.setToolTip(hint); self.hint.setWordWrap(True); layout.addWidget(self.hint)
         self.legend = QLabel('  '.join(f'<span style="color:{COLORS[category]}">● {_label(category)}</span>'
                                       for category in ('core', 'settings', 'prompt', 'schema', 'tool', 'checkpoint', 'branch')))
         self.legend.setWordWrap(True)
         self.legend.setToolTip('Colors describe each node’s role. Core connections are fixed application code. '
-                               'Editable settings appear in the inspector; prompts and schemas have separate template controls.')
+                               'Editable settings appear in the inspector; prompts and schemas have separate template controls. '
+                               'Solid lines show the main route; dashed lines are conditional branches, not mandatory extra model calls.')
+        if mode == 'profile' and self._definition.get('id') == 'core-harness':
+            self.legend.setText(self.legend.text() + '  ·  Dashed = conditional')
         layout.addWidget(self.legend)
         split = self.splitter = QSplitter(); split.setHandleWidth(8); split.setChildrenCollapsible(False)
         layout.addWidget(split, 1)
@@ -476,12 +526,14 @@ class HarnessEditor(QDialog):
         inspector = QWidget(); ins_layout = QVBoxLayout(inspector); ins_layout.setContentsMargins(12, 0, 0, 0)
         self.node_title = QLabel('Select a node'); self.node_title.setStyleSheet('font-size:17px;font-weight:600;')
         self.node_title.setWordWrap(True); ins_layout.addWidget(self.node_title)
-        self.node_description = QLabel('Properties and connections appear here.'); self.node_description.setWordWrap(True)
+        self.node_description = _WrappedLabel('Properties and connections appear here.'); self.node_description.setWordWrap(True)
         self.node_description.setTextFormat(Qt.TextFormat.PlainText)
-        self.node_scope = QLabel(); self.node_scope.setWordWrap(True); self.node_scope.setTextFormat(Qt.TextFormat.PlainText)
+        self.node_scope = _WrappedLabel(); self.node_scope.setWordWrap(True); self.node_scope.setTextFormat(Qt.TextFormat.PlainText)
         for help_label in (self.node_scope, self.node_description):
             help_label.setMinimumWidth(0)
-            help_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            help_policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            help_policy.setHeightForWidth(True)
+            help_label.setSizePolicy(help_policy)
         self.entry = QCheckBox('Start here'); self.entry.setToolTip('Choose the first node of this workflow.')
         self.entry.toggled.connect(self._set_start); self.entry.hide(); ins_layout.addWidget(self.entry)
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); ins_layout.addWidget(self.scroll, 1)
@@ -558,12 +610,102 @@ class HarnessEditor(QDialog):
             self.node_description.setText('Select a card to inspect its properties.' +
                                           (' Select a connection to remove it.' if self.can_rewire else ''))
         self._changing = False
+        self._filter_graph()
+        self._update_workflow_scope()
+
+    def _request_templates(self):
+        if self.selected is None:
+            self.templates_requested.emit(''); return
+        data = self.selected.data
+        stage = data.get('template_filter', data['id'])
+        if data['id'] == 'visual':
+            values = self.form.values() if self.form is not None else data.get('attributes', {})
+            if values.get('visual_trial_workflow') == 'compact':
+                stage = 'visual_workflow'
+        self.templates_requested.emit(stage)
+
+    def _update_workflow_scope(self):
+        if self.focus is None:
+            return
+        from .visual_workflow import WORKFLOW_LABELS
+        node = self.nodes.get('visual')
+        values = node.data.get('attributes', {}) if node else {}
+        if self.selected is node and self.form is not None:
+            values = self.form.values()
+        workflow = values.get('visual_trial_workflow')
+        title = WORKFLOW_LABELS.get(workflow, 'Saved trial workflow')
+        self.workflow_scope.setText(title + ' · new trial batches')
+
+    def _filter_graph(self):
+        visual_only = self.focus is not None and self.focus.currentData() == 'visual'
+        if self.focus is not None:
+            self.hint.setText('Observe → relevant memory → decide → validate → act / checkpoint → observe.'
+                              if visual_only else self._default_hint)
+        for ident, node in self.nodes.items():
+            node.setVisible(not visual_only or ident == 'runtime' or ident.startswith('visual'))
+        for edge in self.edges:
+            edge.setVisible(edge.source.isVisible() and edge.target.isVisible())
+
+    def _focus_changed(self):
+        if not self.nodes:
+            return
+        self._filter_graph()
+        if self.selected is None or not self.selected.isVisible():
+            self.scene.clearSelection()
+            target = self.nodes.get('visual' if self.focus.currentData() == 'visual' else self.graph.get('start'))
+            if target:
+                target.setSelected(True)
+        self.fit_graph()
 
     def _clear_form(self):
+        if self.bindings_form is not None:
+            self.details_layout.removeWidget(self.bindings_form)
+            self.bindings_form.deleteLater(); self.bindings_form = None
         if self.form is not None:
             self.details_layout.removeWidget(self.form)
             self.form.deleteLater()
             self.form = None
+
+    def _edit_management(self):
+        from .kanban_ui import provenance_text, manager_value
+        dialog = QDialog(self); dialog.setWindowTitle('Workflow settings'); dialog.resize(470, 280)
+        layout = QVBoxLayout(dialog); form = QFormLayout()
+        owner = self.parentWidget()
+        while owner is not None and not hasattr(owner, 'agent_name'):
+            owner = owner.parentWidget()
+        agent_name = getattr(owner, 'agent_name', 'Agent')
+        provenance = QLabel(provenance_text(self._definition, agent_name, workflow=True)); provenance.setWordWrap(True)
+        provenance.setTextFormat(Qt.TextFormat.PlainText)
+        provenance.setToolTip('Origin is assigned by the store and stays unchanged when you edit a definition. Older records have unknown origin.')
+        layout.addWidget(provenance)
+        managed = QComboBox()
+        for title, value in (('Shared', 'shared'), ('User', 'user'), (agent_name, 'agent')):
+            managed.addItem(title, value)
+        managed.setCurrentIndex(max(0, managed.findData(manager_value(self._definition, workflow=True))))
+        managed.setToolTip('User: the agent cannot edit this workflow. Shared or Agent: you grant the agent edit access to this workflow. You can always edit or take over. No tool permissions or core code changes are granted.')
+        lifecycle = QComboBox()
+        for value in ('draft', 'active', 'archived'):
+            lifecycle.addItem(value.capitalize(), value)
+        lifecycle.setCurrentIndex(max(0, lifecycle.findData(self._definition.get('lifecycle', 'active'))))
+        lifecycle.setToolTip('Only Active definitions can start new runs. Drafts and archives stay editable. Archiving does not cancel an existing run, which keeps its saved revision.')
+        managed.setEnabled(not self.readonly); lifecycle.setEnabled(not self.readonly)
+        form.addRow('Managed by', managed); form.addRow('Lifecycle', lifecycle); layout.addLayout(form)
+        hint = QLabel('Saving does not start work. Existing runs keep their saved revision.'); hint.setWordWrap(True); layout.addWidget(hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close if self.readonly else
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted and not self.readonly:
+            self._definition.update(managed_by=managed.currentData(), lifecycle=lifecycle.currentData())
+            self.status.setText('Management and lifecycle updated in this draft. Save to persist.')
+
+    def _edit_phase(self):
+        from .phase_workflow_ui import PhaseDefinitionDialog
+        dialog = PhaseDefinitionDialog(self.graph.get('phase'), self, readonly=self.readonly)
+        if dialog.exec() == QDialog.DialogCode.Accepted and not self.readonly:
+            phase = dialog.value()
+            if phase is None: self.graph.pop('phase', None)
+            else: self.graph['phase'] = phase
+            self.status.setText('Phase guidance updated in this draft. Save to persist or export it.')
 
     def add_node(self, operation, position=None):
         from .workspace_registry import WORKSPACE_REGISTRY
@@ -671,8 +813,25 @@ class HarnessEditor(QDialog):
         self.node_scope.setText(scope)
         self.node_scope.setStyleSheet(f'color:{COLORS[category]};')
         self._clear_form()
-        self.form = _ValueForm(schema, values, readonly=self.readonly, declared_only=self.mode == 'profile')
+        if data['kind'] == 'operation' and values.get('operation') in {'research', 'market_research'}:
+            from .phase_workflow_ui import PayloadForm
+            try:
+                self.form = PayloadForm(values['operation'], values, readonly=self.readonly)
+            except (ValueError, TypeError, KeyError):
+                self.form = _ValueForm(schema, values, readonly=self.readonly)
+        else:
+            self.form = _ValueForm(schema, values, readonly=self.readonly, declared_only=self.mode == 'profile')
         self.details_layout.addWidget(self.form)
+        if data['kind'] == 'operation':
+            from .phase_workflow_ui import BindingEditor
+            self.bindings_form = BindingEditor(data.get('bindings', {}),
+                [key for key in schema.get('properties', {}) if key != 'operation'],
+                [row['id'] for row in self.graph['nodes'] if row['kind'] == 'operation' and row['id'] != data['id']],
+                readonly=self.readonly)
+            self.details_layout.addWidget(self.bindings_form)
+        if data['id'] == 'visual' and 'visual_trial_workflow' in self.form.fields:
+            self.form.fields['visual_trial_workflow'][0].currentIndexChanged.connect(self._update_workflow_scope)
+        self._update_workflow_scope()
         # Initial selection is deferred until the pane has a viewport width.
         # Apply its height-for-width immediately, before the first paint/capture.
         self.details_layout.activate()
@@ -682,6 +841,7 @@ class HarnessEditor(QDialog):
             return True
         try:
             values = self.form.values()
+            bindings = self.bindings_form.values() if self.bindings_form is not None else {}
             data = self.selected.data
             if data['kind'] == 'stage':
                 data['attributes'] = values
@@ -689,9 +849,12 @@ class HarnessEditor(QDialog):
                 data['condition'] = values
             elif data['kind'] == 'operation':
                 data['parameters'] = {'operation': data['parameters']['operation'], **values}
+                if bindings: data['bindings'] = bindings
+                else: data.pop('bindings', None)
             elif values['description'] or 'description' in data:
                 data['description'] = values['description']
             self.selected.update()
+            self._update_workflow_scope()
             self.status.setText('Draft properties updated. No tool has run.')
             return True
         except (ValueError, TypeError) as exc:
@@ -737,8 +900,12 @@ class HarnessEditor(QDialog):
         self.fit_graph()
 
     def fit_graph(self):
-        if self.scene.items():
-            self.canvas.fitInView(self.scene.itemsBoundingRect().adjusted(-60, -55, 60, 55), Qt.AspectRatioMode.KeepAspectRatio)
+        visible = [item for item in [*self.nodes.values(), *self.edges] if item.isVisible()]
+        if visible:
+            bounds = QRectF()
+            for item in visible:
+                bounds = bounds.united(item.sceneBoundingRect())
+            self.canvas.fitInView(bounds.adjusted(-60, -55, 60, 55), Qt.AspectRatioMode.KeepAspectRatio)
             scale = self.canvas.transform().m11()
             if scale > 1.25:
                 self.canvas.scale(1.25/scale, 1.25/scale)
@@ -751,7 +918,8 @@ class HarnessEditor(QDialog):
             scale = self.canvas.transform().m11()
             if scale < .65:
                 self.canvas.scale(.65 / scale, .65 / scale)
-            item = self.nodes.get(self.graph.get('start')) or next(iter(self.nodes.values()))
+            start = 'visual' if self.focus is not None and self.focus.currentData() == 'visual' else self.graph.get('start')
+            item = self.nodes.get(start) or next(iter(self.nodes.values()))
             self.canvas.centerOn(item)
             item.setSelected(True)
 
@@ -770,6 +938,9 @@ class HarnessEditor(QDialog):
                 data['condition'] = values
             elif data['kind'] == 'operation':
                 data['parameters'] = {'operation': data['parameters']['operation'], **values}
+                bindings = self.bindings_form.values() if self.bindings_form is not None else {}
+                if bindings: data['bindings'] = bindings
+                else: data.pop('bindings', None)
             elif values['description'] or 'description' in data:
                 data['description'] = values['description']
         return result

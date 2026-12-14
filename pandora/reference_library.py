@@ -288,7 +288,7 @@ def _zip_members(archive):
 
 
 def _text_page(stream, size, base, metadata, params):
-    from .self_inspection import MAX_RESULT_CHARS, SOURCE_PAGE_CHARS, _json, _source_page
+    from .self_inspection import _result_budget, _source_budget, _json, _source_page
     if size <= SMALL_TEXT_BYTES:
         raw = stream.read(size)
         text = raw.decode('utf-8-sig', errors='replace')
@@ -300,12 +300,16 @@ def _text_page(stream, size, base, metadata, params):
     if offset > size:
         raise ReferenceError('Text offset is past the end of the reference.')
     stream.seek(offset)
-    raw = stream.read(SOURCE_PAGE_CHARS * 4)
+    page_chars = _source_budget()
+    # A disabled context cap still uses bounded I/O for multi-gigabyte files.
+    # The byte cursor exposes every remaining chunk without silent truncation.
+    io_bytes = 16 * 1024**2 if page_chars is None else min(page_chars * 4, 16 * 1024**2)
+    raw = stream.read(io_bytes)
     skip = 3 if offset == 0 and raw.startswith(codecs.BOM_UTF8) else 0
     # Surrogate escapes retain the byte width of malformed UTF-8 so the next
     # cursor always lands on the first byte which was not returned.
     decoded = codecs.getincrementaldecoder('utf-8')('surrogateescape').decode(
-        raw[skip:], final=offset + len(raw) == size)[:SOURCE_PAGE_CHARS]
+        raw[skip:], final=offset + len(raw) == size)[:page_chars]
     if '\0' in decoded:
         raise ReferenceError('Reference is binary; only text content is supported.')
     while True:
@@ -316,8 +320,10 @@ def _text_page(stream, size, base, metadata, params):
                       offset_unit='bytes', full_bytes=size, content=content,
                       source_complete=offset == 0 and end == size, truncated=offset > 0 or end < size,
                       next_offset=end if end < size else None)
-        if len(_json(result)) <= MAX_RESULT_CHARS:
+        if len(_json(result)) <= _result_budget():
             return result
+        if not decoded:
+            raise ReferenceError('Reference metadata exceeds the configured self-inspection result budget.')
         decoded = decoded[:len(decoded)//2]
 
 

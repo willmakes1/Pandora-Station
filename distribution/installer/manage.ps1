@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$EntryRoot,
-    [ValidateSet('menu','launch','install','repair','setup','speech','enable-wsl')][string]$Action = 'menu',
+    [ValidateSet('menu','launch','profiles','install','repair','setup','speech','enable-wsl')][string]$Action = 'menu',
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'PandoraStation'),
     [ValidateRange(1,372)][int]$WorkDiskGiB = 32,
     [string]$DistroName = '',
@@ -28,6 +28,7 @@ if ($Action -eq 'menu') {
     if (-not $isApp) { Write-Host '3  Repair an installation' }
     Write-Host '4  Enable WSL (may require a reboot)'
     Write-Host '5  Set up optional stock speech software'
+    Write-Host '6  Manage agents (close the agent before sandbox setup or backup)'
     Write-Host '0  Exit'
     $choice = Read-Host 'Choose'
     $Action = switch ($choice) {
@@ -36,6 +37,7 @@ if ($Action -eq 'menu') {
         '3' {if ($isApp) {throw 'Use the installer packet to repair the workspace.'} else {'repair'}}
         '4' {'enable-wsl'}
         '5' {'speech'}
+        '6' {'profiles'}
         '0' {return}
         default {throw 'Choose one of the listed numbers.'}
     }
@@ -43,6 +45,13 @@ if ($Action -eq 'menu') {
 }
 
 switch ($Action) {
+    'profiles' {
+        $pythonw = Join-Path $app '.venv/Scripts/pythonw.exe'
+        if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
+            throw 'Set up Pandora Station first, then choose Manage agents.'
+        }
+        Start-Process -FilePath $pythonw -ArgumentList '-m','pandora.agent_profiles_ui' -WorkingDirectory $app -WindowStyle Hidden
+    }
     'launch' {
         $pythonw = Join-Path $app '.venv/Scripts/pythonw.exe'
         if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {

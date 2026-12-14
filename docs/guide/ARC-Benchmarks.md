@@ -23,11 +23,29 @@ Model inference stays local in all three modes. The online environment service i
 
 Fresh attempts clear working evidence between full attempts. **Carry notes + feedback** retains the agent's own experience within the same model/game batch; it is a learning experiment, not independent repetition. Memory remains isolated across models and environments. Trials pin their configuration and template snapshot. Project work pauses during trials and resumes only when requested.
 
+New batches use **Compact** instructions to reduce repeated request text. The model, action contract, evidence, thinking policy and scoring rules are unchanged. **Set up → Advanced → Workflow** retains Standard as a fallback. Kanban's **Visual trials** graph shows the loop; select **Visual decision** to edit the workflow setting and its prompts. These edits apply to new batches. Historical runs without a recorded workflow retain Standard, and results record the selected workflow for comparison. Compact does not guarantee fewer reasoning tokens or better scores; compare measured results.
+
 On Windows, install the game environment in the private workspace using its supported setup. On Mac, create the Lima workspace and run `bash Pandora.command arc` after reviewing its download prompt; see [macOS setup](macOS.md#optional-arc-environment). The app's general web-access switches are separate from the selected trial protocol.
 
 ![Visual trial setup with demonstration data](../../assets/docs/arc-trials.png)
 
 *Actual setup interface with demonstration data. No trial was started and no benchmark result is shown.*
+
+## What runs between observations
+
+```mermaid
+flowchart LR
+    O[Observe current frame and allowed actions] --> D[Model decision]
+    M[Selected working memory and recalled evidence] --> D
+    D --> V[Validate response and references]
+    V -->|Accepted| A[Execute chosen action sequence]
+    V -->|Rejected| R[Record diagnostic and recover]
+    R --> D
+    A --> C[Checkpoint: outcome or environment change]
+    C --> O
+```
+
+The agent chooses its actions and may choose a sequence. Checkpoints stop execution when the environment requires a fresh decision, including a level transition. The harness supplies observations and validates actions; it does not supply a game solution. Saved notes and beliefs are model-authored claims, not guaranteed facts.
 
 ## Read results accurately
 
@@ -48,4 +66,8 @@ Match protocols and inspect configuration differences before interpreting a chan
 
 Changing Agent Config does not rewrite a saved batch's frozen configuration. Resume it to preserve comparability, or create a new batch to evaluate the new model/context/device settings. Technical schema, runtime or transport failures are recorded separately from game losses. Inspect the reported error before treating a failed request as a gameplay outcome.
 
-See [Harness](Harness.md) for the editable graph and instructions, and [Installation](Installation.md) for local model setup.
+For a first comparison, run one cached game with a clearly recorded protocol and memory policy. Save its report, change one factor and create a new batch. Compare completion and per-level coverage before comparing speed. Keep interrupted runs and technical failures visible rather than treating their shorter runtime as an improvement.
+
+Do not steer the agent with game hints during a measured run. Development runs and familiar public games are useful for debugging, but they do not establish performance on an unseen evaluation set.
+
+[Guide home](Home.md) · [Harness quickstart](Harness-Quickstart.md) · [Detailed trial mechanisms](Harness.md#read-and-edit-the-graph) · [Model setup](Installation.md)

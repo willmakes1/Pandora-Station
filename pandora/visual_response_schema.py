@@ -20,7 +20,9 @@ def canonicalize_declared_aliases(value, schema):
     reserved bN IDs, duplicate aliases and cycles still fail validation.
     """
     definitions = schema.get('$defs', {}) if isinstance(schema, dict) else {}
-    properties = definitions.get('belief_update', {}).get('properties', {})
+    # Current contracts separate creation/revision; old saved contracts used
+    # one flat object. Both require the same exact alias-declaration grammar.
+    properties = definitions.get('belief_create', definitions.get('belief_update', {})).get('properties', {})
     if (properties.get('alias', {}).get('pattern') != r'^[A-Za-z][A-Za-z0-9_-]{0,63}$'
             or not isinstance(value, dict) or not isinstance(value.get('belief_updates'), list)):
         return value, []
@@ -123,7 +125,25 @@ def build_response_schema(base_schema, reference_catalog):
             props['alias'] = {'type': 'string', 'pattern': r'^[A-Za-z][A-Za-z0-9_-]{0,63}$'}
         if 'depends_on' in props:
             props['depends_on']['items'] = _dependencies(beliefs)
-        definitions['belief_update'] = item
+        if item.get('not') == {'required': ['id', 'alias']}:
+            # Native decoders do not consistently enforce `not` beside an
+            # object. Express this exact rule as complete closed alternatives,
+            # preserving every other constraint and the host's ledger checks.
+            create = deepcopy(item)
+            del create['not']
+            create['properties'].pop('id', None)
+            definitions['belief_create'] = create
+            forms = [_ref('belief_create')]
+            if 'id' in props:
+                revise = deepcopy(item)
+                del revise['not']
+                revise['properties'].pop('alias', None)
+                revise['required'] = list(dict.fromkeys([*revise.get('required', ()), 'id']))
+                definitions['belief_revise'] = revise
+                forms.append(_ref('belief_revise'))
+            definitions['belief_update'] = {'anyOf': forms}
+        else:
+            definitions['belief_update'] = item
         updates['items'] = _ref('belief_update')
         definitions['belief_updates'] = updates
         definitions['nonempty_updates'] = dict(updates, minItems=max(1, updates.get('minItems', 0)))

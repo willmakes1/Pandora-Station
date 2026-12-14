@@ -29,7 +29,8 @@ def private_generation_scope():
         _PRIVATE_GENERATION.reset(token)
 _LABEL_FIELDS = ('generation_id', 'model', 'provider', 'phase', 'generation_pass', 'action',
                  'operation', 'state', 'finish_reason', 'exception_type', 'failure_category',
-                 'agent_reasoning_budget_scope', 'agent_argument_field', 'agent_argument_operation')
+                 'agent_reasoning_budget_scope', 'agent_argument_field', 'agent_argument_operation',
+                 'generation_finish_reason')
 _NUMBER_FIELDS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_characters',
                   'context_capacity', 'prompt_tokens', 'output_tokens', 'tokens_per_second', 'context_remaining',
                   'agent_generation_seconds', 'agent_prompt_eval_seconds', 'agent_first_token_seconds',
@@ -37,13 +38,109 @@ _NUMBER_FIELDS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reason
                   'agent_argument_max_characters', 'agent_argument_characters')
 
 
+def validation_summary(detail, schema):
+    """Keep diagnostic locations, never rejected values or free-form messages.
+
+    Object keys not declared by the host schema become '*'. This matters for
+    dictionary-valued fields whose keys may themselves contain private data.
+    """
+    fields, pending = set(), [schema]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            properties = node.get('properties')
+            if isinstance(properties, dict):
+                fields.update(key for key in properties if isinstance(key, str)
+                              and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,79}', key))
+            pending.extend(value for value in node.values() if isinstance(value, (dict, list)))
+        elif isinstance(node, list):
+            pending.extend(value for value in node if isinstance(value, (dict, list)))
+    def location(row):
+        if not isinstance(row, dict):
+            return {}
+        result = {}
+        for key, allowed in (
+            ('category', {'invalid_json', 'schema_violation', 'incomplete', 'unknown'}),
+            ('phase', {'parse', 'schema'}),
+            ('validator', {'json', 'provider_schema', 'type', 'enum', 'const', 'required',
+                           'additionalProperties', 'pattern', 'anyOf', 'oneOf', 'allOf', 'not',
+                           'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum',
+                           'minLength', 'maxLength', 'minItems', 'maxItems', 'uniqueItems',
+                           'minProperties', 'maxProperties', 'dependentRequired', 'format'})):
+            if isinstance(row.get(key), str) and row[key] in allowed:
+                result[key] = row[key]
+        path = row.get('path')
+        if isinstance(path, list):
+            result['path'] = [part if (type(part) is int and 0 <= part <= 1000000)
+                             or (isinstance(part, str) and part in fields) else '*'
+                             for part in path[:12]]
+        for key in ('line', 'column', 'offset'):
+            if type(row.get(key)) is int and 0 <= row[key] <= 100000000:
+                result[key] = row[key]
+        missing = row.get('missing_fields')
+        if isinstance(missing, list):
+            result['missing_fields'] = [key for key in missing[:8] if isinstance(key, str) and key in fields]
+        return result
+    result = location(detail)
+    if isinstance(detail, dict) and isinstance(detail.get('errors'), list):
+        result['errors'] = [location(row) for row in detail['errors'][:4] if isinstance(row, dict)]
+        result['more_errors'] = len(detail['errors']) > 4 or detail.get('more_errors') is True
+    return result
+
+
+def record_structured_result(client, *, error=None, schema=None):
+    """Finalize validation after the inner token stream has already completed.
+
+    Reuse its generation ID so telemetry cannot misreport rejected output as a
+    successful tool selection. This records facts only and never changes output.
+    """
+    try:
+        accepted = error is None
+        client.last_metrics['agent_structured_validation'] = 'accepted' if accepted else 'rejected'
+        if error is not None:
+            detail = validation_summary(getattr(error, 'response_validation', None), schema)
+            error.response_validation_summary = detail
+            client.last_metrics['agent_response_validation_summary'] = detail
+            client.last_metrics['agent_failure_stage'] = 'response_validation'
+        if _PRIVATE_GENERATION.get():
+            return
+        saved = getattr(client, 'last_generation_snapshot', None)
+        if not isinstance(saved, dict) or saved.get('generation_id') != getattr(client, 'last_generation_id', None):
+            return
+        snapshot = dict(saved)
+        if error is not None:
+            snapshot.update(state='failed', finish_reason='response_format')
+            client.last_metrics['agent_generation_state'] = 'failed'
+            client.last_metrics['agent_finish_reason'] = 'response_format'
+            client.last_metrics['generation_finish_reason'] = saved.get('finish_reason')
+            persist_failure(snapshot, client.last_metrics, provider=type(client).__name__,
+                            recoverable=False, exception_type=type(error).__name__)
+            from .generation_stream import live_stream
+            live_stream.status(snapshot['generation_id'], model=snapshot.get('model'),
+                               phase=snapshot.get('phase'), state='failed', activity='validation')
+            callback = getattr(client, 'generation_progress_callback', None)
+            if callable(callback):
+                try:
+                    callback(snapshot)
+                except Exception:
+                    pass
+        client.last_generation_snapshot = snapshot
+        if getattr(client, 'generation_metrics_enabled', False):
+            from .generation_metrics import persist_generation
+            persist_generation(snapshot, client.last_metrics, provider=type(client).__name__)
+    except Exception:
+        # Diagnostics must neither accept invalid data nor replace its exception.
+        pass
+
+
 def _safe_failure(value):
     """An explicit scalar allowlist excludes prompts, output, error bodies and paths."""
     if not isinstance(value, dict):
         return {}
     result = {'version': 1}
-    if value.get('agent_failure_stage') in ('template_transport', 'thinking_prefix_mismatch', 'vision_observer', 'reasoner'):
+    if value.get('agent_failure_stage') in ('template_transport', 'thinking_prefix_mismatch', 'vision_observer', 'reasoner', 'response_validation'):
         result['agent_failure_stage'] = value['agent_failure_stage']
+    _validation_receipt(value, result)
     for key in _LABEL_FIELDS:
         item = value.get(key)
         if (isinstance(item, str) and re.fullmatch(r'[A-Za-z0-9_.:/@+\-]{1,160}', item)
@@ -57,6 +154,26 @@ def _safe_failure(value):
         if type(value.get(key)) is bool:
             result[key] = value[key]
     return result
+
+
+def _validation_receipt(value, result):
+    """Copy the bounded host-produced location receipt into operational logs."""
+    state = value.get('agent_structured_validation')
+    if state in ('accepted', 'rejected'):
+        result['agent_structured_validation'] = state
+    detail = value.get('agent_response_validation_summary', value.get('response_validation'))
+    if not isinstance(detail, dict):
+        return
+    # Revalidate the already-sanitized shape; no arbitrary nested payload fields.
+    rows = [detail, *(detail.get('errors', []) if isinstance(detail.get('errors'), list) else [])]
+    fields = set()
+    for row in rows[:5]:
+        if isinstance(row, dict):
+            for key in ('path', 'missing_fields'):
+                if isinstance(row.get(key), list):
+                    fields.update(part for part in row[key][:12] if isinstance(part, str)
+                                  and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,79}', part))
+    result['response_validation'] = validation_summary(detail, {'properties': dict.fromkeys(fields, {})})
 
 
 def persist_failure(snapshot, metrics=None, *, provider=None, recoverable=None, exception_type=None):
@@ -318,6 +435,7 @@ class GenerationTracker:
             self.reason = reason or self.reason or self.client.last_metrics.get('agent_finish_reason') or ('stop' if state == 'complete' else state)
             self.client.last_generation_text = '' if self.private else self.text
             self.client.last_generation_id = self.identifier
+            self.client.last_generation_snapshot = None if self.private else self.snapshot()
             self.publish(force=True)
 
             if not self.private and getattr(self.client, 'generation_metrics_enabled', False):
@@ -333,6 +451,7 @@ def tracked_generation(method):
         from .conversation import LocalGenerationError, LocalServiceError
         client.last_metrics = {}
         client.last_generation_text = ''
+        client.last_generation_snapshot = None
         if cancel.is_set():
             return
         previous = getattr(client, '_generation_tracker', None)
@@ -387,6 +506,7 @@ def progress_text(progress, elapsed_seconds=None):
     phase = {'route': 'Choosing a tool', 'arguments': 'Preparing tool', 'reply': 'Replying',
              'idle_planning': 'Self-assessment', 'idle_goal_assessment': 'Reviewing goals',
              'idle_agenda_arguments': 'Preparing agenda step', 'idle_capability_planning': 'Planning a capability',
+             'idle_read_continuation': 'Choosing whether to read the next saved page',
              'visual_decision': 'Choosing next action',
              'generation': 'Generating', 'execution': 'Running tool'}.get(progress.get('phase'), 'Working')
     if progress.get('generation_pass') == 'advisory':

@@ -253,15 +253,20 @@ class KnowledgeBridgeReader:
     def status(self):
         return setup_status()
 
-    def search(self, query, project='', *, limit=5, max_chars=4000, cancel=None):
-        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 300:
-            raise ValueError('Knowledge query must contain 1–300 characters.')
+    def search(self, query, project='', *, limit=5, max_chars=None, cancel=None):
+        from .limits_policy import limit_value, limit_mode, request_limit
+        query_limit = limit_value('query_chars')
+        if not isinstance(query, str) or not query.strip() or query_limit is not None and len(query.strip()) > query_limit:
+            raise ValueError('Knowledge query must be nonempty text within the configured query limit.')
         if not isinstance(project, str) or len(project) > 120:
             raise ValueError('Knowledge project must be at most 120 characters.')
         if type(limit) is not int or not 1 <= limit <= 8:
             raise ValueError('Knowledge result limit must be 1–8.')
-        if type(max_chars) is not int or not 200 <= max_chars <= 6000:
-            raise ValueError('Knowledge context budget must be 200–6000 characters.')
+        if max_chars is not None and (type(max_chars) is not int or max_chars < 1):
+            raise ValueError('Knowledge context budget must be a positive integer.')
+        if max_chars is not None and limit_mode('knowledge_bridge_chars') == 'default' and not 200 <= max_chars <= 6000:
+            raise ValueError('Default knowledge context budget must be 200–6000 characters.')
+        max_chars = request_limit('knowledge_bridge_chars', max_chars, default=4000, maximum=6000)
         try:
             settings = load_settings()
         except (ValueError, OSError):
@@ -300,19 +305,20 @@ class KnowledgeBridgeReader:
             text = row['content']
             folded = text.casefold()
             positions = [folded.find(term) for term in terms if term in folded]
-            start = max(0, min(positions, default=0) - 100)
-            excerpt = text[start:start + 1500]
+            start = 0 if max_chars is None else max(0, min(positions, default=0) - 100)
+            excerpt = text[start:] if max_chars is None else text[start:start +
+                (1500 if limit_mode('knowledge_bridge_chars') == 'default' else max_chars)]
             row['content'] = excerpt
             row['excerpt'] = start != 0 or len(text) > len(excerpt)
             def length():
                 return len(json.dumps(result + [row], ensure_ascii=False, separators=(',', ':')))
-            if length() > max_chars:
+            if max_chars is not None and length() > max_chars:
                 row.pop('relations', None)
                 row['tags'] = []
                 excess = length() - max_chars
                 row['content'] = excerpt[:max(0, len(excerpt) - excess)]
                 row['excerpt'] = True
-            if length() > max_chars or not (row['content'] or row['title']):
+            if max_chars is not None and length() > max_chars or not (row['content'] or row['title']):
                 break
             result.append(row)
         return result

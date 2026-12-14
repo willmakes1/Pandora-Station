@@ -4,11 +4,11 @@ import re
 
 
 LOCAL_WEBSITE_GUIDANCE = (
-    'Pandora can save local site files, and has no publishing capability. '
-    'Maintain /work/harley-status/index.html for status/project updates and /work/harley-site/index.html for the profile/portfolio. '
-    'Inspect and update these two existing sites using mini_task; do not create duplicate site roots. The workspace runs locally. '
-    'Save and verify actual HTML and assets. '
-    'Report its exact workspace path from the receipt and point to VM Files → Open site preview. '
+    'Pandora generates local Progress/Profile websites from saved work without extra HTML-maintenance turns. '
+    'Save useful project artifacts and actual verification evidence; optional website-outbox manifests add summaries and curation. '
+    'Read the maintained-websites skill when explicit presentation changes are needed. '
+    'Use the main Progress/Profile buttons for generated pages; older authored HTML remains available in VM Files. '
+    'Local previews are not online publication. '
     'A profile draft, speech, or an earlier model claim does not establish a live site. Never invent a public URL.'
 )
 

@@ -5,30 +5,77 @@ from PyQt6.QtCore import Qt, QSignalBlocker, pyqtSignal
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
     QComboBox, QLineEdit, QTextEdit, QTableWidget, QTableWidgetItem,
-    QHeaderView, QAbstractItemView, QSlider, QSpinBox, QFrame,
+    QHeaderView, QAbstractItemView, QSlider, QSpinBox, QFrame, QDialog,
+    QDialogButtonBox,
 )
 from .reflection_ui import ReflectionPanel
 from .speaker_ui import SpeakerPanel
 from .settings_sections import SettingsSections
 
 
+class ImportedMemoryDialog(QDialog):
+    """An explicit disk-to-RAM choice, applied only on the next launch."""
+
+    def __init__(self, *, ram_enabled=False, buffer_pool_mib=256, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Review imported memory')
+        self.resize(440, 260)
+        layout = QVBoxLayout(self)
+        explanation = QLabel(
+            'Disk memory is the portable default. RAM mode loads the whole knowledge '
+            'graph into RAM, in addition to this cache and your models. Check available '
+            'system memory before enabling it. Changes apply after restarting Pandora.')
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        self.mode = QComboBox()
+        self.mode.addItem('Keep disk memory', False)
+        self.mode.addItem('Use RAM after restart', True)
+        self.mode.setCurrentIndex(1 if ram_enabled else 0)
+        self.mode.setToolTip('Disk-to-RAM migration is supported. Returning an active RAM graph to disk needs a separate conversion and is not offered here.')
+        layout.addWidget(self.mode)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('Graph cache'))
+        self.pool = QSpinBox()
+        self.pool.setRange(64, 65536)
+        self.pool.setSingleStep(256)
+        self.pool.setSuffix(' MiB')
+        self.pool.setValue(buffer_pool_mib)
+        self.pool.setToolTip('Cache budget only, not a cap on total graph or application RAM. The imported source budget is not selected automatically.')
+        row.addWidget(self.pool)
+        layout.addLayout(row)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self):
+        return {'memory_ram_enabled': self.mode.currentData(),
+                'memory_buffer_pool_mib': self.pool.value()}
+
+
 class MemoryPanel(QWidget):
     action_requested = pyqtSignal(str, dict)
     save_requested = pyqtSignal()
+    settings_requested = pyqtSignal(str, bool)
+    imported_memory_requested = pyqtSignal(dict)
 
-    def __init__(self, defaults, parent=None):
+    def __init__(self, defaults, parent=None, *, external_settings=False):
         super().__init__(parent)
+        self._external_settings = external_settings
         self._records = []
         self._state = {}
         self._busy = False
+        self._active_memory_ram = None
+        self._saved_memory_ram = bool(defaults.get('memory_ram_enabled', True))
+        self._imported_memory_preferences = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(27, 24, 27, 7)
         header = QHBoxLayout()
         title = QLabel("Memory")
         title.setObjectName("title")
         header.addWidget(title, 1)
-        save = QPushButton("Save memory settings")
-        save.setToolTip('Save memory and idle-activity settings, including their editable instructions. RAM budget and checkpoint interval take effect after restart.')
+        save = QPushButton("Save settings")
+        save.setToolTip('Save memory preferences and instructions. RAM budget and checkpoint interval take effect after restart. Activity and connections are managed in Settings.')
         save.setObjectName("primary")
         save.clicked.connect(self.save_requested.emit)
         header.addWidget(save)
@@ -37,8 +84,8 @@ class MemoryPanel(QWidget):
             'Permanently delete active chats, prompts, notes, learned facts and speaker history in one click. '
             'Keeps startup prompts, configuration, persona and skills. Stops work and pauses idle/mic. '
             'Existing recovery archives and diagnostic logs remain; no new archive is created.')
-        self.wipe_memory_button = QPushButton('Wipe Memory')
-        self.wipe_memory_button.setToolTip('Choose project files and work memories to delete. Keeps agent identity and initialization; requires CONFIRM WIPE.')
+        self.wipe_memory_button = QPushButton('Clear Project Work')
+        self.wipe_memory_button.setToolTip('Choose project files and work records to delete, and retire their old requests from autonomous work. Keeps identity, initialization, skills and conversation history; requires CONFIRM WIPE.')
         self.wipe_memory_button.clicked.connect(self._wipe_project_dialog)
         layout.addLayout(header)
         self.sections = SettingsSections()
@@ -59,11 +106,11 @@ class MemoryPanel(QWidget):
         content.addWidget(self.status)
         shortcuts = QHBoxLayout()
         self.activity_shortcut = QPushButton('Activity')
-        self.activity_shortcut.setToolTip('Jump to current activity, saved results and pause/resume controls on this page.')
-        self.activity_shortcut.clicked.connect(lambda: self.sections.reveal(self.reflection.overview))
+        self.activity_shortcut.setToolTip('Open activity, saved results and pause/resume controls in Settings.')
+        self.activity_shortcut.clicked.connect(lambda: self._open_activity(False))
         self.activity_settings = QPushButton('Activity settings…')
-        self.activity_settings.setToolTip('Open Advanced permissions, schedules, instructions and connected services.')
-        self.activity_settings.clicked.connect(lambda: self.sections.reveal(self.reflection.policy))
+        self.activity_settings.setToolTip('Open the activity schedule and instructions in Settings → Activity → Advanced.')
+        self.activity_settings.clicked.connect(lambda: self._open_activity(True))
         shortcuts.addWidget(self.activity_shortcut)
         shortcuts.addWidget(self.activity_settings)
         shortcuts.addStretch()
@@ -74,23 +121,32 @@ class MemoryPanel(QWidget):
         self.buffer_pool_mib.setRange(64, 65536)
         self.buffer_pool_mib.setSingleStep(256)
         self.buffer_pool_mib.setValue(int(defaults.get('memory_buffer_pool_mib', 16384)))
-        self.buffer_pool_mib.setToolTip('RAM budget for the local knowledge graph; not an eager allocation. Save and restart to apply. GPU memory and the workspace disk quota are separate.')
+        self.buffer_pool_mib.setToolTip('Cache budget for the local knowledge graph; not an eager allocation or a total RAM cap. RAM mode also loads the whole graph. Save and restart to apply. GPU memory and the workspace disk quota are separate.')
         self.checkpoint_seconds = QSpinBox()
         self.checkpoint_seconds.setRange(5, 86400)
         self.checkpoint_seconds.setSuffix(' s')
         self.checkpoint_seconds.setValue(int(defaults.get('memory_ram_checkpoint_seconds', 60)))
         self.checkpoint_seconds.setToolTip('Periodic atomic disk checkpoint of changed RAM memories. Also saved before external work and on shutdown. Save and restart to apply.')
-        persistence.addWidget(QLabel('Memory RAM · MiB'))
+        persistence.addWidget(QLabel('Graph cache · MiB'))
         persistence.addWidget(self.buffer_pool_mib)
         persistence.addWidget(QLabel('Save interval'))
         persistence.addWidget(self.checkpoint_seconds)
         persistence.addStretch()
         storage.addLayout(persistence)
-        self.persistence_status = QLabel('RAM memory · waiting to open')
+        self.persistence_status = QLabel('Memory · waiting to open')
         self.persistence_status.setTextFormat(Qt.TextFormat.PlainText)
         self.persistence_status.setWordWrap(True)
-        self.persistence_status.setToolTip('RAM is the working graph; local disk checkpoints preserve it across restarts. The original disk graph is a migration backup. Switching back requires an explicit conversion, so no off switch is offered.')
+        self.persistence_status.setToolTip('Disk mode works directly with the saved graph. RAM mode keeps a working graph in memory and checkpoints it to disk. Switching an active RAM graph back requires an explicit conversion.')
         storage.addWidget(self.persistence_status)
+        self.imported_memory_note = QLabel()
+        self.imported_memory_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.imported_memory_note.setWordWrap(True)
+        self.imported_memory_note.setObjectName('muted')
+        storage.addWidget(self.imported_memory_note)
+        self.imported_memory_review = QPushButton('Review imported memory…')
+        self.imported_memory_review.clicked.connect(self._review_imported_memory)
+        storage.addWidget(self.imported_memory_review)
+        self._apply_imported_memory_settings(defaults)
         self.speakers = SpeakerPanel()
         self.speakers.action_requested.connect(self.action_requested.emit)
         self._card('Speaker attribution', advanced=True).addWidget(self.speakers)
@@ -98,9 +154,11 @@ class MemoryPanel(QWidget):
         self.reflection.action_requested.connect(self.action_requested.emit)
         # Reuse the same widgets and signal owner; there are no mirrored settings.
         self.reflection.hide()
-        for section in (self.reflection.policy, self.reflection.integrations,
-                        self.reflection.resources, self.reflection.instructions):
-            self.sections.add_card(section, advanced=True)
+        self.sections.add_card(self.reflection.resources, advanced=True)
+        if not external_settings:
+            for section in (self.reflection.policy, self.reflection.schedule,
+                            self.reflection.integrations, self.reflection.instructions):
+                self.sections.add_card(section, advanced=True)
 
         content = self._card('Conversations and knowledge')
         sessions = QHBoxLayout()
@@ -171,7 +229,8 @@ class MemoryPanel(QWidget):
             notes.addWidget(button)
         notes.addStretch()
         content.addLayout(notes)
-        self.sections.add_card(self.reflection.overview)
+        if not external_settings:
+            self.sections.add_card(self.reflection.overview)
         cleanup = self._card('Cleanup and recovery', advanced=True)
         cleanup_hint = QLabel('Delete saved work or restore defaults. Review each action’s scope in its tooltip.')
         cleanup_hint.setObjectName('muted')
@@ -205,6 +264,7 @@ class MemoryPanel(QWidget):
         cleanup.addLayout(recovery)
 
         content = self._card('Character state · simulated presentation', advanced=True)
+        self.character_state_card = content.parentWidget()
         state_head = QHBoxLayout()
         self.mood = QComboBox()
         self.mood.setToolTip('Select the simulated presentation mood, then Apply state. This affects character expression, not the accuracy of answers.')
@@ -289,6 +349,12 @@ class MemoryPanel(QWidget):
                 widget.setToolTipDuration(15000)
         self.set_busy(False)
 
+    def _open_activity(self, advanced):
+        if self._external_settings:
+            self.settings_requested.emit('activity', advanced)
+        else:
+            self.sections.reveal(self.reflection.policy if advanced else self.reflection.overview)
+
     def _card(self, title, *, advanced=False):
         card = QFrame()
         card.setObjectName('card')
@@ -362,8 +428,42 @@ class MemoryPanel(QWidget):
                 control.setChecked(bool(settings[key]))
         if "memory_instruction" in settings:
             self.instruction.setPlainText(str(settings["memory_instruction"]))
+        self._apply_imported_memory_settings(settings)
+
+    def _apply_imported_memory_settings(self, settings):
+        if 'memory_ram_enabled' in settings:
+            self._saved_memory_ram = bool(settings['memory_ram_enabled'])
+        if 'imported_memory_preferences' in settings:
+            self._imported_memory_preferences = settings['imported_memory_preferences']
+        source = self._imported_memory_preferences
+        imported = isinstance(source, dict)
+        self.imported_memory_note.setVisible(imported)
+        self.imported_memory_review.setVisible(imported)
+        if not imported:
+            return
+        source_mode = source.get('memory_ram_enabled')
+        mode = 'RAM' if source_mode is True else 'disk' if source_mode is False else 'unspecified'
+        pool = source.get('memory_buffer_pool_mib')
+        budget = f'{pool:,} MiB cache' if type(pool) is int and 64 <= pool <= 65536 else 'unspecified cache'
+        self.imported_memory_note.setText(f'Source preference: {mode}, {budget}. Imports start in disk mode for review on this machine.')
+        running_ram = self._active_memory_ram if self._active_memory_ram is not None else self._saved_memory_ram
+        self.imported_memory_review.setEnabled(not running_ram)
+        self.imported_memory_review.setToolTip(
+            'RAM mode is already active. Adjust its cache above; returning to disk requires a separate conversion.' if running_ram else
+            'Keep disk memory or explicitly enable RAM for the next launch. Only memory settings change; source preferences stay recorded.')
+
+    def _review_imported_memory(self):
+        if not self.imported_memory_review.isEnabled():
+            return
+        dialog = ImportedMemoryDialog(ram_enabled=self._saved_memory_ram,
+            buffer_pool_mib=self.buffer_pool_mib.value(), parent=self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.imported_memory_requested.emit(dialog.values())
 
     def set_persistence_status(self, status):
+        if status.get('mode') in ('ram', 'disk'):
+            self._active_memory_ram = status['mode'] == 'ram'
+            self._apply_imported_memory_settings({})
         mode = 'RAM memory' if status.get('mode') == 'ram' else 'Disk memory'
         if status.get('error'):
             summary = 'Save failed: ' + str(status['error'])

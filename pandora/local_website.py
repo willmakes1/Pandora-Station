@@ -1,4 +1,4 @@
-"""Foreground edits of Harley's canonical local websites."""
+"""Explicit presentation requests for generated project sites and legacy HTML."""
 import re
 
 
@@ -29,14 +29,10 @@ def website_task_context(request):
         return ''
     from .website_catalog import context
     return context() + '\n' + (
-        'Local website work: use the normal tools to inspect, create, edit and verify actual files. '
-        'The previously used entry is /work/harley-site/index.html; list/read to confirm its current contents. '
-        'Keep existing useful content. For a portfolio, build useful work first: source, a render or screenshot, '
-        'an editable artifact where relevant, and actual verification evidence. Relative local assets and CSS '
-        'can be separate files. For binary images/models, build a self-contained project folder under /data '
-        'with its own index.html and relative image links, viewable through VM Files > Data > Open site preview. '
-        'Use paged reads and targeted edits for large projects instead of rewriting or shortening the entire site. '
-        'Read back edited files and check referenced assets exist. A successful save is not a quality review. '
-        'Describe what was checked and any unfinished work. Local preview does not publish a website.'
+        'For generated website content, edit the project’s website-outbox manifest and preserve its stable id. '
+        'For a portfolio, create useful work first: source, a render or screenshot where relevant, editable artifacts '
+        'and actual verification evidence. Read back the manifest and check linked files exist. '
+        'Only edit legacy HTML when the user explicitly targets that file or a separately authored website. '
+        'A successful save is not a quality review. Describe unfinished work honestly; no public site is created.'
     )
 

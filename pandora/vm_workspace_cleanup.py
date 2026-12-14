@@ -50,10 +50,20 @@ def _config(config_path):
         if not receipt_path.is_file():
             raise PermissionError('Workspace cleanup requires its installation receipt.')
         receipt = json.loads(receipt_path.read_text('utf8'))
+        installation_matches = (isinstance(receipt.get('install_root'), str) and
+            Path(receipt['install_root']).resolve() == path.parent.parent.parent.resolve())
+        if receipt.get('profile_id') not in (None, 'legacy'):
+            from .config import ROOT
+            from .agent_profiles import ProfileStore
+            try:
+                profile = ProfileStore(ROOT).get(receipt['profile_id'])
+                installation_matches = (Path(receipt.get('install_root', '')).resolve() == ROOT.resolve()
+                    and Path(profile['data_root']).resolve() == path.parent.parent.resolve())
+            except (OSError, ValueError, TypeError):
+                installation_matches = False
         if (receipt.get('state') != 'verified' or receipt.get('distro') != value['distro']
                 or (value.get('backend') == 'lima' and receipt.get('backend') != 'lima')
-                or not isinstance(receipt.get('install_root'), str)
-                or Path(receipt['install_root']).resolve() != path.parent.parent.parent.resolve()):
+                or not installation_matches):
             raise PermissionError('Workspace receipt does not belong to this application.')
         instance = receipt.get('instance_id')
         if not isinstance(instance, str) or str(uuid.UUID(instance)) != instance:
@@ -68,7 +78,7 @@ def _catalog(memory, data_root, keep_tools):
     root = Path(data_root) if data_root is not None else catalog_root(memory)
     projects = [row['id'] for row in DesignHistory(root / 'design_history').list()]
     # Both are fixed existing agent project sites, not runtime directories.
-    projects.extend(['harley-status', 'harley-site'])
+    projects.extend(['harley-status', 'harley-site', 'website-outbox'])
     work, data, uncertain, reasons = set(), set(), False, []
     if keep_tools:
         try:

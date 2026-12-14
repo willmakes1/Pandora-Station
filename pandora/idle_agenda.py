@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from .conversation_router import validate_route, validate_route_summary
+from .conversation_router import validate_route, validate_route_summary, route_summary_json_limit
 from .tool_manual import tool_manual
 from .working_record import compact_planner_messages
 from .prompt_layout import planner_json, append_shared_agenda_data
@@ -30,10 +30,11 @@ def _resume_protocol():
         'Use available permissions and observed identifiers. '
         '_prompt_ref is a JSON Pointer to an identical complete value in this same user JSON; '
         'reuse that value directly without a reread. It grants no permission and proves no new work. '
-        'For choose_tool: ' + _RESUME_RULES +
+        'For choose_tool: select only the action, in the provider-required response format. '
+        'Do not output intent, parameters, appraisal, summary or commentary in that phase. ' + _RESUME_RULES +
         ' For prepare_call: plan one call for the step you just chose in self_chosen_step. '
         'Use phase_request.selected_tool for its argument specification and effect. '
-        'Return one JSON object with intent, action, parameters, appraisal and summary. '
+        'Only in prepare_call, return one JSON object with intent, action, parameters, appraisal and summary. '
         'Use appraisal:{} for utility work. State only what this call will do. '
         'When preparing an image request: ' + IMAGE_PROMPT_GUIDANCE +
         ' If context.question_state.parked_agenda_id is present, a previously asked question is still pending. '
@@ -69,6 +70,17 @@ def _resume_arguments(data, action, manual, effects, selection_prompt, *, budget
         # Never pay for cache reuse by dropping source or increasing the window.
         return original, choices
     return candidate, choices
+
+
+def _operation_manual(manual, effects, operation):
+    """Present the selected contract without repeating unrelated workspace tools."""
+    from .operation_routes import operation_schema, operation_argument_guide
+    guide = operation_argument_guide(operation)
+    manual = dict(manual)
+    manual['mini_task'] = dict(manual['mini_task'], parameters=json.dumps(
+        operation_schema(operation), ensure_ascii=False, separators=(',', ':')))
+    effects = dict(effects, mini_task=' '.join(str(value) for value in guide.values()))
+    return manual, effects
 
 
 def _planner_budget(client):
@@ -150,7 +162,7 @@ def duplicate_parked_objective(text, waiting):
         request = r'\b(?:ask|asking|confirm|clarify|request|await|wait for)\b'
         if not re.search(request, candidate):
             continue
-        stop = set('ask asking confirm clarify request await wait for User me the a an and or of about him '
+        stop = set('ask asking confirm clarify request await wait for user operator me the a an and or of about him '
                    'what which to would could like my your should from in on is are i he his her user '
                    'input choice preferences preference'.split())
         def terms(value):
@@ -400,6 +412,10 @@ def agenda_step(client, model, messages, cancel, actions, observe, *, record_goa
         return None
     agenda = data.get('agenda') or {}
     context = data['context']
+    from .idle_read_continuation import choose_read
+    continuation = choose_read(client, model, data, cancel, actions, observe)
+    if continuation is not None or cancel.is_set():
+        return continuation
     from .goal_review import assess_goal
     decision = assess_goal(client, model, data, cancel, actions, observe, record_goal)
     if decision is not None:
@@ -496,15 +512,19 @@ def agenda_step(client, model, messages, cancel, actions, observe, *, record_goa
             'inspection_result', 'workspace_inspections', 'workspace_inspection_index',
             'workspace_receipts', 'workspace_runs', 'workspace_scene_revisions',
             'visual_projects', 'design_followthrough', 'design_recovery', 'activity_outcome', 'repair_lessons',
-            'improvement_experiments', 'source_messages') if key in context})
+            'improvement_experiments', 'source_messages', 'active_research') if key in context})
+        from .operation_routes import route_choices, OPERATION_ROUTES, SELECTOR_PURPOSES
+        operation_routes = getattr(client, 'supports_operation_routes', False) is True
+        choices = route_choices(actions) if operation_routes else actions
+        route_effects = {name: (SELECTOR_PURPOSES[OPERATION_ROUTES[name]]
+            if name in OPERATION_ROUTES else effects[name]) for name in choices}
         prompt = [{'role': 'system', 'content': _resume_protocol()},
                   # Unchanged sections first keep the runtime's prompt-cache prefix reusable.
-                  {'role': 'user', 'content': planner_json({'tools': effects,
+                  {'role': 'user', 'content': planner_json({'tools': route_effects,
                        'preferences': data.get('activity_preferences', ''),
                        'my_agenda': agenda['text'], 'items': items, 'state': data.get('state', {}), 'current_work': status,
                        'results_since_saving_it': progress,
                        'work_evidence': work_evidence})}]
-        choices = actions
         focus = _resume_choice(items, actions, effects, context)
         if focus:
             instruction, facts, choices = focus
@@ -523,8 +543,15 @@ def agenda_step(client, model, messages, cancel, actions, observe, *, record_goa
         if label is None:
             return None
         action = validate_route(label, choices)
+        operation = None
+        if action in OPERATION_ROUTES:
+            from .operation_routes import resolve_route
+            action, operation = resolve_route(action, actions)
         if action != 'reply':
             data['self_chosen_step'] = {'agenda_id': agenda.get('id'), 'action': action, 'source': 'agenda_resume'}
+            if operation is not None:
+                data['self_chosen_step']['operation'] = operation
+                manual, effects = _operation_manual(manual, effects, operation)
             if focus:
                 if 'work_item' in facts:
                     data['self_chosen_step']['work_item'] = facts['work_item']
@@ -534,8 +561,12 @@ def agenda_step(client, model, messages, cancel, actions, observe, *, record_goa
                     data['self_chosen_step']['items_and_results'] = facts['items_and_results']
                     if action == 'update_agenda':
                         data['self_chosen_step']['disposition'] = 'close'
-            return (_arguments(data, action, manual, effects) if focus else
+            prepared, selected = (_arguments(data, action, manual, effects) if focus else
                     _resume_arguments(data, action, manual, effects, prompt, budget=_planner_budget(client)))
+            if operation is not None:
+                from .operation_routes import PinnedOperationActions
+                selected = PinnedOperationActions(operation)
+            return prepared, selected
         if continuing and not cancel.is_set():
             # The model explicitly declined to continue. Ask once through the
             # existing evidence-bound goal protocol so parking/abandonment can
@@ -551,7 +582,7 @@ def agenda_step(client, model, messages, cancel, actions, observe, *, record_goa
               {'role': 'user', 'content': planner_json(choice_data)}]
     prompt = compact_planner_messages(prompt)
     observe('agenda_step', prompt)
-    output = _decision_text(selector(model, prompt, cancel, actions), cancel, 2500)
+    output = _decision_text(selector(model, prompt, cancel, actions), cancel, route_summary_json_limit())
     if output is None:
         return None
     action, outcome = validate_route_summary(output, actions)

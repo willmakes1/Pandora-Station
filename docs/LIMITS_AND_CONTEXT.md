@@ -1,0 +1,27 @@
+# Limits & context
+
+Open **Agent Config → Advanced → Limits & context**, or use the Limits shortcut in Agent Config or Kanban's More menu. The Core harness map also exposes the shared policy.
+
+- **Default** retains the existing operation's page size or text allowance.
+- **Custom** sets the selected character budget.
+- **Off** removes that optional character cap. It does not remove model context capacity, required fields, reference/path validation, transport guards, row counts or file/storage limits.
+
+Save Agent Config to persist changes. A request captures its limits before generation. Accepted background calls retain the same snapshot through execution, including GUI callbacks and supported worker requests; later work picks up new settings. Restart an already-running Pandora process once after installing these code changes.
+
+The editor covers workspace and web reads, self inspection, research pages and packets, libraries, tool guides, automatic result previews, tool feedback, agenda text, goal-review explanations, routing summaries, draft text and core query fields. Token budgets stay in the model controls. Display-only buffers and structural constraints are separate; this is not a global switch that disables every safety/resource check.
+
+An explicit per-call read size can request a smaller page. Default mode preserves historical operation-specific ranges; Custom/Off replaces the optional page ceiling. Follow source revision/hash and continuation metadata for larger records. Turning a read cap Off does not force the model to ingest an entire file when the request asks for a small page.
+
+Settings are stored under `character_limits` in the local settings file. Missing keys mean Default, positive integers mean Custom, and zero means Off. Existing `workspace_read_chars` remains the inherited file-page preference. Harness exports include these settings, without including project research or personal credentials.
+
+## Runtime behavior
+
+`pandora/limits_policy.py` is the shared registry. Reader schemas and validators use the same request snapshot. Explicit saved research reads/context packets are not replaced again by automatic saved-result pointers; final response visibility metadata and the actual model-context fit remain authoritative. Historical saved content is not deleted when a cap is lowered.
+
+Background operation selection now uses the existing `vm_*` routes in its normal selection pass. Providers build argument schemas for that selected workspace operation. The host still validates the result and checks the operation binding, references, paths and permissions. This adds no inference stage and does not alter the user's task.
+
+## Strata caching
+
+Conversation/prefix caching and the helper cache are different settings. `agent_strata_prompt_cache=false` deliberately disables conversation checkpoints and reports zero reuse. When enabled, the existing runtime defaults use a 1,024-token checkpoint interval and an 8 GiB conversation cache. A checkpoint interval is not a context-window size.
+
+This change does not automatically enable caching or restart a live worker. Compare actual reused tokens and total request time after a controlled restart; available RAM alone does not prove the setting will improve a particular workload.

@@ -443,6 +443,11 @@ class WorkspaceProgress:
                 or outcome.get('operation') != operation
                 or outcome.get('status') not in {'execution_completed', 'execution_failed'}):
             return
+        if operation in {'read', 'read_lines'} and outcome['status'] != 'execution_completed':
+            # A missing/unreadable path is a failed observation, not evidence
+            # that a source file exists. Keep prior run history intact; the
+            # ordinary tool receipt retains the read failure and recovery path.
+            return
         item = self.files.setdefault(path, {'path': path})
         item['last_operation'] = operation
         completed = outcome['status'] == 'execution_completed'
@@ -634,7 +639,11 @@ def restored_workspace_progress(receipts):
                 and isinstance(rows, list) and len(rows) <= 8
                 and all(isinstance(row, dict) and isinstance(row.get('path'), str) and row['path'] for row in rows)
                 and len({row['path'] for row in rows}) == len(rows)):
-            progress.files = {row['path']: deepcopy(row) for row in rows}
+            # Older checkpoints could retain just a requested filename after
+            # an unsuccessful read. A locator alone establishes no file state;
+            # keep actual saved/deleted/read/run observations and failures.
+            locator_fields = {'path', 'historical_observation', 'handoff_activity_id'}
+            progress.files = {row['path']: deepcopy(row) for row in rows if set(row) - locator_fields}
         else:
             progress.observe(receipt)
     return progress

@@ -16,11 +16,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from pandora.config import DATA, atomic_json
+from pandora.config import SHARED_DATA, DATA, atomic_json
 from scripts import download_voxcpm_http as http
 
-BASE = DATA / "models/image/flux2-klein-4b-q4"
-RUNTIME = DATA / "runtime/image-cpu"
+BASE = SHARED_DATA / "models/image/flux2-klein-4b-q4"
+RUNTIME = SHARED_DATA / "runtime/image-cpu"
 RELEASE = "master-1053-5a1ba5d"
 ARCHIVE = "sd-master-5a1ba5d-bin-win-cpu-x64.zip"
 ARCHIVE_SHA = "583246569b26ec1cf63dbe006b1824565708efb4d4c7cf302221ac6b69c4f2bf"

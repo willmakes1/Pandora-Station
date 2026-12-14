@@ -1,3 +1,5 @@
+# Preserve reviewed application bytes across clones; scripts need POSIX lines.
+* -text
 *.sh text eol=lf
 *.command text eol=lf
 *.yml text eol=lf

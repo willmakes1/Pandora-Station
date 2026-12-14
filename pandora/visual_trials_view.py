@@ -16,6 +16,7 @@ from .llamampere_runtime import MODEL_ID as MODEL_27B
 from .config import DATA
 from .visual_level_stats import compare_levels, derive_level_results
 from .vision_defaults import OBSERVER_CONTEXT, native_observer_is_redundant
+from .visual_workflow import WORKFLOW_LABELS, validate_workflow
 
 MODEL_9B = 'qwen35-9b-q4'
 OFFICIAL_ENVIRONMENTS = 'official-server-catalog'
@@ -240,6 +241,7 @@ class VisualTrialsView(QDialog):
     stop_requested = pyqtSignal()
     resume_projects_requested = pyqtSignal()
     vision_defaults_changed = pyqtSignal(dict)
+    workflow_changed = pyqtSignal(str)
 
     def __init__(self, parent=None, *, current_model=MODEL_27B):
         super().__init__(parent)
@@ -307,6 +309,12 @@ class VisualTrialsView(QDialog):
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
         self.mode = QComboBox()
+        self.workflow = QComboBox()
+        for value in ('compact', 'standard'):
+            self.workflow.addItem(WORKFLOW_LABELS[value], value)
+        self.workflow.setToolTip('Compact uses concise instructions and less repeated request text. Standard retains the previous presentation. '
+            'This applies only to new visual trials; model, context size, game rules and scoring are unchanged. '
+            'The choice is saved with each run and cannot change during a batch.')
         self.mode.addItem('Local practice', False)
         self.mode.addItem('Offline rehearsal', 'rehearsal')
         self.mode.addItem('Competition protocol · online', True)
@@ -457,14 +465,15 @@ class VisualTrialsView(QDialog):
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self.advanced_toggle.setCheckable(True)
-        self.advanced_toggle.setToolTip('Optional move cutoff and local environment seed. Settings keep their values when this section is collapsed.')
+        self.advanced_toggle.setToolTip('Workflow fallback, move cutoff, seed and observer context. Settings keep their values when this section is collapsed.')
         form.addWidget(self.advanced_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         self.advanced_panel = QWidget()
-        advanced = QHBoxLayout(self.advanced_panel)
+        advanced = QGridLayout(self.advanced_panel)
         advanced.setContentsMargins(0, 0, 0, 0)
-        advanced.addWidget(self._field('Optional move cutoff', self.max_actions), 1)
-        advanced.addWidget(self._field('Local seed', self.seed), 1)
-        advanced.addWidget(self._field('Observer context', self.observer_context), 1)
+        advanced.addWidget(self._field('Workflow', self.workflow), 0, 0, 1, 2)
+        advanced.addWidget(self._field('Optional move cutoff', self.max_actions), 1, 0)
+        advanced.addWidget(self._field('Local seed', self.seed), 1, 1)
+        advanced.addWidget(self._field('Observer context', self.observer_context), 2, 0, 1, 2)
         self.advanced_panel.hide()
         self.advanced_toggle.toggled.connect(self._toggle_advanced)
         form.addWidget(self.advanced_panel)
@@ -601,6 +610,7 @@ class VisualTrialsView(QDialog):
         footer.addWidget(self.resume_button)
         layout.addLayout(footer)
         self.mode.currentIndexChanged.connect(self._mode_changed)
+        self.workflow.currentIndexChanged.connect(self._workflow_changed)
         for widget in (self.model, self.environment, self.learning):
             widget.currentIndexChanged.connect(self._update_setup_summary)
         self.model.currentIndexChanged.connect(self._update_engine_choices)
@@ -676,6 +686,7 @@ class VisualTrialsView(QDialog):
                   'native model' if native else 'observer required')
         self.setup_summary.setText(
             f'{self.mode.currentText()}\n\n'
+            f'Workflow: {self.workflow.currentText()}\n'
             f'{1 if mode else self.episodes.value()} full attempts / model\n'
             f'{"Carry notes + feedback" if carry else "Fresh attempts"}\n\n'
             'Model inference: local\n'
@@ -750,6 +761,7 @@ class VisualTrialsView(QDialog):
     def _refresh_control_modes(self):
         competition = bool(self.mode.currentData())
         self.mode.setEnabled(not self._running)
+        self.workflow.setEnabled(not self._running)
         self.model.setEnabled(not self._running)
         self.model_engine.setEnabled(not self._running and len(self.model.currentData() or ()) == 1)
         self.observer_enabled.setEnabled(not self._running)
@@ -798,6 +810,7 @@ class VisualTrialsView(QDialog):
         rehearsal = self.mode.currentData() == 'rehearsal'
         constrained = competition or rehearsal
         values = dict(model_ids=tuple(self.model.currentData()), competition_mode=competition,
+                    visual_workflow=self.workflow.currentData(),
                     competition_rehearsal=rehearsal,
                     environment_ids=(OFFICIAL_ENVIRONMENTS if competition else
                                      REHEARSAL_ENVIRONMENTS if rehearsal else self.environment.currentData(),),
@@ -826,6 +839,24 @@ class VisualTrialsView(QDialog):
             for value, label in choices:
                 self.model_engine.addItem(label, value)
         self._refresh_control_modes()
+
+    def set_workflow_settings(self, settings):
+        """Apply a next-run preference; old result files retain their own mode."""
+        if self._running:
+            return
+        value = settings.get('visual_trial_workflow', 'compact')
+        try:
+            validate_workflow(value)
+        except ValueError:
+            value = 'compact'
+        with QSignalBlocker(self.workflow):
+            self.workflow.setCurrentIndex(self.workflow.findData(value))
+        self._update_setup_summary()
+
+    def _workflow_changed(self, _index):
+        self._update_setup_summary()
+        if not self._running:
+            self.workflow_changed.emit(self.workflow.currentData())
 
     def set_vision_settings(self, settings):
         self._vision_settings = deepcopy(settings)
@@ -1142,7 +1173,7 @@ class VisualTrialsView(QDialog):
             self.status.setText(label + ' recovered · continuing the same game')
             self.status.setToolTip('')
         elif kind == 'started':
-            self.status.setText('Trial started')
+            self.status.setText('Trial started · ' + self.workflow.currentText())
         elif kind == 'invalid_decision':
             self.status.setText('Response validation failed · game unchanged · retrying')
             self.status.setToolTip(str(event.get('error', '')))
@@ -1309,8 +1340,9 @@ class VisualTrialsView(QDialog):
             self.level_progress.setText('Per-level attempt measurements unavailable in this saved run.')
         config = summary.get('config') or {}
         memory = 'carry notes' if config.get('carry_notes') else 'fresh attempts'
+        workflow = WORKFLOW_LABELS.get(config.get('visual_workflow', 'standard'), 'Unknown workflow')
         self.status.setText('Saved trial · ' + str(summary.get('status', 'unknown'))
-            + f" recorded · {memory} · seed {config.get('seed', 'unavailable')}")
+            + f" recorded · {workflow} · {memory} · seed {config.get('seed', 'unavailable')}")
         self.tabs.setCurrentWidget(self.results_page)
 
     def manage_trials(self):
