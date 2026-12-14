@@ -133,8 +133,11 @@ result = {'architecture':platform.machine(), 'instance_verified':True, 'data_vol
           'versions':{'python':platform.python_version()}}
 result['versions']['blender'] = subprocess.check_output(['/usr/bin/blender','--version'], text=True, timeout=30).splitlines()[0]
 if status.get('cad_available'):
-    result['versions']['cadquery'] = subprocess.check_output(['/opt/mini-harley-cad/bin/python','-c',
-        'import cadquery; print(cadquery.__version__)'], text=True, timeout=30).strip()
+    # The canonical check already executed and exported real CAD inside the
+    # sandbox. Read package metadata here without initializing libraries against
+    # inherited host XDG/config locations from the privileged operator process.
+    result['versions']['cadquery'] = subprocess.check_output(['/opt/mini-harley-cad/bin/python','-I','-c',
+        'from importlib.metadata import version; print(version("cadquery"))'], text=True, timeout=30).strip()
 docs = pathlib.Path('/opt/pandora-documents/ready.json')
 if docs.exists():
     value = json.loads(docs.read_text())

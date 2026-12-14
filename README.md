@@ -108,7 +108,7 @@ Explore numeric comparisons and saved ranges, sort tables, open documents, or vi
 
 ## Keep memory and connections under your control
 
-**Memory** holds conversations, notes and Kuzu-backed knowledge. **Settings → Connections** groups web access, allowed sites, browser interaction, email and optional knowledge imports. Network permissions start off; credentials have separate management and are not included in agent backups.
+**Memory** holds conversations, notes and Kuzu-backed knowledge. **Settings → Connections** groups web access, allowed sites, browser interaction, email and optional knowledge imports. Network permissions start off; managed credentials are separate from project data and are not included in agent backups.
 
 <details>
 <summary><strong>See Memory and Connections</strong></summary>

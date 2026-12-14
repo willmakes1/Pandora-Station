@@ -78,6 +78,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: Start and close a clean application
+        if: runner.os == 'Windows'
         timeout-minutes: 4
         run: python main.py --screenshot "${{ runner.temp }}/pandora-ci-desktop.png"
       - name: Check native Cocoa and WebEngine
@@ -87,6 +88,8 @@ jobs:
           QT_QPA_PLATFORM: cocoa
           PANDORA_AVATAR_RENDERER: auto
         run: python main.py --screenshot "${{ runner.temp }}/pandora-ci-cocoa.png"
+# macOS widget-only checks above can use Qt offscreen; WebEngine's actual avatar
+# frame is verified through Cocoa, rather than an unsupported offscreen surface.
       - name: Preserve desktop evidence
         if: always()
         uses: actions/upload-artifact@v4

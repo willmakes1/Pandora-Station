@@ -83,7 +83,7 @@ Choose **Open Pandora Station** afterwards, or run this from the source folder:
 .\.venv\Scripts\python.exe main.py
 ```
 
-Source setup installs the desktop Python dependencies. The complete WSL workspace and native inference programs require the installer packet. Do not run the full installer against a source-only checkout that lacks its payloads.
+Source setup installs the desktop Python dependencies. In current source, **Manage agents → Set up sandbox…** can provision an inactive profile's workspace and download its guest software after approval. Close Pandora and use the launcher's profile manager to set up the active profile. The full Windows installer and its bundled native inference programs still require the release packet's payloads; do not run that installer against a source-only checkout.
 
 Some optional voice and mesh packages need separate environments because their dependency versions conflict with the desktop environment. Use the provided setup flows rather than combining their packages into `.venv`. The launcher offers optional stock speech software; model selection and approval remain in the app.
 

@@ -83,8 +83,9 @@ excluded. Exporting the active agent requires it to close and save first; a
 running tool or unavailable workspace is an error, not permission to silently
 omit its files.
 
-Backups are currently **not encrypted**. Store them privately. Credentials and
-active browser login sessions are excluded; reconnect accounts after import.
+Backups are currently **not encrypted**. Store them privately. Managed credentials
+and active browser login sessions are excluded; reconnect accounts after import.
+Secrets written into your own documents may still be included in the archive.
 
 Choose **Import backup…** and give the restored agent a new name. Import verifies
 the archive and creates a separate inactive profile. It never overwrites an
