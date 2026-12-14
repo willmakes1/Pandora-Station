@@ -62,7 +62,7 @@ reopen it. A conversation-only clean profile can start without a sandbox.
 
 After opening an imported profile, reconnect accounts and review model settings,
 permissions and **Settings → Activity**. Then choose **Resume saved work…** to remove
-the import pause. Pending sandbox restoration blocks this action. Resume does not
+the import pause. It does not unarchive or reactivate parked tasks. Pending sandbox restoration blocks this action. Resume does not
 change permissions or Activity settings; **Activate** enables the activity loop,
 so check **Run autonomous activity** before resuming. A clean profile has no import
 pause or Resume saved work button.

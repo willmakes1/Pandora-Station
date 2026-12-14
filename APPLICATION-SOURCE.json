@@ -2704,6 +2704,12 @@
       "identical": true
     },
     {
+      "source": "scripts/avatar_gpu_probe.py",
+      "target": "app/scripts/avatar_gpu_probe.py",
+      "sha256": "7b1048dc874cd692536f0467fb1ec3721990036e166e914dfd902eb39c9380a2",
+      "identical": true
+    },
+    {
       "source": "scripts/check_source_layout.py",
       "target": "app/scripts/check_source_layout.py",
       "sha256": "f127d9218209fc2061cd77568630424218bcdb0d5324f761ac8c8050e06ba873",

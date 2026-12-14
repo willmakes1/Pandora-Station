@@ -87,7 +87,24 @@ jobs:
         env:
           QT_QPA_PLATFORM: cocoa
           PANDORA_AVATAR_RENDERER: auto
+          QT_LOGGING_RULES: 'qt.webenginecontext.debug=true;qt.scenegraph.general=true;qt.rhi.general=true'
         run: python main.py --screenshot "${{ runner.temp }}/pandora-ci-cocoa.png"
+      - name: Describe hosted Intel graphics capabilities
+        if: always() && runner.os == 'macOS' && runner.arch == 'X64'
+        run: |
+          system_profiler SPDisplaysDataType
+          python - <<'PY'
+          from pathlib import Path
+          from PyQt6 import QtCore
+          print('Qt:', QtCore.QT_VERSION_STR)
+          root = Path(QtCore.__file__).parent / 'Qt6'
+          print('Graphics libraries:', [p.relative_to(root).as_posix() for p in root.rglob('*')
+                if p.is_file() and any(x in p.name.lower() for x in ('swiftshader', 'angle', 'libegl', 'libgles'))])
+          PY
+      - name: Probe supported hosted Intel WebGL routes
+        if: always() && runner.os == 'macOS' && runner.arch == 'X64'
+        timeout-minutes: 5
+        run: python scripts/avatar_gpu_probe.py --all --output "${{ runner.temp }}/pandora-gpu-probe.json"
 # macOS widget-only checks above can use Qt offscreen; WebEngine's actual avatar
 # frame is verified through Cocoa, rather than an unsupported offscreen surface.
       - name: Preserve desktop evidence
@@ -98,6 +115,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pandora-ci-*.png
             ${{ runner.temp }}/pandora-ci-*.status.json
+            ${{ runner.temp }}/pandora-gpu-probe*.json
           if-no-files-found: warn
 # These checks exercise native desktop, profiles and host libraries. They do not
 # claim model inference, GPU performance, microphone permission or VM execution.
@@ -165,7 +183,8 @@ jobs:
 
   lima-restore:
     if: (github.event_name == 'workflow_dispatch' && inputs.lima_restore) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac-restore'))
-    needs: desktop
+    # Its own core setup/validation makes this independent of desktop graphics.
+    # Keep actual restore evidence available if a separate renderer check fails.
     runs-on: macos-15-intel
     timeout-minutes: 90
     env:
