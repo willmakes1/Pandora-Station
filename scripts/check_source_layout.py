@@ -17,6 +17,7 @@ REQUIRED = (
     'main.py', 'requirements.txt', 'Pandora.cmd', 'Pandora.command',
     'pandora/config.py', 'pandora/agent_profiles.py', 'pandora/agent_archive.py',
     'pandora/profile_workspace.py', 'pandora/profile_workspace_restore.py',
+    'scripts/local_workspace_entry.sh',
     'distribution/installer/manage.ps1', 'distribution/installer/macos.py',
     'distribution/installer/initialize_install.py', 'distribution/installer/profile_paths.py',
     'distribution/installer/setup_workspace.ps1', 'distribution/installer/setup_workspace_macos.py',

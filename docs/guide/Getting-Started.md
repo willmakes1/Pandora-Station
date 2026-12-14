@@ -47,6 +47,8 @@ In **Settings → Connections**, add domains under **Edit Allowed Sites**, then 
 
 ## 5. Keep agents separate; share capabilities separately
 
+Restoring an existing agent on a fresh first launch? Cancel the initial setup review, then use the bottom-left **Manage agents… → Import backup…** shortcut.
+
 In **Manage agents**, choose **New agent** for a clean profile or **Import backup…** for a private `.pandora-agent` archive. While it is inactive, choose **Set up sandbox…** if it needs code/file tools or has staged sandbox files to restore. Then choose **Use next launch**, close Pandora and reopen it. This never replaces the original agent's workspace. Models and reusable runtimes are shared; model weights, installed runtime binaries and managed credentials are not embedded in backups.
 
 After opening an imported agent, review **Settings → Activity** and use **Resume saved work** to remove its import pause. This does not unarchive or reactivate parked tasks. A pending sandbox restore must finish first. This button does not change web, email or Activity permissions; **Activate** may already have enabled Activity, so check it before resuming.

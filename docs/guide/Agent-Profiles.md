@@ -52,7 +52,9 @@ normally before restarting. A new profile does not inherit another profile's
 VM credentials, projects or permission to act online.
 
 Open **Settings → Workspace → Manage agents…**. Choose **New agent** for a clean
-profile or **Import backup…** to restore one. While it is inactive, choose
+profile or **Import backup…** to restore one. On a fresh first launch, you can cancel
+the initial setup review and use the bottom-left **Manage agents… → Import backup…** shortcut.
+While it is inactive, choose
 **Set up sandbox…** when it needs code/file tools or contains staged sandbox files.
 Review the workspace file capacity (32 GiB by default, 16–372 GiB in this dialog) and approve
 the software installation. This step downloads no AI model weights and leaves

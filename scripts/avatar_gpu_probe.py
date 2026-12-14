@@ -93,7 +93,8 @@ def main():
     from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
     from PyQt6.QtWebEngineWidgets import QWebEngineView
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
-    application = QApplication([])
+    # Chromium requires argv[0] even though the probe has no Qt CLI options.
+    application = QApplication([sys.argv[0]])
     profile = QWebEngineProfile(application)  # unnamed/off-the-record
     page = QWebEnginePage(profile, application)
     view = QWebEngineView(); view.setPage(page); view.resize(200, 160); view.show()

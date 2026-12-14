@@ -27,6 +27,13 @@ def main():
         from pandora.agent_archive import export_archive, import_archive
         from pandora.avatar_view import configure_avatar_renderer
         from pandora.portable_setup import build_setup_plan, detect_hardware
+        from pandora.sandbox_runtime_sync import FILES, runtime_bundle
+        # Construct the real operator update package from this checkout, without
+        # connecting to any guest. Python import checks cannot find missing .sh
+        # resources used by runtime synchronization.
+        bundle, bundle_digest = runtime_bundle(Path(__file__).resolve().parents[1])
+        assert set(bundle) == set(FILES) | {'local_workspace_entry.sh'}
+        assert len(bundle_digest) == 64 and all(row['content'] for row in bundle.values())
         assert config.PROFILE_ID == 'default'
         assert config.DATA.is_relative_to(root)
         store = ProfileStore()
@@ -71,7 +78,7 @@ def main():
         assert config.DATA.is_relative_to(root)
     print(json.dumps({'passed': True, 'platform': sys.platform,
         'checks': ['isolated_profile', 'archive_binary_roundtrip', 'writer_lock', 'kuzu', 'quickjs',
-                   'settings_ui', 'profile_manager', 'hardware_setup_plan'],
+                   'settings_ui', 'profile_manager', 'hardware_setup_plan', 'runtime_bundle_resources'],
         'model_inference': False, 'vm_execution': False}))
 
 

@@ -2706,13 +2706,13 @@
     {
       "source": "scripts/avatar_gpu_probe.py",
       "target": "app/scripts/avatar_gpu_probe.py",
-      "sha256": "7b1048dc874cd692536f0467fb1ec3721990036e166e914dfd902eb39c9380a2",
+      "sha256": "3c3ddd5a0b0371e6f6a5e3535697af5bb4ab3b1b1c17c8530704d603be0fef57",
       "identical": true
     },
     {
       "source": "scripts/check_source_layout.py",
       "target": "app/scripts/check_source_layout.py",
-      "sha256": "f127d9218209fc2061cd77568630424218bcdb0d5324f761ac8c8050e06ba873",
+      "sha256": "e7c2c6194abaf9fe64dde9be377b62ff2811e8bc0eca388d3bb8914af0eba41c",
       "identical": true
     },
     {
@@ -2734,9 +2734,15 @@
       "identical": true
     },
     {
+      "source": "scripts/local_workspace_entry.sh",
+      "target": "app/scripts/local_workspace_entry.sh",
+      "sha256": "0af856f7277fb439b27b1b8282b8892c6e3f300ad1921b81f3ac1fbedbd860ec",
+      "identical": true
+    },
+    {
       "source": "scripts/macos_smoke.py",
       "target": "app/scripts/macos_smoke.py",
-      "sha256": "c425af5e846bca3504ca149cffdd73cc13bcd8f1ede7594859c68a97775d0189",
+      "sha256": "6f6117393b7ef024302da4ae4e44583d5e642597b7f4f91efdcc1133370f8368",
       "identical": true
     },
     {
