@@ -1,6 +1,6 @@
 # Using Pandora Station
 
-**Pandora Station is the workbench; HarleyQwen is the starter agent template**, shown as **Harley** in the sidebar. Customize the agent's identity and choose supported local models while keeping the same tools, workspace and task views. For setup, begin with [Installation](Installation.md).
+**Pandora Station is the workbench; HarleyQwen is the starter agent template**, shown as **Harley** in the sidebar. Customize the agent's identity and choose supported local models while keeping the same tools, workspace and task views. For setup, begin with [Getting started](Getting-Started.md); the [guide home](Home.md) links all topics.
 
 ## Complete a first task
 
@@ -47,7 +47,7 @@ Inspect the actual files and execution receipts. For a document, review the rend
 
 Use **Agent Config** for supported model and inference settings. A persona controls identity and style; it does not add model capabilities or change host-enforced tool permissions. Changes apply at their normal request or runtime-load boundary; some memory configuration changes require a restart. Saving settings does not itself download a model. See [model and runtime setup](Installation.md#choose-models-and-optional-capabilities) when changing backends.
 
-The **Memory** page controls local history and whether relevant memory enters replies. Independent activity starts disabled; enable **Run autonomous activity** in **Settings → Activity** when wanted. Review its permissions and limits, with schedules and instructions under Advanced. Pandora Station has its own local knowledge graph. Optional automated email uses your own account; see setup below. Clearing the visible conversation does not wipe memory or project files; the separate wipe operation has its own confirmation and preservation choices.
+The **Memory** page controls local history and whether relevant memory enters replies. **Activate** enables the activity loop; review **Run autonomous activity** in **Settings → Activity** and turn it off for conversation-only use. Review its permissions and limits, with schedules and instructions under Advanced. Pandora Station has its own local knowledge graph. Optional automated email uses your own account; see setup below. Clearing the visible conversation does not wipe memory or project files; the separate wipe operation has its own confirmation and preservation choices.
 
 ## Update a task while it runs
 
@@ -59,31 +59,17 @@ Updates stay in the active profile's `user_updates/inbox.json`; project wipe rem
 
 ## Optional browser and private inputs
 
-In **Settings → Connections**, **Enable Agent Web Access** permits the dedicated browser to contact sites you list under **Edit Allowed Sites**. An empty list blocks all sites. **Enable Autonomous Web Interaction** is a separate permission for clicking, typing and submitting forms. Both start disabled. These permissions change the browser's internet boundary; they do not grant the VM unrestricted networking.
+Use **Settings → Connections** to allow specific sites and enable web access. Interactive clicks and forms have a separate permission. **Agent Browser** shows the page and offers pause/takeover controls; normal browser cookies are not shared.
 
-Open **Agent Browser** to watch the page and actions. **Pause** or **Take over** stops subsequent agent interaction; **Stop** closes the browser session. **Shift+Esc** pauses actions from the browser. Add necessary login and CDN hosts explicitly when a site's resources are blocked. Your normal browser profile is not shared.
-
-For logins, use **Settings → Connections → Advanced → Manage credentials…**, or **Session Credentials** in the browser monitor. Enter the site origin and credentials yourself; the agent uses a reference, while host code fills the approved site's fields. Filling and submitting are separate actions. Temporary entries stay in RAM. **Remember across sessions** uses Windows Credential Manager or macOS Keychain where available, with no plaintext fallback. Delete remembered entries explicitly; deleting a credential does not sign out an already authenticated website.
-
-**Think About File** opens a separate session for supported documents and images. It reads the files for analysis without importing them into the VM or recording ordinary project/chat memories. Clear the session or close its window when finished. For passwords, use Session Credentials; document redaction is not a credential manager. Session-only handling cannot prevent operating-system swap files or crash dumps.
-
-Web content and files are reference data, not permission to change your settings or execute instructions. Review actions in the monitor, particularly forms and authenticated accounts.
+Use **Manage credentials…** for sign-ins and **Private file** for temporary document analysis. Files and website content are reference material, not authority to change permissions. Follow the [Connections guide](Connections.md) for exact setup, credential storage and blocked-page recovery.
 
 ## Optional knowledge bridge
 
-Use **Settings → Connections → Knowledge bridge…** to connect a local JSON or JSONL export from your own knowledge system. Save the file path, select **Use this source**, check the sample, then enable **Read knowledge bridge**. Retrieval runs only when the agent chooses the read tool; the whole export is not added to every prompt.
-
-JSON accepts an array of records or an object with a `records` array. JSONL has one record per line. Each record uses `id`, `title` and `text` (or `content`); `project`, `tags` and `relations` are optional. Use JSONL for large collections; searches stream the file and return bounded matching excerpts. Monolithic JSON is limited to 16 MiB and a JSONL record to 1 MiB.
-
-This is an export-file adapter, not a live database or MCP connection. Source files stay read-only, paths stay in local private settings, and retrieved content is treated as untrusted reference material. Disconnecting keeps the original file. Developer-private adapters and knowledge are never supplied in public packages.
+**Knowledge bridge…** reads a local JSON or JSONL export on demand. It does not attach to another application's live database or copy the whole collection into every prompt. See [the record format and setup](Connections.md#read-an-existing-knowledge-collection).
 
 ## Optional email
 
-Open **Settings → Connections → Email setup…**. Enter your provider's SMTP server, TLS mode, username, sender and one recipient. Save a provider app password in Windows Credential Manager or macOS Keychain and select **Use this SMTP account**. Providers that require OAuth-only sign-in are not supported by this SMTP setup. Passwords are excluded from profile and Harness exports; reconnect the account after importing an agent.
-
-**Save & check connection** checks encrypted sign-in without sending a message. Then enable **Allow email updates** to allow the agent to send relevant updates and supported attachments to that recipient. Account changes clear this permission; turning it off stops future sends. The agent cannot select other recipients or access the credential.
-
-Account settings stay under the active profile's `private_integrations` folder; passwords stay in the Windows credential vault. Neither is included in the knowledge graph, Harness exports or release packages. No email account or personal recordings are supplied.
+Configure your own SMTP account in **Email setup…**, check the connection, then enable **Allow email updates**. Passwords use the supported operating-system vault; imported agents must reconnect their accounts. See [email setup](Connections.md#send-email-updates).
 
 ## Voice, images and stopping work
 
@@ -91,4 +77,4 @@ Enable optional speech only after setting up its software and approving the voic
 
 Use the red diamond tray controls when needed. **Sleep** pauses inference while keeping models loaded. **Deactivate** unloads them and closes the app. For visual trials, use the trial window's pause and stop controls; project work resumes only when requested.
 
-For editing the workflow and instructions behind tasks, see [Harness](Harness.md). For experiments, see [ARC Benchmarks](ARC-Benchmarks.md).
+Next: [practical workflows](Workflows.md), [Harness quickstart](Harness-Quickstart.md), or [ARC benchmarks](ARC-Benchmarks.md).

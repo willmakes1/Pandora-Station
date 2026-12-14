@@ -7,6 +7,10 @@ capabilities without transferring that agent's memories or projects.
 This guide describes the profile-aware development version. Published v0.3.0
 downloads remain unchanged until the next release.
 
+![Profile manager with a separate imported demonstration agent](../../assets/docs/agent-profiles.png)
+
+*Actual interface with synthetic profile names and paths. The imported profile has not been activated.*
+
 ## Choose the right package
 
 | Need | Use |
@@ -50,9 +54,10 @@ VM credentials, projects or permission to act online.
 Open **Settings → Workspace → Manage agents…**. Choose **New agent** for a clean
 profile or **Import backup…** to restore one. While it is inactive, choose
 **Set up sandbox…** when it needs code/file tools or contains staged sandbox files.
-Review the disk size (32 GiB by default, 16–372 GiB in this dialog) and approve
+Review the workspace file capacity (32 GiB by default, 16–372 GiB in this dialog) and approve
 the software installation. This step downloads no AI model weights and leaves
-the existing agent's VM unchanged. Choose **Use next launch**, close Pandora and
+the existing agent's VM unchanged. VM system files and software use additional
+disk space; the Mac installer reserves a further 16 GiB. Choose **Use next launch**, close Pandora and
 reopen it. A conversation-only clean profile can start without a sandbox.
 
 After opening an imported profile, reconnect accounts and review model settings,
@@ -93,6 +98,18 @@ Database compatibility is checked, and unavailable dependencies must be installe
 before the restored agent can use them. Verify a restore before deleting any
 original data.
 
+```mermaid
+flowchart LR
+    A[Original agent] --> B[Private backup archive]
+    B --> C[New inactive profile]
+    C --> D[Separate sandbox setup and restore]
+    D --> E[Use next launch and reopen]
+    E --> F[Review model and connections]
+    F --> G[Resume saved work]
+```
+
+The original remains available throughout. Model files are reused separately; credentials are reconnected, not restored from the archive. A backup without sandbox files does not require a restore, but code/file tools still need a configured sandbox.
+
 ## Release testing without erasing an agent
 
 1. Make a private backup and verify restoration into a separate profile.
@@ -121,3 +138,5 @@ literal patterns for detecting or removing legacy personalization; keeping
 those patterns does not configure a personal relationship. Changing those files
 invalidates their narrow scan exception until reviewed again. Scanners are not
 a guarantee that every possible sensitive value has been detected.
+
+[Guide home](Home.md) · [Harness sharing](Harness-Quickstart.md#share-a-capability) · [Connections](Connections.md)

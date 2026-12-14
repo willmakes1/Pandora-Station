@@ -126,10 +126,11 @@ class AgentProfilesDialog(QDialog):
         if not profile or profile['id'] == self.current_id or profile.get('legacy'):
             self.error('Set up an inactive profile; the existing agent sandbox stays unchanged.'); return
         size, ok = QInputDialog.getInt(self, 'Sandbox disk',
-            'Maximum disk size in GiB (32 recommended; space grows as used):', 32, 16, 372)
+            'Workspace file capacity in GiB (32 recommended):\nVM system files use additional space.', 32, 16, 372)
         if not ok: return
         answer = QMessageBox.question(self, 'Install separate sandbox',
-            f'Create a separate {size} GiB sandbox for {profile["name"]}?\n\n'
+            f'Create a separate sandbox for {profile["name"]} with {size} GiB for workspace files?\n\n'
+            'VM system files and software use additional disk space. '
             'This may download and install sandbox software and require system permission. '
             'AI model weights are not downloaded. Saved workspace files are restored only into the new sandbox.',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)

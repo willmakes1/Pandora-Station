@@ -50,6 +50,7 @@ QSlider::handle:horizontal:disabled { background: #657088; border-color: #475168
 QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QTabWidget::pane { border: 1px solid #2B3344; border-radius: 10px; background: #181D28; }
+QTabBar { background: #141923; qproperty-drawBase: 0; }
 QTabBar::tab { background: #141923; color: #929FB5; padding: 10px 16px; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: #DFE5FF; background: #26304D; border-bottom-color: #8B9AFF; }
 QTabBar::tab:hover { color: #DFE5F3; }

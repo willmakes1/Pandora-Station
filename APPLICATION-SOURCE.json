@@ -222,7 +222,7 @@
     {
       "source": "pandora/agent_profiles_ui.py",
       "target": "app/pandora/agent_profiles_ui.py",
-      "sha256": "f50be6011d7820e86d3f207e57d514debf733eff5e180a147dcad278d2e41aab",
+      "sha256": "0685485ccaab7b4837c4fff78fdf9ee18c0c01479d5f919af475d00f13735392",
       "identical": true
     },
     {
@@ -258,7 +258,7 @@
     {
       "source": "pandora/app.py",
       "target": "app/pandora/app.py",
-      "sha256": "81250d7438a88de4c1ccc07d01bd8eed36a9d17d802c5817f0db9e543915de61",
+      "sha256": "fb53fe5c64359526a8fe4f0adaf0d8fbf37177cefa76ee6150260f4b726d7443",
       "identical": true
     },
     {
@@ -372,7 +372,7 @@
     {
       "source": "pandora/avatar_view.py",
       "target": "app/pandora/avatar_view.py",
-      "sha256": "57d9e2c1b2fce26cee78f9da1a33fce951fa9e185c5b46bd9384a93f5bbc98c0",
+      "sha256": "f786f954181efde04e83a2589f2a72f58d19c881a5c359c378dce9a2dcde6411",
       "identical": true
     },
     {
@@ -606,7 +606,7 @@
     {
       "source": "pandora/conversation.py",
       "target": "app/pandora/conversation.py",
-      "sha256": "dba095d8516f1a7dc6029ab609d3fc8d7de161720fadf70ccedd009a4daa3ec3",
+      "sha256": "1beffd65a97898af7d77724b17d50912ccdf3a21670d59dd07d8ebe3db17c344",
       "identical": true
     },
     {
@@ -1026,7 +1026,7 @@
     {
       "source": "pandora/gui.py",
       "target": "app/pandora/gui.py",
-      "sha256": "8e895905619b78fba843d6d7212a4e86eddcfe28aacd1ebf7434c5cc2a659114",
+      "sha256": "09d13c1cb4437d24bf5497b2c741a17fc1231072542278ac488093bc5550cb49",
       "identical": true
     },
     {
@@ -1212,7 +1212,7 @@
     {
       "source": "pandora/idle_runtime.py",
       "target": "app/pandora/idle_runtime.py",
-      "sha256": "a720fd7d242cd4da8722c7efc333ef61d532770217c8f10add8e091d9f0c494c",
+      "sha256": "e595c92cc06776aeba5ce27854371416d7dfc7374e6221eff797962e60695d11",
       "identical": true
     },
     {
@@ -1956,7 +1956,7 @@
     {
       "source": "pandora/sandbox_runtime_sync.py",
       "target": "app/pandora/sandbox_runtime_sync.py",
-      "sha256": "b3c6d171e6b4cdcfd2be1c62ebe676f811a1f364cacf3531911795807874cb9d",
+      "sha256": "f9e68336618653b0c92a1680fe475efce17dd669a9b88203e06dab2fb0e446ed",
       "identical": true
     },
     {
@@ -2340,7 +2340,7 @@
     {
       "source": "pandora/ui_theme.py",
       "target": "app/pandora/ui_theme.py",
-      "sha256": "fc341c2a35570db0792214e43081d9de492948af61c346591e54b30ba1412d3f",
+      "sha256": "f1f5b969f29a9af3d398ba2ecc3568d37604a02861b64bd0239291beb0626dfc",
       "identical": true
     },
     {
@@ -2598,7 +2598,7 @@
     {
       "source": "pandora/workspace_activity_evidence.py",
       "target": "app/pandora/workspace_activity_evidence.py",
-      "sha256": "002680cdd04b8440c2b9675303da00bda2f2f9bec091807125b05d30cf2b7ac4",
+      "sha256": "85ba385252d7beaebaf7848822782017042b099918aca832b209b0b785592e78",
       "identical": true
     },
     {
@@ -2730,7 +2730,7 @@
     {
       "source": "scripts/macos_workspace_smoke.py",
       "target": "app/scripts/macos_workspace_smoke.py",
-      "sha256": "f9b3d8896ec369e7d50da4521cdfb2e412d5de045f1538e59f041f293219b143",
+      "sha256": "cf0b8daadebd2a36487d7001c097c598effcfec90cd1c7755d24b4d80db1134c",
       "identical": true
     },
     {

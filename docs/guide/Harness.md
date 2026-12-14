@@ -1,4 +1,6 @@
-# Harness
+# Harness reference
+
+For a first edit or import/export, start with the [Harness quickstart](Harness-Quickstart.md). This page describes the saved contracts, mechanisms and boundaries in more detail.
 
 Open **Kanban** to see the compact task board above the embedded **Harness editor** and **Prompts & schemas**. Drag the divider to give the board or editor more room.
 

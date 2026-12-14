@@ -4604,15 +4604,16 @@ def main():
     if "--page" in sys.argv:
         window._navigate(int(sys.argv[sys.argv.index("--page") + 1]))
     window.showMaximized()
+    screenshot_result = [1 if "--screenshot" in sys.argv else 0]
     if "--screenshot" in sys.argv:
+        from .avatar_view import capture_ready_window
         index = sys.argv.index("--screenshot")
         target = Path(sys.argv[index + 1]).resolve()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        def capture():
-            window.grab().save(str(target))
+        def capture_finished(success):
+            screenshot_result[0] = 0 if success else 1
             app.quit()
-        QTimer.singleShot(350, capture)
-    return app.exec()
+        window._screenshot_capture = capture_ready_window(window, target, capture_finished)
+    return app.exec() or screenshot_result[0]
 
 
 if __name__ == "__main__":

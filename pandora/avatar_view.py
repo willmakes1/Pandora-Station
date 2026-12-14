@@ -6,13 +6,14 @@ import json
 import mimetypes
 import os
 import secrets
+import sys
 import threading
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlencode, urlsplit
 
-from PyQt6.QtCore import QObject, QUrl, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QUrl, Qt, QTimer, QElapsedTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
@@ -52,6 +53,64 @@ def configure_avatar_renderer() -> None:
     configure_environment()
     from PyQt6.QtCore import QCoreApplication
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
+
+
+def capture_ready_window(window, target, finished, *, timeout_ms=60_000):
+    """Capture only after the visible avatar's first rendered frame, or fail.
+
+    This belongs to explicit screenshot mode, never ordinary application startup.
+    A timeout still saves a diagnostic image and receipt, but reports failure to
+    the launcher. The caller closes through its normal drain/retirement path.
+    """
+    target = Path(target)
+    timer = QTimer(window)
+    timer.setInterval(100)
+    elapsed = QElapsedTimer(); elapsed.start()
+    state = {'ready_since': None, 'finished': False}
+
+    def poll():
+        if state['finished']:
+            return
+        expected = window.pages.currentIndex() == 0 and window.avatar_enabled.isChecked()
+        stage = window.avatar_widget
+        ready = bool(stage is not None and stage.loaded and not stage.closed
+                     and stage.view is not None and stage.view.isVisible()) if expected else None
+        now = elapsed.elapsed()
+        if not expected or ready:
+            if state['ready_since'] is None:
+                state['ready_since'] = now
+            # Let WebEngine's rendered frame reach Qt's compositor before grab.
+            # This short settle interval applies only after actual readiness.
+            settled = now - state['ready_since'] >= 200
+        else:
+            state['ready_since'] = None
+            settled = False
+        if not settled and now < timeout_ms:
+            return
+        state['finished'] = True
+        timer.stop()
+        success = settled
+        receipt = {'avatar_expected': expected, 'avatar_ready': ready,
+                   'elapsed_ms': now, 'success': success}
+        if not success:
+            receipt['error'] = 'Avatar did not present a ready frame before the screenshot deadline.'
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not window.grab().save(str(target)):
+                raise OSError('Could not save screenshot image.')
+            target.with_suffix('.status.json').write_text(
+                json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+        except (OSError, RuntimeError, ValueError) as exc:
+            success = False
+            receipt.update(success=False, error=str(exc))
+        print('Pandora screenshot: ' + json.dumps(receipt),
+              file=sys.stdout if success else sys.stderr, flush=True)
+        timer.deleteLater()
+        finished(success)
+
+    timer.timeout.connect(poll)
+    timer.start()
+    return timer
 
 
 def retire_webengine_view(view, page, profile):

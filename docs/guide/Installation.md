@@ -1,6 +1,6 @@
 # Installation
 
-This guide covers **Pandora Station v0.3.0**. Choose the package for your platform; model weights are separate downloads.
+The download links below point to **Pandora Station v0.3.0**. Current source adds the profile-aware setup described in [Getting started](Getting-Started.md); do not expect those newer controls in the older packages. Choose the package for your platform; model weights are separate downloads.
 
 | Platform | Package and setup |
 | --- | --- |
@@ -71,7 +71,7 @@ A **model** supplies the weights used for inference; a **runtime** is the softwa
 | Image or mesh generation | The feature's own compatible models and runtime dependencies, installed separately from the reasoning model. |
 | ARC trials | The optional game environment and a compatible vision setup. Offline modes need cached games; online mode has separate service requirements in [ARC Benchmarks](ARC-Benchmarks.md). |
 
-Selecting a model or saving settings does not download weights. Review any separate runtime-conversion approval and disk estimate. Cached model inference runs locally; explicitly enabled web, messaging and online benchmark features can use the network. Independent activity starts disabled.
+Selecting a model or saving settings does not download weights. Review any separate runtime-conversion approval and disk estimate. Cached model inference runs locally; explicitly enabled web, messaging and online benchmark features can use the network. Independent activity starts disabled, but **Activate** enables it; review **Settings → Activity** for conversation-only use.
 
 ## Run from source
 
@@ -114,4 +114,4 @@ Close this installation before choosing **Repair an installation** from its inst
 
 Deleting memory, model caches or the work disk is not a routine repair step. Back up important work before deliberate cleanup or disk migration.
 
-Next: [Using Pandora Station](Using-Pandora.md).
+Next: [Getting started](Getting-Started.md) · [Practical workflows](Workflows.md) · [Guide home](Home.md).

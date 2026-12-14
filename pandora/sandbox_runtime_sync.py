@@ -1,7 +1,7 @@
 """Refresh trusted local executor helpers before use, never project data or VM setup.
 
-Only the verified, operator-enabled WSL workspace is supported here. Remote and
-other platform transports retain their own installers. A busy old guest is left
+Only verified, operator-enabled local WSL2 and Lima workspaces are supported.
+Remote transports retain their own installers. A busy old guest is left
 running; no tool is dispatched through a known-stale contract after a sync error.
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 
 FILES = ('limits_policy.py', 'mini_harley_worker.py', 'workspace_registry.py',
@@ -26,6 +27,11 @@ _READY = set()
 _GUEST_SYNC = r'''
 import base64, fcntl, hashlib, json, os, pathlib, sys, tempfile
 payload = json.load(sys.stdin)
+instance = sys.argv[1] if len(sys.argv) > 1 else ''
+if instance:
+ marker = pathlib.Path('/var/lib/pandora-install/instance')
+ if marker.is_symlink() or not marker.is_file() or marker.read_text().strip() != instance:
+  raise RuntimeError('Workspace installation identity does not match the runtime update.')
 base = pathlib.Path('/opt/mini-harley')
 allowed = {'limits_policy.py','mini_harley_worker.py','workspace_registry.py',
  'mini_task_contract.py','mini_task_executor.py','workspace_edits.py',
@@ -104,32 +110,37 @@ def _bundle_from_files(fingerprint):
 
 
 def ensure_local_runtime(config_path=None):
-    from .workspace_backend import workspace_config_path
+    from .workspace_backend import workspace_config_path, local_operator_argv
     path = Path(config_path) if config_path is not None else workspace_config_path()
-    if os.name != 'nt' or not path.is_file():
+    if not path.is_file():
         return {'status': 'not_applicable'}
     config = json.loads(path.read_text('utf8'))
-    if (config.get('backend') != 'wsl2' or config.get('location') != 'this_pc'
+    backend = config.get('backend')
+    if (backend not in {'wsl2', 'lima'} or config.get('location') != 'this_pc'
             or config.get('executor_available') is not True):
+        return {'status': 'not_applicable'}
+    if (backend == 'wsl2' and os.name != 'nt') or (backend == 'lima' and sys.platform != 'darwin'):
         return {'status': 'not_applicable'}
     # Reuse the existing strict local-install ownership/receipt check. This
     # reads configuration only; no cleanup function is called.
     from .vm_workspace_cleanup import _config
     config = _config(path)
-    wsl = Path(os.environ['WINDIR']) / 'System32' / 'wsl.exe'
     argv = config.get('remote_argv')
-    if (not isinstance(argv, list) or len(argv) != 8
-            or str(argv[0]).casefold() not in {str(wsl).casefold(), 'wsl.exe'}
-            or argv[1:] != ['-d', config['distro'], '-u', 'root', '--exec',
-                            '/bin/sh', '/opt/mini-harley/local_workspace_entry.sh']):
+    entry = ['/bin/sh', '/opt/mini-harley/local_workspace_entry.sh']
+    expected = local_operator_argv(config, entry)
+    executable_matches = (isinstance(argv, list) and bool(argv) and
+        (str(argv[0]).casefold() in {str(expected[0]).casefold(), 'wsl.exe'} if backend == 'wsl2'
+         else argv[0] == expected[0]))
+    if not executable_matches or argv[1:] != expected[1:]:
         raise RuntimeError('Workspace runtime update requires the installed local entry transport; no task dispatched.')
+    instance = config.get('_cleanup_install_instance', '')
+    command = local_operator_argv(config, ['/usr/bin/python3', '-I', '-c', _GUEST_SYNC, instance])
     bundle, digest = runtime_bundle()
-    identity = (str(path.resolve()), config['distro'], digest)
+    identity = (str(path.resolve()), backend, config['distro'], instance, digest)
     with _LOCK:
         if identity in _READY:
             return {'status': 'current', 'files': len(bundle)}
-        result = subprocess.run([str(wsl), '-d', config['distro'], '-u', 'root', '--exec',
-            '/usr/bin/python3', '-c', _GUEST_SYNC], input=json.dumps(bundle).encode('utf8'),
+        result = subprocess.run(command, input=json.dumps(bundle).encode('utf8'),
             capture_output=True, timeout=120, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if result.returncode:
             detail = result.stderr.decode('utf8', errors='replace').strip()[-1000:]

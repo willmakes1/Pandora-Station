@@ -1442,10 +1442,25 @@ class IdleCoordinator(QObject):
                     record = {'activity_id': activity['id'], 'captured_at': time.time(),
                               'model': getattr(client, 'model_id', settings['agent_model']), 'error': str(exc)[:480],
                               'output': output[:12000], 'output_characters': len(output),
+                              'emitted_output_characters': len(output),
                               'truncated': len(output) > 12000,
                               'metrics': {key: metrics[key] for key in ('agent_output_tokens', 'agent_prompt_tokens',
                                   'agent_total_seconds', 'agent_generation_seconds', 'agent_output_format',
                                   'agent_actual_model', 'agent_coding_handoff', 'agent_specialist_unavailable') if key in metrics}}
+                    # Buffered providers emit nothing when validation fails.
+                    # Count their received public answer without persisting it;
+                    # the existing output fields still describe the yielded plan.
+                    received = getattr(exc, 'public_response', None)
+                    received_chars = len(received) if isinstance(received, str) else metrics.get('agent_output_characters')
+                    if type(received_chars) is int and received_chars >= 0:
+                        record['received_public_characters'] = received_chars
+                    generation_id = getattr(client, 'last_generation_id', None)
+                    if (isinstance(generation_id, str) and len(generation_id) == 32
+                            and all(char in '0123456789abcdef' for char in generation_id)):
+                        record['generation_id'] = generation_id
+                    detail = getattr(exc, 'response_validation_summary', None)
+                    if isinstance(detail, dict):
+                        record['response_validation'] = detail
                     try: atomic_json(self.prompt_capture_dir / 'reflection_last_rejected.json', record)
                     except (ValueError, RuntimeError, OSError): pass  # Preserve the actual rejection reason.
                 self._fail(activity, cancel, exc, planning_output=output, edit_operation=edit_operation)

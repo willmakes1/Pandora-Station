@@ -387,9 +387,9 @@ def workspace_inspection_index(history, *, limit=8, max_chars=4000):
     index = {'source': 'host_saved_workspace_inspections', 'history_complete': False,
              'source_omitted': True, 'current_content_visible': False,
              'meaning': 'Historical read coverage only; contents are available in the saved Activities. '
-                        'This does not verify current files or task correctness. Equal data_after hashes mean /data did not change '
-                        'between those observations, so repeating an identical read returns the same result; '
-                        'same_page_observations counts those repeats.',
+                        'Matching source hashes identify the same observed file version, not current freshness or correctness. '
+                        'An unchanged /data hash does not establish /work freshness. '
+                        'same_page_observations counts matching saved page observations.',
              'read_saved': {'action': 'read_self', 'parameters': {'section': 'activities', 'id': '<activity_id>'}},
              'records': records, 'omitted_pages': len(pages)}
     inventories = _scene_inventories(pages)

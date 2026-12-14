@@ -31,6 +31,22 @@ On Windows, install the game environment in the private workspace using its supp
 
 *Actual setup interface with demonstration data. No trial was started and no benchmark result is shown.*
 
+## What runs between observations
+
+```mermaid
+flowchart LR
+    O[Observe current frame and allowed actions] --> D[Model decision]
+    M[Selected working memory and recalled evidence] --> D
+    D --> V[Validate response and references]
+    V -->|Accepted| A[Execute chosen action sequence]
+    V -->|Rejected| R[Record diagnostic and recover]
+    R --> D
+    A --> C[Checkpoint: outcome or environment change]
+    C --> O
+```
+
+The agent chooses its actions and may choose a sequence. Checkpoints stop execution when the environment requires a fresh decision, including a level transition. The harness supplies observations and validates actions; it does not supply a game solution. Saved notes and beliefs are model-authored claims, not guaranteed facts.
+
 ## Read results accurately
 
 Keep success, cost and failure information together:
@@ -50,4 +66,8 @@ Match protocols and inspect configuration differences before interpreting a chan
 
 Changing Agent Config does not rewrite a saved batch's frozen configuration. Resume it to preserve comparability, or create a new batch to evaluate the new model/context/device settings. Technical schema, runtime or transport failures are recorded separately from game losses. Inspect the reported error before treating a failed request as a gameplay outcome.
 
-See [Harness](Harness.md) for the editable graph and instructions, and [Installation](Installation.md) for local model setup.
+For a first comparison, run one cached game with a clearly recorded protocol and memory policy. Save its report, change one factor and create a new batch. Compare completion and per-level coverage before comparing speed. Keep interrupted runs and technical failures visible rather than treating their shorter runtime as an improvement.
+
+Do not steer the agent with game hints during a measured run. Development runs and familiar public games are useful for debugging, but they do not establish performance on an unseen evaluation set.
+
+[Guide home](Home.md) · [Harness quickstart](Harness-Quickstart.md) · [Detailed trial mechanisms](Harness.md#read-and-edit-the-graph) · [Model setup](Installation.md)

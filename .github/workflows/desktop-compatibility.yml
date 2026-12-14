@@ -90,6 +90,7 @@ jobs:
           name: desktop-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/pandora-ci-*.png
+            ${{ runner.temp }}/pandora-ci-*.status.json
           if-no-files-found: warn
 # These checks exercise native desktop, profiles and host libraries. They do not
 # claim model inference, GPU performance, microphone permission or VM execution.

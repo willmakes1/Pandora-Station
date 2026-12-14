@@ -159,7 +159,7 @@ class OllamaClient:
             return self._opener.open(request, timeout=timeout or self.timeout)
         except (HTTPError, URLError, TimeoutError, OSError) as exc:
             if isinstance(getattr(exc, "reason", None), ConnectionRefusedError):
-                hint = ("Use Start Ollama in AI Agents or start your configured service." if self.service_name == "Ollama"
+                hint = ("Use Start Ollama in Agent Config or start your configured service." if self.service_name == "Ollama"
                         else "Choose llama.cpp ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· cached models to launch locally, or start your external server.")
                 raise LocalServiceError(f"No {self.service_name} server at {self.base_url}. {hint}") from exc
             raise LocalServiceError(f"Local {self.service_name} request failed: {exc}") from exc

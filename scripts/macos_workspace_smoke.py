@@ -122,6 +122,10 @@ def main():
         result.close(); con.close(); db.close()
         prepare_profile_workspace(store, restored_id, disk_gib=32, approve_software=True,
                                   progress=lambda value: print(value, flush=True))
+        from pandora.sandbox_runtime_sync import ensure_local_runtime
+        runtime_sync = ensure_local_runtime(target / 'local_vm/config.json')
+        if runtime_sync.get('status') not in {'current', 'updated'}:
+            raise RuntimeError('Restored Lima workspace did not accept its trusted runtime update.')
         config = json.loads((target / 'local_vm/config.json').read_text())
         receipt = json.loads(receipt_path.read_text())
         digest = hashlib.sha256(binary).hexdigest()
@@ -131,7 +135,7 @@ def main():
             raise RuntimeError('Profile/session/installation ownership did not survive restoration.')
         report.update(passed=True, host_graph_roundtrip=True, binary_sha256=digest,
                       executor_session_restored=True, source_json_restored=True, instance_verified=True,
-                      restored_files=verified['restore']['files'])
+                      restored_files=verified['restore']['files'], runtime_sync=runtime_sync['status'])
     except BaseException as exc:
         failure = exc
         report['error'] = type(exc).__name__ + ': ' + str(exc)

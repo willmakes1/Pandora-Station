@@ -4071,16 +4071,16 @@ def _run_application(after_exit):
             QTimer.singleShot(1200, lambda: controller.open_installation_setup(first_run=True))
         else:
             QTimer.singleShot(30000 if "--avatar-demo" in arguments else 1200, controller.prepare_on_startup)
+    screenshot_result = [1 if "--screenshot" in arguments else 0]
     if "--screenshot" in arguments:
+        from .avatar_view import capture_ready_window
         target = Path(arguments[arguments.index("--screenshot") + 1]).resolve()
-        def capture():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if not window.grab().save(str(target)):
-                raise RuntimeError('Could not save screenshot: ' + str(target))
+        def capture_finished(success):
+            screenshot_result[0] = 0 if success else 1
             # Use the normal drain/checkpoint/WebEngine retirement path.
             window.close()
-        QTimer.singleShot(1800, capture)
+        window._screenshot_capture = capture_ready_window(window, target, capture_finished)
     result = app.exec()
     if controller._closed and getattr(controller, '_profile_after_exit', None):
         after_exit.extend(controller._profile_after_exit)
-    return result
+    return result or screenshot_result[0]

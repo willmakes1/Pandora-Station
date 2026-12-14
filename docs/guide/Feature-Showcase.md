@@ -1,20 +1,51 @@
-# Pandora Station at a glance
+# A visual tour
 
-Short captions for screenshots and demonstrations. Use actual application views; label any example content as synthetic. A screenshot of a control does not prove that an agent completed a task.
+These are real Pandora Station interface captures with demonstration values. Chat, stream text and task examples are synthetic; no screenshot below is evidence of a completed agent project or benchmark score.
 
-| View | Caption |
-| --- | --- |
-| Main workspace | **Keep the conversation, agent presentation and live generation stream together.** Send a task, inspect status and review queued updates without losing the current work. |
-| Model setup | **Choose a local model for your hardware.** Review recommendations, compatible software and download sizes before approving any model files. |
-| Agent Config | **A simple starting point with deeper controls available.** Choose a reasoner in Basic; inspect runtime, device, sampling and context options in Advanced. |
-| Kanban | **See what is queued, active and completed.** Inspect task details, saved runs and the origin of reusable workflows. |
-| Harness editor | **Inspect the machinery behind the agent.** Explore the core map, edit supported prompts and settings, or connect nodes in an executable workflow. Core-code links remain explanatory. |
-| Connections | **Keep external access explicit.** Manage allowed sites, browser interaction, email and credentials separately from project memory. |
-| Agent profiles | **Separate identities and projects, shared installed models.** Create clean profiles or restore a private backup into a new inactive profile. |
-| Progress website | **Turn saved work into a readable local project view.** Tables, charts and supported artifacts update without additional HTML-writing turns from the model. |
-| Profile website | **Show selected work with its recorded checks.** Unfinished or unverified work stays out of the completed collection. |
-| Harness sharing | **Share reusable capabilities without sharing project memories.** Review workflow, skill, prompt and supported-setting changes before importing. |
+## The agent workspace
 
-The Sculpture House demonstration uses clearly labelled synthetic values to show the theme and interactive tables. It is a layout example, not an agent-produced research result. The installed default remains Blueprint.
+Keep conversation, current activity and the generation stream together. The sidebar name follows your persona. Use **VM Files** to inspect outputs and **Kanban** for saved tasks; clear the visible chat without erasing project memory.
 
-See [Getting Started](Getting-Started.md) for the shortest route through the app and [Harness](Harness.md) for the editable controls and their limits.
+![Agent workspace with avatar, prompt area and demonstration stream](../../assets/docs/workspace.png)
+
+[Send a first task](Getting-Started.md) · [Update work while it runs](Using-Pandora.md#update-a-task-while-it-runs)
+
+## See the Harness
+
+Select a stage to inspect its supported settings and instructions. The core map explains installed behavior; separate executable workflow graphs let you connect registered operations, branches and checkpoints. Labels and colors distinguish code, settings, prompts, schemas and tools.
+
+![Core map with editable properties for the selected reasoning stage](../../assets/docs/harness.png)
+
+[Edit and share a workflow](Harness-Quickstart.md) · [Read the detailed reference](Harness.md)
+
+## Keep connections explicit
+
+Web access, website interaction, email and knowledge retrieval have separate controls. Start with no external permissions, then add the sources and accounts needed for a task. Basic settings stay compact; Advanced retains credentials and detailed options.
+
+![Connections page with no external access enabled](../../assets/docs/settings-connections.png)
+
+[Set up browser access and credentials](Connections.md)
+
+## Separate agents, reuse models
+
+Create a clean profile or import a private backup as a new inactive agent. Its saved work stays separate, while installed model files and reusable runtimes can be shared. Configure the imported sandbox and review access before resuming work.
+
+![Profile manager with clean and imported demonstration agents](../../assets/docs/agent-profiles.png)
+
+[Back up or restore an agent](Agent-Profiles.md)
+
+## Run inspectable visual experiments
+
+Choose a protocol, model, vision path and memory policy. Watch observations and actions, then compare recorded outcomes, moves and timing. The trial configuration is saved with the run; an image of this setup page is not a benchmark result.
+
+![Visual trial setup with demonstration model and game selections](../../assets/docs/arc-trials.png)
+
+[Set up ARC experiments](ARC-Benchmarks.md)
+
+## Present saved work
+
+The local **Progress** and **Profile** sites use selectable templates and supported images, documents, data tables, charts and 3D previews. Saved records drive their updates, so routine presentation does not require the agent to rewrite a website each turn. Blueprint is the default theme; Sculpture House is another option.
+
+The completed collection starts empty. Add actual work and its recorded checks before using it as a portfolio. See [practical workflows](Workflows.md#follow-and-present-the-work).
+
+[Guide home](Home.md) · [Getting started](Getting-Started.md)

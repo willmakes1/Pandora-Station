@@ -53,4 +53,4 @@ After opening an imported agent, review **Settings → Activity** and use **Resu
 
 Use **Kanban → Export** to share a Harness bundle instead. It contains selected reusable workflows, skills, templates and supported tuning, without project memories. Review **Import** before applying a bundle; dependencies and permissions remain explicit.
 
-For more detail: [daily use](Using-Pandora.md), [agent profiles](Agent-Profiles.md), [Harness editing and sharing](Harness.md), and [ARC benchmarks](ARC-Benchmarks.md).
+Next: try a [practical workflow](Workflows.md), explore the [visual tour](Feature-Showcase.md), or follow the [Harness quickstart](Harness-Quickstart.md). The [guide home](Home.md) links all topics.
