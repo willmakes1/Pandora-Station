@@ -10,7 +10,7 @@ Choose a model. Give it tools. See what it does.
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-3574b9)](docs/guide/Installation.md)
 [![Original code license](https://img.shields.io/badge/original%20code-0BSD-66717e)](LICENSE)
 
-[Download v0.3.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) · [Get started](docs/guide/Getting-Started.md) · [Documentation](docs/guide/Home.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki)
+[Download v1.0.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) · [Get started](docs/guide/Getting-Started.md) · [Documentation](docs/guide/Home.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki)
 
 </div>
 
@@ -20,7 +20,7 @@ Pandora Station combines local models, persistent memory and sandboxed tools in 
 
 **Harley is the starter agent.** Change the name, personality and model, or create separate agents for different work. Pandora Station provides the workspace; your profiles hold their identities, knowledge and projects.
 
-> **v1 is in preparation.** This page shows the current source candidate. The published **v0.3.0** downloads remain available and have not been replaced. Screenshots are real Windows application views with clean profiles or labeled sample data—not completed agent projects or benchmark scores.
+> **New in v1.0.0:** separate agents, private backups, a consolidated Settings workspace and richer project sites. [What's new →](docs/guide/Release-v1.0.0.md) Screenshots are real Windows application views with clean profiles or labeled sample data—not completed agent projects or benchmark scores.
 
 ## What you can do
 
@@ -37,15 +37,15 @@ Tools and models are separate components: install the capabilities you need. Out
 
 ## Get running
 
-### Published downloads
+### Downloads
 
-| Platform | v0.3.0 package | Launcher and guide |
+| Platform | v1.0.0 package | Launcher and guide |
 | --- | --- | --- |
-| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-Windows-v0.3.0.zip) | Extract and run `Pandora.cmd`. [Windows installation](docs/guide/Installation.md) |
-| macOS · Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-macOS-v0.3.0.zip) | Native Python 3.12; `bash Pandora.command setup`. [Mac installation and compatibility](docs/guide/macOS.md) |
-| Developers | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v0.3.0/Pandora-Station-Source-v0.3.0.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
+| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Windows-v1.0.0.zip) | Extract and run `Pandora.cmd`. [Windows installation](docs/guide/Installation.md) |
+| macOS · Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-macOS-v1.0.0.zip) | Native Python 3.12; `bash Pandora.command setup`. [Mac installation and compatibility](docs/guide/macOS.md) |
+| Developers | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Source-v1.0.0.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
 
-For the source candidate, follow [Getting Started](docs/guide/Getting-Started.md). Guides describe the current source; [v0.3 release notes](docs/guide/Release-v0.3.0.md) cover the published version.
+Follow [Getting Started](docs/guide/Getting-Started.md). Existing [v0.3.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) and [release notes](docs/guide/Release-v0.3.0.md) remain available. On Mac, Apple-silicon avatar rendering is verified; hosted Intel graphics could not run WebGL2. See the [platform checks and limits](docs/guide/macOS.md#supported-paths-and-current-limits).
 
 1. Open **Models → Setup**. Review the hardware recommendation, required software and download sizes before approving model files.
 2. In **Agent Config**, choose a compatible provider and installed model, then save. Start with the recommended hardware and context settings.
@@ -138,7 +138,7 @@ The ARC visual trial interface separates **Set up**, **Watch** and **Results**. 
 
 Local practice, offline rehearsal and online competition are distinct. Carried notes make a run a learning experiment; a separate vision observer makes it a composed system. Compare like-for-like protocols. No competition certification or benchmark score is claimed here. [Benchmarking guide →](docs/guide/ARC-Benchmarks.md)
 
-## What's changing for v1
+## What's new in v1.0.0
 
 - Separate profiles, portable private backups and explicit sandbox restore/resume.
 - A consolidated Settings workspace, searchable controls and Basic/Advanced organization.
@@ -146,7 +146,7 @@ Local practice, offline rehearsal and online competition are distinct. Carried n
 - Broader native Mac setup paths and clearer capability checks for optional components.
 - More visible, editable and shareable Harness workflows.
 
-The candidate is still being checked. Platform support and known validation limits are recorded in the guides; software installation checks do not establish model inference quality or speed.
+[Release notes and checks →](docs/guide/Release-v1.0.0.md) Software installation checks do not establish model inference quality or speed.
 
 ## Documentation and contributing
 

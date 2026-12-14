@@ -213,6 +213,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         window.save_requested.connect(self.save_and_prepare)
         window.memory_action_requested.connect(self.memory_action)
         window.save_memory_requested.connect(self.save_memory)
+        window.memory_panel.imported_memory_requested.connect(self.review_imported_memory)
         window.save_avatar_requested.connect(self.save_avatar)
         if hasattr(window, "save_agent_requested"):
             window.save_agent_requested.connect(self.save_agent)
@@ -694,6 +695,23 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         save_settings(load_settings() | updates)
         self.refresh_memory()
         self.window.set_status("Memory settings saved · RAM budget and save interval apply after restart")
+
+    @capture_origin('user', 'imported_memory_settings')
+    def review_imported_memory(self, values):
+        if self._recovery_blocked(): return
+        if not isinstance(self.settings.get('imported_memory_preferences'), dict): return
+        ram, pool = values.get('memory_ram_enabled'), values.get('memory_buffer_pool_mib')
+        if type(ram) is not bool or type(pool) is not int or not 64 <= pool <= 65536:
+            self.window.set_status('Choose a memory mode and a cache budget from 64 to 65,536 MiB')
+            return
+        if self.memory.ram_mode and not ram:
+            self.window.set_status('RAM memory is active; switching it to disk requires a separate conversion')
+            return
+        updates = {'memory_ram_enabled': ram, 'memory_buffer_pool_mib': pool}
+        save_settings(load_settings() | updates)
+        self.settings.update(updates)
+        self.window.memory_panel.apply_settings(updates)
+        self.window.set_status('Memory preference saved · restart to apply; model and activity settings unchanged')
 
     @capture_origin('user', 'avatar_settings')
     def save_avatar(self, values):

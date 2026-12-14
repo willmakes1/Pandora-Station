@@ -131,6 +131,17 @@ def _scrub_settings(value):
 
 def _restore_settings(value):
     value = _scrub_settings(value)
+    # The source machine's RAM budget may exceed the destination's entire RAM.
+    # Keep it as reviewable metadata, never as a first-launch allocation. The
+    # graph restore materializes the latest RAM checkpoint as a disk database.
+    value['imported_memory_preferences'] = {
+        key: value[key] for key in ('memory_ram_enabled', 'memory_buffer_pool_mib',
+                                   'memory_ram_checkpoint_seconds') if key in value
+    }
+    source_pool = value.get('memory_buffer_pool_mib')
+    value['memory_ram_enabled'] = False
+    value['memory_buffer_pool_mib'] = (min(source_pool, 256)
+        if type(source_pool) is int and 64 <= source_pool <= 65536 else 256)
     for key in ('agent_web_access_enabled', 'agent_web_interaction_enabled',
                 'autonomous_decisions', 'reflection_enabled', 'owner_email_enabled',
                 'email_owner_enabled', 'collaboration_enabled', 'desktop_control_enabled'):

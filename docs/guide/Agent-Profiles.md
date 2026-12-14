@@ -4,8 +4,8 @@ Pandora Station is the application. An **agent profile** holds a particular
 agent's persona, settings and saved work. **Harness bundles** share selected
 capabilities without transferring that agent's memories or projects.
 
-This guide describes the profile-aware development version. Published v0.3.0
-downloads remain unchanged until the next release.
+Profiles and private backups are available in v1.0.0. Earlier v0.3.0 downloads
+remain available but do not include these controls.
 
 ![Profile manager with a separate imported demonstration agent](../../assets/docs/agent-profiles.png)
 
@@ -100,6 +100,15 @@ the imported projects. Importing a backup alone does not recreate installed soft
 Database compatibility is checked, and unavailable dependencies must be installed
 before the restored agent can use them. Verify a restore before deleting any
 original data.
+
+Imported memory starts on disk with a graph cache of at most 256 MiB, even if the
+source used RAM. Import restores the latest checkpoint; it does not fall back to
+an older disk copy. The original memory preferences remain recorded for review.
+In **Memory → Advanced → Review imported memory…**, keep disk mode or explicitly
+choose RAM and a cache budget for the next launch. RAM mode needs room for the
+whole graph **plus** the cache and models. This changes only memory preferences;
+it does not apply a hardware preset. Once RAM mode is active, returning to disk
+requires a separate conversion and is not offered as a toggle.
 
 ```mermaid
 flowchart LR

@@ -18,6 +18,10 @@ on:
         description: Verify ARM Linux sandbox software on a disposable Ubuntu runner (not Apple VZ or Lima transport)
         type: boolean
         default: false
+      intel_graphics:
+        description: Diagnose hosted Intel 3D separately (virtual GPU may not support WebGL2)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -25,16 +29,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   desktop:
+    name: ${{ matrix.label }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             python: '3.13'
+            label: Windows desktop and avatar
+            avatar: true
+            evidence: desktop-windows-latest
           - os: macos-15
             python: '3.12'
+            label: Apple-silicon Cocoa and avatar
+            avatar: true
+            evidence: desktop-macos-15
           - os: macos-15-intel
             python: '3.12'
+            label: Intel Cocoa core (avatar disabled)
+            avatar: false
+            evidence: desktop-macos-15-intel-core-no-avatar
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -81,45 +95,98 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 4
         run: python main.py --screenshot "${{ runner.temp }}/pandora-ci-desktop.png"
-      - name: Check native Cocoa and WebEngine
+      - name: Disable avatar only in the isolated Intel core test profile
+        if: runner.os == 'macOS' && !matrix.avatar
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          from pandora.config import DATA, load_settings, save_settings
+          assert DATA.resolve().is_relative_to(Path(os.environ['RUNNER_TEMP']).resolve())
+          settings = load_settings()
+          settings['avatar_enabled'] = False
+          save_settings(settings)
+          print('Intel core UI only; no avatar rendering claim. Production defaults unchanged.')
+      - name: ${{ matrix.avatar && 'Check native Cocoa and avatar' || 'Check Intel Cocoa core (avatar disabled)' }}
         if: runner.os == 'macOS'
         timeout-minutes: 4
         env:
           QT_QPA_PLATFORM: cocoa
           PANDORA_AVATAR_RENDERER: auto
           QT_LOGGING_RULES: 'qt.webenginecontext.debug=true;qt.scenegraph.general=true;qt.rhi.general=true'
-        run: python main.py --screenshot "${{ runner.temp }}/pandora-ci-cocoa.png"
-      - name: Describe hosted Intel graphics capabilities
-        if: always() && runner.os == 'macOS' && runner.arch == 'X64'
+        run: python main.py --screenshot "${{ runner.temp }}/${{ matrix.avatar && 'pandora-ci-cocoa.png' || 'pandora-ci-intel-core.png' }}"
+      - name: Verify Intel core evidence explicitly excludes avatar rendering
+        if: runner.os == 'macOS' && !matrix.avatar
+        shell: python
         run: |
-          system_profiler SPDisplaysDataType
-          python - <<'PY'
+          import json, os
           from pathlib import Path
-          from PyQt6 import QtCore
-          print('Qt:', QtCore.QT_VERSION_STR)
-          root = Path(QtCore.__file__).parent / 'Qt6'
-          print('Graphics libraries:', [p.relative_to(root).as_posix() for p in root.rglob('*')
-                if p.is_file() and any(x in p.name.lower() for x in ('swiftshader', 'angle', 'libegl', 'libgles'))])
-          PY
-      - name: Probe supported hosted Intel WebGL routes
-        if: always() && runner.os == 'macOS' && runner.arch == 'X64'
-        timeout-minutes: 5
-        run: python scripts/avatar_gpu_probe.py --all --output "${{ runner.temp }}/pandora-gpu-probe.json"
+          value = json.loads((Path(os.environ['RUNNER_TEMP']) / 'pandora-ci-intel-core.status.json').read_text())
+          assert value['success'] is True
+          assert value['avatar_expected'] is False and value['avatar_ready'] is None
+          print('Native Intel UI startup/shutdown passed; 3D avatar was deliberately excluded.')
 # macOS widget-only checks above can use Qt offscreen; WebEngine's actual avatar
 # frame is verified through Cocoa, rather than an unsupported offscreen surface.
       - name: Preserve desktop evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.os }}
+          name: ${{ matrix.evidence }}
           path: |
             ${{ runner.temp }}/pandora-ci-*.png
             ${{ runner.temp }}/pandora-ci-*.status.json
-            ${{ runner.temp }}/pandora-gpu-probe*.json
           if-no-files-found: warn
 # These checks exercise native desktop, profiles and host libraries. They do not
 # claim model inference, GPU performance, microphone permission or VM execution.
 # Publishing is a separate reviewed operation; this workflow has read permission only.
+
+  intel-graphics:
+    name: Hosted Intel 3D diagnostic (hardware-dependent)
+    if: (github.event_name == 'workflow_dispatch' && inputs.intel_graphics) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:intel-graphics'))
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: cocoa
+      PANDORA_AVATAR_RENDERER: auto
+      PANDORA_AGENT_PROFILE: default
+      PYTHONUTF8: '1'
+      QT_LOGGING_RULES: 'qt.webenginecontext.debug=true;qt.scenegraph.general=true;qt.rhi.general=true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Isolate the real-avatar diagnostic profile
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as env:
+              env.write('PANDORA_STATION_HOME=' + str(Path(os.environ['RUNNER_TEMP']) / 'pandora-intel-3d-ci') + '\n')
+      - run: python -m pip install -r requirements.txt
+      - name: Require an actual rendered avatar
+        timeout-minutes: 4
+        run: python main.py --screenshot "${{ runner.temp }}/pandora-ci-intel-avatar.png"
+      - name: Report actual host and Qt graphics capabilities
+        if: always()
+        run: |
+          system_profiler SPDisplaysDataType
+          python -c "from PyQt6.QtCore import qVersion; print('Qt runtime:',qVersion())"
+      - name: Probe supported WebGL2 routes without bypassing the blocklist
+        if: always()
+        timeout-minutes: 5
+        run: python scripts/avatar_gpu_probe.py --all --output "${{ runner.temp }}/pandora-gpu-probe.json"
+      - name: Preserve actual 3D success or failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-intel-3d-diagnostic
+          path: |
+            ${{ runner.temp }}/pandora-ci-intel-avatar.*
+            ${{ runner.temp }}/pandora-gpu-probe*.json
+# This optional virtual-host diagnostic does not establish physical Intel Mac
+# 3D support. No automatic self-hosted execution of public PR code is used.
 
   archive-portability:
     needs: desktop
