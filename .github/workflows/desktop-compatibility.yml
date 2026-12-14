@@ -14,6 +14,10 @@ on:
         description: Build native Mac image and CPU speech software (no inference weights; includes English language support)
         type: boolean
         default: false
+      arm_sandbox:
+        description: Verify ARM Linux sandbox software on a disposable Ubuntu runner (not Apple VZ or Lima transport)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -201,3 +205,27 @@ jobs:
 # Hosted Apple Silicon does not expose nested virtualization. This Intel VZ job
 # remains a real integration test: a host/storage blocker is a failure, never a
 # fabricated pass. Native Apple Silicon guest coverage requires a suitable host.
+
+  linux-arm-sandbox:
+    name: ARM Linux sandbox software
+    if: (github.event_name == 'workflow_dispatch' && inputs.arm_sandbox) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:arm-sandbox'))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify aarch64 sandbox dependencies without model weights
+        run: python scripts/linux_arm_workspace_smoke.py --approve-software --output "${{ runner.temp }}/pandora-arm-sandbox.json"
+      - name: Preserve ARM software evidence or blocker
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm-linux-sandbox-software
+          path: ${{ runner.temp }}/pandora-arm-sandbox.json
+          if-no-files-found: warn
+# This uses the guest provisioner on an isolated ARM Linux runner. It does not
+# establish Apple Virtualization Framework, Lima networking or Mac VM restoration.

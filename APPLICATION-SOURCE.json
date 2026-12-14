@@ -2722,6 +2722,12 @@
       "identical": true
     },
     {
+      "source": "scripts/linux_arm_workspace_smoke.py",
+      "target": "app/scripts/linux_arm_workspace_smoke.py",
+      "sha256": "665043495266cadf254f648f3a3f865ed95a6d6c4cbc5bab3dde7de9b2fecf3b",
+      "identical": true
+    },
+    {
       "source": "scripts/macos_smoke.py",
       "target": "app/scripts/macos_smoke.py",
       "sha256": "c425af5e846bca3504ca149cffdd73cc13bcd8f1ede7594859c68a97775d0189",
