@@ -14,6 +14,12 @@ The starter profile is neutral and inactive until you use it. Optional speech, o
 
 ## Downloads
 
+### Research maintenance patch — December 14, 2026
+
+Saved research now opens in compact, source-linked views, with useful fields together instead of repeated full-document reads. The agent retains a revision-aware inspection checkpoint and can choose a cheaper continuation for the next page. Progress distinguishes collected records from saved assessments and rankings; tool selection also distinguishes research records from sandbox files.
+
+Existing research, model settings and permissions are preserved. Schema, source and revision checks remain enforced. The named packages below include this patch; the original `v1.1.0` tag remains unchanged. Source clones from `main` receive the patched code.
+
 | Package | Use |
 | --- | --- |
 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Windows-v1.1.0.zip) · [SHA-256](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Windows-v1.1.0.zip.sha256) | Windows x64 + WSL2; extract and run `Pandora.cmd`. |

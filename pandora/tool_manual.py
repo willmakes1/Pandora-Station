@@ -442,7 +442,8 @@ def tool_manual(actions=(), *, foreground=False):
             verify += DISCOVERY_GUIDE
             verify += (' For collection/research tasks, prefer structured source operations over reading raw JSON fragments: '
                        'market_research mode=capture saves a public page and candidate records into an existing research workspace; '
-                       'research creates workspaces, stores evidence/assessments and retrieves compact context by ID. '
+                       'research stores evidence/assessments; mode=read kind=candidates returns compact source-linked fields, '
+                       'columns selects JSON Pointer fields and view=index lists identities only. context needs query or focus. '
                        'read_web supports whole-record JSON projection when no source-specific adapter fits. '
                        'Discover these operation schemas on demand. Collection is not assessment or completion.')
             verify += (' audit_project checks saved source/assets in work or data without executing them. Its ok means the audit ran; '

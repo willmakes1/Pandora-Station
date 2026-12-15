@@ -157,7 +157,8 @@ def research_outcome(call, observed):
     for key in ('task_id', 'revision', 'workspace_revision', 'ranking_id', 'record_id', 'record_revision', 'source_complete',
                 'next_content_offset', 'next_offset', 'saved', 'projection', 'forecast_verified',
                 'arithmetic_reproducible', 'inputs_current', 'record_kind', 'analysis_type', 'full_fill', 'status',
-                'reused', 'requested_task_id', 'continuity', 'continuity_warning'):
+                'reused', 'requested_task_id', 'continuity', 'continuity_warning',
+                'kind', 'view', 'offset', 'limit', 'returned_count', 'total', 'projection_complete'):
         if key in result and (result[key] is None or type(result[key]) in (str, int, bool)):
             progress[key] = result[key]
     for key in ('source_evidence_ids', 'counts'):

@@ -23,7 +23,8 @@ SELECTOR_PURPOSES = {**OPERATION_PURPOSES,
     'geometry_check': 'Measure saved STEP/STL validity, size and optional thickness/components; not proof of physical strength.',
     'design_create': 'Create a major-design image history with subject type, subject and a new or existing project slug.',
     'harness': 'Share tasks/workflows with the user; edit/fork/archive/restore revisions, hand off phases or run pinned flows.',
-    'research': 'Create a research workspace (payload mode=create); store evidence, retrieve context, calculate, rank and verify reports.',
+    'research': 'Read saved research (payload mode=read), inspect source fields, screen, save assessments, rank and verify; create only when needed.',
+    'read': 'Read a sandbox text file by path. Saved research records use research with payload mode=read.',
     'market_research': 'Capture up to100 public Polymarket US records plus provenance into research in one call; no trades.',
     'read_web': 'Read allowed public sources; page JSON by whole records/selected fields, or text by pinned snapshot.',
     'web_search': 'Search allowed Bing/DuckDuckGo providers for public links; Google uses browser_open.',
@@ -148,6 +149,8 @@ def operation_argument_guide(operation):
             'Saving requires Adapt own memory; autonomous saves also require Save task research. '
             'Read knowledge bridge is independent. If a save is disabled, do not retry unchanged; read-only modes remain available. '
             'research mode=read without task_id discovers existing workspaces; create one if needed before saving. '
+            'For saved candidates, mode=read with task_id and kind=candidates returns compact source fields; '
+            'columns selects exact fields, view=index only lists identities. context needs query or focus. '
             'market_research mode=capture '
             'stores a whole normalized page with source evidence and unknown-eligibility candidate records; '
             'follow its returned continuation with the observed workspace revision. Read the exact payload schema. '

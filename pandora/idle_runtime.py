@@ -570,7 +570,7 @@ class IdleCoordinator(QObject):
         if agenda.get('id') and settings.get('memory_context_enabled', True):
             from .research_continuity import active_research_context
             try:
-                research = active_research_context(c.memory, agenda_id=agenda['id'])
+                research = active_research_context(c.memory, agenda_id=agenda['id'], history=inspection_history)
                 if research:
                     context['active_research'] = research
             except (OSError, ValueError, KeyError, TypeError) as exc:

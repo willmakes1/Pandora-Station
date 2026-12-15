@@ -696,15 +696,20 @@ def research_request_schema():
          records=records({'anyOf': [assessed, skipped]}))
     mode('rank', ('task_id', 'id', 'policy', 'expected_revision'), task_id=ident, id=ident,
          expected_revision=revision, policy=policy, **page)
+    from .research_views import projection_schema
     mode('read', task_id=ident, kind={'enum': list(KINDS)}, id=ident, revision={'type': 'integer', 'minimum': 1},
+         expected_revision={'type': 'integer', 'minimum': 1, 'description': 'Pin the workspace revision when continuing collection pages.'},
+         columns=projection_schema(), budget_chars=dict(record_page_schema(), description='Budget for whole candidate source-view rows; omitted cells are explicit, saved data stays intact.'),
          content_offset={'type': 'integer', 'minimum': 0,
                          'description': 'Character offset in one saved record; requires task_id, kind and an observed record id. Collection reads use offset/limit.'},
           content_limit=record_page_schema(), **page)
     variants[-1]['description'] = ('List workspaces without task_id; read a workspace summary with task_id; '
         'list record ids with task_id and kind using offset/limit. Add an observed id to read one record '
-        'using optional revision and content_offset/content_limit.')
+        'using optional revision and content_offset/content_limit. Candidate collections default to compact source-linked fields; '
+        'columns selects exact candidate/source JSON Pointers. view=index lists identities only. No source values become judgments.')
     variants[-1]['dependentRequired'] = {'kind': ['task_id'], 'id': ['kind', 'task_id'], 'revision': ['id', 'kind', 'task_id'],
-                                         'content_offset': ['id', 'kind', 'task_id'], 'content_limit': ['id', 'kind', 'task_id']}
+                                         'content_offset': ['id', 'kind', 'task_id'], 'content_limit': ['id', 'kind', 'task_id'],
+                                         'expected_revision': ['task_id'], 'columns': ['task_id', 'kind'], 'budget_chars': ['task_id', 'kind']}
     reference = obj(('kind', 'id'), kind={'enum': list(KINDS)}, id=ident)
     known = obj(('kind', 'id', 'revision'), kind={'enum': list(KINDS)}, id=ident,
                 revision={'type': 'integer', 'minimum': 1})
@@ -720,7 +725,7 @@ def research_request_schema():
     variants.extend(request_variants())
     for variant in variants:
         if variant['properties']['mode']['const'] == 'read':
-            variant['properties']['view'] = {'const': 'summary', 'description': 'Page a saved analysis without rerunning its calculation.'}
+            variant['properties']['view'] = {'enum': ['summary', 'source', 'index'], 'description': 'summary pages a saved analysis; source projects candidate-linked observations (candidate default); index lists identities only.'}
     return {'oneOf': variants, 'description': 'Task-scoped cited records. All forecasts are supplied estimates; verify checks provenance freshness and arithmetic only.'}
 
 
@@ -755,7 +760,7 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
     common = {'mode', 'task_id'}
     allowed = {'create': {'task', 'expected_revision', 'separate_workspace'}, 'upsert': {'kind', 'records', 'expected_revision'},
                'assess': {'records', 'expected_revision'}, 'rank': {'id', 'policy', 'expected_revision', 'offset', 'limit'},
-               'read': {'kind', 'id', 'revision', 'offset', 'limit', 'content_offset', 'content_limit', 'view'}, 'verify': {'id', 'kind'},
+               'read': {'kind', 'id', 'revision', 'offset', 'limit', 'content_offset', 'content_limit', 'view', 'expected_revision', 'columns', 'budget_chars'}, 'verify': {'id', 'kind'},
                'publish': {'id'}, 'context': {'query', 'focus', 'known', 'offset', 'limit', 'budget_chars', 'expected_revision'}}
     if mode in BUILDERS:
         from .research_analytics import request_variants
@@ -797,6 +802,8 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                      'updated_at': current.isoformat()}
         else:
             state = _load(path)
+        if mode == 'read' and 'expected_revision' in request and (type(request['expected_revision']) is not int or request['expected_revision'] != state['revision']):
+            raise ValueError('Research workspace revision changed; restart the collection read before continuing.')
         if mode == 'context':
             from .research_context import context_packet
             return context_packet(state, request, now=current, memory=memory, data_root=data_root, check=checked)
@@ -804,15 +811,25 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
             if type(request.get('expected_revision')) is not int or request['expected_revision'] != state['revision']:
                 raise ValueError('Research revision changed; supply current expected_revision (zero for creation).')
         if mode == 'read':
-            if 'view' in request and (request['view'] != 'summary' or request.get('kind') != 'analyses'
-                    or 'id' not in request or set(request) & {'content_offset', 'content_limit'}):
+            if request.get('view') == 'summary' and (request.get('kind') != 'analyses'
+                    or 'id' not in request or set(request) & {'content_offset', 'content_limit', 'columns', 'budget_chars'}):
                 raise ValueError('Summary reads require an analysis id and record paging only.')
+            if 'view' in request and request['view'] not in {'source', 'index', 'summary'}:
+                raise ValueError('Unknown research read view.')
+            if (request.get('view') == 'source' or set(request) & {'columns', 'budget_chars'}) and (
+                    request.get('kind') != 'candidates' or 'id' in request or request.get('view', 'source') != 'source'):
+                raise ValueError('Source columns and budget require a candidate collection read.')
+            if request.get('view') == 'index' and ('id' in request or 'kind' not in request):
+                raise ValueError('Index reads require a record collection.')
             result = dict(_receipt(state), task=state['task'])
             kind = request.get('kind')
             if kind is None:
                 return result
             if kind not in KINDS:
                 raise ValueError('Unknown research record kind.')
+            if kind == 'candidates' and 'id' not in request and request.get('view') != 'index':
+                from .research_views import candidate_page
+                return candidate_page(state, request, now=current, memory=memory, data_root=data_root, check=checked)
             if 'id' in request:
                 revisions = state['records'][kind].get(_id(request['id']), [])
                 number = request.get('revision', len(revisions))
@@ -846,10 +863,11 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 rows.append({'id': identifier, 'revision': row['revision'], 'sha256': row['sha256'],
                              'title': payload.get('title', identifier), 'created_at': row['created_at'],
                              'status': payload.get('status', ''), 'stale_reasons': _freshness(state, row, current, memory=memory, data_root=data_root)})
-            result.update(selected, rows=rows)
+            result.update(selected, rows=rows, workspace_revision=state['revision'], kind=kind,
+                          offset=request.get('offset', 0), limit=request.get('limit', 20), returned_count=len(rows))
             if selected['next_offset'] is not None:
-                result['next_request'] = {'mode': 'read', 'task_id': task_id, 'kind': kind,
-                    'offset': selected['next_offset'], 'limit': request.get('limit', 20)}
+                result['next_request'] = dict(request, offset=selected['next_offset'],
+                                             limit=request.get('limit', 20), expected_revision=state['revision'])
             return result
         if mode in {'upsert', 'assess'}:
             kind = request.get('kind') if mode == 'upsert' else 'assessments'

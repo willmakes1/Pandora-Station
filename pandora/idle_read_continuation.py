@@ -18,6 +18,37 @@ def _digest(value):
                                     allow_nan=False).encode()).hexdigest()
 
 
+def research_page_progress(call, result):
+    """Propose one forward page from checked local coverage, never a next_call."""
+    from .research_observations import research_read_observation
+    from .research_tools import parse_request
+    observed = research_read_observation(call, result)
+    if observed is None:
+        return None
+    coverage, request = observed['coverage'], observed['request']
+    following, offset = coverage.get('next_offset'), coverage.get('offset')
+    if type(following) is not int or type(offset) is not int or following <= offset:
+        return None  # Empty, exhausted or budget-blocked selections need normal planning.
+    following_request = dict(request, expected_revision=observed['workspace_revision'])
+    if coverage['unit'] == 'characters':
+        following_request.update(content_offset=following, revision=coverage['record_revision'])
+    elif coverage['unit'] in {'records', 'context_entries'}:
+        following_request['offset'] = following
+    else:
+        return None
+    payload = json.dumps(following_request, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    try:
+        parse_request('research', payload)
+    except (ValueError, TypeError):
+        return None
+    page = {key: value for key, value in observed['result'].items()
+            if key not in {'next_call', 'next_request', 'continuation'}}
+    return {'next_read': {'action': 'mini_task', 'parameters': {'operation': 'research', 'payload': payload}},
+            'page': {'research': page, 'coverage': coverage,
+                     'meaning': 'Saved observations, not verified findings. Incomplete cards omit information.'},
+            'research_pin': {key: observed[key] for key in ('task_id', 'workspace_revision', 'workspace_sha256')}}
+
+
 def read_candidate(activity, agenda):
     """Rebuild from a host call/receipt, never from a source's next_call."""
     if not agenda.get('id') or not agenda.get('text') or activity.get('status') != 'completed':
@@ -27,6 +58,13 @@ def read_candidate(activity, agenda):
     call, result = activity.get('plan') or {}, activity.get('result') or {}
     if call.get('action') != 'mini_task' or not isinstance(result, dict):
         return None
+    if (call.get('parameters') or {}).get('operation') == 'research':
+        progress = research_page_progress(call, result)
+        if progress is None:
+            return None
+        return {'activity_id': activity['id'], 'agenda_id': agenda['id'],
+                'agenda_sha256': _digest(agenda['text']),
+                'receipt_sha256': _digest({'plan': call, 'result': result}), **progress}
     from .mini_task import _web_read_progress
     progress = _web_read_progress(call, result)
     if not progress or not progress.get('snapshot_id') or not progress.get('next_read'):
@@ -68,9 +106,29 @@ class PinnedPageRead:
         current = read_candidate(activity, memory.current_agenda() or {})
         if current != self.candidate:
             raise ReflectionError('The agenda or pinned read changed before continuation.')
+        if current.get('research_pin'):
+            _validate_research_pin(memory, current['agenda_id'], current['research_pin'])
         return validate_plan(json.dumps({**current['next_read'], 'appraisal': {},
             'intent': 'Read the next page of the same saved source.',
             'summary': 'Continue source inspection; research and task completion remain unverified.'}))
+
+
+def _validate_research_pin(memory, agenda_id, pin):
+    """Recheck active task ownership and the saved revision before every dispatch."""
+    from .reflection import ReflectionError
+    from .research_continuity import research_scope, _bound
+    from .research_workspace import _LOCK, _load, _path, research_root
+    try:
+        keys = research_scope(memory, agenda_id=agenda_id)
+        if not keys or _bound(memory, keys) != pin['task_id']:
+            raise ValueError('The active task research binding changed.')
+        with _LOCK:
+            state = _load(_path(research_root(memory), pin['task_id']))
+            if (state['revision'] != pin['workspace_revision']
+                    or pin.get('workspace_sha256') and state['sha256'] != pin['workspace_sha256']):
+                raise ValueError('The saved research revision changed.')
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        raise ReflectionError('The research workspace or active task changed before continuation; replan from current data.') from exc
 
 
 def choose_read(client, model, data, cancel, actions, observe):

@@ -155,7 +155,7 @@ def execute_bound_research(request, *, memory, scope_keys, **kwargs):
         return result
 
 
-def active_research_context(memory, *, agenda_id):
+def active_research_context(memory, *, agenda_id, history=()):
     """One pointer/count receipt, without raw data or history in every prompt."""
     keys = research_scope(memory, agenda_id=agenda_id)
     if not keys:
@@ -170,12 +170,21 @@ def active_research_context(memory, *, agenda_id):
         signature = (stat.st_mtime_ns, stat.st_size)
         cached = _SUMMARIES.get(str(path))
         if cached is None or cached[0] != signature:
-            receipt = _receipt(_load(path))
-            cached = (signature, {key: receipt[key] for key in ('task_id', 'revision', 'counts')})
+            state = _load(path)
+            receipt = _receipt(state)
+            from .research_progress import stored_research_progress
+            cached = (signature, dict({key: receipt[key] for key in ('task_id', 'revision', 'counts')},
+                                      progress=stored_research_progress(state)))
             if len(_SUMMARIES) >= 128:
                 _SUMMARIES.clear()
             _SUMMARIES[str(path)] = cached
-        return dict(deepcopy(cached[1]), source='host_task_binding',
+        context = dict(deepcopy(cached[1]), source='host_task_binding',
             read={'action': 'mini_task', 'parameters': {'operation': 'research',
                   'payload': json.dumps({'mode': 'read', 'task_id': task_id}, separators=(',', ':'))}},
-            meaning='Continue this saved workspace. Counts are stored records, not verified findings. Read/context retrieves selected data.')
+            meaning='Continue this saved workspace. Counts are stored records, not verified findings. '
+                    'Use operation=research with payload.mode=read for saved records; operation=read reads sandbox files.')
+        from .research_progress import research_inspection_checkpoint
+        inspections = research_inspection_checkpoint(history, task_id=task_id, revision=context['revision'])
+        if inspections:
+            context['inspections'] = inspections
+        return context
