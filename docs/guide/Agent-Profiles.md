@@ -52,8 +52,8 @@ normally before restarting. A new profile does not inherit another profile's
 VM credentials, projects or permission to act online.
 
 Open **Settings → Workspace → Manage agents…**. Choose **New agent** for a clean
-profile or **Import backup…** to restore one. On a fresh first launch, you can cancel
-the initial setup review and use the bottom-left **Manage agents… → Import backup…** shortcut.
+profile or **Import…** to restore one. On a fresh first launch, you can cancel
+the initial setup review and use the bottom-left **Manage agents… → Import…** shortcut.
 While it is inactive, choose
 **Set up sandbox…** when it needs code/file tools or contains staged sandbox files.
 Review the workspace file capacity (32 GiB by default, 16–372 GiB in this dialog) and approve
@@ -65,8 +65,8 @@ reopen it. A conversation-only clean profile can start without a sandbox.
 After opening an imported profile, reconnect accounts and review model settings,
 permissions and **Settings → Activity**. Then choose **Resume saved work…** to remove
 the import pause. It does not unarchive or reactivate parked tasks. Pending sandbox restoration blocks this action. Resume does not
-change permissions or Activity settings; **Activate** enables the activity loop,
-so check **Run autonomous activity** before resuming. A clean profile has no import
+change permissions or Activity settings; enable **Run autonomous activity** separately
+when you want background work. A clean profile has no import
 pause or Resume saved work button.
 
 To set up the currently open profile's sandbox, close Pandora and use its launcher:
@@ -78,7 +78,7 @@ the saved selection. These are operator settings, not agent tool arguments.
 
 ## Private backup and restore
 
-Open **Settings → Workspace → Manage agents…**, select an agent and choose **Export backup…**. The
+Open **Settings → Workspace → Manage agents…**, select an agent and choose **Export…**. The
 `.pandora-agent` file includes the agent's saved host data and, when configured,
 its owned sandbox's durable files. Models and installed runtime binaries are
 excluded. Exporting the active agent requires it to close and save first; a
@@ -89,7 +89,7 @@ Backups are currently **not encrypted**. Store them privately. Managed credentia
 and active browser login sessions are excluded; reconnect accounts after import.
 Secrets written into your own documents may still be included in the archive.
 
-Choose **Import backup…** and give the restored agent a new name. Import verifies
+Choose **Import…** and give the restored agent a new name. Import verifies
 the archive and creates a separate inactive profile. It never overwrites an
 existing agent or starts saved tasks. Select the imported profile and use
 **Set up sandbox…** to provision its own workspace and restore the staged files.
@@ -101,8 +101,11 @@ Database compatibility is checked, and unavailable dependencies must be installe
 before the restored agent can use them. Verify a restore before deleting any
 original data.
 
-Imported memory starts on disk with a graph cache of at most 256 MiB, even if the
-source used RAM. Import restores the latest checkpoint; it does not fall back to
+Imported memory starts on disk with a host-sized graph cache of 1–4 GiB, even if the
+source used RAM. The default floor and unknown-hardware fallback are 1 GiB.
+Changing this public default does not overwrite existing profiles' saved budgets,
+such as 32 GiB.
+Import restores the latest checkpoint; it does not fall back to
 an older disk copy. The original memory preferences remain recorded for review.
 In **Memory → Advanced → Review imported memory…**, keep disk mode or explicitly
 choose RAM and a cache budget for the next launch. RAM mode needs room for the

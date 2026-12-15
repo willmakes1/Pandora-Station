@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import Qt, QSignalBlocker, pyqtSignal
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QCheckBox,
     QComboBox, QLineEdit, QTextEdit, QTableWidget, QTableWidgetItem,
     QHeaderView, QAbstractItemView, QSlider, QSpinBox, QFrame, QDialog,
     QDialogButtonBox,
@@ -84,7 +84,7 @@ class MemoryPanel(QWidget):
             'Permanently delete active chats, prompts, notes, learned facts and speaker history in one click. '
             'Keeps startup prompts, configuration, persona and skills. Stops work and pauses idle/mic. '
             'Existing recovery archives and diagnostic logs remain; no new archive is created.')
-        self.wipe_memory_button = QPushButton('Clear Project Work')
+        self.wipe_memory_button = QPushButton('Clean up projects…')
         self.wipe_memory_button.setToolTip('Choose project files and work records to delete, and retire their old requests from autonomous work. Keeps identity, initialization, skills and conversation history; requires CONFIRM WIPE.')
         self.wipe_memory_button.clicked.connect(self._wipe_project_dialog)
         layout.addLayout(header)
@@ -120,7 +120,7 @@ class MemoryPanel(QWidget):
         self.buffer_pool_mib = QSpinBox()
         self.buffer_pool_mib.setRange(64, 65536)
         self.buffer_pool_mib.setSingleStep(256)
-        self.buffer_pool_mib.setValue(int(defaults.get('memory_buffer_pool_mib', 16384)))
+        self.buffer_pool_mib.setValue(int(defaults.get('memory_buffer_pool_mib', 1024)))
         self.buffer_pool_mib.setToolTip('Cache budget for the local knowledge graph; not an eager allocation or a total RAM cap. RAM mode also loads the whole graph. Save and restart to apply. GPU memory and the workspace disk quota are separate.')
         self.checkpoint_seconds = QSpinBox()
         self.checkpoint_seconds.setRange(5, 86400)
@@ -231,37 +231,59 @@ class MemoryPanel(QWidget):
         content.addLayout(notes)
         if not external_settings:
             self.sections.add_card(self.reflection.overview)
-        cleanup = self._card('Cleanup and recovery', advanced=True)
-        cleanup_hint = QLabel('Delete saved work or restore defaults. Review each action’s scope in its tooltip.')
+        cleanup = self._card('Danger Zone', advanced=True)
+        self.cleanup_card = cleanup.parentWidget()
+        cleanup_hint = QLabel('Cleanup can permanently delete saved data. Choose the scope carefully.')
         cleanup_hint.setObjectName('muted')
         cleanup_hint.setWordWrap(True)
         cleanup.addWidget(cleanup_hint)
-        delete = QHBoxLayout()
-        delete.addWidget(self.delete_memories)
-        delete.addWidget(self.wipe_memory_button)
-        delete.addStretch()
-        cleanup.addLayout(delete)
-        forget = QHBoxLayout()
-        self.forget_session = self._button("Forget selected conversation", "forget_session", lambda: {"session_id": self.sessions.currentData()})
-        self.forget_all = self._button("Forget all conversations", "forget_all")
+        project_cleanup = QHBoxLayout()
+        project_cleanup.addWidget(self.wipe_memory_button)
+        project_scope = QLabel('Choose project work or saved research to remove. Review and type CONFIRM WIPE before deletion.')
+        project_scope.setWordWrap(True)
+        project_scope.setObjectName('muted')
+        project_cleanup.addWidget(project_scope, 1)
+        cleanup.addLayout(project_cleanup)
+        self.recovery_toggle = QPushButton('▸ More recovery options')
+        self.recovery_toggle.setObjectName('quiet')
+        self.recovery_toggle.setCheckable(True)
+        self.recovery_toggle.setAccessibleName('More recovery options')
+        self.recovery_toggle.setToolTip('Show conversation and note deletion, behavior restore, and memory database reset. Expanding this section changes no data.')
+        cleanup.addWidget(self.recovery_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self.recovery_options = QWidget()
+        recovery = QGridLayout(self.recovery_options)
+        recovery.setContentsMargins(0, 4, 0, 0)
+        recovery.setHorizontalSpacing(12)
+        recovery.setVerticalSpacing(10)
+        recovery.setColumnStretch(1, 1)
+        self.forget_session = self._button("Forget selected chat", "forget_session", lambda: {"session_id": self.sessions.currentData()})
+        self.forget_all = self._button("Forget all chats", "forget_all")
         self.clear_notes = self._button("Clear saved notes", "clear_notes")
-        for button in (self.forget_session, self.forget_all, self.clear_notes):
-            forget.addWidget(button)
-        forget.addStretch()
-        cleanup.addLayout(forget)
-
-        recovery = QHBoxLayout()
-        self.restore_behavior = self._button('Restore behavior', 'recovery_behavior')
+        self.restore_behavior = self._button('Restore behavior…', 'recovery_behavior')
         self.restore_behavior.setToolTip(
             'Restore baseline prompts, persona and simulated state; clear the working agenda and disable learned skills. '
             'Keep conversations, notes and learned knowledge. You will review a confirmation before anything changes.')
-        self.reset_memories = self._button('Reset memories', 'recovery_memory')
+        self.reset_memories = self._button('Reset memory database…', 'recovery_memory')
         self.reset_memories.setToolTip(
             'Archive the current memory database and start a fresh one. Keep cached models, reference files, '
             'generated images, settings, and original/current initialization records and raw startup prompts in Kuzu. '
             'You will review a confirmation before anything changes.')
-        recovery.addWidget(self.restore_behavior); recovery.addWidget(self.reset_memories); recovery.addStretch()
-        cleanup.addLayout(recovery)
+        for row, (button, scope) in enumerate((
+                (self.forget_session, 'Remove the conversation selected in Conversations and knowledge.'),
+                (self.forget_all, 'Remove saved conversations; keep saved notes.'),
+                (self.clear_notes, 'Remove saved notes from local memory.'),
+                (self.delete_memories, 'Immediately delete chats, notes, learned facts and speaker history. No new archive is created.'),
+                (self.restore_behavior, 'Restore baseline prompts, persona and state; keep saved knowledge. Confirmation required.'),
+                (self.reset_memories, 'Archive the current memory database and start fresh. Confirmation required.'),
+        )):
+            recovery.addWidget(button, row, 0, Qt.AlignmentFlag.AlignLeft)
+            description = QLabel(scope)
+            description.setWordWrap(True)
+            description.setObjectName('muted')
+            recovery.addWidget(description, row, 1)
+        cleanup.addWidget(self.recovery_options)
+        self.recovery_options.hide()
+        self.recovery_toggle.toggled.connect(self._toggle_recovery_options)
 
         content = self._card('Character state · simulated presentation', advanced=True)
         self.character_state_card = content.parentWidget()
@@ -354,6 +376,10 @@ class MemoryPanel(QWidget):
             self.settings_requested.emit('activity', advanced)
         else:
             self.sections.reveal(self.reflection.policy if advanced else self.reflection.overview)
+
+    def _toggle_recovery_options(self, expanded):
+        self.recovery_options.setVisible(expanded)
+        self.recovery_toggle.setText(('▾' if expanded else '▸') + ' More recovery options')
 
     def _card(self, title, *, advanced=False):
         card = QFrame()

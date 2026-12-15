@@ -9,7 +9,7 @@ def record_page_schema():
     from .limits_policy import page_limit_schema
     return page_limit_schema('research_record_chars', default=RECORD_PAGE_DEFAULT_CHARS,
                              maximum=RECORD_PAGE_MAX_CHARS, minimum=RECORD_PAGE_MIN_CHARS,
-                             description='Serialized-record JSON page size. Smaller requested pages and offsets are honored; stored content is never truncated.')
+                             description='Serialized-record JSON page size; requires task_id, kind and an observed record id. Collection reads use offset/limit instead. Smaller requested pages and offsets are honored; stored content is never truncated.')
 
 
 def context_page_schema():

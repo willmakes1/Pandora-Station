@@ -74,7 +74,14 @@ def parse_request(operation, payload):
     error = next(Draft202012Validator(schema).iter_errors(value), None)
     if error is not None:
         pointer = ''.join('/' + str(v).replace('~', '~0').replace('/', '~1') for v in error.absolute_path)
-        raise ValueError(f'Research {pointer or "/"}: {error.message}')
+        guidance = ''
+        if (operation == 'research' and isinstance(value, dict) and value.get('mode') == 'read'
+                and error.validator == 'dependentRequired'
+                and set(value) & {'revision', 'content_offset', 'content_limit'}):
+            guidance = (' Single-record reads with revision, content_offset or content_limit require '
+                        'task_id, kind and an observed record id. Collection reads use offset/limit; '
+                        'omit the single-record fields when listing records to find their ids.')
+        raise ValueError(f'Research {pointer or "/"}: {error.message}{guidance}')
     return value
 
 

@@ -693,6 +693,7 @@ class ConversationControllerMixin:
             try:
                 built = routing_messages(rows, available, max_chars=routing_budget['max_chars']-len(note),
                                          max_turns=routing_budget['max_turns'],
+                                         tool_argument_format=getattr(client, 'tool_argument_format', 'tagged'),
                                          structured_history=(settings.get('agent_provider') == 'llama_cached'
                                              and settings.get('agent_model') in {'qwen38-27b-q4', 'qwen38-27b-ai3', 'qwen4-35b-a3b-q4'}), **kwargs)
             except (ValueError, LocalServiceError) as exc:

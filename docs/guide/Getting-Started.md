@@ -9,9 +9,9 @@ Use the package and launcher for your computer: [Windows installation](Installat
 1. Open **Models → Setup**. Review the detected hardware and recommendation. A smaller model is a useful starting point on limited hardware.
 2. Review the download sizes and explicitly approve the files you want. For an Ollama recommendation, follow its displayed setup command instead. A downloaded model also needs its compatible runtime software.
 3. Open **Agent Config**, select the matching **Provider**, then **Refresh models** and choose the installed model. Save settings.
-4. Open the main agent tab and choose **Activate**. Watch the top and bottom status messages while it loads. Send a short question first.
+4. Open the main agent tab and send a short question. The model loads when needed; the top and bottom status messages show progress.
 
-**Activate** also enables the self-assessment/activity loop. Review **Settings → Activity** and turn **Run autonomous activity** off if you want conversation only. Import and trial pauses remain in force until you explicitly clear them.
+For independent background work, enable **Settings → Activity → Run autonomous activity**. That saved setting also resumes eligible work at startup. Leave it off for conversation only. Import and trial pauses remain in force until you explicitly clear them.
 
 Speech, image generation and mesh models are optional. You do not need them for text conversation. Keep the recommended context and hardware settings initially; **Advanced** retains the detailed controls.
 
@@ -33,8 +33,7 @@ Use **File** to attach an input and **Image** for a reference. **Private file** 
 | --- | --- |
 | **VM Files** in the main header | Sandbox files. Choose **Artifacts · /data** for outputs or **Source code · /work** for scripts. Preview a file or **Save copy**. |
 | **Images** | Saved images and controls for optional image and mesh generation. |
-| **Progress** | Local project updates rendered from saved work. |
-| **Profile** | Selected completed work with its recorded checks. An empty collection is normal at first. |
+| **Status Page** | Local project updates rendered from saved work. Its **Profile** link opens selected completed work with recorded checks. An empty collection is normal at first. |
 | **Memory** | Conversations, notes, knowledge and retention controls. |
 
 The two websites are local previews, not public uploads. Pick their shared theme in **Settings → Workspace**. **Blueprint** is the default; **Sculpture House** and other themes are selectable.
@@ -51,7 +50,7 @@ Restoring an existing agent on a fresh first launch? Cancel the initial setup re
 
 In **Manage agents**, choose **New agent** for a clean profile or **Import backup…** for a private `.pandora-agent` archive. While it is inactive, choose **Set up sandbox…** if it needs code/file tools or has staged sandbox files to restore. Then choose **Use next launch**, close Pandora and reopen it. This never replaces the original agent's workspace. Models and reusable runtimes are shared; model weights, installed runtime binaries and managed credentials are not embedded in backups.
 
-After opening an imported agent, review **Settings → Activity** and use **Resume saved work** to remove its import pause. This does not unarchive or reactivate parked tasks. A pending sandbox restore must finish first. This button does not change web, email or Activity permissions; **Activate** may already have enabled Activity, so check it before resuming.
+After opening an imported agent, review **Settings → Activity** and use **Resume saved work** to remove its import pause. This does not unarchive or reactivate parked tasks. A pending sandbox restore must finish first. Check **Run autonomous activity** separately; resuming does not enable activity, web or email permissions.
 
 Use **Kanban → Export** to share a Harness bundle instead. It contains selected reusable workflows, skills, templates and supported tuning, without project memories. Review **Import** before applying a bundle; dependencies and permissions remain explicit.
 

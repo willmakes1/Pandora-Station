@@ -161,7 +161,7 @@ def check_fixture(archive_path):
         assert settings['agent_context'] == 65536 and settings['persona_name'] == 'Synthetic agent'
         assert settings['asr_path'] == '' and settings['operator_activity_hold']
         assert settings['memory_ram_enabled'] is False
-        assert 64 <= settings['memory_buffer_pool_mib'] <= 256
+        assert 1024 <= settings['memory_buffer_pool_mib'] <= 4096
         assert not settings['autonomous_decisions'] and not settings['agent_web_access_enabled']
         assert not settings['owner_email_enabled'] and 'smtp_password' not in settings
         assert (data / 'research/café/input.txt').read_bytes() == PROJECT_BYTES

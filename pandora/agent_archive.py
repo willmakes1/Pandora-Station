@@ -27,7 +27,7 @@ MAX_ENTRIES = 200_000
 MAX_MANIFEST = 64 * 1024**2
 MAX_ARCHIVE_BYTES = 1024**4
 EXCLUDED_ROOTS = frozenset({'models', 'runtime', 'runtimes', 'runtime_sessions', 'dependency_cache',
-    'maintenance', 'recovery', 'install', 'local_vm', 'private_integrations',
+    'maintenance', 'recovery', 'install', 'local_vm', 'workspace_vm', 'private_integrations',
     'browser_profiles', 'browser_sessions', 'cookies', '__pycache__', 'configuration_mirror'})
 EXCLUDED_NAMES = frozenset({'.profile.lock', 'writer.lock', '.env', '.env.local',
     'id_rsa', 'id_ed25519', 'credentials.json', 'secrets.json', 'cookies.sqlite',
@@ -96,8 +96,12 @@ def _pending_snapshot(profile, root):
 
 
 def _excluded(relative):
+    # Archives move between case-sensitive and case-insensitive filesystems.
+    # An alternate-case name must never restore the same private connection or
+    # machine configuration that its canonical spelling excludes on Windows.
+    relative = relative.casefold()
     parts = PurePosixPath(relative).parts
-    if parts[0] in EXCLUDED_ROOTS or any(p.casefold() in EXCLUDED_NAMES for p in parts): return True
+    if parts[0] in EXCLUDED_ROOTS or any(p in EXCLUDED_NAMES for p in parts): return True
     return relative in {'collaboration/pc_config.json', 'collaboration/mini_config.json',
         'website_publisher/service.json', 'website_publisher/service.lock'} or any(p.startswith('.env.') for p in parts)
 
@@ -129,7 +133,39 @@ def _scrub_settings(value):
     return value
 
 
-def _restore_settings(value):
+def _import_memory_pool(source_pool, graph_bytes=0):
+    """Destination-sized disk cache; source RAM preferences are not allocations.
+
+    Normal graph initialization needs more than the portable restore worker's
+    small batch cache. Leave room for models and the OS, and never re-enable a
+    source machine's RAM-only graph simply because its archive was imported.
+    """
+    from .system_resources import system_resources
+    try:
+        resources = system_resources()
+    except (OSError, ValueError):
+        resources = {}
+    mib = 1024**2
+    total = resources.get('total_bytes')
+    available = resources.get('available_bytes_at_capture')
+    total = total // mib if type(total) is int and total > 0 else None
+    available = available // mib if type(available) is int and available > 0 else None
+    ceilings = [4096]
+    if total is not None:
+        ceilings.append(max(1024, total // 16))
+    if available is not None:
+        ceilings.append(available // 4)
+    if total is None or available is None:
+        ceilings.append(1024)  # Public import default when host measurements are incomplete.
+    preferred = source_pool if type(source_pool) is int and 64 <= source_pool <= 65536 else 0
+    graph_mib = (graph_bytes + mib - 1) // mib if type(graph_bytes) is int and graph_bytes > 0 else 0
+    target = max(1024, preferred, graph_mib * 2)
+    # Operator-requested default floor; explicit manual smaller settings remain
+    # supported by MemoryStore. This is a cache ceiling, not preallocated RAM.
+    return max(1024, min(target, *ceilings) // 64 * 64)
+
+
+def _restore_settings(value, *, graph_bytes=0):
     value = _scrub_settings(value)
     # The source machine's RAM budget may exceed the destination's entire RAM.
     # Keep it as reviewable metadata, never as a first-launch allocation. The
@@ -140,8 +176,7 @@ def _restore_settings(value):
     }
     source_pool = value.get('memory_buffer_pool_mib')
     value['memory_ram_enabled'] = False
-    value['memory_buffer_pool_mib'] = (min(source_pool, 256)
-        if type(source_pool) is int and 64 <= source_pool <= 65536 else 256)
+    value['memory_buffer_pool_mib'] = _import_memory_pool(source_pool, graph_bytes)
     for key in ('agent_web_access_enabled', 'agent_web_interaction_enabled',
                 'autonomous_decisions', 'reflection_enabled', 'owner_email_enabled',
                 'email_owner_enabled', 'collaboration_enabled', 'desktop_control_enabled'):
@@ -285,7 +320,7 @@ def export_archive(store, profile_id, destination, *, sandbox_snapshot=None, pro
                     before = path.stat(); name = prefix + '/' + relative
                     progress('Backing up ' + relative); digest = hashlib.sha256(); size = 0
                     with archive.open(name, 'w', force_zip64=True) as output:
-                        if host and relative == 'settings.json':
+                        if host and relative.casefold() == 'settings.json':
                             if before.st_size > 16 * 1024**2: raise ValueError('Settings file is unexpectedly large.')
                             body = json.dumps(_scrub_settings(json.loads(path.read_text('utf8'))), ensure_ascii=False).encode()
                             output.write(body); digest.update(body); size = len(body)
@@ -402,7 +437,9 @@ def import_archive(store, path, name, *, progress=None):
             settings = root / 'settings.json'
             value = json.loads(settings.read_text('utf8')) if settings.exists() else {}
             value = _rebase_settings(value, manifest, root, store.shared_data_root())
-            _write(settings, _restore_settings(value))
+            native_bytes = sum(row['bytes'] for row in manifest['files']
+                               if row['path'] == 'host/memory/pandora.kuzu')
+            _write(settings, _restore_settings(value, graph_bytes=native_bytes))
             from .archive_graph_validation import validate_imported_graph
             validate_imported_graph(root)
             rebind_backup_identity_after_restore(root / 'memory/pandora.kuzu')

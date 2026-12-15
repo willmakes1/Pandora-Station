@@ -206,7 +206,7 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
             # Production gets the configured RAM budget; isolated temporary
             # graphs retain a smaller pool rather than reserving 1 GiB each.
             if production:
-                buffer_pool_mib = settings.get('memory_buffer_pool_mib', 16384 if ram_mode else 1024)
+                buffer_pool_mib = settings.get('memory_buffer_pool_mib', 1024)
             else:
                 buffer_pool_mib = 256
         if type(buffer_pool_mib) is not int or not 64 <= buffer_pool_mib <= 65536:

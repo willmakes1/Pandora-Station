@@ -223,7 +223,9 @@ class RamCheckpointStore:
             elif self.path.exists():
                 progress('Migrating disk memory to a protected RAM checkpoint')
                 # One read-only migration; preserve the original file exactly.
-                disk = kuzu.Database(str(self.path), buffer_pool_size=256*1024*1024,
+                # Large restored graphs need enough working space to export.
+                # Bound this temporary reader separately from the resident RAM graph.
+                disk = kuzu.Database(str(self.path), buffer_pool_size=min(self.buffer_pool_mib, 4096)*1024*1024,
                                      max_num_threads=2, read_only=True)
                 source = kuzu.Connection(disk)
                 try:

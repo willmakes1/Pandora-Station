@@ -19,5 +19,5 @@ def context(settings=None):
             'Do not put private reasoning, credentials or private conversations in website content. '
             'Do not rewrite the generated HTML or create a website-maintenance agenda. '
             'Legacy /work/harley-status/index.html and /work/harley-site/index.html are preserved separately. '
-            'Use the main Progress/Profile buttons for automatic sites. Nothing is published online. '
+            'Use the main Status Page button for automatic sites; its Profile link opens finished work. Nothing is published online. '
             + website_theme_context(settings))

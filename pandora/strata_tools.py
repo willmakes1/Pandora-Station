@@ -66,6 +66,7 @@ def _schema_prompt_messages(messages, schema, *, metrics=None):
         original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
         metrics['agent_schema_characters_saved'] = original_chars - len(schema_text)
     directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching the JSON Schema below. "
+                 "This is JSON data, not a native tool invocation: do not use XML or tool-call markers. "
                  "No Markdown, headings, code fences, commentary, or text outside the JSON. "
                  "Use every required field, correct types, and only allowed fields. "
                  "Put all requested writing inside the appropriate JSON string fields.\nJSON Schema:\n" +
@@ -287,6 +288,7 @@ def _grounded_parameters(action, catalog=None, operation=None, *, idle=False):
 
 class StrataToolClient(QwenReasonedToolClient):
     service_name = 'Strata'
+    tool_argument_format = 'json'  # stream_tool adds [tool] only after full validation.
 
     def __init__(self, *args, reasoning_effort='xhigh', **kwargs):
         if reasoning_effort not in ('low', 'high', 'xhigh'):

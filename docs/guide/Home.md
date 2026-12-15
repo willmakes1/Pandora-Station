@@ -2,7 +2,7 @@
 
 Pandora Station is a desktop workbench for local AI agents. Choose a model, give the agent a task, and inspect its files, tools and saved work. Harley is the starter persona; you can rename it or create a separate agent.
 
-These pages describe **v1.0.0**. Start with the [release notes and downloads](Release-v1.0.0.md). Earlier [v0.3.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) remain available with their [version-specific notes](Release-v0.3.0.md).
+These pages describe **v1.1.0**. Start with the [release notes and downloads](Release-v1.1.0.md). Earlier [v0.3.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) remain available with their [version-specific notes](Release-v0.3.0.md).
 
 ## Start here
 

@@ -697,8 +697,12 @@ def research_request_schema():
     mode('rank', ('task_id', 'id', 'policy', 'expected_revision'), task_id=ident, id=ident,
          expected_revision=revision, policy=policy, **page)
     mode('read', task_id=ident, kind={'enum': list(KINDS)}, id=ident, revision={'type': 'integer', 'minimum': 1},
-         content_offset={'type': 'integer', 'minimum': 0},
+         content_offset={'type': 'integer', 'minimum': 0,
+                         'description': 'Character offset in one saved record; requires task_id, kind and an observed record id. Collection reads use offset/limit.'},
           content_limit=record_page_schema(), **page)
+    variants[-1]['description'] = ('List workspaces without task_id; read a workspace summary with task_id; '
+        'list record ids with task_id and kind using offset/limit. Add an observed id to read one record '
+        'using optional revision and content_offset/content_limit.')
     variants[-1]['dependentRequired'] = {'kind': ['task_id'], 'id': ['kind', 'task_id'], 'revision': ['id', 'kind', 'task_id'],
                                          'content_offset': ['id', 'kind', 'task_id'], 'content_limit': ['id', 'kind', 'task_id']}
     reference = obj(('kind', 'id'), kind={'enum': list(KINDS)}, id=ident)

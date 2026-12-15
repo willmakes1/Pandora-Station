@@ -2,12 +2,13 @@
 from pathlib import Path
 from threading import Thread
 import argparse
+from html import escape
 import os
 import sys
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QHBoxLayout,
-    QLabel, QListWidget, QListWidgetItem, QPushButton, QPlainTextEdit,
-    QFileDialog, QInputDialog, QMessageBox, QSplitter, QProgressBar)
+    QLabel, QListWidget, QListWidgetItem, QPushButton, QTextBrowser,
+    QFileDialog, QInputDialog, QMessageBox, QSplitter, QProgressBar, QWidget)
 from .agent_profiles import ProfileStore
 
 
@@ -20,39 +21,56 @@ class AgentProfilesDialog(QDialog):
         self.store = store or ProfileStore()
         self.current_id, self.after_close = current_id, after_close
         self.busy, self.result_handler = False, None
-        self.setWindowTitle('Agent profiles')
-        self.resize(880, 620); self.setMinimumSize(560, 400)
-        layout = QVBoxLayout(self)
-        heading = QLabel('One application. Separate agents.'); heading.setObjectName('section')
-        layout.addWidget(heading)
-        intro = QLabel('Keep identity, memory and projects together. Models stay in the shared cache.')
-        intro.setWordWrap(True); intro.setObjectName('muted'); layout.addWidget(intro)
+        self.setWindowTitle('Manage agents')
+        self.resize(820, 500); self.setMinimumSize(620, 420)
+        layout = QVBoxLayout(self); layout.setContentsMargins(20, 20, 20, 16); layout.setSpacing(14)
         toolbar = QHBoxLayout()
+        heading = QLabel('Agents'); heading.setObjectName('title')
+        heading.setToolTip('Each agent keeps its own identity, memory and projects. Models are shared.')
+        toolbar.addWidget(heading); toolbar.addStretch()
         for text, callback, tip in (
             ('New agent', self.create, 'Create a clean profile. Your existing agent is not moved or cleared.'),
-            ('Import backup…', self.import_backup, 'Verify a private archive and restore a new, inactive profile. Never overwrite an existing agent.'),
-            ('Export backup…', self.export_backup, 'Save private memories, projects and sandbox work. Active agents close and save first. Models and credentials are excluded.'),
+            ('Import…', self.import_backup, 'Verify a private backup and restore it as a separate agent. Existing agents stay unchanged.'),
         ):
             toolbar.addWidget(self.button(text, callback, tip))
-        toolbar.addStretch(); layout.addLayout(toolbar)
+        layout.addLayout(toolbar)
         split = QSplitter(Qt.Orientation.Horizontal); split.setChildrenCollapsible(False)
         self.profiles = QListWidget(); self.profiles.setAccessibleName('Agent profiles')
+        self.profiles.setMinimumWidth(190)
         self.profiles.setSpacing(3)
-        self.profiles.setStyleSheet('QListWidget::item { padding: 10px 9px; border-radius: 6px; }')
-        self.details = QPlainTextEdit(); self.details.setReadOnly(True)
-        split.addWidget(self.profiles); split.addWidget(self.details); split.setSizes([290, 520])
+        self.profiles.setStyleSheet('QListWidget::item { padding: 13px 9px; border-radius: 6px; }')
+        panel = QWidget(); panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(16, 0, 0, 0); panel_layout.setSpacing(12)
+        self.details = QTextBrowser(); self.details.setReadOnly(True)
+        self.details.setOpenExternalLinks(False); self.details.setOpenLinks(False)
+        self.details.setAccessibleName('Selected agent details')
+        self.details.setStyleSheet('QTextBrowser { background: transparent; border: none; padding: 4px; }')
+        panel_layout.addWidget(self.details, 1)
+        actions = QHBoxLayout()
+        self.rename_button = self.button('Rename', self.rename, 'Rename this profile. Its conversational name stays in Persona Lab.')
+        self.rename_button.setObjectName('quiet'); actions.addWidget(self.rename_button)
+        actions.addWidget(self.button('Export…', self.export_backup,
+            'Back up this agent’s identity, memory, projects and sandbox work. Models and credentials are excluded. A running agent must save and close first.'))
+        actions.addStretch(); panel_layout.addLayout(actions)
+        split.addWidget(self.profiles); split.addWidget(panel); split.setSizes([270, 490])
+        split.setStretchFactor(0, 0); split.setStretchFactor(1, 1)
         layout.addWidget(split, 1)
-        self.status = QLabel('Private backups contain personal data and are not encrypted. Use Kanban → Harness export to share capabilities.')
-        self.status.setWordWrap(True); layout.addWidget(self.status)
+        self.privacy_notice = QLabel('Backups contain private data and are not encrypted.')
+        self.privacy_notice.setObjectName('muted'); self.privacy_notice.setWordWrap(True)
+        self.privacy_notice.setToolTip('To share capabilities without personal data, use Kanban → Harness export.')
+        layout.addWidget(self.privacy_notice)
+        self.status = QLabel(''); self.status.setObjectName('status')
+        self.status.setWordWrap(True); self.status.setMinimumHeight(18); layout.addWidget(self.status)
         self.progress = QProgressBar(); self.progress.setRange(0, 0); self.progress.hide(); layout.addWidget(self.progress)
         footer = QHBoxLayout()
-        self.rename_button = self.button('Rename', self.rename, 'Rename the profile label; the conversational name stays in Persona Lab.')
-        footer.addWidget(self.rename_button); footer.addStretch()
+        footer.addWidget(self.button('Done', self.reject, 'Close this manager without stopping work.'))
+        footer.addStretch()
         self.sandbox_button = self.button('Set up sandbox…', self.setup_sandbox,
             'Install a separate sandbox for this profile and restore its verified workspace files. No AI models are downloaded.')
         footer.addWidget(self.sandbox_button)
-        footer.addWidget(self.button('Use next launch', self.select, 'Changes next launch only. Current work keeps its original profile.'))
-        footer.addWidget(self.button('Close', self.reject, 'Close this manager without stopping work.'))
+        self.select_button = self.button('Use next launch', self.select,
+            'Open this agent the next time Pandora starts. The running agent continues unchanged.')
+        self.select_button.setObjectName('primary'); footer.addWidget(self.select_button)
         layout.addLayout(footer)
         self.profiles.currentItemChanged.connect(self.inspect)
         self.completed.connect(self.done_work, Qt.ConnectionType.QueuedConnection)
@@ -62,6 +80,7 @@ class AgentProfilesDialog(QDialog):
     @staticmethod
     def button(text, callback, tip):
         button = QPushButton(text); button.setToolTip(tip); button.setToolTipDuration(18000)
+        button.setAutoDefault(False)
         button.clicked.connect(callback); return button
 
     def selected(self):
@@ -69,12 +88,15 @@ class AgentProfilesDialog(QDialog):
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def refresh(self, preferred=None):
-        previous = preferred or (self.selected() or {}).get('id'); self.profiles.clear()
+        selected_id = self.store.selected_id()
+        previous = preferred or (self.selected() or {}).get('id') or self.current_id or selected_id
+        self.profiles.clear()
         for profile in self.store.list_profiles():
             tags = []
-            if profile['id'] == self.current_id: tags.append('This session')
-            if profile['id'] == self.store.selected_id(): tags.append('Next launch')
+            if profile['id'] == self.current_id: tags.append('Running')
+            if profile['id'] == selected_id: tags.append('Next launch')
             item = QListWidgetItem(profile['name'] + ('\n' + ' · '.join(tags) if tags else ''))
+            item.setToolTip(profile['name'] + '\n' + profile['data_root'])
             item.setData(Qt.ItemDataRole.UserRole, profile); self.profiles.addItem(item)
             if profile['id'] == previous: self.profiles.setCurrentItem(item)
         if self.profiles.currentRow() < 0: self.profiles.setCurrentRow(0)
@@ -85,17 +107,23 @@ class AgentProfilesDialog(QDialog):
         self.rename_button.setEnabled(not self.busy and not p.get('legacy'))
         self.sandbox_button.setEnabled(not self.busy and not p.get('legacy')
             and p['id'] != self.current_id and p.get('sandbox_state') != 'ready')
-        sandbox_state = str(p.get('sandbox_state', 'not_configured')).replace('_', ' ')
-        if p['id'] == self.current_id and p.get('sandbox_state') in {'not_configured', 'restore_pending', 'setup_incomplete'}:
-            sandbox_state += ('\nThis profile is in use. Close Pandora, reopen its launcher and choose '
-                'Manage agents → Set up sandbox. Other inactive profiles can be set up here.')
-        elif not p.get('legacy') and p.get('sandbox_state') != 'ready':
-            sandbox_state += '\nChoose Set up sandbox before Use next launch when this agent needs code or file tools.'
-        self.details.setPlainText('\n\n'.join((p['name'], 'Storage\n' + p['data_root'],
-            'Sandbox\n' + sandbox_state,
-            'Includes\nIdentity, knowledge, projects, workflow progress and agent-created capabilities.',
-            'Shared resources\nModels and installed runtimes are reused on this machine.',
-            'On import\nReconnect accounts and configure the sandbox before resuming. Importing does not start saved tasks.')))
+        state = p.get('sandbox_state', 'not_configured')
+        sandbox_state = {'not_configured': 'No sandbox', 'restore_pending': 'Sandbox restore pending',
+                         'setup_incomplete': 'Sandbox setup incomplete', 'ready': 'Sandbox ready',
+                         'existing': 'Existing sandbox'}.get(state, 'Sandbox needs review')
+        guidance = ''
+        if p['id'] == self.current_id and state in {'not_configured', 'restore_pending', 'setup_incomplete'}:
+            guidance = 'This profile is in use. Set up its sandbox from the launcher after closing Pandora.'
+        elif not p.get('legacy') and state != 'ready':
+            guidance = 'Set up sandbox before Use next launch if you need code or file tools.'
+        elif p.get('restore_review_required'):
+            guidance = 'Imported work is paused. Review connections before resuming.'
+        self.details.setHtml(
+            '<h2 style="font-size:22px; font-weight:600; margin-bottom:16px;">' + escape(p['name']) + '</h2>'
+            '<p style="color:#A7B5F8;">' + escape(sandbox_state) + '</p>'
+            + ('<p style="line-height:140%;">' + escape(guidance) + '</p>' if guidance else '')
+            + '<p style="color:#929FB5; font-size:11px; margin-top:24px;">'
+            + escape(p['data_root']).replace('\\', '\\<wbr>').replace('/', '/<wbr>') + '</p>')
 
     def create(self):
         name, ok = QInputDialog.getText(self, 'New agent', 'Profile name:')

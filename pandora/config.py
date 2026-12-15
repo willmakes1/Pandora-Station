@@ -117,7 +117,7 @@ DEFAULTS = {
     "workspace_read_chars": 32000,
     "character_limits": {},
     "memory_ram_enabled": True, "memory_ram_checkpoint_seconds": 60,
-    "memory_buffer_pool_mib": 16384,
+    "memory_buffer_pool_mib": 1024,
     "agent_steering_profile": "qwen35-4b-neurons-v1",
     "agent_steering_l14": 0.01, "agent_steering_l13": -0.01,
     "image_model": "flux2-klein-4b-q4", "image_steps": 4, "image_guidance": 1.0,

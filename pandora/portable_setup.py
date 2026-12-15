@@ -168,7 +168,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     physical = _positive_integer(hardware.get('cpu_physical_cores'), max(1, logical // 2))
     threads = min(12, physical, logical)
     # Small machines must not inherit the owner's fixed 16 GiB graph buffer.
-    memory_mib = min(8192, max(512, ram // (16 * 1024 ** 2))) if ram else 512
+    memory_mib = min(8192, max(1024, ram // (16 * 1024 ** 2))) if ram else 1024
     reasoning_gpu = primary.get('uuid', 'auto') if primary else 'cpu'
     image_gpu = (secondary or primary or {}).get('uuid', 'auto' if primary else 'cpu')
     vision_gpu = secondary.get('uuid', 'auto') if secondary else 'cpu'

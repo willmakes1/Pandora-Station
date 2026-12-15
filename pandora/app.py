@@ -2402,7 +2402,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 self._activation = None
                 self._activation_notice = "Desktop could not open"
                 self.window.set_status("Models prepared · desktop entrance did not finish. Try Activate Harley again.")
-        if self.settings.get('operator_activity_hold'):
+        if getattr(self, '_memory_startup_failed', False):
+            reflection = "Memory needs attention · see Memory"
+        elif self.settings.get('operator_activity_hold'):
             from .agent_profiles import activity_hold_label
             reflection = activity_hold_label(self.settings['operator_activity_hold'])
         elif not self.idle.engine.policy.enabled:
@@ -2423,16 +2425,31 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.window.set_activation_status(text, activating=self._activation is not None, detail=self.idle.status_text)
 
     def prepare_on_startup(self):
+        if self._closed or self._deactivation is not None:
+            return
         if not getattr(self, '_workspace_runtime_started', False):
             self._workspace_runtime_started = True
             def prepare_workspace():
+                from .sandbox_runtime_sync import ensure_local_runtime, WorkspaceRuntimeBusy
+                waiting = False
                 try:
-                    from .sandbox_runtime_sync import ensure_local_runtime
-                    result = ensure_local_runtime()
-                    if result.get('status') == 'updated' and not self._closed:
+                    while not self._closed and self._deactivation is None:
+                        try:
+                            result = ensure_local_runtime()
+                            break
+                        except WorkspaceRuntimeBusy:
+                            if not waiting and not getattr(self, '_memory_startup_failed', False):
+                                self.emit('status', text='Workspace busy · tools will update after the current operation')
+                            waiting = True
+                            time.sleep(5)
+                    else:
+                        self._workspace_runtime_started = False
+                        return
+                    if (result.get('status') == 'updated' or waiting) and not self._closed and not getattr(self, '_memory_startup_failed', False):
                         self.emit('status', text='Workspace tools updated · saved projects preserved')
                 except Exception as exc:
-                    if not self._closed:
+                    self._workspace_runtime_started = False
+                    if not self._closed and not getattr(self, '_memory_startup_failed', False):
                         self.emit('status', text='Workspace tools need attention: ' + str(exc))
             threading.Thread(target=prepare_workspace, name='Pandora workspace tools', daemon=True).start()
         if (self.current().get("live_speak") and not self.recording

@@ -99,15 +99,31 @@ def setup_command(store, identifier, disk_gib=32, *, platform_name=None):
 _INSTALLER_IDLE_SECONDS = 15.0
 
 
+def _installer_output_lines(stream):
+    """Read Windows pipe bytes without BufferedReader's line iterator.
+
+    A redirected WinPS/WSL stream can trigger a Python 3.13 buffered-reader
+    error. Keep byte framing here; _installer_line handles mixed encodings.
+    """
+    pending = b''
+    while chunk := os.read(stream.fileno(), 16384):
+        rows = (pending + chunk).split(b'\n')
+        pending = rows.pop()
+        for row in rows:
+            yield row + b'\n'
+    if pending:
+        yield pending
+
+
 def _run_installer(argv, env, progress):
     tail = deque(maxlen=20)
-    with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process:
         events = queue.SimpleQueue()
         def read_output():
             try:
-                for raw in process.stdout: events.put(('line', raw))
-            except OSError as error:
+                for raw in _installer_output_lines(process.stdout): events.put(('line', raw))
+            except (OSError, ValueError) as error:
                 events.put(('error', error))
             finally: events.put(('eof', None))
         reader = threading.Thread(target=read_output, name='WorkspaceInstallerOutput', daemon=True)
@@ -126,7 +142,12 @@ def _run_installer(argv, env, progress):
                 continue
             if kind == 'eof': ended = True
             elif kind == 'error':
-                tail.append('The installer output stream could not be read.')
+                if process.poll() is None:
+                    process.terminate()
+                    try: process.wait(timeout=10)
+                    except subprocess.TimeoutExpired: process.kill(); process.wait()
+                raise RuntimeError('The installer output stream could not be read. '
+                                   'Setup stopped; use Set up sandbox to resume.') from value
             else:
                 line = _installer_line(value)
                 if line:

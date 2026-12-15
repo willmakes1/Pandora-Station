@@ -10,7 +10,7 @@ Choose a model. Give it tools. See what it does.
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-3574b9)](docs/guide/Installation.md)
 [![Original code license](https://img.shields.io/badge/original%20code-0BSD-66717e)](LICENSE)
 
-[Download v1.0.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) · [Get started](docs/guide/Getting-Started.md) · [Documentation](docs/guide/Home.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki)
+[Download v1.1.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.1.0) · [Get started](docs/guide/Getting-Started.md) · [Documentation](docs/guide/Home.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki)
 
 </div>
 
@@ -20,7 +20,7 @@ Pandora Station combines local models, persistent memory and sandboxed tools in 
 
 **Harley is the starter agent.** Change the name, personality and model, or create separate agents for different work. Pandora Station provides the workspace; your profiles hold their identities, knowledge and projects.
 
-> **New in v1.0.0:** separate agents, private backups, a consolidated Settings workspace and richer project sites. [What's new →](docs/guide/Release-v1.0.0.md) Screenshots are real Windows application views with clean profiles or labeled sample data—not completed agent projects or benchmark scores.
+> **New in v1.1.0:** a simpler workspace, clearer recovery controls and more reliable agent backup/restore. [What's new →](docs/guide/Release-v1.1.0.md) Screenshots are real Windows application views with clean profiles or labeled sample data—not completed agent projects or benchmark scores.
 
 ## What you can do
 
@@ -39,20 +39,20 @@ Tools and models are separate components: install the capabilities you need. Out
 
 ### Downloads
 
-| Platform | v1.0.0 package | Launcher and guide |
+| Platform | v1.1.0 package | Launcher and guide |
 | --- | --- | --- |
-| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Windows-v1.0.0.zip) | Extract and run `Pandora.cmd`. [Windows installation](docs/guide/Installation.md) |
-| macOS · Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-macOS-v1.0.0.zip) | Native Python 3.12; `bash Pandora.command setup`. [Mac installation and compatibility](docs/guide/macOS.md) |
-| Developers | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Source-v1.0.0.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
+| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Windows-v1.1.0.zip) | Extract and run `Pandora.cmd`. [Windows installation](docs/guide/Installation.md) |
+| macOS · Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-macOS-v1.1.0.zip) | Native Python 3.12; `bash Pandora.command setup`. [Mac installation and compatibility](docs/guide/macOS.md) |
+| Developers | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Source-v1.1.0.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
 
 Follow [Getting Started](docs/guide/Getting-Started.md). Existing [v0.3.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) and [release notes](docs/guide/Release-v0.3.0.md) remain available. On Mac, Apple-silicon avatar rendering is verified; hosted Intel graphics could not run WebGL2. See the [platform checks and limits](docs/guide/macOS.md#supported-paths-and-current-limits).
 
 1. Open **Models → Setup**. Review the hardware recommendation, required software and download sizes before approving model files.
 2. In **Agent Config**, choose a compatible provider and installed model, then save. Start with the recommended hardware and context settings.
-3. Open the agent tab and choose **Activate**. Check **Settings → Activity**: activation enables its activity loop, which you can turn off for conversation-only use.
+3. Open the agent tab and send a short prompt. The model loads when needed. Enable **Settings → Activity → Run autonomous activity** if you want the agent to continue saved work between conversations.
 4. Send a small task. Follow it in **Kanban**, and use **VM Files** to inspect outputs. Code/file tools need the profile's sandbox installed first.
 
-No model weights are bundled. The sandbox artifact disk defaults to **32 GiB**; downloaded models use separate storage. CPU and low-memory configurations are available. llama.cpp, Ollama and supported Strata configurations have different architecture, vision and platform support—check the [installation guide](docs/guide/Installation.md) or [Mac capability table](docs/guide/macOS.md).
+No model weights are bundled. Memory caches use a **1 GiB minimum** and adapt to the host; existing profiles keep their saved allocations. The sandbox artifact disk defaults to **32 GiB**; downloaded models use separate storage. CPU and low-memory configurations are available. llama.cpp, Ollama and supported Strata configurations have different architecture, vision and platform support—check the [installation guide](docs/guide/Installation.md) or [Mac capability table](docs/guide/macOS.md).
 
 <details>
 <summary><strong>See model selection and optional creative tools</strong></summary>
@@ -95,7 +95,7 @@ A backup restores into a **new, inactive profile**. Set up its separate sandbox,
 
 ## Turn saved work into project sites
 
-The **Progress** and **Profile** buttons open matched local websites: ongoing work in one, selected completed work in the other. Saved tables, artifacts and verification records supply the content, so the agent does not spend extra turns maintaining HTML.
+The **Status Page** button opens local project updates. Its **Profile** link shows selected completed work. Saved tables, artifacts and verification records supply the content, so the agent does not spend extra turns maintaining HTML.
 
 <table>
 <tr><td width="50%"><a href="assets/docs/project-site-blueprint.png"><img src="assets/docs/project-site-blueprint.png" alt="Blueprint project site showing saved values and uncertainty ranges"></a></td><td width="50%"><a href="assets/docs/project-site-sculpture.png"><img src="assets/docs/project-site-sculpture.png" alt="Sculpture House project site showing an interactive relationship chart"></a></td></tr>
@@ -138,7 +138,7 @@ The ARC visual trial interface separates **Set up**, **Watch** and **Results**. 
 
 Local practice, offline rehearsal and online competition are distinct. Carried notes make a run a learning experiment; a separate vision observer makes it a composed system. Compare like-for-like protocols. No competition certification or benchmark score is claimed here. [Benchmarking guide →](docs/guide/ARC-Benchmarks.md)
 
-## What's new in v1.0.0
+## What's new in v1.1.0
 
 - Separate profiles, portable private backups and explicit sandbox restore/resume.
 - A consolidated Settings workspace, searchable controls and Basic/Advanced organization.
@@ -146,7 +146,7 @@ Local practice, offline rehearsal and online competition are distinct. Carried n
 - Broader native Mac setup paths and clearer capability checks for optional components.
 - More visible, editable and shareable Harness workflows.
 
-[Release notes and checks →](docs/guide/Release-v1.0.0.md) Software installation checks do not establish model inference quality or speed.
+[Release notes and checks →](docs/guide/Release-v1.1.0.md) Software installation checks do not establish model inference quality or speed.
 
 ## Documentation and contributing
 

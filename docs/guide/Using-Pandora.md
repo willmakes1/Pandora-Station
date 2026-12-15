@@ -6,7 +6,7 @@
 
 Use the packaged workspace for this example. It gives you a small file and a clear way to check whether the task succeeded.
 
-1. Select a compatible installed model in **Agent Config**, open **Harley** and click **Activate**.
+1. Select a compatible installed model in **Agent Config**, save settings and open the main agent tab.
 2. Paste the request below into the conversation and click **Send**.
 3. Follow the activity and tool results; open **Kanban** to inspect task progress and recorded evidence.
 4. Open **VM Files** to inspect the script and usage instructions. Check the three execution results against the expected values below.
@@ -47,7 +47,9 @@ Inspect the actual files and execution receipts. For a document, review the rend
 
 Use **Agent Config** for supported model and inference settings. A persona controls identity and style; it does not add model capabilities or change host-enforced tool permissions. Changes apply at their normal request or runtime-load boundary; some memory configuration changes require a restart. Saving settings does not itself download a model. See [model and runtime setup](Installation.md#choose-models-and-optional-capabilities) when changing backends.
 
-The **Memory** page controls local history and whether relevant memory enters replies. **Activate** enables the activity loop; review **Run autonomous activity** in **Settings → Activity** and turn it off for conversation-only use. Review its permissions and limits, with schedules and instructions under Advanced. Pandora Station has its own local knowledge graph. Optional automated email uses your own account; see setup below. Clearing the visible conversation does not wipe memory or project files; the separate wipe operation has its own confirmation and preservation choices.
+The **Memory** page controls local history and whether relevant memory enters replies. Enable **Settings → Activity → Run autonomous activity** to continue saved work automatically; leave it off for conversation only. Permissions, schedules and instructions stay in Activity. Optional email uses your own account. Clearing the visible conversation does not wipe saved memory or project files.
+
+For housekeeping, open **Memory → Advanced → Danger Zone**. **Clean up projects…** lets you review what to remove and preserve before confirming. **More recovery options** contains broader resets and conversation cleanup; each action explains its scope.
 
 ## Update a task while it runs
 

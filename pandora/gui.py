@@ -843,7 +843,10 @@ class MainWindow(QMainWindow):
         self.activate_harley_button.setToolTip(
             "Open the agent on the desktop, prepare cached conversation models, and enable idle self-assessment. "
             "Microphone capture is controlled separately.")
-        self.harley_controls.addWidget(self.activate_harley_button)
+        # Preserve lifecycle hooks for existing controllers and shortcuts while
+        # keeping duplicate lifecycle controls out of the main header.
+        self.activate_harley_button.setParent(self.harley_toolbar)
+        self.activate_harley_button.hide()
         # Keep the parked peer controller's attribute contract without exposing
         # its Mac-only controls in the local workspace UI.
         self.joint_work_button = button("Work together", self.joint_work_requested.emit, "quiet")
@@ -854,18 +857,18 @@ class MainWindow(QMainWindow):
         self.vm_files_button.setToolTip("Browse the agent’s saved VM files, save copies, or preview HTML in your browser.")
         self.harley_controls.addWidget(self.vm_files_button)
         from .website_catalog import SITES
-        self.site_buttons = {}
-        for key, title in (('status', 'Progress'), ('portfolio', 'Profile')):
-            control = button(title, lambda checked=False, key=key: self.open_project_site(key), 'quiet')
-            control.setToolTip(SITES[key]['purpose'] + '\nOpen the local site in your browser; nothing is published online.')
-            self.harley_controls.addWidget(control)
-            self.site_buttons[key] = control
+        self.status_page_button = button('Status Page', lambda: self.open_project_site('status'), 'quiet')
+        self.status_page_button.setToolTip(SITES['status']['purpose'] +
+            '\nOpen the local project site; use its Profile link for finished work. Nothing is published online.')
+        self.harley_controls.addWidget(self.status_page_button)
+        self.site_buttons = {'status': self.status_page_button}
         self.visual_trials_button = button("Trials", self.visual_trials_requested.emit, "quiet")
         self.visual_trials_button.setToolTip("Watch local visual-agent trials and compare cached models. Projects stay paused until you resume them.")
         self.harley_controls.addWidget(self.visual_trials_button)
         self.deactivate_harley_button = button("Deactivate", self.deactivate_harley_requested.emit, "quiet")
         self.deactivate_harley_button.setToolTip("Save this session, stop the microphone and idle activity, unload local models, and close Pandora.")
-        self.harley_controls.addWidget(self.deactivate_harley_button)
+        self.deactivate_harley_button.setParent(self.harley_toolbar)
+        self.deactivate_harley_button.hide()
         self.desktop_control_button = button('Agent Browser', kind='quiet')
         self.desktop_control_button.setCheckable(True)
         self.desktop_control_button.setToolTip('Open the dedicated Agent Browser monitor. Ctrl+Shift+B opens the same controls. Web access and autonomous interaction require their separate settings; Shift+Esc pauses browser actions.')
@@ -2146,7 +2149,7 @@ class MainWindow(QMainWindow):
         for title, field in (("Maximum generated tokens", self.agent_max_tokens), ("Thinking tokens · per decision", self.agent_reasoning_budget)):
             sampler_layout.addWidget(label(title, "muted"))
             sampler_layout.addWidget(field)
-        for card in (sampler, acceleration, devices, observer, specialist, connections):
+        for card in (acceleration, devices, observer, specialist, connections):
             self.agent_sections.add_card(card, advanced=True)
         from .limits_ui import LimitsPanel
         limits_card, limits_layout = panel()
@@ -2177,6 +2180,7 @@ class MainWindow(QMainWindow):
         ):
             self._add_slider(behavior_layout, self.persona_sliders, key, name, low, high, default)
         self._build_neural_card(self.agent_sections.advanced)
+        self.agent_sections.add_card(sampler, advanced=True)
         layout.addWidget(self.agent_sections, 1)
         self.agent_provider.currentIndexChanged.connect(self._agent_provider_changed)
         self.agent_model_variant.currentIndexChanged.connect(self._sync_agent_controls)

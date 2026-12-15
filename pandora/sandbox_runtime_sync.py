@@ -22,6 +22,10 @@ FILES = ('limits_policy.py', 'mini_harley_worker.py', 'workspace_registry.py',
 _LOCK = threading.Lock()
 _READY = set()
 
+
+class WorkspaceRuntimeBusy(RuntimeError):
+    """A live workspace operation temporarily owns the runtime update lock."""
+
 # This fixed operator program accepts only the eight named runtime modules and
 # the existing fixed entry script. Nothing beneath /work, /data or /srv changes.
 _GUEST_SYNC = r'''
@@ -151,7 +155,7 @@ def ensure_local_runtime(config_path=None):
             raise RuntimeError('Workspace runtime update did not return a valid receipt; no task dispatched.') from None
         if receipt.get('ok') is not True:
             if receipt.get('reason') == 'busy':
-                raise RuntimeError('Workspace runtime update is waiting for an existing sandbox operation to finish. Retry after it completes; no task was dispatched.')
+                raise WorkspaceRuntimeBusy('Workspace runtime update is waiting for an existing sandbox operation to finish. Retry after it completes; no task was dispatched.')
             raise RuntimeError('Workspace runtime update was not verified; no task dispatched.')
         _READY.add(identity)
         return {'status': 'updated' if receipt.get('updated') else 'current', 'files': receipt.get('files')}

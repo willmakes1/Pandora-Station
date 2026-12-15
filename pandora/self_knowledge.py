@@ -446,7 +446,8 @@ def architecture_cards(settings):
         ('ram-graph-checkpoints', 'RAM knowledge graph and durable checkpoints',
          'When memory_ram_enabled is true, the complete Kuzu schema, nodes and relationships are loaded '
          'into an in-memory database using the public Parquet IMPORT/EXPORT interface. The configured '
-         'memory_buffer_pool_mib is a maximum, default 16384 MiB, not a 2 GiB cap or reserved allocation. '
+         'memory_buffer_pool_mib is a maximum, public default 1024 MiB; saved user settings can select larger budgets. '
+         'It is not a reserved allocation or a limit on the graph itself. '
          'Committed changes stay in RAM until a dirty checkpoint, normally every 60 seconds, before '
          'mutating external VM tools, or on clean shutdown. Read-only tools do not force checkpoints. '
          'A process or power failure can lose changes since the last successful checkpoint. Checkpoints '
