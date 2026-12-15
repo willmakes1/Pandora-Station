@@ -2825,5 +2825,14 @@
   "unclassified_runtime_sources": [],
   "different_or_missing": [],
   "undeclared_local_imports": [],
-  "passed": true
+  "passed": true,
+  "documentation_dependencies": {
+    "examples": [
+      {
+        "source": "docs/examples/research-phases.pandora-harness.json",
+        "target": "app/docs/examples/research-phases.pandora-harness.json",
+        "sha256": "77270d33fc762f06c5ceaea72ecd22e3293fce6ffe4b073535dd3ca550b463e6"
+      }
+    ]
+  }
 }
