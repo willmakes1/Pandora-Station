@@ -8,6 +8,7 @@ A clearer workspace and more reliable private-agent recovery. Your existing agen
 - **Focused settings:** a compact Danger Zone for cleanup and recovery, a cleaner agent manager, and generation tuning grouped at the bottom of Advanced.
 - **Memory on the receiving machine:** fresh and imported profiles use host-sized caches with a 1 GiB minimum. Existing saved allocations are preserved.
 - **Recovery and portability:** clearer startup errors, safer workspace recovery and tighter separation between portable agent data and machine-specific VM/runtime files.
+- **Tool-call recovery:** malformed structured output can use the existing single correction attempt instead of ending the request immediately. Invalid calls still cannot execute.
 
 The starter profile is neutral and inactive until you use it. Optional speech, online accounts and model weights are not supplied. The sandbox artifact capacity defaults to 32 GiB; system software and model caches need additional storage.
 
@@ -29,6 +30,12 @@ A private `.pandora-agent` backup imports as a new inactive agent. Review its na
 
 ## Validation and limits
 
-This candidate is awaiting its final Windows recovery and hosted Mac checks. No test result is implied by the changes listed above. Publication must wait for those checks and the final package privacy/hash audit.
+The v1.1 runtime code passed hosted Windows desktop/avatar, Apple-silicon Cocoa/avatar and Intel Cocoa core checks, plus both cross-platform archive portability checks. The recovery and tool-routing regression suites passed with isolated profile data.
+
+A separate clean Windows profile also completed a small end-to-end check with a cached Qwen3.5-9B model: generate a valid tool call, run Python in a newly installed WSL2 sandbox, verify the saved artifact, persist the result in Kuzu and reopen it. This was a functional smoke check, not a speed or model-quality benchmark. Its default-agent backup also passed export/import verification.
+
+A separate Windows private-agent backup was restored into a new profile and VM. Host files, the graph checkpoint and every restored sandbox file were verified before a new sandbox execution check. The original profile and workspace stayed unchanged. Private archives and their contents are not release assets.
+
+The hosted Intel Mac also installed a real Lima VM, passed Python/Blender/CAD/slicer/document capability checks, restored the graph and saved binary/source/session files, verified the instance and runtime update, and removed its disposable VM and profiles. This used a 32 GiB artifact allowance plus 16 GiB for system software, with no model inference. [Hosted check results](https://github.com/willmakes1/Pandora-Station/actions/runs/49445248788).
 
 The existing Mac platform limits remain: Windows Strata/CUDA runtimes are not Mac backends; use supported native Ollama or llama.cpp. Hosted Intel graphics previously could not provide WebGL2 avatar rendering. ARM Linux tool checks do not establish Apple-silicon VZ/Lima restoration. Software and recovery checks do not establish model quality, inference speed, microphone permissions or print quality. [Mac capabilities and evidence](macOS.md#supported-paths-and-current-limits).

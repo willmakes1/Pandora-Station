@@ -823,6 +823,16 @@ class ConversationControllerMixin:
                                          and partial_fields(raw).get('operation') in SOURCE_OPERATIONS)):
                                 failed_operation = operation or partial_fields(raw).get('operation')
                                 raise IncompleteToolGeneration(selected, failed_operation, raw, exc) from exc
+                            if getattr(exc, 'failure_kind', None) == 'response_format':
+                                # A provider may reject the complete public object before
+                                # yielding tool bytes. Use the same bounded correction as
+                                # parser rejection; never replay rejected content or relax
+                                # the selected action, operation, schema or reference checks.
+                                from .generation_diagnostics import validation_summary
+                                detail = validation_summary(getattr(exc, 'response_validation', None), {})
+                                raise ConversationToolError(
+                                    'Provider rejected the tool arguments; no action was emitted. Validation: '
+                                    + json.dumps(detail, separators=(',', ':'))) from exc
                             raise
                         finally:
                             close = getattr(stream, 'close', None)

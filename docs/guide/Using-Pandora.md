@@ -77,6 +77,6 @@ Configure your own SMTP account in **Email setup…**, check the connection, the
 
 Enable optional speech only after setting up its software and approving the voice and recognition models. No personal recordings are supplied with a fresh release. Image and mesh generation similarly require compatible local models and runtime software.
 
-Use the red diamond tray controls when needed. **Sleep** pauses inference while keeping models loaded. **Deactivate** unloads them and closes the app. For visual trials, use the trial window's pause and stop controls; project work resumes only when requested.
+Use the red diamond tray controls when needed. **Sleep** pauses inference while keeping models loaded. **Stop** unloads them and closes the app. For visual trials, use the trial window's pause and stop controls; project work resumes only when requested.
 
 Next: [practical workflows](Workflows.md), [Harness quickstart](Harness-Quickstart.md), or [ARC benchmarks](ARC-Benchmarks.md).

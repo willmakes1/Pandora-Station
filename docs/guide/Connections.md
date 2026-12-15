@@ -52,6 +52,6 @@ Monolithic JSON is limited to 16 MiB and each JSONL record to 1 MiB. Searches re
 
 ## After importing an agent
 
-Reconnect accounts and review allowed sites before resuming saved work. An archive or Harness package does not grant internet or email permission. Review **Settings → Activity** separately: clearing an import pause follows the current Activity settings, and **Activate** enables the activity loop.
+Reconnect accounts and review allowed sites before resuming saved work. An archive or Harness package does not grant internet or email permission. Review **Settings → Activity** separately: clearing an import pause follows the current Activity settings; enable **Run autonomous activity** only if you want independent background work.
 
 [Guide home](Home.md) · [Research example](Workflows.md#research-a-comparison) · [Agent backups](Agent-Profiles.md)

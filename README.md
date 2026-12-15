@@ -45,7 +45,7 @@ Tools and models are separate components: install the capabilities you need. Out
 | macOS · Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-macOS-v1.1.0.zip) | Native Python 3.12; `bash Pandora.command setup`. [Mac installation and compatibility](docs/guide/macOS.md) |
 | Developers | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Source-v1.1.0.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
 
-Follow [Getting Started](docs/guide/Getting-Started.md). Existing [v0.3.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) and [release notes](docs/guide/Release-v0.3.0.md) remain available. On Mac, Apple-silicon avatar rendering is verified; hosted Intel graphics could not run WebGL2. See the [platform checks and limits](docs/guide/macOS.md#supported-paths-and-current-limits).
+Follow [Getting Started](docs/guide/Getting-Started.md). Previous [v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) and [release notes](docs/guide/Release-v1.0.0.md) remain available. On Mac, Apple-silicon avatar rendering is verified; hosted Intel graphics could not run WebGL2. See the [platform checks and limits](docs/guide/macOS.md#supported-paths-and-current-limits).
 
 1. Open **Models → Setup**. Review the hardware recommendation, required software and download sizes before approving model files.
 2. In **Agent Config**, choose a compatible provider and installed model, then save. Start with the recommended hardware and context settings.

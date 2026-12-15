@@ -1,6 +1,6 @@
 # Installation
 
-Choose the **Pandora Station v1.1.0** package for your platform, then follow [Getting started](Getting-Started.md). Model weights are separate downloads. [Earlier v0.3.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) remain available at their existing links.
+Choose the **Pandora Station v1.1.0** package for your platform, then follow [Getting started](Getting-Started.md). Model weights are separate downloads. [Earlier v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) remain available at their existing links.
 
 | Platform | Package and setup |
 | --- | --- |
@@ -17,7 +17,7 @@ Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/
 3. Run **Pandora.cmd** and choose **Install Pandora Station and its workspace**. Review and accept the software terms and proposed downloads.
 4. If prompted to enable WSL, use **Enable WSL** in the launcher. Windows may request administrator approval and a reboot. Afterwards, choose **Repair an installation**.
 5. Open Pandora Station from its desktop shortcut. Open **Models → Setup** to review detected hardware, recommended settings and exact download sizes. Approve the models you want.
-6. Choose a compatible cached reasoning model in **Agent Config**, then open your agent's workspace and click **Activate**. Send a short question to check that it responds, then try [your first task](Using-Pandora.md#complete-a-first-task).
+6. Choose a compatible cached reasoning model in **Agent Config**, then open your agent's workspace and send a short question. The model loads when needed. Then try [your first task](Using-Pandora.md#complete-a-first-task).
 
 **Harley** is the workspace name for the HarleyQwen starter template. You can change its name and persona and choose other supported models. The workspace name does not determine which model is loaded.
 
@@ -71,7 +71,7 @@ A **model** supplies the weights used for inference; a **runtime** is the softwa
 | Image or mesh generation | The feature's own compatible models and runtime dependencies, installed separately from the reasoning model. |
 | ARC trials | The optional game environment and a compatible vision setup. Offline modes need cached games; online mode has separate service requirements in [ARC Benchmarks](ARC-Benchmarks.md). |
 
-Selecting a model or saving settings does not download weights. Review any separate runtime-conversion approval and disk estimate. Cached model inference runs locally; explicitly enabled web, messaging and online benchmark features can use the network. Independent activity starts disabled, but **Activate** enables it; review **Settings → Activity** for conversation-only use.
+Selecting a model or saving settings does not download weights. Review any separate runtime-conversion approval and disk estimate. Cached model inference runs locally; explicitly enabled web, messaging and online benchmark features can use the network. Independent activity starts disabled. Enable **Settings → Activity → Run autonomous activity** for background work, or leave it off for conversation only.
 
 ## Run from source
 
