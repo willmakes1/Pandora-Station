@@ -4,7 +4,7 @@ The desktop app runs natively on **macOS 13 Ventura or newer**, on Apple Silicon
 
 ## Install
 
-1. Download the [v1.1.0 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-macOS-v1.1.0.zip), or clone the repository. Extract it into a writable local folder and keep that folder for the application and its Python environments. New agent profiles live under `~/Library/Application Support/PandoraStation/profiles`; existing installations retain their original `user_data` folder. [Earlier v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) remain available.
+1. Download the [v1.2.0 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-macOS-v1.2.0.zip), or clone the repository. Extract it into a writable local folder and keep that folder for the application and its Python environments. New agent profiles live under `~/Library/Application Support/PandoraStation/profiles`; existing installations retain their original `user_data` folder. [Earlier v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) remain available.
 2. Install native **Python 3.12** from [python.org](https://www.python.org/downloads/macos/). Python 3.11 is also supported. With [Homebrew](https://brew.sh), `brew install python@3.12` works. On Intel, install Apple's Command Line Tools with `xcode-select --install`; the pinned JavaScript engine builds from source there.
 3. Open Terminal in the extracted folder and run:
 

@@ -1,64 +1,112 @@
-# Work with the Harness
+# Build and edit workflows
 
-The **Harness** is the code, instructions, tool contracts and saved workflows around the model. **Kanban** makes much of it visible. You can inspect how work is organized without changing it.
+Use **Kanban** to follow your agent's work, inspect its Harness, or build a reusable sequence of tools. Start with one saved file and one operation; add branching after the first run works.
 
-![Core Harness map and its selected-node controls](../../assets/docs/harness.png)
+![Kanban Harness editor with a selected node and its controls](../../assets/docs/harness.png)
 
-*Actual interface with demonstration data. The selected node exposes its supported settings; the image does not show a completed agent task.*
+*Actual interface with demonstration data. This screenshot shows the core map, not a completed agent project.*
 
-## Start with the right view
+## Three things you can see in Kanban
 
-| View | What you can do |
-| --- | --- |
-| Task board | Inspect queued, active and completed work; edit priorities, dependencies and status. |
-| **Core map** | Follow installed stages such as memory, reasoning, validation and self-assessment; edit supported controls. Core connections describe application code. |
-| **New workflow** | Build an executable graph from registered operations, branches and checkpoints. |
-| **Prompts & schemas** | Find registered instructions and contracts, inspect their origin, and edit eligible overrides. |
+| Area | Purpose | What an edit changes |
+| --- | --- | --- |
+| **Board** | Tasks in Queued, In progress and Completed. | Goals, priorities, dependencies and status. Moving a card does not execute work. |
+| **Core map** | Installed stages around the model: memory, reasoning, validation, tools and assessment. | Declared settings and eligible prompts. Its connections describe application code and cannot be rewired here. |
+| **Workflows** | Saved, executable sequences of registered tools. | Nodes, input bindings, branches and checkpoints for future runs. |
 
-Use **Basic** for the task board and **Advanced** for the editor. **Show tasks**, the dividers, zoom controls and **Fit** adjust the view; they do not change the workflow.
+Choose **Basic** for records and **Advanced** for the **Node editor** and **Prompts & schemas**. In Advanced, **Show tasks** brings the board above the editor. Drag the dividers, or hide **Blocks** and **Details**, to give the canvas more room. These controls only change the view.
 
-## Inspect a task
+## First workflow: inspect a saved file
 
-1. Select its card and read **Overview** for the goal, status and recorded evidence.
-2. Open **Record** when you need the saved fields; paging this view does not change model context.
-3. Use **Edit** to change the task. **Focus next** requests it at the next assessment boundary.
-4. Use **History…** to review revisions. Archive work you want retained but excluded from automatic resumption.
+This small example reads an existing artifact and stops for review. It needs a working sandbox and a real file under `/data`; use **VM Files** to find one. It does not create the file.
 
-Moving a card to Completed does not run checks. A file path, execution result and your own review are more informative than the label alone.
+1. Open **Kanban → New workflow**. Give it a short title, such as `Inspect an output`.
+2. In **Blocks**, search for **Inspect artifact** (`inspect_artifact`). Double-click it or drag it onto the canvas.
+3. Select the node. In **Details**, set `path` to your existing artifact's sandbox path. Keep **Start here** checked for this first node.
+4. Add a **Checkpoint**. Give it a description such as `Review the saved-file result`.
+5. Drag from the operation's **next** output to the checkpoint's input.
+6. Open **Settings…**. Keep **Managed by → User** while learning. Set **Lifecycle → Active**, then close Settings with **OK**.
+7. Click **Save**. Saving validates the graph and tool fields; wait for the saved confirmation.
+8. Switch to **Basic → Workflows**, select the workflow, then **Run**. Leave **Task → Standalone run**. This fixed-path version needs no linked inputs; the run dialog's **Basic** view says so.
+9. Open **Runs**, select the resulting record and inspect **Overview**, **Record** or **Open**. Check the actual result and path.
 
-## Make a small workflow change
-
-For a saved workflow, use **Make copy** to create a draft before experimenting. Open the copy, inspect each operation's fields and connect supported ports. Keep the first version small: one operation, one check, then a checkpoint.
+The final checkpoint completes this graph. A checkpoint with an outgoing connection pauses the run; select that run and use **Run** again to continue after it. Saving or activating a definition never starts it automatically.
 
 ```mermaid
 flowchart LR
-    I[Task inputs] --> T[Registered operation]
-    T --> B{Inspect its result}
-    B -->|Expected result| C[Checkpoint]
-    B -->|Needs attention| R[Record error or revise]
+    F[Existing sandbox file] --> O[Inspect artifact]
+    O --> C[Checkpoint]
+    C --> R[Review saved result in Runs]
+    style O fill:#193b58,stroke:#61a9ed,color:#fff
+    style C fill:#4a381b,stroke:#e8b960,color:#fff
 ```
 
-This is a workflow pattern, not a ready-made executable graph. Choose real registered operations and bind their required inputs. **Save** stores a definition; **Run** executes an eligible saved workflow through the normal permission checks.
+## Reuse it with different inputs
 
-For core settings, select the relevant node and inspect its editable properties. Use **Prompts** or **Prompts & schemas** for an instruction change, review **Changes from default**, then **Save changes**. Read-only items remain fixed. Running trials and workflows keep their recorded snapshots; changes do not rewrite them halfway through.
+Replace a fixed parameter with an input link so the same workflow can inspect different files:
 
-## Share a capability
+1. Edit the workflow and select its operation.
+2. Under **Inputs from prior steps**, click **Add link**.
+3. Set **Parameter → path**, **Source → Run input**, **JSON pointer → /artifact**, **Format → Value**. The Step field is unused for a run input.
+4. **Save**. On the next **Run**, the dialog's **Basic** view shows an **Artifact** field. Enter your real file path. The suggested value comes from the saved node; review it before running.
 
-1. Open **Kanban → Export…**.
-2. Select only the workflows, skills, eligible templates and supported settings you want to share. Read each item's actual content.
-3. Add a minimum context requirement only if your package genuinely needs one.
-4. Check **I reviewed the selected content and proposed changes**, then **Export selected**.
-5. On the other installation, open **Kanban → Import…** and choose the `.pandora-harness.json` file.
-6. Inspect **Compatibility & runtime**, proposed changes and any conflicts. Select compatible items, confirm review and choose **Import selected**.
+**Advanced** keeps the full input object available. The same value looks like this there:
 
-Imported settings or templates may wait for a safe boundary; check **Pending changes** in Kanban. A package does not run tasks, download dependencies, grant web access or install a missing host tool. New learned skills start disabled. Conflicting definitions are preserved for review.
+```json
+{"artifact":"/data/example/results.json"}
+```
 
-Harness exports exclude model weights, device assignments, persona and project memories. Custom instructions and code can still contain personal text—review the selection before sharing. Use an [agent backup](Agent-Profiles.md) when you want the agent's saved work too.
+The linked value replaces the fixed path at execution. For output from an earlier operation, choose **Source → Step result**, select that step, then enter a pointer into its saved receipt. Inspect a real receipt first; the editor cannot guess its structure.
 
-## Let the agent manage its own workflows
+Basic uses the registered tool's field types: text, numbers, choices and booleans use compact controls; arrays and objects use multiline JSON. Nested bindings also stay as JSON so their structure is preserved. Additional fields entered in Advanced survive switching views. A binding to the whole input object opens Advanced directly. Input errors identify the consuming step and input path; the ordinary tool and reference checks still apply.
 
-Origin labels distinguish built-in, imported, user-created and agent-created records. **Managed by** controls who can edit them. Agent-created workflows are agent-editable by default; other workflows remain user-managed unless you explicitly grant **Shared** or **Agent** access in their settings. A grant to edit does not bypass execution permissions.
+| Setting | Meaning |
+| --- | --- |
+| JSON pointer | A location in an object, such as `/artifact` or `/result/id`. Empty means the whole object. |
+| **Value** | Keeps the original type: text, number, array or object. |
+| **JSON text** | Serializes an object into text for a tool parameter that expects a JSON string. |
 
-For exact contracts, phase handoffs, working memory and validation behavior, continue to the [Harness reference](Harness.md).
+Missing required inputs stop the step. Unchecking an input leaves it out; it does not make a required binding optional. Links do not evaluate Python or expressions, and they do not generate missing information. Complex requests can still require structured JSON; the form does not replace the tool contract.
 
-[Guide home](Home.md) · [Practical workflows](Workflows.md) · [ARC benchmarks](ARC-Benchmarks.md)
+## Add decisions and review points
+
+An **operation** runs one registered tool. A **branch** compares a saved operation receipt. A **checkpoint** saves the position and yields control.
+
+For a branch, set **source** to an earlier operation, **pointer** to the receipt field, and **operator** to `equals`, `not_equals`, `exists` or `truthy`. Equality comparisons also need a JSON **value**. Wire both **true** and **false** outputs.
+
+```mermaid
+flowchart LR
+    A[Read saved result] --> B{Field meets criterion?}
+    B -->|true| C[Next operation]
+    B -->|false| D[Checkpoint: review missing evidence]
+    C --> E[Checkpoint: review output]
+    style B fill:#44233f,stroke:#d789c8,color:#fff
+    style D fill:#4a381b,stroke:#e8b960,color:#fff
+    style E fill:#4a381b,stroke:#e8b960,color:#fff
+```
+
+This diagram is a pattern: choose fields from your actual receipts. A tool failure stops the run before a later branch; a branch is not an exception handler. Each output port takes one connection, every node must be reachable, and every repeating path must include a checkpoint. Nested Harness/action-sequence blocks are not supported.
+
+## Guidance, files and ownership
+
+| Control | Use it for |
+| --- | --- |
+| Workflow **Phase…** | Optional reusable guidance and completion criteria. These describe how to use the workflow; they do not add a model call or force phase switching. |
+| **Settings… → Resources** | Declare extra sandbox files or folders the workflow needs, using `/work/…` or `/data/…` paths. Removing a declaration does not delete a file. See [sharing](Sharing.md) for packaging the actual files. |
+| **Settings… → Managed by** | User keeps agent edits locked. Shared or the agent's name grants that agent permission to edit this definition. Execution permissions remain separate. |
+| **Settings… → Lifecycle** | Draft for work in progress, Active for new runs, Archived to retain a definition without starting new runs. |
+
+**More → Phase starters…** opens reusable drafts. The research phase starters accept a `request` object, execute one request and checkpoint. Other starters can include several operations and review points. Inspect their input links before running: a starter is a recipe to configure, not an automatic end-to-end project.
+
+Agent-created workflows use the same graph validation and revision history. They are agent-managed by default; imported and user-created definitions remain user-managed unless you grant access. Origin and management are separate labels.
+
+## Save, review and share
+
+- **Save** validates and persists the draft. **Reset draft** discards edits back to the last saved definition. Settings and Phase dialogs still require the editor's final Save.
+- **Make copy** creates a linked draft without changing the original. **History…** shows revisions; restoring creates a new draft. Existing runs keep their saved workflow revision.
+- **Runs** contains execution receipts. A linked task must already be in progress; choosing it in **Workflow inputs** does not change the agenda. Visual trials and manual workflow runs cannot run simultaneously through this control.
+- **Share → Export Harness…** shares reusable definitions and supported tuning. **Share → Export project as example…** can also carry project files and supporting material. Follow [Share your work](Sharing.md) to choose the right package.
+
+For core instructions, open **Advanced → Prompts & schemas**. Select an editable entry, review **Changes from default**, then **Save changes**. Read-only entries remain fixed. Use **More → Pending changes** for changes waiting on a safe boundary. Existing trials retain their frozen prompt snapshots.
+
+[Three project examples](Project-Examples.md) · [Everyday projects](Workflows.md) · [Limits & context](Limits-and-Context.md) · [Harness reference](Harness.md) · [Guide home](Home.md)

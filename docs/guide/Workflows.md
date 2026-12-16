@@ -1,63 +1,105 @@
-# Practical workflows
+# Work on a project
 
-These are prompts to try, not demonstrations of completed agent work. Use a compatible local model and install the sandbox before asking it to execute Python, Blender or document tools. Start with one deliverable and inspect it before expanding the project.
+An explicit build-and-check request is saved before the first tool-selection
+call when the agenda is empty. Its exact goal appears in Kanban even if the
+model's next call fails. Existing agendas and paused work are preserved. Saving
+a task does not turn on automatic Activity.
 
-## Build a small tool
+Give the agent a clear result to produce, let it use the available tools, and review the saved output. You can do this from the normal prompt view; a custom node graph is useful when you want to repeat or share a particular process.
 
-> Create a Python command-line tool named temperature.py that converts Celsius to Fahrenheit. Save the source and a short usage guide in the workspace. Run it with 0, 100 and -40 degrees Celsius, then report the actual outputs and saved paths. Work offline.
+For complete walkthroughs, see [three project examples](Project-Examples.md). To build a reusable graph, use the [workflow editor tutorial](Harness-Quickstart.md).
 
-Open **VM Files → Source code · /work** to inspect the script and **Artifacts · /data** for exported outputs. The three answers should be **32, 212 and -40**. Ask for the execution result if the agent only reports that it wrote the code.
+## 1. Define a result the agent can check
 
-Once that works, extend the same project with input validation or a small graphical interface. Use **Queue update** to add a clarification while a normal task is running; it is picked up at a decision boundary.
+Keep the request short, but include the input, deliverable, constraints and completion checks. For example:
 
-## Turn data into a workbook and report
+> Use the attached CSV to create an editable workbook with a data sheet, summary formulas and a chart. Preserve the source data and mark missing values. Recalculate and inspect the saved workbook, then make a two-page PDF summary and check its rendered pages. Return the saved paths and any unresolved issues. Work offline.
 
-Attach a small CSV with **File**, then try:
+Use **File** in the prompt view to attach project inputs. Install the sandbox and relevant runtimes before requesting execution. A compatible local model handles the reasoning; document, code and design tools do the corresponding work.
 
-> Use the attached CSV to create an editable XLSX workbook with a clean data sheet, summary formulas and a chart. Preserve the original data. Recalculate the workbook and inspect the saved results for formula errors. Make a two-page PDF explaining the summary, render it for review, and give me the saved paths. Mark missing values clearly; do not invent data.
+| Useful detail | Example |
+| --- | --- |
+| Input | Attached CSV; an existing source file; selected project data. |
+| Deliverable | Editable workbook and PDF; runnable app; Blender source and STL. |
+| Constraints | Offline; preserve source files; dimensions; allowed websites. |
+| Checks | Reopen the output; recalculate formulas; run representative inputs; inspect renders. |
 
-The sandbox document tools support PDF, DOCX, XLSX and PPTX creation, inspection and page rendering. Spreadsheet calculation uses the installed office runtime. A workbook containing formulas is not necessarily a recalculated workbook: inspect its saved values as well as the formulas. For PDFs or slides, inspect rendered pages for clipping, tiny text and missing images.
+For research, [enable the required sources](Connections.md) first. Ask for source URLs, observation dates, comparable fields and explicit uncertainty. Missing or blocked evidence should remain visible in the result.
 
-You can later ask for a slide deck using the same saved data. Reusing the source is preferable to asking the model to reconstruct numbers from prose.
+## 2. Follow the same task
 
-## Design a small CAD part
+Open **Kanban → Basic → Board**. Select the task to read **Overview**. **Record** shows its stored fields in pages; changing pages does not add text to the model's context.
 
-> Design a desktop organizer within an 80 × 50 × 12 mm envelope. Save an editable Blender or CAD source and an STL. Check dimensions and mesh validity, then render the saved design from useful views. If a concept image would help and image generation is available, use it as a design reference. Explain what you verified and what remains uncertain. Do not slice or send it to a printer.
+Use **Edit → Brief** for the goal interpretation, current milestone, constraints
+and next step. The milestone is a small outcome; the next step is the action
+that advances or checks it. **Edit → Checks** records completion criteria. The
+task's **Checklist** view shows linked evidence alongside the agent's assessments.
+A task can retain its files and evidence while its plan changes.
 
-Image generation is optional and separate from geometry creation. A concept image is a reference, not an STL. A successful render shows appearance, not printability.
-
-Ask for dimensions, mesh checks and a reopen/readback of the saved files. Before slicing, provide the actual printer, nozzle and material. Review clearances, strength and fabrication assumptions yourself; mesh validation cannot establish every physical property.
-
-For an existing part, attach the file rather than asking the agent to recreate it from a screenshot. For design iteration, ask it to compare matching camera views and save each meaningful revision.
-
-## Research a comparison
-
-First [enable the required sources](Connections.md). For example:
-
-> Compare up to five compact desktop 3D printers for PLA and PETG within a $500 purchase budget. Use current, accessible sources. Save each product's price, build volume, relevant capabilities, source URL and observation date in a comparison table. Separate published specifications from your judgment. Rank them against these priorities: reliability, usable build area and total cost. Show missing evidence, uncertainty and how changing the priorities affects the ranking. Do not buy anything.
-
-This needs more than a search-result summary. Useful output contains comparable records, evidence links, explicit criteria and uncertainty. If a source is blocked, the result should say so. An inaccessible page is not a zero price, a failed product or permission to invent its details.
-
-The research tools can save structured records, retrieve selected pages, perform numerical comparisons and carry compact references between phases. The model still has to judge relevance and evidence quality; the tools do not prove its conclusion.
+The task's **Overview → Progress** keeps its current focus, next step, saved
+checkpoint and open issues above the detailed goal. Check counts are authored
+assessments, not a percentage of project completion. A recent linked receipt is
+shown when it is in the loaded activity page; use **Checklist** for the saved
+evidence even when that receipt is no longer on the page.
 
 ```mermaid
 flowchart LR
-    D[Discover candidates] --> E[Save sources and observations]
-    E --> C[Compare like-for-like values]
-    C --> J[Rank with explicit criteria]
-    J --> V[Review uncertainty and sensitivity]
-    V --> O[Report with source links]
-    V -->|Missing evidence| E
+    P[Prompt + inputs] --> T[Task brief and checks]
+    T --> W[Work with tools]
+    W --> E[Saved outputs and receipts]
+    E --> R{Checks satisfied?}
+    R -->|No| V[Revise the same project]
+    V --> C[Save next step and checkpoint]
+    C --> W
+    R -->|Yes| F[Review and share]
+    style T fill:#193b58,stroke:#61a9ed,color:#fff
+    style R fill:#44233f,stroke:#d789c8,color:#fff
 ```
 
-These phases are optional reusable patterns. Ordinary tasks and ARC trials do not automatically adopt this research sequence.
+*A practical project cycle, not a mandatory graph imposed on every task.*
 
-## Follow and present the work
+The agent can choose small milestones, work toward one, check the saved result,
+revise it and record what comes next. Keep the same task through these iterations.
+An ordinary brief update does not need a new executable workflow; **Phase…**
+adds a handoff when a saved workflow and checkpoint are useful. A checkpoint
+revision counts saved edits, not attempts or successful iterations.
 
-**Kanban** shows task state and receipts. **Images** collects supported saved project images. **Progress** and **Profile** open local websites built from saved project records and publication entries. The profile collection is for selected completed work; an empty collection is normal for a new agent.
+While normal agent work is running, **Queue update** adds a clarification for a safe decision boundary. Use it to refine the existing goal rather than sending another “start a new project” request. **Focus next** makes a selected task the preference for the next assessment; it does not interrupt inference.
 
-The sites can show supported images, documents, tables, charts and 3D artifacts. They do not turn an unverified file into a verified result or publish anything to the internet. Change their shared theme in **Settings → Workspace**; Blueprint remains the default.
+The **Phase…** action on a task records its current goal, compact summary, references, open questions and next step. It can link to an Active saved workflow. Saving that handoff does not immediately start the workflow or replace the current agenda.
 
-If the task stops early, inspect its last receipt before starting another project. A missing model, blocked source and failed verification need different fixes. Preserve useful saved work and ask for the next concrete step in the existing project.
+The header's right side retains the latest work-status summary: Working,
+Paused, Needs attention or Turn finished, with the last successful step and
+next action when reported. **Turn finished** means the response ended, not that
+the project passed its checks. Its shortcut opens the relevant view; it does
+not automatically retry a failed tool or resume work. Hover over the compact
+summary for full details, including the last successful step. Routine
+notifications remain in the bottom status bar.
 
-[Guide home](Home.md) · [Daily controls](Using-Pandora.md) · [Harness quickstart](Harness-Quickstart.md)
+## 3. Check the actual result
+
+Open **VM Files** for saved files and **Kanban → Runs** for recorded executions. A status label or a claim in chat is only part of the evidence.
+
+| Work | What to inspect |
+| --- | --- |
+| Code or app | Saved source, actual run output, representative tests and a working preview where supported. |
+| Spreadsheet | Formulas **and** recalculated saved values; missing data and formula errors. |
+| PDF or slides | Rendered pages for clipped text, tiny labels and missing images. |
+| CAD or 3D | Editable source, dimensions, mesh checks and renders of the saved revision. Appearance alone does not establish printability. |
+| Research | Accessible sources, dates, comparable records, uncertainty and the criteria behind the conclusion. |
+
+If progress stalls, open the last receipt before creating another project. A blocked source, unavailable runtime and failed output check need different responses. Ask for the next concrete step in the existing task, keeping useful saved work.
+
+## 4. Present the work
+
+**Status Page** in the main header opens the local project website. Supported saved records and publication entries supply its content, so the agent does not need to hand-edit HTML for every update. **Images** collects supported project images.
+
+The sites can display images, documents, tables, charts and 3D artifacts. The completed-work collection starts empty for a new agent. These local pages do not publish files to the internet or verify their quality. The shared theme is selected in **Settings → Workspace**; Blueprint is the default.
+
+## 5. Reuse what worked
+
+Use **Kanban → Share** when a project or workflow is ready to pass to someone else. [Share your work](Sharing.md) explains reusable Harness packages, full project examples and what recipients must configure. Use [agent backups](Agent-Profiles.md) to move a whole agent's saved state.
+
+For a new task, reuse relevant methods and files deliberately. **Archive** retains history and excludes a task from automatic resumption; it is not a file wipe. **History…** preserves revisions so edits can be reviewed without erasing the run evidence.
+
+[Three project examples](Project-Examples.md) · [Workflow editor](Harness-Quickstart.md) · [Daily controls](Using-Pandora.md) · [Guide home](Home.md)

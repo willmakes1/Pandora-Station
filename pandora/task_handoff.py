@@ -78,6 +78,21 @@ def validate_task_handoff(payload):
     vm_session = payload['evidence'].get('workspace_session_id')
     if vm_session is not None and _session(vm_session) is None:
         raise ValueError('Invalid saved workspace identity.')
+    from .project_contract import relative_path
+    coding = payload['evidence'].get('coding_projects', [])
+    if not isinstance(coding, list) or len(coding) > 8:
+        raise ValueError('Invalid saved coding-project observations.')
+    for project in coding:
+        if (not isinstance(project, dict) or project.get('goal_completion_verified') is not False
+                or _session(project.get('session_id')) is None
+                or project.get('source_revision') is not None and not _digest(project['source_revision'])
+                or project.get('creation_activity_id') is not None and not _id(project['creation_activity_id'])):
+            raise ValueError('Invalid saved coding-project identity.')
+        relative_path(project.get('project_path'), root=True)
+        run = project.get('run')
+        if run is not None and (not isinstance(run, dict) or _session(run.get('run_id')) is None
+                               or not _digest(run.get('revision'))):
+            raise ValueError('Invalid saved coding-project run.')
     return json.loads(encoded)
 
 
@@ -106,6 +121,7 @@ class TaskHandoff:
         self.receipt_activity_ids = []
         self.observed_steps = {}
         self.design_requests = {}
+        self.coding_projects = {}
 
     def capture(self, receipt, result, workspace, completion=None):
         if not isinstance(receipt, dict) or receipt.get('type') != 'completed_tool_observation':
@@ -122,9 +138,12 @@ class TaskHandoff:
                     payload = candidate
             return payload
         observed = result.get('result', result) if isinstance(result, dict) else {}
+        from .workspace_progress import coding_project_observation, merge_coding_project
+        coding = coding_project_observation(receipt, result)
         if (call.get('action') != 'mini_task' or receipt.get('ok') is not True
                 or outcome.get('scope') != ('local_project_design_history'
-                    if outcome.get('operation') in {'design_create', 'design_generate'} else 'mini_vm_workspace')
+                    if outcome.get('operation') in {'design_create', 'design_generate'} else
+                    'isolated_vm_project' if outcome.get('operation') == 'project' else 'mini_vm_workspace')
                 or outcome.get('correctness_verified') is not False
                 or outcome.get('operation') != (call.get('parameters') or {}).get('operation')
                 or not isinstance(observed, dict)):
@@ -160,6 +179,9 @@ class TaskHandoff:
                 'image_generated': False, 'cad_verified': False,
                 'read': {'action':'mini_task','parameters':{'operation':'design_list','project':project}},
                 'note':'Recheck history and live queue before continuing. Queued is not completed; never blindly requeue.'}
+        elif operation == 'project':
+            if coding is None:
+                return None
         elif operation not in {'read', 'read_lines', 'write', 'edit', 'replace_lines', 'append', 'delete', 'inspect_artifact'} | RUN_OPERATIONS:
             return None
         session = _session(observed.get('session_id'))
@@ -170,8 +192,22 @@ class TaskHandoff:
             self.source_files = {}
             self.source_manifest_complete = False
             self.observed_steps = {}
+            self.coding_projects = {}
         if session:
             self.workspace_session_id = session
+        if coding is not None:
+            path = coding['project_path']
+            previous = self.coding_projects.get(path)
+            if (previous is None and self.checkpoint_id is not None and completion is not None
+                    and completion.historical_checkpoint_id == self.checkpoint_id):
+                candidate = completion.coding_projects.get(path)
+                if candidate and candidate.get('session_id') == coding['session_id']:
+                    previous = candidate
+            project = merge_coding_project(previous, coding)
+            identifier = receipt.get('activity_id')
+            if project.get('accepted_work') and not project.get('creation_activity_id') and _id(identifier):
+                project['creation_activity_id'] = identifier
+            self.coding_projects[path] = project
         manifest = observed.get('after_manifest')
         if isinstance(manifest, dict) and all(isinstance(k, str) and _digest(v) for k, v in manifest.items()):
             self.source_files = dict(manifest)
@@ -233,6 +269,8 @@ class TaskHandoff:
                     'observed_steps_omitted': max(0, len(self.observed_steps) - 16)}
         if self.design_requests:
             evidence['design_requests'] = list(self.design_requests.values())[-8:]
+        if self.coding_projects:
+            evidence['coding_projects'] = deepcopy(list(self.coding_projects.values())[-8:])
         revision = _hash(evidence)
         self.evidence_revision = revision
         if revision == self.saved_revision:
@@ -297,6 +335,9 @@ def handoff_listing_metadata(record):
     value = {'record_type': 'workspace_task_handoff', 'project_ids': projects,
         'requirements_excerpt': text[:180], 'requirements_excerpt_truncated': len(text) > 180,
         'requirements_read': read}
+    if payload['evidence'].get('coding_projects'):
+        value['coding_projects'] = [{key: row[key] for key in ('project_path', 'session_id', 'source_revision') if key in row}
+                                    for row in payload['evidence']['coding_projects'][-3:]]
     current = payload.get('current_request')
     if current and current['sha256'] != original['sha256']:
         value['current_request_read'] = {'action': 'read_self', 'parameters': {
@@ -321,7 +362,7 @@ def referenced_handoff_context(memory, agenda, *, speaker_id=''):
         if metadata is None or (record.get('result') or {}).get('speaker_id') != speaker_id:
             continue
         row = {'activity_id': identifier, **{key: metadata[key] for key in
-            ('record_type', 'project_ids', 'requirements_read', 'current_request_read') if key in metadata}}
+            ('record_type', 'project_ids', 'coding_projects', 'requirements_read', 'current_request_read') if key in metadata}}
         rows.append(row)
         if len(rows) == 3:
             break
@@ -365,11 +406,14 @@ def pending_project_handoff(memory, *, speaker_id=''):
                     if isinstance(item, dict) and _id(item.get('creation_activity_id'))
                     and isinstance(item.get('project'), str)
                     and re.fullmatch('[a-z0-9][a-z0-9_-]{0,79}', item['project'])]
+        coding = [dict(item, kind='coding_project') for item in saved['evidence'].get('coding_projects', [])
+                  if item.get('accepted_work') and _id(item.get('creation_activity_id'))]
+        projects.extend(coding)
         if not projects or not saved['original_request'].get('text'):
             continue
         from .work_eligibility import assert_work_eligible
         try:
-            assert_work_eligible(memory, activity=row, source_refs=[item['project'] for item in projects])
+            assert_work_eligible(memory, activity=row, source_refs=[item.get('project') or item['creation_activity_id'] for item in projects])
         except ValueError:
             # Preserve the checkpoint as history; owner-held or reset work is
             # no longer a pending request for the autonomous goal selector.
@@ -405,9 +449,9 @@ def pending_project_handoff(memory, *, speaker_id=''):
                 'speaker_id': saved['speaker_id'], 'projects': deepcopy(projects),
                 'receipt_activity_ids': saved['receipt_activity_ids'],
                 'goal_completion_verified': False, 'execution_authorized': False,
-                'note': 'Foreground work was accepted by creating this project. Preserve the full original '
-                        'request when reconciling it with the active agenda. Image queue status is historical; '
-                        'recheck the project before continuing. A concept image is not a finished deliverable.'}
+                'note': 'Foreground work was accepted by creating or editing this project. Preserve the full original '
+                        'request when reconciling it with the active agenda. Queue/run status is historical; '
+                        'recheck the project before continuing. A concept image or process launch is not a finished deliverable.'}
     return None
 
 
@@ -481,6 +525,8 @@ def historical_task_handoff_context(memory, request, *, speaker_id='', limit=3, 
                 'missing_necessary_evidence': progress.get('missing_necessary_evidence', [])[:8]}
         if value['evidence'].get('design_requests'):
             item['design_requests'] = value['evidence']['design_requests'][-3:]
+        if value['evidence'].get('coding_projects'):
+            item['coding_projects'] = value['evidence']['coding_projects'][-3:]
         candidates.append((exact, overlap, item))
     candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
     result = {'source': SOURCE, 'historical_observations': True, 'checkpoints': [],

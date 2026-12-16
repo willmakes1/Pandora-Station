@@ -193,8 +193,16 @@ class MiniHarleyWorker:
         self.db.execute("INSERT OR REPLACE INTO work_admission VALUES ('active_session','')")
         self.db.commit()
         canceled = self._executor().cancel(target) if target and self.work_enabled else None
+        project_runs = []
+        if target and self.work_enabled:
+            try:
+                from .project_runtime import stop_workspace_projects
+            except ImportError:
+                from project_runtime import stop_workspace_projects
+            project_runs = stop_workspace_projects(self._executor(), target)
         inference_cancel = self._cancel_work_inference(target) if target else None
-        return {'closed': True, 'session_id': target, 'cancel': canceled, 'inference_cancel': inference_cancel}
+        return {'closed': True, 'session_id': target, 'cancel': canceled, 'inference_cancel': inference_cancel,
+                'project_runs_stopped': project_runs}
 
     def _record_work_inference(self, session, request_id):
         self.db.execute('BEGIN IMMEDIATE')
@@ -372,6 +380,61 @@ class MiniHarleyWorker:
         if not isinstance(request, dict):
             raise ValueError("Expected a JSON object")
         operation = request.get("op")
+        if operation in {'project_control', 'project_stream'}:
+            if not self.work_enabled or self.review_required:
+                raise PermissionError('Project access is disabled by installed owner policy')
+            try:
+                from .project_contract import identifier, validate_project, ProjectSourceMissing
+                from .project_runtime import execute_project, connect_run_socket
+                from .project_transport import relay_preview
+            except ImportError:
+                from project_contract import identifier, validate_project, ProjectSourceMissing
+                from project_runtime import execute_project, connect_run_socket
+                from project_transport import relay_preview
+            session = identifier(request.get('session_id'))
+            if operation == 'project_stream':
+                if set(request) != {'op', 'session_id', 'run_id'} or file_stream is None or import_stream is None:
+                    raise ValueError('Project preview requires the fixed duplex transfer channel')
+                self._require_work(session)
+                connection = connect_run_socket(self._executor(), session, identifier(request.get('run_id')))
+                relay_preview(connection, import_stream, file_stream)
+                return None
+            if set(request) not in ({'op', 'session_id', 'payload'}, {'op', 'session_id', 'payload', 'request_id'}):
+                raise ValueError('Invalid project request fields')
+            payload = validate_project(request.get('payload'))
+            if payload['mode'] in {'save', 'launch', 'stop', 'apply'}:
+                self._require_work(session)
+            options = {}
+            if 'request_id' in request:
+                if payload['mode'] != 'launch':
+                    raise ValueError('Only launch accepts a request identity')
+                options['request_id'] = identifier(request['request_id'])
+            try:
+                result = execute_project(self._executor(), session, payload, **options)
+            except (ValueError, RuntimeError, OSError) as exc:
+                if isinstance(exc, ProjectSourceMissing):
+                    return {'ok': False, 'error': 'FileNotFoundError', 'message': str(exc),
+                            'file_state': dict(exc.file_state), 'code_executed': False}
+                try:
+                    from .workspace_edits import SourceEditError
+                except ImportError:
+                    from workspace_edits import SourceEditError
+                if not isinstance(exc, SourceEditError):
+                    return {'ok': False, 'error': type(exc).__name__, 'message': str(exc)}
+                details = {key: value for key, value in exc.details.items() if key != 'context'}
+                return {'ok': False, 'error': 'source_conflict', 'message': str(exc),
+                        'source_edit': details, 'code_executed': False}
+            if payload['mode'] == 'launch':
+                try:
+                    self._require_work(session)
+                except PermissionError:
+                    # Deactivation may race a supervisor's startup. Revoke that
+                    # exact new run, never reopen work admission automatically.
+                    run_id = (result.get('run') or {}).get('run_id')
+                    if run_id:
+                        execute_project(self._executor(), session, {'mode': 'stop', 'run_id': run_id})
+                    raise
+            return result
         if (self.config.get('collaboration_enabled', True) is not True
                 and operation in {'receive', 'respond', 'work_respond', 'outbox', 'ack'}):
             raise PermissionError('Peer communication is disabled on the local workspace executor')
@@ -527,7 +590,9 @@ def main():
         if len(raw) > MAX_WIRE_BYTES:
             raise ValueError("Oversized request")
         request = json.loads(raw)
-        if isinstance(request, dict) and request.get('op') == 'vm_file_stream':
+        if isinstance(request, dict) and request.get('op') == 'project_stream':
+            worker.handle(request, file_stream=sys.stdout.buffer, import_stream=sys.stdin.buffer)
+        elif isinstance(request, dict) and request.get('op') == 'vm_file_stream':
             worker.handle(request, file_stream=sys.stdout.buffer)
         elif isinstance(request, dict) and request.get('op') == 'vm_file_import':
             result = worker.handle(request, file_stream=sys.stdout.buffer, import_stream=sys.stdin.buffer)

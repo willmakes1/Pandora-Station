@@ -165,10 +165,15 @@ class VMReader:
             raise ValueError('No current workspace')
 
     def read_json(self, area, path, max_bytes=1024**2):
+        return json.loads(self.read_file(area, path, max_bytes))
+
+    def read_file(self, area, path, max_bytes=1024**2):
+        if area not in {'work', 'data'}:
+            raise ValueError('Website inputs must use work or data.')
         size, body = self.client.read(self.session, area, _relative(path), maximum=max_bytes)
         if size != len(body) or size > max_bytes:
             raise ValueError('Website manifest was incomplete')
-        return json.loads(body)
+        return body
 
     def list_entries(self, area, path):
         entries, offset = [], 0

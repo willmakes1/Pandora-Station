@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from .owned_trash import _clean
+from .website_lifecycle import after_work_change
 
 
 def _user(source):
@@ -224,6 +225,7 @@ def purge_image(memory, identifier, *, data_root=None, source='user'):
     return {'id': identifier, 'files': deleted_files, 'bytes': deleted_bytes, 'image_activities': removed}
 
 
+@after_work_change
 def purge_conversations(memory, *, source='user'):
     """Forget learned conversation content while retaining behavior/configuration.
 

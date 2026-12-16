@@ -15,7 +15,7 @@ GROUPS = (
  ('memory', 'Working memory', 'Retrieve relevant local evidence; full records remain searchable.',
   ('memory_context_enabled', 'memory_instruction', 'memory_buffer_pool_mib', 'memory_ram_enabled', 'memory_ram_checkpoint_seconds')),
  ('reasoning', 'Reasoning', 'The model proposes a decision. Requested ceilings can be reduced by available context.',
-  ('enable_thinking', 'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_temperature', 'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads')),
+  ('enable_thinking', 'agent_context', 'agent_reasoning_budget', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget', 'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature', 'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads')),
  ('limits', 'Limits & context', 'Shared optional character/page budgets for reads, context excerpts and tool prose. '
   'Omitted keys use defaults, positive values customize a cap, and 0 removes that optional cap. '
   'Model context, transport guards, identifiers and required fields remain validated. '
@@ -25,14 +25,14 @@ GROUPS = (
   ('agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
    'agent_qwen4_mtp', 'agent_reasoning_effort', 'agent_model_engines', 'agent_gpu_layers')),
  ('tools', 'Validate and execute', 'Validate arguments, preserve sandbox permissions, then record actual tool receipts.',
-  ('reflection_allow_skills', 'reflection_allow_learning', 'reflection_allow_research', 'reflection_allow_images', 'reflection_allow_knowledge')),
+  ('reflection_allow_skills', 'reflection_allow_learning', 'reflection_allow_research', 'reflection_allow_images', 'reflection_allow_knowledge', 'agent_reusable_lessons_enabled', 'agent_improvement_mode')),
  ('assessment', 'Self-assessment', 'Review saved goals and results and choose eligible work. User-parked or archived tasks require explicit reopening; reset retires older task requests while preserving knowledge. These lifecycle checks are code, not editable prompt permissions. A graph edit does not start a task.',
   ('reflection_enabled', 'autonomous_decisions', 'reflection_instruction', 'reflection_idle_seconds', 'reflection_interval_seconds', 'reflection_max_cycles_per_hour', 'reflection_max_images_per_hour')),
  ('read_continuation', 'Continue a saved read',
   'After a successful pinned public-source read, a compact model choice can request its next page without regenerating known arguments. '
   'The agent may decline and return to normal planning. New user input, changed goals, errors, raw JSON fragments and unpinned sources use normal planning. '
   'The original receipt and current agenda are checked again; schema, permissions and cancellation checks still apply. '
-  'On supported Qwen runtimes this narrow choice skips thinking; substantive research and edits retain configured reasoning. '
+  'On supported Qwen runtimes this narrow choice uses the configurable routine-thinking effort and budget; substantive research and edits retain their main reasoning settings. '
   'Pinned responses remain in bounded RAM; after eviction/restart acquire a fresh snapshot explicitly. This is a code mechanism, not an editable scheduler.', ()),
  ('visual_frame', 'Frame / optional observer',
   'Capture the current public image and available controls. Native vision reads it directly; an explicitly selected observer can produce an unverified structured description for a text reasoner. '
@@ -100,6 +100,8 @@ VISUAL_POSITIONS = {
  'web_gate': [0, 1080], 'web_observe': [310, 1080], 'web_act': [620, 1080],
 }
 DESCRIPTIONS = {
+ 'agent_reusable_lessons_enabled': 'Allow evidence-linked lesson promotion. Existing lessons remain readable; normal knowledge and learning permissions still apply.',
+ 'agent_improvement_mode': 'Helper experiments: off disables agent experiments; propose permits tests but reserves adoption to you; automatic retains guarded adoption and rollback. Existing grants still apply.',
  'visual_trial_workflow': 'Prompt layout for new visual/ARC trial batches. Compact reduces repeated instructions; Standard preserves the previous layout. '
                           'Neither changes the model, thinking policy, scoring, game rules or other agent workflows. No game hints are added.',
  'reflection_instruction': 'Existing editable self-assessment instruction. Applies at the next assessment; excluded from isolated visual trials.',
@@ -109,6 +111,9 @@ DESCRIPTIONS = {
                      'Model context, structural schemas and resource limits remain. Agent Config provides the same labeled editor.',
  'workspace_read_chars': 'Legacy workspace page default, retained for existing settings. An explicit workspace_read_chars entry inside character_limits takes precedence.',
  'agent_reasoning_budget': 'Requested thinking-token ceiling, not a target. The runtime can reduce it to preserve final-answer room.',
+ 'agent_route_reasoning_budget': 'Thinking ceiling for choosing the next action/tool. The smaller of this value, the overall thinking budget and available output room applies; the model may finish early.',
+ 'agent_lookup_reasoning_budget': 'Thinking ceiling for routine lookup arguments, read continuations and tool confirmations. The overall thinking budget and available output room remain upper bounds.',
+ 'agent_routine_reasoning_effort': 'Request-local effort for routine lookup arguments, read continuations and tool confirmations. Low allows reasoning; Off disables it; Inherit uses the main effort. Model support and explicit task thinking choices still apply. No model reload.',
  'agent_max_tokens': 'Output-token ceiling. Zero uses the runtime remaining-context policy, not infinite memory.',
  'agent_strata_prompt_cache': 'Reuse matching prompt prefixes in Strata. Disabled means checkpoint spacing has no effect. Changing this requires the next worker load.',
  'enable_thinking': 'Allow model reasoning for decisions. Routine retrieval and syntax-only repairs can use the cheaper request-local policy.',
@@ -118,10 +123,12 @@ DESCRIPTIONS = {
  'agent_model_engines': 'Per-model runtime choices for models other than Qwen4. Keys are cached model IDs; only registered combinations are accepted.',
  'agent_gpu_layers': 'Native steering profile placement count, including output/control layers. This hardware-specific value does not control cached llama.cpp auto-fit and is not portable.',
 }
-ENUMS = {'agent_qwen4_engine': ['strata', 'llama_cpp_qwen4', 'rustingstrata'],
+ENUMS = {'agent_improvement_mode': ['off', 'propose', 'automatic'], 'agent_qwen4_engine': ['strata', 'llama_cpp_qwen4', 'rustingstrata'],
          'agent_reasoning_effort': ['low', 'high', 'xhigh'],
+         'agent_routine_reasoning_effort': ['low', 'high', 'xhigh', 'off', 'inherit'],
          'visual_trial_workflow': ['compact', 'standard']}
 BOUNDS = {'agent_context': (1024, 262144), 'agent_reasoning_budget': (0, 131072),
+          'agent_route_reasoning_budget': (64, 131072), 'agent_lookup_reasoning_budget': (64, 131072),
           'agent_max_tokens': (0, 65536), 'agent_temperature': (0, 2), 'agent_top_p': (.01, 1),
           'agent_min_p': (0, 1), 'agent_top_k': (0, 100), 'agent_native_threads': (1, 256),
           'agent_native_batch_threads': (1, 256), 'memory_buffer_pool_mib': (64, 65536),
@@ -135,8 +142,8 @@ WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_s
                    'agent_qwen4_engine', 'agent_context', 'agent_native_threads', 'agent_native_batch_threads',
                    'agent_qwen4_mtp', 'agent_model_engines', 'agent_gpu_layers'}
 FLOAT_SETTINGS = {'agent_temperature', 'agent_top_p', 'agent_min_p'}
-TEXT_SETTINGS = {'system_prompt_override', 'conversation_tool_instruction', 'memory_instruction',
-                 'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort', 'visual_trial_workflow'}
+TEXT_SETTINGS = {'agent_improvement_mode', 'system_prompt_override', 'conversation_tool_instruction', 'memory_instruction',
+                 'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort', 'agent_routine_reasoning_effort', 'visual_trial_workflow'}
 
 
 def setting_application(key):

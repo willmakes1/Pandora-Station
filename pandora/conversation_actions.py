@@ -178,6 +178,44 @@ class ConversationActions:
             except (ValueError, RuntimeError, OSError): growth = 128 * 1024**2
             self.storage.commit(allocation, max(growth, 128 * 1024))
 
+    def record_build_request(self, request, cancel):
+        """Save the user's exact build request before model selection can fail."""
+        from .project_intake import record_build_request
+        self.deadline = None
+        self._authorize('mini_task', cancel)
+        before_size = self.controller.idle._memory_size()
+        allocation = self.storage.reserve(128 * 1024**2)
+        try:
+            with self.engine._lock:
+                self._check(cancel)
+                return record_build_request(self.memory, request,
+                    session_id=self.session_id, prompt_id=self.prompt_id)
+        finally:
+            try: growth = max(0, self.controller.idle._memory_size() - before_size)
+            except (ValueError, RuntimeError, OSError): growth = 128 * 1024**2
+            self.storage.commit(allocation, max(growth, 128 * 1024))
+
+    def resume_build_request(self, checkpoint, cancel):
+        """Resolve existing work read-only; a new prompt never clones old work."""
+        from .project_intake import find_build_request
+        from .work_eligibility import assert_work_eligible
+        self.deadline = None
+        self._authorize('mini_task', cancel)
+        original = checkpoint['payload']['original_request']
+        found = find_build_request(self.memory, checkpoint['original_request'],
+            session_id=original.get('session_id'), prompt_id=original.get('prompt_id'))
+        activity = self.memory.get_activity(checkpoint['activity_id'])
+        if not activity:
+            raise ValueError('The saved continuation receipt is unavailable.')
+        task_id = found.get('work_item_id') or activity.get('harness_work_item_id', '')
+        assert_work_eligible(self.memory, activity=activity, work_item_id=task_id)
+        if task_id and not found.get('work_item_id'):
+            rows = self.memory.harness_records('tasks', ident=task_id, include_phase=False)
+            if rows:
+                found = {'status': 'existing', 'work_item_id': task_id, 'task_status': rows[0]['status'],
+                         'focused': rows[0].get('agenda_id') == self.memory.current_agenda().get('id')}
+        return found
+
     def execute(self, raw, cancel):
         plan = validate_plan(raw)
         input_source = None

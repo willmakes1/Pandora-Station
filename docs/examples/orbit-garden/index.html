@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbit Garden</title>
+  <meta name="description" content="An offline interactive kinetic sculpture. A Pandora Station starter project.">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="config.js"></script>
+  <script defer src="garden.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topline"><a class="brand" href="#garden"><span class="brandmark" aria-hidden="true">◉</span> ORBIT GARDEN</a><span class="edition">PANDORA STATION <b>/</b> CREATIVE STARTER 01</span><span class="local"><i></i> ENTIRELY OFFLINE</span></header>
+    <section class="experience" aria-label="Interactive kinetic sculpture">
+      <div class="intro"><p class="eyebrow">A STUDY IN MOTION</p><h1 id="title">Orbit Garden</h1><p id="subtitle">A small universe, entirely yours.</p></div>
+      <div class="canvas-wrap" id="garden"><canvas id="scene" tabindex="0" aria-label="Orbit sculpture. Drag to rotate, scroll to zoom. Arrow keys rotate; plus and minus zoom."></canvas></div>
+      <aside class="controls" aria-label="Sculpture controls">
+        <div class="control-heading"><span>YOUR OBSERVATORY</span><span class="tiny-orbit" aria-hidden="true">◎</span></div>
+        <label for="palette">Color story</label><select id="palette"><option value="tide">Tide · mint &amp; blue</option><option value="ember">Ember · coral &amp; gold</option><option value="iris">Iris · lilac &amp; rose</option></select>
+        <div class="range-heading"><label for="speed">Tempo</label><output id="speed-value" for="speed">0.65×</output></div><input id="speed" type="range" min="0" max="2" step="0.05" value="0.65">
+        <div class="range-heading"><label for="count">Orbits</label><output id="count-value" for="count">7</output></div><input id="count" type="range" min="3" max="10" step="1" value="7">
+        <label class="check"><input id="trails" type="checkbox" checked><span>Orbit guides</span></label>
+        <label class="check"><input id="spin" type="checkbox" checked><span>Slow camera drift</span></label>
+        <div class="buttons"><button id="pause" type="button" aria-pressed="false">Pause</button><button id="reset" type="button">Reset view</button></div>
+        <p class="control-note">Drag to explore. Scroll to get closer.<br>Changes stay in this page.</p>
+      </aside>
+      <div class="scene-caption"><span class="caption-line"></span><div><strong id="scene-name">TIDAL MECHANISM</strong><span>Perspective canvas · procedural motion</span></div></div>
+      <div class="scene-index"><strong id="orbit-stat">07</strong><span>INTERLOCKING<br>ORBITS</span></div>
+    </section>
+    <footer><div><span class="footer-tag">MAKE IT YOURS</span><p>Change the palette. Shape the motion. Ask your agent to take it somewhere new.</p></div><p class="disclosure">An authored starter demo, ready to remix.<br>Artistic motion — not a physics simulation.</p></footer>
+  </main>
+</body>
+</html>

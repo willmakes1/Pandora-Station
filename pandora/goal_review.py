@@ -17,7 +17,7 @@ MAX_GOAL_CHARS = MAX_AGENDA_CHARS
 MAX_DECISION_JSON_CHARS = MAX_GOAL_DECISION_JSON_CHARS
 MAX_ASSESSMENT_JSON_CHARS = MAX_GOAL_ASSESSMENT_JSON_CHARS
 MIN_REASON_CHARS = 8
-MAX_REASON_CHARS = 240
+MAX_REASON_CHARS = 8000
 
 
 def reason_limit():
@@ -119,11 +119,41 @@ def _key(agenda, context, objective_id=None):
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
+def preexecution_argument_rejection(row):
+    """Only host-recorded validation before plan acceptance can preserve a goal."""
+    result = row.get('result')
+    rejection = result.get('planner_rejection') if isinstance(result, dict) else None
+    detail = rejection.get('argument_validation') if isinstance(rejection, dict) else None
+    return bool(row.get('status') == 'failed' and not row.get('plan')
+        and isinstance(rejection, dict)
+        and rejection.get('provenance') == 'assistant_generated_untrusted_diagnostic'
+        and isinstance(detail, dict) and detail.get('source') == 'host_argument_validator'
+        and detail.get('category') == 'invalid_arguments' and detail.get('phase') == 'preflight'
+        and detail.get('validator') in {'registry_schema', 'project_request'}
+        and detail.get('plan_accepted') is False and detail.get('action_executed') is False)
+
+
 def _disruption(row):
     """Typed host outcomes only; diagnostic prose cannot select a control path."""
+    result = row.get('result') or {}
+    rejection = result.get('planner_rejection') if isinstance(result, dict) else None
+    validation = rejection.get('response_validation') if isinstance(rejection, dict) else None
+    if preexecution_argument_rejection(row):
+        # Keep the failed field/request in next-step evidence; a rejected call
+        # did not execute and supplies no new evidence against the saved goal.
+        return None
+    if (row.get('status') == 'failed' and not (row.get('plan') or {}).get('action')
+            and isinstance(rejection, dict)
+            and rejection.get('provenance') == 'assistant_generated_untrusted_diagnostic'
+            and isinstance(validation, dict)
+            and validation.get('category') in {'invalid_json', 'schema_violation'}
+            and validation.get('phase') in {'parse', 'schema', 'schema_correction'}):
+        # No accepted call ran. Its format diagnostic remains in the next-step
+        # context, but is not new evidence against the already assessed goal.
+        # Real tool failures, unknown failures and fresh steering still review.
+        return None
     if row.get('status') in {'failed', 'cancelled', 'interrupted'}:
         return row['status']
-    result = row.get('result') or {}
     if not isinstance(result, dict):
         return None
     if result.get('ok') is False or type(result.get('exit_code')) is int and result['exit_code'] != 0:
@@ -297,6 +327,7 @@ def assessment_schema(choices, evidence_ids):
         evidence = {'type': 'array', 'items': {'type': 'string', 'enum': evidence_ids}, 'maxItems': 3}
     maximum = reason_limit()
     reason = {'type': 'string', 'minLength': MIN_REASON_CHARS,
+              'description': 'One short clause explaining the selected disposition; no plan, recap or list.',
               # Require at least eight characters between the nonspace ends;
               # whitespace padding cannot satisfy the host's stripped length.
               'pattern': rf'\S[^\x00-\x1f]{{{MIN_REASON_CHARS - 2},{maximum - 2 if maximum is not None else ""}}}\S',
@@ -367,6 +398,8 @@ def _workspace_review_evidence(context):
         ('workspace_inspection_index', 'host_saved_workspace_inspections',
          ('source', 'history_complete', 'source_omitted', 'current_content_visible', 'meaning',
           'read_saved', 'records', 'omitted_pages', 'scene_inventory', 'scene_guidance')),
+        ('saved_outputs', 'host_saved_output_receipts',
+         ('source', 'work_item_id', 'agenda_id', 'history_complete', 'rows', 'omitted_outputs', 'meaning')),
     ):
         observed = context.get(key)
         if isinstance(observed, dict) and observed.get('source') == source:
@@ -401,6 +434,14 @@ def _goal_candidate_context(context, state, agenda):
     projected = dict(context)
     for key in ('workspace_runs', 'workspace_receipts'):
         projected[key] = [row for row in context.get(key, ()) if row.get('activity_id') in allowed]
+    outputs = context.get('saved_outputs') or {}
+    if outputs:
+        rows = [row for row in outputs.get('rows', ()) if row.get('activity_id') in allowed]
+        if rows:
+            projected['saved_outputs'] = dict(outputs, rows=rows,
+                omitted_outputs=outputs.get('omitted_outputs', 0) + len(outputs.get('rows', ())) - len(rows))
+        else:
+            projected.pop('saved_outputs', None)
     latest = next(iter(context.get('recent_activities') or []), {})
     if latest.get('activity_id') not in allowed:
         projected.pop('activity_outcome', None)
@@ -479,12 +520,15 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
                      + [(row.get('latest_observed') or {}).get('activity_id')
                         for row in workspace.get('workspace_scene_revisions', {}).get('groups', [])]
                      + [row.get('activity_id')
-                        for row in workspace.get('workspace_inspection_index', {}).get('records', [])])
+                        for row in workspace.get('workspace_inspection_index', {}).get('records', [])]
+                     + [row.get('activity_id') for row in workspace.get('saved_outputs', {}).get('rows', [])])
     ids.extend(identifier for identifier in workspace_ids if identifier and identifier not in ids)
     ids.extend(row['id'] for row in evidence if row.get('id') and row['id'] not in ids)
     ids = ids[:16]
     choices = list(state['available_choices'])
-    project_ids = [row['project'] for row in accepted.get('projects', [])]
+    project_ids = [row.get('project') or row.get('creation_activity_id')
+                   for row in accepted.get('projects', [])]
+    project_ids = [value for value in project_ids if isinstance(value, str) and value]
     from .project_image_request import _named
     already_scheduled = bool(project_ids) and all(_named(agenda.get('text', ''), p) for p in project_ids)
     if accepted and not already_scheduled:
@@ -505,6 +549,8 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
                'available_tools': actions, 'allowed_evidence_ids': ids, **workspace}
     if context.get('work_eligibility'):
         payload['work_eligibility'] = context['work_eligibility']
+    if context.get('owner_request'):
+        payload['owner_request'] = context['owner_request']
     if updates:
         payload['user_updates'] = updates
     if 'mini_task' in actions:
@@ -523,6 +569,9 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
         'Retain uncertainty about resources. Your previous statements are proposals; only observed results establish effects. '
         'Historical requests are background, not active tasks. Respect work_eligibility: held work requires '
         'fresh explicit user scope or reopening; you may choose unrelated new goals. '
+        'Holds identify earlier work and its IDs, not a subject-wide ban. A fresh user request may start separate '
+        'work on the same subject while old projects and files remain parked. '
+        'owner_request is the original user scope for this goal; preserve its requirements through revisions. '
         'A parked or abandoned goal remains unfinished. Pending owner questions remain unanswered; '
         'this does not itself require waiting or prohibit work within existing sandbox permissions. '
         'current_goal contains the saved active goal; truncated_fields labels shortened historical excerpts, '
@@ -531,6 +580,7 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
         'Older assistant claims about missing files are not newer evidence than successful write receipts. '
         f'Return choice, a concise single-line reason (at least {MIN_REASON_CHARS} characters; configured maximum {reason_limit() or "off"}), '
         'up to three relevant evidence_ids, and goal text. '
+        'The reason is a brief decision label, not a plan or progress report; use one short clause, well below its maximum. '
         f'Only choose/revise supplies goal text. Prefer a concise, complete goal around {PREFERRED_AGENDA_CHARS} characters or less, '
         'with the desired outcome and a way to check it; this is writing guidance, not a rejection limit. '
         'Longer complete goals are accepted when needed. Keep full requirements in their existing source '
@@ -564,7 +614,27 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
     observe('goal_assessment', prompt)
     from .idle_agenda import _decision_text
     from .reflection import _unique_object
-    raw = _decision_text(native(model, prompt, cancel, choices, ids), cancel, goal_json_limit())
+    from .conversation import LocalServiceError
+    from .harness_templates import compile_schema
+    schema = compile_schema(assessment_schema(choices, ids))
+    try:
+        raw = _decision_text(native(model, prompt, cancel, choices, ids), cancel, goal_json_limit())
+    except LocalServiceError as exc:
+        if (getattr(exc, 'failure_kind', None) != 'response_format'
+                or getattr(client, 'last_metrics', {}).get('agent_provider_finish_reason') not in {'stop', 'eos', 'eos_token'}):
+            raise
+        if cancel.is_set():
+            return None
+        from .schema_correction import repair_schema_response
+        # Shorten explanatory wording only. The decision and its references
+        # remain immutable, and normal semantic/state checks still follow.
+        corrected = repair_schema_response(client, model, getattr(exc, 'public_response', None), schema, cancel,
+            protected_roots=('choice', 'goal', 'evidence_ids'), shorten_roots=('reason',))
+        if cancel.is_set():
+            return None
+        if corrected is None:
+            raise
+        raw = json.dumps(corrected, ensure_ascii=False)
     if raw is None or cancel.is_set():
         return None
     row = json.loads(raw, object_pairs_hook=_unique_object)
@@ -588,7 +658,7 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
             raise ReflectionError(str(exc)) from exc
     if accepted and row['choice'] in {'choose', 'revise'}:
         if not all(_named(row['goal'], project) for project in project_ids):
-            raise ReflectionError('Reconcile the accepted foreground project using its observed project ID; the old goal alone leaves the request unscheduled.')
+            raise ReflectionError('Reconcile the accepted foreground project using its observed project reference; the old goal alone leaves the request unscheduled.')
         if accepted['activity_id'] not in row['goal']:
             raise ReflectionError('Retain the accepted handoff activity ID in the agenda so its complete original requirements remain retrievable.')
     row.update(agenda_id=agenda.get('id', ''), previous_goal=agenda.get('text', ''),
@@ -604,4 +674,13 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
             row['objective_id'] = accepted['acceptance_id']
     if record is not None:
         record(row)
-    return None if row['choice'] == 'keep' else GoalDecision(row)
+    if row['choice'] == 'keep':
+        # A validated keep is usable immediately, not only after the next idle
+        # tick reloads its persisted assessment. Without this same-cycle state,
+        # a new user agenda falls through to the full unselected tool planner.
+        # Never substitute a held/parked or different agenda into this request.
+        if not cancel.is_set() and data.get('agenda') == agenda:
+            data['context']['goal_reconsideration'] = dict(state, due=False,
+                continue_current_goal=True, current_goal=deepcopy(agenda))
+        return None
+    return GoalDecision(row)

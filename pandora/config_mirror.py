@@ -60,8 +60,12 @@ SOURCE_FILES=('expert_library.py','expert_library_ui.py','fabrication_contract.p
               'avatar_rendering.py','skill_runtime.py','skill_sandbox.py','skill_sandbox_worker.py','recovery.py',
               'desktop_control.py','desktop_agent.py','desktop_controller.py','session_commands.py',
               'agent_runtime.py','route_labels.py','native_tool_route.py','native_conversation.py','conversation.py','conversation_tools.py','conversation_actions.py','conversation_controller.py','chat_display.py','conversation_grammar.py')
-SOURCE_FILES += ('website_themes.py','website_sources.py','website_renderer.py','website_publisher.py')
+SOURCE_FILES += ('website_themes.py','website_sources.py','website_renderer.py','website_publisher.py','website_lifecycle.py')
+SOURCE_FILES += ('project_brief.py', 'project_brief_ui.py', 'performance_timeline.py', 'performance_ui.py', 'asset_catalog.py', 'asset_catalog_ui.py')
+
 SOURCE_FILES += ('limits_policy.py', 'limits_ui.py', 'sandbox_runtime_sync.py')
+SOURCE_FILES += ('lesson_contract.py','reusable_lessons.py','improvement_dashboard.py','improvement_ui.py',
+                 'research_workflows.py')
 SOURCE_FILES += ('agent_profiles.py', 'agent_archive.py', 'agent_profiles_ui.py',
                  'profile_workspace.py', 'profile_workspace_restore.py',
                  'workspace_snapshot.py', 'settings_workspace_ui.py', 'settings_sections.py', 'ui_theme.py')
@@ -70,9 +74,10 @@ SOURCE_FILES += ('harness_store.py','harness_workflows.py','harness_templates.py
                  'harness_reports.py','harness_packages.py','harness_runtime_manifest.py',
                  'structured_json.py','structured_response.py','trial_models.py')
 SOURCE_FILES += ('document_contract.py','document_guides.py','document_templates.py','document_publications.py',
-                 'document_spreadsheets.py','document_office.py','document_runner.py','document_verification.py','harley_documents.py')
+                 'document_spreadsheets.py','document_edits.py','document_office.py','document_runner.py','document_verification.py','harley_documents.py')
 SOURCE_FILES += ('agent_web_policy.py','agent_browser.py','browser_network.py','browser_tools.py',
                  'private_file_context.py','private_credential_vault.py','private_analysis.py')
+SOURCE_FILES += ('connector_contract.py','connectors.py','connector_ui.py')
 ASSET_FILES=('physicsrig.json','animation_manifest.json','outfits.json')
 GUIDE_WEBSITE_FILES = ('docs/automatic-websites.md',)
 GUIDE_FILES=('docs/EXPERT_LIBRARIES.md','docs/LOCAL_SLICER.md','docs/FABRICATION_OVERVIEW.md','docs/AVATAR_BEHAVIORS.md','docs/AVATAR_APPEARANCE_REVISIONS.md','docs/AVATAR_CLOTHING_DESIGN.md','docs/LOCAL_WORKSPACE.md','pandora/blender_guide.md','pandora/cad_guide.md','pandora/assembly_guide.md','docs/TOOL_REGISTRY_AND_VERIFICATION.md','docs/CREATIVE_WORKFLOWS.md','docs/CREATIVE_WORK_FOLLOWTHROUGH.md','docs/CREATIVE_WORKSHOP_STATUS.md',
@@ -80,7 +85,7 @@ GUIDE_FILES=('docs/EXPERT_LIBRARIES.md','docs/LOCAL_SLICER.md','docs/FABRICATION
              'docs/AGENT_OPERATING_MODEL.md','docs/RECOVERY.md','docs/DUAL_GPU.md','docs/REASONER_LATENCY_AUDIT.md','docs/OMNI_TRIAL.md','docs/OWNER_EMAIL.md','docs/CONTEXT_MEMORY.md','docs/DOCUMENT_WORKSHOP.md') + GUIDE_WEBSITE_FILES
 
 
-GUIDE_FILES += ('docs/AGENT_WEB_ACCESS.md',)
+GUIDE_FILES += ('docs/AGENT_WEB_ACCESS.md', 'docs/CONNECTORS.md')
 
 def _now():return datetime.now(timezone.utc).isoformat()
 def _encoded(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2,allow_nan=False)

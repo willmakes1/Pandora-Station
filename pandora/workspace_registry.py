@@ -22,13 +22,17 @@ def text_limit_schema(operation):
         return page_limit_schema('workspace_read_chars', default=DEFAULT_FILE_READ_CHARS, maximum=MAX_FILE_READ_CHARS,
             description='Page size; omit for the operator setting. Characters for read, bytes for inspect_artifact. Follow the returned cursor for larger files.')
     if operation == 'read_web':
-        return page_limit_schema('web_read_chars', default=4000, maximum=5000)
-    return page_limit_schema('guide_read_chars', default=3000, maximum=5000)
+        return page_limit_schema('web_read_chars', maximum=16000)
+    return page_limit_schema('guide_read_chars', maximum=24000)
 
 WORKSPACE_REGISTRY = {'list': {'required': (),
           'optional': ('offset', 'limit'),
-          'purpose': 'list saved text/source files in the sandbox workspace',
+          'purpose': 'list saved /work text/source files; use list_artifacts for /data outputs',
           'host_only': False},
+ 'lesson': {'required': ('payload',), 'optional': (), 'host_only': True,
+            'purpose': 'search/read scoped reusable methods; save or retire revisions with actual activity evidence and dependencies'},
+ 'project': {'required': ('payload',), 'optional': (), 'host_only': True,
+             'purpose': 'shared coding workspace: inspect/save source, run Godot, Python, web or C++ projects, read logs and stop isolated live previews'},
  'market_research': {'required': ('payload',), 'optional': (), 'host_only': True,
                      'purpose': 'read public Polymarket US listings, rules and books; capture sourced observations into task research without trading'},
  'research': {'required': ('payload',), 'optional': (), 'host_only': True,
@@ -54,7 +58,7 @@ WORKSPACE_REGISTRY = {'list': {'required': (),
              'host_only': False},
  'read': {'required': ('path',),
           'optional': ('offset', 'limit'),
-          'purpose': 'read exact saved workspace source or text, with character pagination',
+          'purpose': 'read saved /work source or text with character pagination; /data text uses inspect_artifact',
           'host_only': False},
  'write': {'required': ('path', 'content'),
            'optional': (),
@@ -110,12 +114,11 @@ WORKSPACE_REGISTRY = {'list': {'required': (),
                 'host_only': False},
  'list_artifacts': {'required': (),
                     'optional': ('path', 'offset', 'limit'),
-                    'purpose': 'list actual saved binary outputs in sandbox /data, including Blender, CAD and '
-                               'print files',
+                    'purpose': 'list saved /data output files and directories, including JSON/text, images, Blender and CAD',
                     'host_only': False},
  'inspect_artifact': {'required': ('path',),
                       'optional': ('offset', 'limit'),
-                      'purpose': 'inspect an actual saved /data file: bytes, size, hash and supported metadata',
+                      'purpose': 'read a saved /data file: text/JSON preview, bytes, size, hash and supported metadata',
                       'host_only': False},
  'review_artifact': {'required': ('path', 'goal'),
                      'optional': (),
@@ -206,7 +209,7 @@ def browser_schema(operation):
         'analyze': {'type': 'boolean', 'description': 'Use current local vision routing to review the screenshot; defaults true on open, false on observe.'},
         'goal': {'type': 'string', 'maxLength': 16000},
         'offset': {'type': 'integer', 'minimum': 0},
-        'limit': page_limit_schema('browser_read_chars', default=4000, maximum=16000),
+        'limit': page_limit_schema('browser_read_chars', maximum=16000),
         'element_offset': {'type': 'integer', 'minimum': 0}, 'element_limit': {'type': 'integer', 'minimum': 1, 'maximum': 200},
         'source': {'type': 'boolean'}, 'source_kind': {'enum': ['html', 'css', 'js']},
         'resource_id': {'type': 'string'}, 'element_id': {'type': 'string', 'minLength': 1},
@@ -228,6 +231,30 @@ def browser_schema(operation):
 
 
 def operation_schema(operation):
+    if operation == 'project':
+        try:
+            from .project_contract import schema
+        except ImportError:
+            from project_contract import schema
+        return {'type': 'object', 'properties': {'operation': {'const': operation},
+                'payload': {'type': 'string', 'contentMediaType': 'application/json',
+                            'contentSchema': schema()}},
+                'required': ['operation', 'payload'], 'additionalProperties': False}
+    if operation in {'connector_list', 'connector_call'}:
+        try:
+            from .connector_contract import connector_schema
+        except ImportError:
+            from connector_contract import connector_schema
+        return connector_schema(operation)
+    if operation == 'lesson':
+        try:
+            from .lesson_contract import request_schema
+        except ImportError:
+            from lesson_contract import request_schema
+        return {'type': 'object', 'properties': {'operation': {'const': operation},
+                'payload': {'type': 'string', 'minLength': 2, 'contentMediaType': 'application/json',
+                            'contentSchema': request_schema()}},
+                'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation in {'research', 'market_research'}:
         from .research_tools import payload_schema
         return {'type': 'object', 'properties': {'operation': {'const': operation},
@@ -242,8 +269,16 @@ def operation_schema(operation):
                 'payload': {'type': 'string', 'description': 'JSON: {mode:list,offset?:0,limit?:20}, {mode:read,id:observed-run-id}, or {mode:compare,baseline:observed-run-id,candidate:observed-run-id}.'}},
                 'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation == 'harness':
+        payload = {'type': 'string', 'contentMediaType': 'application/json',
+                   'description': 'JSON request. save_task uses mode, expected_revision and fields; '
+                   'brief is inside fields. Use observed IDs/revisions. Read tool_help harness for ownership and run rules.'}
+        # This registry is also shipped as standalone guest code. Harness state
+        # lives on the host; do not import its runtime into guest discovery.
+        if __package__:
+            from .harness_workflows import harness_request_schema
+            payload['contentSchema'] = harness_request_schema()
         return {'type': 'object', 'properties': {'operation': {'const': 'harness'},
-                'payload': {'type': 'string', 'description': 'JSON with mode=list|history|save_task|save_workflow|fork_workflow|restore_revision|focus_task|handoff|run|continue. Read tool_help harness for shared ownership, archive/restore, pinned revisions and run bindings.'}},
+                'payload': payload},
                 'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation in DOCUMENT_OPERATIONS:
         return document_schema(operation)
@@ -379,6 +414,17 @@ def operation_schema(operation):
 
 # Fixed host-side image history operations; no arbitrary host filesystem access.
 WORKSPACE_REGISTRY.update(DOCUMENT_OPERATIONS)
+try:
+    from .connector_contract import CONNECTOR_OPERATIONS
+except ImportError:
+    try:
+        from connector_contract import CONNECTOR_OPERATIONS
+    except ImportError:
+        # A running older host may refresh only its original guest helper
+        # bundle. These host-only routes appear after the complete next-start
+        # deployment; existing workspace operations must keep importing.
+        CONNECTOR_OPERATIONS = {}
+WORKSPACE_REGISTRY.update(CONNECTOR_OPERATIONS)
 WORKSPACE_REGISTRY['tool_help'] = {'required': ('id',), 'optional': ('mode', 'offset', 'limit'),
     'host_only': False, 'purpose': 'Read exact registered tool documentation by id: workspace operation/vm_ route, or host top-level action. Optional mode selects one declared payload schema on the host. Documentation only, never execution permission. Follow next_offset for remaining text.'}
 

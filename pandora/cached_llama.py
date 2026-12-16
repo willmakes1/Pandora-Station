@@ -64,6 +64,9 @@ def cached_runtime_options(settings):
     ampere_headless = settings.get('agent_model') == AMPERE_MODEL_ID and not settings.get('speech_models_enabled', True)
     result = {
         'threads_batch': settings.get('agent_native_batch_threads', settings.get('agent_native_threads', 8)),
+        'route_reasoning_budget_tokens': settings.get('agent_route_reasoning_budget', 65536),
+        'lookup_reasoning_budget_tokens': settings.get('agent_lookup_reasoning_budget', 16384),
+        'routine_reasoning_effort': settings.get('agent_routine_reasoning_effort', 'low'),
         # Auto-fit still measures free VRAM. A separate voice card leaves a
         # smaller, but bounded, allowance for display and allocation changes.
         'gpu_reserve_mib': 512 if ampere_headless else 2048 if voice_shares_gpu else 1024,
@@ -642,6 +645,8 @@ class CachedLlamaServer:
                                QwenReasonedToolClient if model in QWEN_MODELS else LlamaCppClient)
                 if model not in QWEN_MODELS:
                     options.pop('reasoning_budget_tokens', None)
+                    for key in ('route_reasoning_budget_tokens', 'lookup_reasoning_budget_tokens', 'routine_reasoning_effort'):
+                        options.pop(key, None)
                 if client_type not in (StrataToolClient, Qwen4ToolClient):
                     # Only the Qwen4-native clients read reasoning levels.
                     options.pop('reasoning_effort', None)
@@ -768,9 +773,16 @@ class CachedLlamaClient(LlamaCppClient):
     def __init__(self, server, *, gpu, threads, model_id=None, gpu_device='auto',
                  threads_batch=None, gpu_reserve_mib=2048, reasoning_budget_tokens=1024,
                  runtime_engine='auto', mtp_enabled=False, vision_gpu_device='cpu', prompt_cache=False,
-                 reasoning_effort='xhigh', helper_gpu_device='cpu', helper_cache_mib=3072, **options):
+                 reasoning_effort='xhigh', helper_gpu_device='cpu', helper_cache_mib=3072,
+                 route_reasoning_budget_tokens=65536, lookup_reasoning_budget_tokens=16384,
+                 routine_reasoning_effort='low', **options):
         from .qwen_reasoned_tools import validate_reasoning_budget
         self.reasoning_budget_tokens = validate_reasoning_budget(reasoning_budget_tokens)
+        self.route_reasoning_budget_tokens = validate_reasoning_budget(route_reasoning_budget_tokens)
+        self.lookup_reasoning_budget_tokens = validate_reasoning_budget(lookup_reasoning_budget_tokens)
+        if routine_reasoning_effort not in ('off', 'inherit', 'low', 'high', 'xhigh'):
+            raise ValueError('Routine reasoning must be off, inherit, low, high or xhigh.')
+        self.routine_reasoning_effort = routine_reasoning_effort
         self.threads_batch, self.gpu_reserve_mib = _runtime_controls(threads, threads_batch, gpu_reserve_mib)
         super().__init__(**dict(options, supports_images=(model_id in VISION_PROJECTORS or
             bool(model_id and model_id.startswith('local-gguf-') and cached_projector(model_id)))))
@@ -810,6 +822,9 @@ class CachedLlamaClient(LlamaCppClient):
                     vision_gpu_device=self.vision_gpu_device, prompt_cache=self.prompt_cache,
                     helper_gpu_device=self.helper_gpu_device, helper_cache_mib=self.helper_cache_mib,
                     reasoning_effort=self.reasoning_effort,
+                    route_reasoning_budget_tokens=self.route_reasoning_budget_tokens,
+                    lookup_reasoning_budget_tokens=self.lookup_reasoning_budget_tokens,
+                    routine_reasoning_effort=self.routine_reasoning_effort,
                     reasoning_budget_tokens=self.reasoning_budget_tokens)
 
     def status(self):
@@ -830,7 +845,10 @@ class CachedLlamaClient(LlamaCppClient):
 
     def _connect(self, model, cancel):
         options = dict(self.sampling, enable_thinking=self.enable_thinking, timeout=self.timeout,
-                       reasoning_budget_tokens=self.reasoning_budget_tokens, reasoning_effort=self.reasoning_effort)
+                       reasoning_budget_tokens=self.reasoning_budget_tokens, reasoning_effort=self.reasoning_effort,
+                       route_reasoning_budget_tokens=self.route_reasoning_budget_tokens,
+                       lookup_reasoning_budget_tokens=self.lookup_reasoning_budget_tokens,
+                       routine_reasoning_effort=self.routine_reasoning_effort)
         return self.server.connect(model, options, self.gpu, self.threads, cancel, gpu_device=self.gpu_device,
                                    threads_batch=self.threads_batch, gpu_reserve_mib=self.gpu_reserve_mib,
                                    **({'status_callback': self.runtime_status_callback}
@@ -866,6 +884,8 @@ class CachedLlamaClient(LlamaCppClient):
         with self._connect(model, cancel) as client:
             if client is None or cancel.is_set():
                 return
+            if kwargs.get('payload_mode') is not None and getattr(client, 'supports_payload_mode_routes', False) is not True:
+                raise LocalServiceError('The cached runtime does not support selected payload modes.')
             self._active_cancel = cancel
             client.generation_progress_callback = getattr(self, 'generation_progress_callback', None)
             client.generation_progress_context = getattr(self, 'generation_progress_context', None)
@@ -881,9 +901,10 @@ class CachedLlamaClient(LlamaCppClient):
     def stream_route(self, model, messages, cancel, actions=None):
         yield from self._semantic_stream('stream_route', model, messages, cancel, actions)
 
-    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, payload_mode=None, allow_reconsider=False):
         yield from self._semantic_stream('stream_tool', model, messages, cancel, action,
-            catalog=catalog, operation=operation, allow_reconsider=allow_reconsider)
+            catalog=catalog, operation=operation, allow_reconsider=allow_reconsider,
+            **({'payload_mode': payload_mode} if payload_mode is not None else {}))
 
     def stream_route_summary(self, model, messages, cancel, actions=None, *, allow_unavailable=False):
         yield from self._semantic_stream('stream_route_summary', model, messages, cancel, actions,
@@ -921,6 +942,34 @@ class CachedLlamaClient(LlamaCppClient):
 
     def stream_goal_assessment(self, model, messages, cancel, choices, evidence_ids):
         yield from self._semantic_stream('stream_goal_assessment', model, messages, cancel, choices, evidence_ids)
+
+    def _structured_json(self, model, messages, cancel, schema, *, visual=False, thinking=None):
+        """Keep correction requests on the selected, leased runtime too.
+
+        The proxy's inherited HTTP endpoint is not the managed server endpoint.
+        Calling a base implementation here bypasses runtime selection and auth.
+        """
+        self.last_metrics = {}
+        if cancel.is_set():
+            return None
+        with self._connect(model, cancel) as client:
+            if client is None or cancel.is_set():
+                return None
+            self._active_cancel = cancel
+            client.generation_progress_callback = getattr(self, 'generation_progress_callback', None)
+            client.generation_progress_context = getattr(self, 'generation_progress_context', None)
+            client._reasoning_budget_scope = getattr(self, '_reasoning_budget_scope', None)
+            try:
+                generate = getattr(client, '_structured_json', None)
+                if not callable(generate):
+                    raise LocalServiceError('The selected cached runtime does not support structured responses.',
+                                            failure_kind='configuration')
+                return generate(model, messages, cancel, schema, visual=visual, thinking=thinking)
+            finally:
+                self.last_metrics = dict(client.last_metrics)
+                self.last_generation_text = getattr(client, 'last_generation_text', '')
+                self.last_generation_id = getattr(client, 'last_generation_id', None)
+                self._active_cancel = None
 
     def _stream_chat(self, model, messages, cancel, **kwargs):
         self.last_metrics = {}
@@ -961,7 +1010,7 @@ class CachedLlamaClient(LlamaCppClient):
                     self.last_generation_id = getattr(client, 'last_generation_id', None)
                     self._active_cancel = None
 
-    def stream_reasoned_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+    def stream_reasoned_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, payload_mode=None, allow_reconsider=False):
         self.last_metrics = {}
         with self._connect(model, cancel) as client:
             if client:
@@ -976,8 +1025,11 @@ class CachedLlamaClient(LlamaCppClient):
                         raise LocalServiceError('The selected cached runtime does not support constrained full reasoning.')
                     if allow_reconsider and getattr(client, 'supports_tool_reconsideration', False) is not True:
                         raise LocalServiceError('The cached runtime does not support tool reconsideration.')
+                    if payload_mode is not None and getattr(client, 'supports_payload_mode_routes', False) is not True:
+                        raise LocalServiceError('The cached runtime does not support selected payload modes.')
                     yield from generate(model, messages, cancel, action, catalog=catalog, operation=operation,
-                                        **({'allow_reconsider': True} if allow_reconsider else {}))
+                                        **({'allow_reconsider': True} if allow_reconsider else {}),
+                                        **({'payload_mode': payload_mode} if payload_mode is not None else {}))
                 finally:
                     self.last_metrics = dict(client.last_metrics)
                     self.last_generation_text = getattr(client, 'last_generation_text', '')

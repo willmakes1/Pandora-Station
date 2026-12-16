@@ -1,0 +1,8 @@
+{
+  "title": "Orbit Garden",
+  "subtitle": "A small universe, entirely yours.",
+  "palette": "tide",
+  "orbitCount": 7,
+  "speed": 0.65,
+  "seed": 28
+}

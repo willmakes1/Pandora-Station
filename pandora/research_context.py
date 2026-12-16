@@ -143,6 +143,9 @@ def _card(task_id, key, row, stale, *, title, unchanged=False, compact=False, ex
             'title': title[:160], 'title_complete': len(title) <= 160,
             'expand': {'mode': 'read', 'task_id': task_id, 'kind': key[0], 'id': key[1], 'revision': row['revision']},
             'complete': not compact and not unchanged}
+    if key[0] == 'candidates':
+        from .research_status import candidate_review_state
+        card['review_state'] = candidate_review_state(value, stale_reasons=stale)
     if len(title) > 160:
         card['title_total_chars'] = len(title)
     if not compact and not unchanged:
@@ -157,7 +160,7 @@ def _card(task_id, key, row, stale, *, title, unchanged=False, compact=False, ex
     card['critical_omissions'] = 'Claims, assumptions, uncertainty, contradiction and negation may be absent.'
     critical = {'evidence': ('content', 'caveats'),
                 'assessments': ('probability', 'probability_low', 'probability_high', 'rationale', 'assumptions', 'uncertainties'),
-                'candidates': ('forecast_context', 'rules', 'price', 'fee_assumptions', 'metadata'),
+                'candidates': ('forecast_context', 'rules', 'price', 'fee_assumptions', 'metadata', 'review'),
                 'rankings': ('rows', 'skipped', 'policy', 'coverage', 'budget_check'),
                 'analyses': ('rows', 'summary', 'criteria', 'scenarios', 'fee_policy', 'meaning', 'coverage',
                              'total_cost', 'budget', 'unspent_budget', 'sizing'),

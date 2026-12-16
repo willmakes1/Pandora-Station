@@ -9,6 +9,7 @@ Pandora can author and reopen PDF, DOCX, XLSX and PPTX in its existing local VM.
 | `document_help(topic, offset?, limit?)` | Paged format guides and template catalog, retrieved only when useful. |
 | `document_template(name, path, output?)` | Save a new editable JSON starter in `/work`. |
 | `document_build(path)` | Read the saved specification and create actual versioned `/data` files, source copy and manifest. |
+| `document_edit(path)` | Apply a saved JSON patch to an existing file, retaining the original and saving a new revision. |
 | `document_inspect(path, offset?, limit?)` | Reopen saved content, counts, formulas/caches and errors. |
 | `document_calculate(path, output)` | Recalculate XLSX in LibreOffice and write a new workbook. |
 | `document_render(path, output, offset?, limit?)` | Convert/render actual document pages to PNG previews, with pagination. |
@@ -22,6 +23,17 @@ Normal exact edits modify the source. `action_sequence` chains deterministic ope
 - PPTX: editable slides, native tables/charts, images, text/bullets, speaker notes and several layouts.
 - Twenty-six editable starters: guides, reports, specifications, proposals, case studies, workbooks and decks. Example text/data are clearly examples; Harley must replace them.
 - Advanced authoring uses installed native Python libraries through the ordinary code tools, rather than requiring a tool for every individual formatting option.
+
+## Editing existing files
+
+Inspect the saved file first, then retrieve `document_help(topic="editing")`. Save a patch with `source`, the inspected `source_sha256`, a new `output` path, and `edits`; pass that patch's `/work` path to `document_edit`. A stale hash or mismatched expected text rejects the edit. The host hashes the patch, original and output and independently reopens the new file.
+
+- XLSX: set cells or formulas while retaining styles, charts and unrelated package parts. Formula caches are invalidated across the workbook; recalculate into a further revision before relying on results.
+- DOCX: replace body or unmerged-table paragraphs using exact old text and inspected indices. Paragraph and first-run styling are retained; mixed styling inside a replaced paragraph is simplified. Embedded fields, links and drawings require a narrower native-library edit.
+- PPTX: replace a text-shape paragraph using slide number, stable shape ID and exact old text. Other shapes, slides and package parts are retained.
+- PDF: extract/reorder or rotate pages. Text extraction uses `document_inspect`; arbitrary PDF layout editing should use the editable source where available.
+
+These operations do not run macros, scripts or external updates. Signed/macro-enabled Office packages are rejected. Render and review the revised pages; reopening alone does not establish visual quality. Original files are never overwritten. Trusted helpers update through the existing idle-safe WSL2/Lima runtime synchronization on the next app launch/use; no active task is restarted.
 
 ## Execution and persistence
 

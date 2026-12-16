@@ -71,7 +71,7 @@ class Qwen4ToolClient(QwenReasonedToolClient):
             # grammar. Here the grammar also encloses unconstrained reasoning.
             payload['temperature'] = self.sampling['temperature']
         thinking = controls.get('enable_thinking') is True
-        controls.update(reasoning_effort=self.reasoning_effort if thinking else 'off',
+        controls.update(reasoning_effort=self._effective_reasoning_effort() if thinking else 'off',
                         preserve_thinking=True)
         payload['chat_template_kwargs'] = controls
         payload['reasoning_format'] = 'deepseek'

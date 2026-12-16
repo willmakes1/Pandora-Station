@@ -12,21 +12,42 @@ import re
 SECTIONS = frozenset({'capabilities', 'schema', 'entities', 'claims', 'skills', 'workflows',
                       'configuration', 'architecture', 'state', 'persona', 'approved_facts',
                       'history', 'agenda', 'artifacts', 'tasks', 'tools', 'skill_tests', 'code_jobs', 'repairs', 'activities', 'drafts', 'references', 'libraries',
-                      'work_items', 'harness_workflows', 'harness_runs'})
-MAX_RESULT_CHARS = 5500
-SOURCE_PAGE_CHARS = 3000
+                      'work_items', 'harness_workflows', 'harness_runs', 'assets'})
+MAX_RESULT_CHARS = 16000
+SOURCE_PAGE_CHARS = 16000
+
+
+def public_activity_record(value):
+    """The same non-secret captured document for reads and continuation pins."""
+    if isinstance(value, dict):
+        return {key: public_activity_record(item) for key, item in value.items() if key != 'run_token'}
+    if isinstance(value, list):
+        return [public_activity_record(item) for item in value]
+    return value
 
 
 def _result_budget():
+    """Page to the tighter reader/envelope cap before any source is consumed.
+
+    read_self results are embedded in tool_result_message. Reserve its required
+    envelope and the optional complete-JSON representation marker; otherwise
+    equal reader/tool caps turn a valid page into an opaque preview, losing its
+    cursor and diagnostic fields. Optional inspection summaries are added by
+    that presenter only when they fit. Off removes this cap, not the other one.
+    """
     from .limits_policy import limit_value
     value = limit_value('self_result_chars')
-    return float('inf') if value is None else value
+    budget = float('inf') if value is None else value
+    tool_cap = limit_value('tool_result_chars')
+    if tool_cap is not None:
+        envelope = len(_json({'type': 'untrusted_tool_result', 'action': 'read_self', 'ok': True, 'result': {}})) - 2
+        representation = len(_json({'representation': 'decoded_complete_json'})) - 2 + 1
+        budget = min(budget, max(0, tool_cap - envelope - representation))
+    return budget
 
 
 def _source_budget(section=''):
-    from .limits_policy import limit_value, limit_mode
-    if section in {'tools', 'architecture'} and limit_mode('self_source_chars') == 'default':
-        return 4000
+    from .limits_policy import limit_value
     return limit_value('self_source_chars')
 
 
@@ -109,12 +130,16 @@ def _page(base, rows, params, *, already_paged=False):
     for row in selected[:params['limit']]:
         encoded = _json(row)
         source_budget = _source_budget()
-        if source_budget is not None and len(encoded) > source_budget:
+        budget = _result_budget()
+        if (source_budget is not None and len(encoded) > source_budget
+                or not result['rows'] and len(_json(dict(result, rows=[row]))) > budget - 160):
             # Keep the identifier discoverable even when its full value belongs
             # in the exact-id character pager.
             row = {key: row[key] for key in ('id', 'name', 'provenance', 'source_identity', 'modes', 'mode_help') if key in row} | {
-                'record_chars': len(encoded), 'record_truncated': True, 'excerpt': encoded[:min(900, source_budget)],
+                'record_chars': len(encoded), 'record_truncated': True, 'excerpt': encoded[:min(900, source_budget or 900)],
                 'read_hint': 'Read this exact id to page its complete content.'}
+            while len(_json(dict(result, rows=[row]))) > budget - 160 and row['excerpt']:
+                row['excerpt'] = row['excerpt'][:len(row['excerpt']) // 2]
         candidate = dict(result, rows=result['rows'] + [row])
         if len(_json(candidate)) > _result_budget() - 160:
             break
@@ -133,17 +158,24 @@ def _source_page(base, content, metadata, params):
     # guide records together where they fit the same serialized result budget.
     page_chars = _source_budget(base.get('section', ''))
     end = len(content) if page_chars is None else min(start + page_chars, len(content))
+
+    def cursor(stop):
+        more = stop < len(content)
+        return {'has_more': more, 'next_offset': stop if more else None,
+                'characters_returned': len(content[start:stop]),
+                'next_read': {'action': 'read_self', 'parameters': dict(params, offset=stop)} if more else None}
+
     result = dict(base, **metadata, offset_unit='characters', content=content[start:end],
                   full_content_chars=len(content), sha256=hashlib.sha256(content.encode('utf-8')).hexdigest(),
+                  page_limit=page_chars, page_character_limit=page_chars,
                   source_complete=start == 0 and end == len(content),
-                  next_offset=end if end < len(content) else None,
                   truncated=start != 0 or end < len(content))
+    result.update(cursor(end))
     # Escaped characters can enlarge JSON more than their source character count.
     while len(_json(result)) > _result_budget() and result['content']:
         end -= max(1, (len(_json(result)) - _result_budget() + 1) // 2)
         end = max(start, end)
-        result.update(content=content[start:end], next_offset=end if end < len(content) else None,
-                      source_complete=False, truncated=True)
+        result.update(content=content[start:end], source_complete=False, truncated=True, **cursor(end))
     return result
 
 
@@ -495,6 +527,10 @@ def inspect_repairs(memory, params):
 def inspect_self(memory, params, *, settings, state, controls, policy, session_id, speaker_id, tasks=None, foreground=False, code_runtime=None):
     params = validate_self_read(params)
     section = params['section']; base = _base(params)
+    if section == 'assets':
+        from .asset_catalog import search_assets
+        return dict(base, **search_assets(memory, query=params['query'], ident=params['id'],
+                    offset=params['offset'], limit=params['limit']))
     if section in {'work_items', 'harness_workflows', 'harness_runs'}:
         kind = {'work_items': 'tasks', 'harness_workflows': 'workflows', 'harness_runs': 'runs'}[section]
         if params['id']:
@@ -525,11 +561,30 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
         from .expert_library import search_library, read_library
         if params['id']:
             result = read_library(params['id'], memory=memory, offset=params['offset'])
+            result = dict(base, **result, offset_unit='characters')
+            if isinstance(result.get('content'), str):
+                # The library reader pages source characters; JSON escaping and
+                # the read_self metadata must fit too. Trim the already-read
+                # prefix, keeping the full source hash and a real next cursor.
+                while len(_json(result)) > _result_budget() and result['content']:
+                    excess = len(_json(result)) - _result_budget()
+                    result['content'] = result['content'][:max(0, len(result['content']) - max(1, (excess + 1) // 2))]
+                    stop = params['offset'] + len(result['content'])
+                    more = stop < result['full_content_chars']
+                    result.update(next_offset=stop if more else None, source_complete=params['offset'] == 0 and not more,
+                                  truncated=params['offset'] != 0 or more)
+                if not result['content'] and result.get('next_offset') is not None:
+                    raise ValueError('The result budget cannot fit library metadata and source; increase Self-knowledge result or Tool result preview.')
         else:
-            from .limits_policy import limit_mode
-            result = search_library(params['query'], memory=memory, offset=params['offset'], limit=params['limit'],
-                                    max_chars=4500 if limit_mode('library_search_chars') == 'default' else None)
-        return dict(base, **result)
+            found = search_library(params['query'], memory=memory, offset=params['offset'], limit=params['limit'])
+            metadata = dict(base, **{key: value for key, value in found.items() if key not in {'rows', 'next_offset', 'truncated'}})
+            result = _page(metadata, found['rows'], params, already_paged=True)
+            more = found['truncated'] or result['truncated']
+            consumed = len(result['rows'])
+            result.update(truncated=more, next_offset=params['offset'] + consumed if more and consumed else None)
+        if len(_json(result)) > _result_budget():
+            raise ValueError('Self inspection evidence exceeds its configured context budget.')
+        return result
     if section in {'skills', 'tools', 'capabilities', 'workflows'}:
         from .workspace_registry import WORKSPACE_REGISTRY
         base['catalog_help'] = {'skills':'saved learned JavaScript/workflow definitions only',
@@ -608,10 +663,7 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
             record = memory.get_activity(params['id'])
             # Execution claim tokens are internal state, not reasoning context.
             # Preserve generated content/provenance; no raw record is executable.
-            def public(value):
-                if isinstance(value, dict): return {key: public(item) for key, item in value.items() if key != 'run_token'}
-                if isinstance(value, list): return [public(item) for item in value]
-                return value
+            public = public_activity_record
             metadata = dict(base, excluded_fields=['run_token'])
             if record:
                 if 'pointer' in params or params.get('view') in {'fields', 'records'}:
@@ -619,7 +671,10 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
                     # tokens never become discoverable through JSON pointers.
                     captured = {'format': 'json', 'content': _json(public(record))}
                     selected = {'id': params['id'], 'format': 'json',
-                                'record_provenance': 'historical_activity_observation'}
+                                'record_provenance': 'historical_activity_observation',
+                                'source_activity_status': record.get('status'),
+                                'source_operation_ok': ((record.get('result') or {}).get('ok')
+                                    if isinstance(record.get('result'), dict) else None)}
                     if params.get('view') == 'fields':
                         return _configuration_fields(metadata, captured, selected, params)
                     return _configuration_selection(metadata, captured, selected, params)

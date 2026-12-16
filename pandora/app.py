@@ -211,6 +211,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         window.refresh_requested.connect(self.refresh)
         window.start_ollama_requested.connect(self.start_ollama)
         window.save_requested.connect(self.save_and_prepare)
+        if hasattr(window, 'improve_button'):
+            window.improve_button.clicked.connect(self.open_improvement_view)
         window.memory_action_requested.connect(self.memory_action)
         window.save_memory_requested.connect(self.save_memory)
         window.memory_panel.imported_memory_requested.connect(self.review_imported_memory)
@@ -736,6 +738,14 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
 
     @capture_origin('user', 'memory_control')
     def memory_action(self, action, values):
+        if action == 'assets':
+            if getattr(self, '_memory_startup_pending', False) or self._recovery_blocked():
+                self.window.set_status('Wait for local memory to finish loading.')
+                return
+            from .asset_catalog_ui import AssetsDialog
+            self._assets_dialog = AssetsDialog(self.memory, self.window)
+            self._assets_dialog.show()
+            return
         if self._recovery_blocked(): return
         if action == 'libraries':
             from .expert_library_ui import show_expert_libraries
@@ -1297,6 +1307,31 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.idle.update_policy()
         self.window.set_status('Settings saved · updated preferences apply to the next activity')
 
+    def open_improvement_view(self):
+        from .improvement_ui import ImprovementDialog
+        if getattr(self, '_memory_startup_pending', False) or self._recovery_blocked():
+            self.window.set_status('Wait for local memory to finish loading.')
+            return
+        existing = getattr(self, '_improvement_dialog', None)
+        if existing is not None and existing.isVisible():
+            existing.raise_(); existing.activateWindow(); return
+        def run_operation(params):
+            if self.job is not None and self.job.is_alive() or self.idle.working() or getattr(self, '_visual_trial_token', None):
+                raise ValueError('Wait for a work boundary or pause the agent before applying an improvement.')
+            identifier = uuid.uuid4().hex
+            def work(cancel):
+                from .mini_task import execute_mini_task
+                from .sequence_activity import record_sequence_step
+                result = execute_mini_task(params, activity_id=identifier, cancel=cancel,
+                                           controller=self, invocation_source='user')
+                record_sequence_step(self.memory, identifier, params, result, parent_request_activity_id=identifier)
+            if not self.run(work, 'Applying reviewed improvement', kind='action'):
+                raise RuntimeError('The workspace is busy. No improvement was applied.')
+        dialog = ImprovementDialog(self.memory, settings=self.current, parent=self.window,
+                                   save_settings=self.save_workspace_settings, run_operation=run_operation)
+        self._improvement_dialog = dialog
+        dialog.show()
+
     def open_agent_profiles(self):
         from .agent_profiles_ui import AgentProfilesDialog
         dialog = AgentProfilesDialog(self.window, current_id=PROFILE_ID,
@@ -1373,6 +1408,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             access = values.get('agent_web_access_enabled') is True
             policy = {'agent_web_access_enabled': access,
                 'agent_web_interaction_enabled': access and values.get('agent_web_interaction_enabled') is True,
+                'agent_web_allow_all_domains': values.get('agent_web_allow_all_domains') is True,
                 'agent_web_allowed_sites': normalize_sites(values.get('agent_web_allowed_sites', []))}
             save_settings(previous | policy)
             self.settings.update(policy)
@@ -1726,6 +1762,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             self.window.set_metrics(event["metrics"])
         elif kind == "generation_progress":
             self.window.set_generation_progress(event['progress'])
+        elif kind == 'work_status':
+            self.window.set_work_status(event['status'])
         elif kind == "history":
             if not self.cancel.is_set():
                 self.history = event["history"]
@@ -1765,6 +1803,14 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         elif kind == "error":
             self.window.set_status(event["text"])
             self.window.append_message("System", event["text"])
+            if self.job_kind == 'chat':
+                strip = getattr(self.window, 'work_status_strip', None)
+                previous = getattr(strip, 'snapshot', {})
+                if previous.get('state') != 'error':
+                    self.window.set_work_status({'state': 'error',
+                        'summary': 'The request stopped because of an error. See the chat error for details.',
+                        'last_success': previous.get('last_success', ''),
+                        'next_step': 'Review Activity and saved progress before continuing.', 'action': 'activity'})
         elif kind == "finished":
             if event.get("action_id", self.action_id) != self.action_id:
                 return
@@ -1778,6 +1824,12 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 self.handle({"type": "avatar_speaking", "speaking": False})
             if event["cancelled"]:
                 self.window.set_status("Stopped · partial replies are not added to conversation history")
+                if self.job_kind == 'chat':
+                    previous = getattr(getattr(self.window, 'work_status_strip', None), 'snapshot', {})
+                    if previous.get('state') not in {'error', 'paused'}:
+                        self.window.set_work_status({'state': 'paused', 'summary': 'The request was stopped.',
+                            'last_success': previous.get('last_success', ''),
+                            'next_step': 'Review saved progress before continuing.', 'action': 'kanban'})
             if self.job_kind == "activation" and self._activation is not None:
                 if event.get("succeeded") and not event["cancelled"]:
                     self._activation["models_ready"] = True

@@ -55,6 +55,7 @@ def candidate_page(state, request, *, now, memory=None, data_root=None, check=No
     from jsonschema import Draft202012Validator
     from .research_workspace import _freshness, _json, _latest, _page, _receipt
     from .research_read_limits import record_page_schema, read_budget
+    from .research_status import candidate_review_state, field_state
     columns = request.get('columns')
     if columns is not None:
         error = next(Draft202012Validator(projection_schema()).iter_errors(columns), None)
@@ -76,7 +77,8 @@ def candidate_page(state, request, *, now, memory=None, data_root=None, check=No
     result = dict(_receipt(state), workspace_revision=state['revision'], kind='candidates',
                   view='source', projection='source_linked_columns', offset=offset, limit=limit,
                   total=selected['total'], rows=[], sources={}, columns=columns,
-                  meaning='Exact selected saved fields, not eligibility, forecasts or executable prices. Missing and omitted fields are explicit; full records remain saved.')
+                  meaning='Exact saved fields, not eligibility or forecasts. Review state is separate from eligibility. '
+                          'field_states distinguishes absent, null, empty, unavailable, stale and omitted values; full records remain saved.')
     cache = {}
     checked = check or (lambda: None)
 
@@ -118,6 +120,10 @@ def candidate_page(state, request, *, now, memory=None, data_root=None, check=No
                'title': value['title'], 'eligibility': value.get('eligibility', 'unknown'),
                'stale_reasons': _freshness(state, record, now, memory=memory, data_root=data_root),
                'values': {}, 'projection_missing': [], 'source_status': source_status}
+        source_stale = _freshness(state, source, now, memory=memory, data_root=data_root) if source else []
+        row['review_state'] = candidate_review_state(value, source_status=source_status,
+                                                     stale_reasons=row['stale_reasons'] + source_stale)
+        field_states = {}
         if source_key:
             row['source'] = {'ref': source_key, 'pointer': locator}
         for column in columns:
@@ -126,18 +132,26 @@ def candidate_page(state, request, *, now, memory=None, data_root=None, check=No
                     raise KeyError(column['pointer'])
                 row['values'][column['name']] = deepcopy(_pointer(
                     value if column['source'] == 'candidate' else source_value, column['pointer']))
+                state_label = field_state(row['values'][column['name']])
+                if state_label:
+                    field_states[column['name']] = state_label
             except (KeyError, IndexError, TypeError):
                 # Default views name only present fields; explicit columns also
                 # distinguish absence from a source's actual null/false/zero.
                 if request.get('columns') is not None:
                     row['projection_missing'].append(column['name'])
+                field_states[column['name']] = (
+                    ('stale' if source_status == 'source_binding_changed' else 'unavailable')
+                    if column['source'] == 'evidence' and source_status != 'available' else 'absent')
         if request.get('columns') is None:
             row['projection_missing'] = [column['name'] for column in columns if column['name'] not in row['values']]
+        if field_states:
+            row['field_states'] = field_states
         old_sources = dict(result['sources'])
         if source_key and source_key not in result['sources']:
             result['sources'][source_key] = dict(
                 {'id': source_id, 'revision': source['revision'], 'sha256': source['sha256'],
-                 'stale_reasons': _freshness(state, source, now, memory=memory, data_root=data_root)},
+                 'stale_reasons': source_stale},
                 **{key: source['payload'][key] for key in ('source_url', 'source_sha256', 'observed_at', 'valid_until') if key in source['payload']})
         result['rows'].append(row)
         finish()
@@ -149,6 +163,7 @@ def candidate_page(state, request, *, now, memory=None, data_root=None, check=No
             # with expansion metadata, preserving the exact selected columns.
             for name in sorted(row['values'], key=lambda key: len(_json(row['values'][key])), reverse=True):
                 row.setdefault('projection_omitted', {})[name] = {'characters': len(_json(row['values'].pop(name)))}
+                row.setdefault('field_states', {})[name] = 'omitted'
                 finish()
                 if len(_json(result)) <= budget:
                     break

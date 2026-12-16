@@ -1,5 +1,6 @@
 """Host-owned research identity across turns; never inferred topic matching."""
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import threading
@@ -9,6 +10,10 @@ from .owner_facts import catalog_root
 
 _LOCK = threading.RLock()
 _SUMMARIES = {}
+
+
+def _summary_now():
+    return datetime.now(timezone.utc)
 
 
 def links_path(memory):
@@ -169,12 +174,27 @@ def active_research_context(memory, *, agenda_id, history=()):
         stat = path.stat()
         signature = (stat.st_mtime_ns, stat.st_size)
         cached = _SUMMARIES.get(str(path))
-        if cached is None or cached[0] != signature:
+        now = _summary_now()
+        if (cached is None or cached[0] != signature or len(cached) < 5
+                or now < cached[3] or now >= cached[4]):
             state = _load(path)
             receipt = _receipt(state)
             from .research_progress import stored_research_progress
+            # Retain only version pins, not source documents, for cheap coverage
+            # checks across an unrelated workspace mutation.
+            pins = {'task': {'id': task_id}, 'revision': state['revision'], 'sha256': state['sha256'],
+                    'records': {kind: {identifier: [{key: versions[-1][key]
+                        for key in ('revision', 'sha256')}] for identifier, versions in records.items()}
+                        for kind, records in state['records'].items()}}
+            progress = stored_research_progress(state, now=now)
+            # Source/assessment TTLs also advance without a file write. Rebuild
+            # at most once a minute, or exactly at an earlier screen boundary.
+            deadline = now + timedelta(seconds=60)
+            if progress.get('recheck_at'):
+                from .research_workspace import _timestamp
+                deadline = min(deadline, _timestamp(progress['recheck_at']))
             cached = (signature, dict({key: receipt[key] for key in ('task_id', 'revision', 'counts')},
-                                      progress=stored_research_progress(state)))
+                                      progress=progress), pins, now, deadline)
             if len(_SUMMARIES) >= 128:
                 _SUMMARIES.clear()
             _SUMMARIES[str(path)] = cached
@@ -183,8 +203,14 @@ def active_research_context(memory, *, agenda_id, history=()):
                   'payload': json.dumps({'mode': 'read', 'task_id': task_id}, separators=(',', ':'))}},
             meaning='Continue this saved workspace. Counts are stored records, not verified findings. '
                     'Use operation=research with payload.mode=read for saved records; operation=read reads sandbox files.')
-        from .research_progress import research_inspection_checkpoint
-        inspections = research_inspection_checkpoint(history, task_id=task_id, revision=context['revision'])
+        from .research_progress import research_inspection_checkpoint, research_activity_progress
+        inspections = research_inspection_checkpoint(history, task_id=task_id, revision=context['revision'],
+                                                     state=cached[2])
         if inspections:
             context['inspections'] = inspections
+        activity_progress = research_activity_progress(history,
+            updated_at=context['progress'].get('last_saved_at'), revision=context['revision'],
+            work_item_ids=[key[5:] for key in keys if key.startswith('work:')], agenda_id=agenda_id)
+        if activity_progress:
+            context['activity_progress'] = activity_progress
         return context

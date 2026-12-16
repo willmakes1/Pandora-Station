@@ -82,8 +82,20 @@ def architecture_cards(settings):
     configured['tts_adapter_configured'] = bool(settings.get('voxcpm_adapter_path'))
     engine = engine_status()
     entries = [
+        ('project-workbench', 'Briefs, checks, lessons and measured improvement',
+         'Kanban WorkItems hold optional authored brief and evidence-linked checks. harness mode=brief reads them; save_task revisions preserve ownership. '
+         'Substantial projects can keep goals and next steps compact without another planning pass. Host checks resolve same-task activity evidence; model assessment is not universal proof. '
+         'The Improve header opens saved experiment outcomes, lessons and timing. Existing adoption/rollback checks and permissions still apply. '
+         'lesson searches, reads, saves or retires revisioned methods with observed evidence and dependency hashes; it never enters every prompt automatically. '
+         'read_self assets finds host-observed workspace file references in Kuzu. They are historical: recheck workspace/hash, and do not resume archived projects. '
+         'Native and optional remote tools are listed by connector_list; only user-approved remote schemas may be called via connector_call under current web permissions. No external server is enabled by default.',
+         'brief completion checklist performance timing reusable lessons recipes assets connectors',
+         [('pandora/project_brief.py','def active_context'), ('pandora/performance_timeline.py','def record'),
+          ('pandora/reusable_lessons.py','def execute_lesson'), ('pandora/asset_catalog.py','def search_assets'),
+          ('pandora/connectors.py','def execute_connector')]),
         ('controlled-web-access', 'Visible website interaction and private session analysis',
          'Online access is operator-owned and off by default. Web Access permits allowed public HTTPS research and rendered browsing; '
+         'the operator can explicitly allow all public domains instead of a domain list, while private-network protections remain. '
          'Autonomous Web Interaction separately permits clicks, form writes and verified /data uploads. The isolated visible browser uses '
          'current observation element IDs, a public-DNS-pinned authenticated proxy and immediate permission revocation. '
          'browser_open/observe/action/login/close are normal mini_task operations; discover exact schemas and web.controlled_browsing on demand. '
@@ -97,10 +109,10 @@ def architecture_cards(settings):
           ('pandora/browser_tools.py','def execute_browser_tool'), ('pandora/private_file_context.py','class PrivateFile'),
           ('docs/AGENT_WEB_ACCESS.md','# Agent web access')]),
         ('document-workshop', 'Create PDF documents, smart spreadsheets and presentations',
-         'The workspace registry exposes document_help, document_template, document_build, document_inspect, document_render and document_calculate. '
+         'The workspace registry exposes document_help, document_template, document_build, document_edit, document_inspect, document_render and document_calculate. '
          'These use an isolated local document runtime with ReportLab, python-docx, python-pptx, openpyxl and PyMuPDF; LibreOffice performs conversion/recalculation. '
          'Discover documents workflows and 26 editable templates on demand; do not insert whole guides into every prompt. Ordinary Python can extend these tools using native libraries. '
-         'Build from saved /work sources, keep versioned /data outputs, inspect real saved content, recalculate workbook formulas, render pages and review layout. '
+         'Build from saved /work sources or edit an inspected original through a hash-guarded saved patch into a new output; keep versioned /data outputs, inspect real saved content, recalculate workbook formulas, render pages and review layout. '
          'verify_project kind=document checks current file/receipt evidence; no automatic aesthetic or general numerical correctness guarantee. '
          'Use real files as website downloads through existing asset mappings. Scripts, PDF, DOCX, XLSX, PPTX and previews are distinct artifacts. '
          'This capability grants no new agenda, publication, messaging or host access. Runtime status must confirm installed dependencies. Original tool guides persist independently of project wipe.',
@@ -529,7 +541,7 @@ def architecture_cards(settings):
          'verification follows actual execution receipts. '
          'Private reasoning characters are not tokens and do not demonstrate tool execution or '
          'context rollover. Tools run only after a complete validated public call. Cached Qwen private '
-         'thinking now has a separate configurable budget (default1024tokens; routing at most256). '
+         'thinking has a configurable overall budget and stage ceilings (defaults: overall65536, routing65536, routine16384tokens). '
          'The sampler then closes thinking and continues public output; this does not cap answer/code '
          'length, tool steps or task duration. Unlimited-output input paging reserves8192tokens plus '
          'framing at large context sizes for the next result. The owner requested262144context capacity; '
@@ -538,9 +550,9 @@ def architecture_cards(settings):
          'swapping or comprehensive automatic compression. Large prompts/public outputs can still be slow. '
          'Other providers retain their own adapters. Native progress uses measured token timings '
          'where available. With reasoning enabled, already-selected read-only lookup arguments and '
-         'the idle planner tool-effect confirmation skip private thinking; planning, initial tool choice, '
-         'coding, mutations, repairs and result verification retain reasoning. Explicit thinking requests '
-         'override this optimization. The host records a zero reasoning budget for these utility stages. '
+         'the idle planner tool-effect confirmation use configurable routine effort (default low); planning, initial tool choice, '
+         'coding, mutations and substantive result verification retain main reasoning. Explicit thinking requests '
+         'override the routine policy. Syntax-only repairs remain isolated. Actual budgets are recorded in generation metrics. '
          'User sampling and generation limits remain authoritative.',
          'reasoning tools protocol status inspection schema grammar context tokens performance',
          [('pandora/qwen_reasoned_tools.py','def _stream_reasoned_structure'),

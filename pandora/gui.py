@@ -693,18 +693,18 @@ class MainWindow(QMainWindow):
         header = QFrame()
         header.setObjectName("header")
         header_layout = QHBoxLayout(header)
+        self.header_layout = header_layout
         header_layout.setContentsMargins(27, 11, 27, 11)
         header_layout.setSpacing(12)
         header_layout.addStretch(1)
-        self.header_state = HeaderStatus("Idle")
-        self.header_state.setMaximumWidth(160)
-        self.header_state.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        self.header_state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        header_layout.addWidget(self.header_state)
+        from .work_status_ui import WorkStatusStrip
+        self.work_status_strip = WorkStatusStrip(compact=True)
+        self.work_status_strip.actionRequested.connect(self._work_status_action)
+        header_layout.addWidget(self.work_status_strip, 1)
         content.addWidget(header)
         self.pages = QStackedWidget()
         self.pages.addWidget(self._studio())
-        header_layout.insertWidget(0, self.harley_toolbar, 1)
+        header_layout.insertWidget(0, self.harley_toolbar)
         header_layout.setStretch(1, 0)
         self.pages.addWidget(self._samples_page())
         self.pages.addWidget(self._models_page())
@@ -771,7 +771,7 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentIndex(index)
         self.harley_toolbar.setVisible(index == 0)
         # Status remains at the right edge on the other pages as well.
-        self.header_state.parentWidget().layout().setStretch(1, 1 if index != 0 else 0)
+        self.header_layout.setStretch(1, 1 if index != 0 else 0)
         if legacy_avatar or (index == 0 and self.isVisible()):
             self._ensure_avatar()
         for i, item in enumerate(self.nav_buttons):
@@ -790,6 +790,10 @@ class MainWindow(QMainWindow):
             self._ensure_avatar()
 
     def closeEvent(self, event):
+        workspace = getattr(self, 'code_workspace_dialog', None)
+        if workspace is not None and workspace.isVisible() and not workspace.close():
+            event.ignore()
+            return
         confirm = getattr(getattr(self, 'kanban_panel', None), 'confirm_close', None)
         if confirm and not getattr(self, '_harness_close_approved', False):
             reviewing = [True]
@@ -803,6 +807,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self.close_generated_image_viewer()
+        if workspace is not None:
+            workspace.shutdown_preview()
         super().closeEvent(event)
 
     def show_generated_image_fullscreen(self, path):
@@ -856,6 +862,9 @@ class MainWindow(QMainWindow):
         self.vm_files_button = button("VM Files", self.open_vm_files, "quiet")
         self.vm_files_button.setToolTip("Browse the agent’s saved VM files, save copies, or preview HTML in your browser.")
         self.harley_controls.addWidget(self.vm_files_button)
+        self.code_workspace_button = button('Code', self.open_code_workspace, 'quiet')
+        self.code_workspace_button.setToolTip('Edit shared project files and run apps or games in the VM. Preview the running revision without interrupting the agent.')
+        self.harley_controls.addWidget(self.code_workspace_button)
         from .website_catalog import SITES
         self.status_page_button = button('Status Page', lambda: self.open_project_site('status'), 'quiet')
         self.status_page_button.setToolTip(SITES['status']['purpose'] +
@@ -865,6 +874,9 @@ class MainWindow(QMainWindow):
         self.visual_trials_button = button("Trials", self.visual_trials_requested.emit, "quiet")
         self.visual_trials_button.setToolTip("Watch local visual-agent trials and compare cached models. Projects stay paused until you resume them.")
         self.harley_controls.addWidget(self.visual_trials_button)
+        self.improve_button = button('Improve', kind='quiet')
+        self.improve_button.setToolTip('Review saved improvement experiments, reusable lessons and measured time. Opening this panel does not start work.')
+        self.harley_controls.addWidget(self.improve_button)
         self.deactivate_harley_button = button("Deactivate", self.deactivate_harley_requested.emit, "quiet")
         self.deactivate_harley_button.setToolTip("Save this session, stop the microphone and idle activity, unload local models, and close Pandora.")
         self.deactivate_harley_button.setParent(self.harley_toolbar)
@@ -1192,6 +1204,21 @@ class MainWindow(QMainWindow):
 
     def set_activity_overview(self, snapshot):
         self.activity_overview.set_snapshot(snapshot)
+
+    def set_work_status(self, snapshot):
+        """Retain work outcome until the next explicit lifecycle summary."""
+        self.work_status_strip.set_snapshot(snapshot)
+
+    def _work_status_action(self, action):
+        # Navigation only: never submit a prompt, restart a tool or grant access.
+        if action == 'activity':
+            self.open_settings('activity')
+        elif action == 'kanban':
+            self._settings_location('kanban')
+        elif action == 'prompt':
+            self._navigate(0)
+            self.harley_details.setCurrentWidget(self.prompt_panel)
+            self.prompt.setFocus()
 
     def activity_overview_visible(self):
         return self.isVisible() and not self.isMinimized() and self.activity_overview.isVisible()
@@ -2076,7 +2103,7 @@ class MainWindow(QMainWindow):
         shortcuts.addWidget(button('Refresh models', self.refresh_requested.emit, 'quiet'))
         shortcuts.addWidget(button('Devices…', lambda: self.agent_sections.reveal(self.reasoning_gpu_device), 'quiet'))
         shortcuts.addWidget(button('Image understanding…', lambda: self.agent_sections.reveal(self.agent_observer_auto), 'quiet'))
-        shortcuts.addWidget(button('Limits…', lambda: self.agent_sections.reveal(self.limits_panel), 'quiet'))
+        shortcuts.addWidget(button('Limits && Context…', lambda: self.agent_sections.reveal(self.limits_panel), 'quiet'))
         runtime_layout.addLayout(shortcuts)
         self.agent_sections.add_card(runtime)
         from .agent_web_ui import AgentWebControls
@@ -2143,10 +2170,27 @@ class MainWindow(QMainWindow):
         self.agent_reasoning_budget.setSingleStep(256)
         self.agent_reasoning_budget.setValue(DEFAULTS['agent_reasoning_budget'])
         self.agent_reasoning_budget.setProperty('nextTurnPreference', True)
-        self.agent_reasoning_budget.setToolTip('Cached Qwen only: internal thinking tokens per decision, then the model produces its answer or validated tool call. Routing uses at most 1280; read/list, saved-skill invocation and design-history metadata arguments use at most 2560. Coding, planning, image-prompt composition and visual review retain this configured allowance. This does not cap code, answer length, tool steps or task duration. Applies on the next turn; larger values increase latency.')
+        self.agent_reasoning_budget.setToolTip('Cached Qwen: overall thinking-token ceiling per request, not a target. Routing and routine argument budgets can be lower; context/output room may reduce them further. The model can finish early. This does not cap tool steps or task duration. Applies on the next turn.')
+        self.agent_route_reasoning_budget = QSpinBox()
+        self.agent_lookup_reasoning_budget = QSpinBox()
+        for key, tip in (
+                ('agent_route_reasoning_budget', 'Thinking ceiling for choosing the next action or tool. Uses the smaller of this value, the overall thinking budget and available output space. A ceiling, not a target.'),
+                ('agent_lookup_reasoning_budget', 'Thinking ceiling for an already-selected lookup, routine continuation or tool confirmation. Uses the smaller of this value, the overall thinking budget and available output space.')):
+            field = getattr(self, key)
+            field.setRange(64, 131072); field.setSingleStep(256); field.setValue(DEFAULTS[key])
+            field.setProperty('nextTurnPreference', True); field.setToolTip(tip + ' Applies on the next turn; does not reload model weights.')
+        self.agent_routine_reasoning_effort = QComboBox()
+        for title, value in (('Low', 'low'), ('High', 'high'), ('Extra high', 'xhigh'), ('Off', 'off'), ('Use main effort', 'inherit')):
+            self.agent_routine_reasoning_effort.addItem(title, value)
+        self.agent_routine_reasoning_effort.setCurrentIndex(self.agent_routine_reasoning_effort.findData(DEFAULTS['agent_routine_reasoning_effort']))
+        self.agent_routine_reasoning_effort.setProperty('nextTurnPreference', True)
+        self.agent_routine_reasoning_effort.setToolTip('Request-local effort for routine lookups, continuations and tool confirmations when thinking is enabled. Low allows reasoning instead of forcing it off. Supported models receive the effort hint; this does not reload weights. Explicit task thinking choices and syntax-only formatting repairs keep their own policy.')
         context_column.addWidget(label('Context window · tokens', 'muted'))
         context_column.addWidget(self.agent_context)
-        for title, field in (("Maximum generated tokens", self.agent_max_tokens), ("Thinking tokens · per decision", self.agent_reasoning_budget)):
+        for title, field in (("Maximum generated tokens", self.agent_max_tokens), ("Thinking tokens · per decision", self.agent_reasoning_budget),
+                             ("Action selection · tokens", self.agent_route_reasoning_budget),
+                             ("Routine steps · tokens", self.agent_lookup_reasoning_budget),
+                             ("Routine thinking", self.agent_routine_reasoning_effort)):
             sampler_layout.addWidget(label(title, "muted"))
             sampler_layout.addWidget(field)
         for card in (acceleration, devices, observer, specialist, connections):
@@ -2904,6 +2948,8 @@ class MainWindow(QMainWindow):
         self.agent_reasoning_level_label.setVisible(not gemma)
         from .qwen_reasoned_tools import QWEN_MODELS
         self.agent_reasoning_budget.setEnabled(provider == 'llama_cached' and self.agent_model.currentData() in QWEN_MODELS)
+        for field in (self.agent_route_reasoning_budget, self.agent_lookup_reasoning_budget, self.agent_routine_reasoning_effort):
+            field.setEnabled(self.agent_reasoning_budget.isEnabled())
         qwen4 = provider == 'llama_cached' and self.agent_model.currentData() == 'qwen4-35b-a3b-q4'
         self._sync_agent_runtime_control()
         self._sync_strata_vision_selection()
@@ -3867,11 +3913,8 @@ class MainWindow(QMainWindow):
     def _display_status(self, text, *, header=None):
         self.status_label.setText(text)
         self.status_label.setToolTip(html.escape(text))
-        self.header_state.setText(header or text)
-        self.header_state.setToolTip(text)
         # Paint short startup stages before the next synchronous GUI step.
         self.status_label.repaint()
-        self.header_state.repaint()
         self.canvas.update()
 
     def set_models(self, models: list[dict]):
@@ -4117,6 +4160,15 @@ class MainWindow(QMainWindow):
         dialog.activateWindow()
         dialog.refresh()
 
+    def open_code_workspace(self):
+        from .project_workspace_ui import ProjectWorkspaceDialog
+        dialog = getattr(self, 'code_workspace_dialog', None)
+        if dialog is None:
+            self.code_workspace_dialog = dialog = ProjectWorkspaceDialog(self)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def set_busy(self, busy: bool):
         if not busy:
             self._flush_chat_stream()
@@ -4348,6 +4400,9 @@ class MainWindow(QMainWindow):
             "enable_thinking": self.enable_thinking.isChecked(),
             "agent_reasoning_effort": self._agent_reasoning_effort,
             "agent_reasoning_budget": self.agent_reasoning_budget.value(),
+            "agent_route_reasoning_budget": self.agent_route_reasoning_budget.value(),
+            "agent_lookup_reasoning_budget": self.agent_lookup_reasoning_budget.value(),
+            "agent_routine_reasoning_effort": self.agent_routine_reasoning_effort.currentData(),
             "agent_qwen4_engine": self._agent_qwen4_engine_setting,
             "agent_model_engines": dict(self._agent_model_engines),
             "visual_observer_overrides": deepcopy(self._vision_observer_overrides),
@@ -4487,6 +4542,9 @@ class MainWindow(QMainWindow):
             self.speech_models_enabled.blockSignals(False)
         if settings.get('agent_reasoning_effort') in ('low', 'high', 'xhigh'):
             self._agent_reasoning_effort = settings['agent_reasoning_effort']
+        if settings.get('agent_routine_reasoning_effort') in ('low', 'high', 'xhigh', 'off', 'inherit'):
+            self.agent_routine_reasoning_effort.setCurrentIndex(
+                self.agent_routine_reasoning_effort.findData(settings['agent_routine_reasoning_effort']))
         if "enable_thinking" in settings:
             self.enable_thinking.setChecked(bool(settings["enable_thinking"]))
         self._sync_reasoning_level()
@@ -4522,7 +4580,7 @@ class MainWindow(QMainWindow):
         for key, multiplier in (("agent_temperature", 100), ("agent_top_p", 100), ("agent_top_k", 1), ("agent_min_p", 100)):
             if key in settings:
                 self.agent_samplers[key].setValue(round(float(settings[key]) * multiplier))
-        for key in ("agent_max_tokens", "agent_context", "agent_reasoning_budget", "agent_native_threads", "agent_native_batch_threads", "agent_gpu_layers", "memory_buffer_pool_mib"):
+        for key in ("agent_max_tokens", "agent_context", "agent_reasoning_budget", "agent_route_reasoning_budget", "agent_lookup_reasoning_budget", "agent_native_threads", "agent_native_batch_threads", "agent_gpu_layers", "memory_buffer_pool_mib"):
             if key in settings:
                 getattr(self, key).setValue(int(settings[key]))
         if 'character_limits' in settings or 'workspace_read_chars' in settings:

@@ -15,6 +15,7 @@ download-cache/
 distribution/output/
 distribution/payloads/
 *.zip
+!docs/examples/orbit-garden.pandora-project.zip
 *.gguf
 *.safetensors
 *.onnx

@@ -235,24 +235,31 @@ class TaskPhaseDialog(QDialog):
 
 
 class WorkflowRunDialog(QDialog):
-    def __init__(self, tasks=(), parent=None):
-        super().__init__(parent); self.setWindowTitle('Workflow inputs'); self.resize(600, 420)
+    def __init__(self, tasks=(), parent=None, *, graph=None):
+        super().__init__(parent); self.setWindowTitle('Workflow inputs'); self.resize(660, 440)
+        from .harness_editor import STYLE
+        from .workflow_inputs_ui import WorkflowInputsEditor
+        self.setStyleSheet(STYLE)
+        self.graph = deepcopy(graph)
         layout = QVBoxLayout(self); form = QFormLayout()
         self.task = QComboBox(); self.task.addItem('Standalone run', '')
         for row in tasks:
             if row.get('status') == 'in_progress': self.task.addItem(row['title'], row['id'])
         self.task.setToolTip('A linked task must already be focused. Starting a workflow does not change the agenda.')
-        self.inputs = _text('{}', 'JSON object used by input links. Values stay local to this run; they are not exported with the workflow.')
-        self.inputs.setMaximumHeight(270)
-        form.addRow('Task', self.task); form.addRow('Inputs', self.inputs); layout.addLayout(form)
+        form.addRow('Task', self.task); layout.addLayout(form)
+        self.input_editor = WorkflowInputsEditor(graph, self)
+        self.inputs = self.input_editor.raw
+        layout.addWidget(self.input_editor, 1)
         self.error = QLabel(); self.error.setWordWrap(True); layout.addWidget(self.error)
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        self.error.setStyleSheet('color:#F294A3;')
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
 
     def value(self):
-        value = json.loads(self.inputs.toPlainText())
-        if not isinstance(value, dict): raise ValueError('Run inputs must be a JSON object.')
-        json.dumps(value, allow_nan=False)
+        from .workflow_inputs import validate_inputs
+        value = self.input_editor.value()
+        validate_inputs(self.graph, value)
         return {'inputs': value, **({'task_id': self.task.currentData()} if self.task.currentData() else {})}
 
     def accept(self):

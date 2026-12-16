@@ -10,7 +10,7 @@ Choose a model. Give it tools. See what it does.
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-3574b9)](docs/guide/Installation.md)
 [![Original code license](https://img.shields.io/badge/original%20code-0BSD-66717e)](LICENSE)
 
-[Download v1.1.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.1.0) · [Get started](docs/guide/Getting-Started.md) · [Documentation](docs/guide/Home.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki)
+[Download v1.2.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.2.0) · [Get started](docs/guide/Getting-Started.md) · [Documentation](docs/guide/Home.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki)
 
 </div>
 
@@ -20,14 +20,14 @@ Pandora Station combines local models, persistent memory and sandboxed tools in 
 
 **Harley is the starter agent.** Change the name, personality and model, or create separate agents for different work. Pandora Station provides the workspace; your profiles hold their identities, knowledge and projects.
 
-> **New in v1.1.0:** a simpler workspace, clearer recovery controls and more reliable agent backup/restore. [What's new →](docs/guide/Release-v1.1.0.md) Screenshots are real Windows application views with clean profiles or labeled sample data—not completed agent projects or benchmark scores.
+> **New in v1.2.0:** shared coding projects and live previews, clearer limits, improved workflow sharing, and more reliable tool recovery. [What's new →](docs/guide/Release-v1.2.0.md) Screenshots are real Windows application views with clean profiles or labeled sample data—not completed agent projects or benchmark scores.
 
 ## What you can do
 
 | Start with | Then go further |
 | --- | --- |
 | **A local conversation** | Attach files, use persistent knowledge, queue clarifications and inspect the generation stream. |
-| **A coding task** | Run Python in an isolated workspace, test the output and inspect saved source files. |
+| **A coding task** | Edit shared source and run Python, Godot, web or C++ projects with isolated previews. |
 | **A design idea** | Combine image references, Blender/CAD, mesh editing, renders and artifact checks. |
 | **A report** | Create PDFs, formula-based spreadsheets and slide decks from saved project material. |
 | **A research question** | Browse allowed sites, retain sources, compare evidence and record uncertainty. |
@@ -39,11 +39,11 @@ Tools and models are separate components: install the capabilities you need. Out
 
 ### Downloads
 
-| Platform | v1.1.0 package | Launcher and guide |
+| Platform | v1.2.0 package | Launcher and guide |
 | --- | --- | --- |
-| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Windows-v1.1.0.zip) | Extract and run `Pandora.cmd`. [Windows installation](docs/guide/Installation.md) |
-| macOS · Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-macOS-v1.1.0.zip) | Native Python 3.12; `bash Pandora.command setup`. [Mac installation and compatibility](docs/guide/macOS.md) |
-| Developers | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Source-v1.1.0.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
+| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-Windows-v1.2.0.zip) | Extract and run `Pandora.cmd`. [Windows installation](docs/guide/Installation.md) |
+| macOS · Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-macOS-v1.2.0.zip) | Native Python 3.12; `bash Pandora.command setup`. [Mac installation and compatibility](docs/guide/macOS.md) |
+| Developers | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-Source-v1.2.0.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
 
 Follow [Getting Started](docs/guide/Getting-Started.md). Previous [v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) and [release notes](docs/guide/Release-v1.0.0.md) remain available. On Mac, Apple-silicon avatar rendering is verified; hosted Intel graphics could not run WebGL2. See the [platform checks and limits](docs/guide/macOS.md#supported-paths-and-current-limits).
 
@@ -83,7 +83,11 @@ The **Harness** is everything around the model: prompts, memory retrieval, tool 
 
 Use the **Core map** to understand built-in stages and edit their exposed settings, prompts and schemas. Create executable workflows with supported nodes and connections. Colors identify code, settings, prompts, schemas, tools and checkpoints; built-in code connections are explanatory, not arbitrary executable wiring.
 
-Import and export `.pandora-harness.json` bundles to share eligible workflows, skills, templates and tuning without transferring project memories. Review the changes and dependencies before importing. [Harness quickstart →](docs/guide/Harness-Quickstart.md) · [Advanced reference →](docs/guide/Harness.md)
+Import and export `.pandora-harness.json` bundles to share eligible workflows, skills, templates and tuning without transferring project memories. Review the changes and dependencies before importing. [Harness quickstart →](docs/guide/Harness-Quickstart.md) · [Sharing tutorial →](docs/guide/Sharing.md) · [Advanced reference →](docs/guide/Harness.md)
+
+The guides follow the current source, including features prepared for the next release. The [sharing tutorial](docs/guide/Sharing.md) also covers complete Project Examples, which include selected files and a starting prompt. For ideas, see [three projects to build and share](docs/guide/Project-Examples.md). Check your installed version before following newer controls.
+
+Try [Orbit Garden](docs/guide/Orbit-Garden.md), a supplied offline project with an importable build-and-preview workflow. The [Code workspace guide](docs/guide/Code-Workspace.md) covers editing with your agent, the optional IDE and playing supported games through the VM preview.
 
 ## Separate agents, shared installed models
 
@@ -138,7 +142,7 @@ The ARC visual trial interface separates **Set up**, **Watch** and **Results**. 
 
 Local practice, offline rehearsal and online competition are distinct. Carried notes make a run a learning experiment; a separate vision observer makes it a composed system. Compare like-for-like protocols. No competition certification or benchmark score is claimed here. [Benchmarking guide →](docs/guide/ARC-Benchmarks.md)
 
-## What's new in v1.1.0
+## What's new in v1.2.0
 
 - Separate profiles, portable private backups and explicit sandbox restore/resume.
 - A consolidated Settings workspace, searchable controls and Basic/Advanced organization.
@@ -146,7 +150,7 @@ Local practice, offline rehearsal and online competition are distinct. Carried n
 - Broader native Mac setup paths and clearer capability checks for optional components.
 - More visible, editable and shareable Harness workflows.
 
-[Release notes and checks →](docs/guide/Release-v1.1.0.md) Software installation checks do not establish model inference quality or speed.
+[Release notes and checks →](docs/guide/Release-v1.2.0.md) Software installation checks do not establish model inference quality or speed.
 
 ## Documentation and contributing
 

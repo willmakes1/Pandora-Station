@@ -14,7 +14,7 @@ def record_page_schema():
 
 def context_page_schema():
     from .limits_policy import page_limit_schema
-    return page_limit_schema('research_context_chars', default=6000, maximum=48000, minimum=1000,
+    return page_limit_schema('research_context_chars', maximum=48000, minimum=1000,
                              description='Working-view budget only. Full saved records stay intact; omissions are explicit.')
 
 

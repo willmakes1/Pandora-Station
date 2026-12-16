@@ -29,6 +29,9 @@
     }
   ],
   "install_time_packages": {
+    "project_runtimes": "Optional --project-runtimes / -ProjectRuntimes: Python/Pygame, Ubuntu Node/npm, C++/CMake/SDL2, Godot 4.5.1-stable, Xvfb/x11vnc/noVNC and PulseAudio/ffmpeg; installed versions recorded separately in /opt/pandora-projects/packages.tsv",
+    "project_editor": "Optional --project-editor / -ProjectEditor: code-server 4.150.0 standalone Linux amd64/arm64 archives, with bundled Node. Never started by setup.",
+    "project_archive_provenance": "Exact official upstream URLs and reviewed SHA-256 pins are in pandora/install_project_runtime.py; setup verifies each archive before extraction. No Unity/Unreal or AI model downloads.",
     "blender": "4.0.2+dfsg-1ubuntu8 via signed Ubuntu package repository",
     "cadquery": "2.8.0 via PyPI binary wheels; transitive hashes recorded by pip --report",
     "boundary": "Ubuntu bubblewrap and libseccomp2",

@@ -240,7 +240,7 @@ def build_screen(state, request, *, now, check=None):
                  'unknown' if any(m['status'] == 'unknown' for m in metrics) else 'pass')
         rows.append({'candidate_id': identifier, 'title': candidate.get('title', identifier),
                      'status': status, 'metrics': metrics})
-    return ({'id': request['id'], 'analysis_type': 'screen', 'as_of': current.isoformat(),
+    result = {'id': request['id'], 'analysis_type': 'screen', 'as_of': current.isoformat(),
              **({'valid_until': min(expirations).isoformat(),
                  'observed_at': (min(expirations) - timedelta(seconds=request['max_age_seconds'])).isoformat(),
                  'observation_basis': 'Earliest retained source or declared metric timestamp; as_of is calculation time.'}
@@ -251,8 +251,14 @@ def build_screen(state, request, *, now, check=None):
              'rows': rows, 'coverage': {'examined': len(rows), **{status: sum(r['status'] == status for r in rows)
                                                                for status in ('pass', 'fail', 'unknown')}},
              'meaning': 'Numerical screening under declared units and thresholds; no candidate eligibility, forecast or rank was changed. '
-                        'Scalar units are supplied assumptions, not converted or independently verified. Source truth is unverified.'},
-            list(dependencies.values()))
+                        'Scalar units are supplied assumptions, not converted or independently verified. Source truth is unverified.'}
+    from .research_screen_validity import screen_recheck_at
+    recheck = screen_recheck_at(result)
+    if recheck is not None:
+        result['recheck_at'] = recheck.isoformat()
+        result['valid_until'] = min([recheck, *expirations]).isoformat()
+        result['time_basis'] = 'Relative-time checks must be recalculated at recheck_at; source freshness is separate.'
+    return result, list(dependencies.values())
 
 
 _METRICS = {'expected_value', 'conservative_value', 'expected_profit', 'conservative_profit',

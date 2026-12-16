@@ -170,14 +170,41 @@ def invoke(params, work_root=Path('/work'), data_root=Path('/data')):
         raise ValueError('Document request must be an object')
     root, work = Path(data_root), Path(work_root)
     operation = params.get('operation')
-    if operation == 'document_build':
+    if operation in {'document_build', 'document_edit'}:
         path = relative(params.get('path'), 'work')
         source = safe_path(work, path, mount='work', existing=True)
         if source.stat().st_size > MAX_SPEC_BYTES:
             raise ValueError('Document specification exceeds 16 MiB')
         raw = source.read_bytes()
-        return _build(_json_spec(raw), root, source_path=path,
-                      source_sha256=hashlib.sha256(raw).hexdigest())
+        spec = _json_spec(raw)
+        if operation == 'document_build':
+            return _build(spec, root, source_path=path,
+                          source_sha256=hashlib.sha256(raw).hexdigest())
+        if not isinstance(spec, dict):
+            raise ValueError('Document edit specification must be an object')
+        original = safe_path(root, spec.get('source'), existing=True)
+        before = _identity(original, root)
+        if spec.get('source_sha256') != before['sha256']:
+            raise ValueError('Source document revision changed; inspect the saved file and update the edit specification')
+        name = relative(spec.get('output'))
+        target = _new(root, name)
+        manifest_name = name + '.manifest.json'
+        _new(root, manifest_name)
+        try:
+            from .document_edits import edit_document
+        except ImportError:
+            from document_edits import edit_document
+        edited = edit_document(original, target, spec)
+        if _identity(original, root) != before:
+            raise RuntimeError('Source document changed during editing')
+        result = {'ok': True, 'source': 'pandora.documents', 'operation': operation,
+                  'path': path, 'source_sha256': hashlib.sha256(raw).hexdigest(),
+                  'edited_source': before, 'output': name, 'artifacts': [_identity(target, root)],
+                  'inspection': _inspect(target), 'edit_count': edited['edit_count'],
+                  'warnings': edited['warnings'], 'reopened': True,
+                  'correctness_verified': False, 'visual_review_performed': False,
+                  'calculation_verified': False}
+        return _write_manifest(root, manifest_name, result)
     if operation not in {'document_inspect', 'document_render', 'document_calculate'}:
         raise ValueError('Unknown document operation')
     path = relative(params.get('path'))

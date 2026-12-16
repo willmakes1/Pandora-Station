@@ -150,6 +150,13 @@ class UserUpdateInbox:
             return deepcopy([record for record in self._state['records']
                              if record['target'] == target and record['status'] == 'included'])
 
+    def included_by_ids(self, identifiers):
+        """Resolve host-bound agenda provenance without retargeting an update."""
+        identifiers = set(identifiers)
+        with self._lock:
+            return deepcopy([record for record in self._state['records']
+                             if record['id'] in identifiers and record['status'] in {'included', 'completed'}])
+
     def include_pending(self, target):
         """Consume pending messages for this exact target, including on resume."""
         _text(target, 'Target', required=True)

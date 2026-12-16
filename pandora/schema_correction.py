@@ -1,4 +1,4 @@
-"""One isolated, text-only model correction for existing scalar enum fields.
+"""One isolated, text-only model correction for declared scalar fields.
 
 The model selects replacements; the host only restricts their locations and
 validates the complete original contract. Structural edits, ambiguous unions
@@ -20,8 +20,11 @@ _RECEIPTS = {'agent_schema_correction', 'agent_format_repair'}
 _TOTALS = ('agent_total_seconds', 'agent_generation_seconds', 'agent_prompt_eval_seconds',
            'agent_prompt_tokens', 'agent_output_tokens', 'agent_reasoning_characters')
 STRUCTURED_RESPONSE_CORRECTION_PROMPT = (
-    'Correct only the listed invalid enum fields in the rejected public JSON. '
-    'Return {"corrections":[{"pointer":"...","value":...}]} using only the supplied pointers and allowed values. '
+    'Correct only the listed invalid scalar fields in the rejected public JSON. '
+    'Return {"corrections":[{"pointer":"...","value":...}]} using only the supplied pointers and value constraints. '
+    'For allowed_values, select one exact listed value. For a string value_schema, rewrite the existing '
+    'explanation concisely within its length limit, preserving its meaning; do not cut off a sentence or word. '
+    'Use one short clause comfortably below maxLength; omit repeated background rather than restating the full explanation. '
     'Choose a replacement only when the existing public response supports preserving its intended meaning. '
     'If the meaning is unclear or requires new evidence, return {"corrections":[]}. '
     'Do not infer anything about the environment, invent facts, or change actions, references, structure, or other fields. '
@@ -56,21 +59,24 @@ def _at_path(value, path):
     return value
 
 
-def correction_plan(value, schema, *, protected_roots=()):
-    """Return concrete enum leaves, or [] if any necessary edit is unsafe.
+def correction_plan(value, schema, *, protected_roots=(), shorten_roots=()):
+    """Return eligible scalar leaves, or [] if any necessary edit is unsafe.
 
     A protected root is a top-level field name or a tuple path prefix. A '*'
     segment in a tuple matches any single path segment, including array indices.
     A failed anyOf is eligible only when exactly one branch can be satisfied by
-    enum leaf replacements. No root or combinator becomes a replacement target.
+    eligible leaf replacements. Only caller-declared explanatory string roots
+    can repair maxLength; all other non-enum errors remain ineligible. No root
+    or combinator becomes a replacement target.
     """
     from jsonschema import Draft202012Validator
 
     protected = [(root,) if isinstance(root, str) else tuple(root) for root in protected_roots]
+    shorten = [(root,) if isinstance(root, str) else tuple(root) for root in shorten_roots]
 
-    def excluded(path):
+    def matches(path, prefixes):
         return any(len(prefix) <= len(path) and all(a == '*' or a == b for a, b in zip(prefix, path))
-                   for prefix in protected)
+                   for prefix in prefixes)
 
     def merge(rows):
         result = {}
@@ -78,6 +84,12 @@ def correction_plan(value, schema, *, protected_roots=()):
             pointer = row['pointer']
             if pointer not in result:
                 result[pointer] = deepcopy(row)
+                continue
+            if 'value_schema' in row or 'value_schema' in result[pointer]:
+                if 'value_schema' not in row or 'value_schema' not in result[pointer]:
+                    return None
+                result[pointer]['value_schema']['maxLength'] = min(
+                    result[pointer]['value_schema']['maxLength'], row['value_schema']['maxLength'])
                 continue
             previous = result[pointer]['allowed_values']
             result[pointer]['allowed_values'] = [item for item in previous
@@ -102,11 +114,17 @@ def correction_plan(value, schema, *, protected_roots=()):
                 rows.extend(viable[0])
                 continue
             path = list(error.absolute_path)
-            if error.validator != 'enum' or not path or excluded(path):
+            if not path or matches(path, protected):
                 return None
             try:
                 original = _at_path(value, path)
             except ValueError:
+                return None
+            if error.validator == 'maxLength' and matches(path, shorten) and type(original) is str:
+                rows.append({'path': path, 'pointer': json_pointer(path),
+                             'value_schema': {'type': 'string', 'maxLength': error.validator_value}})
+                continue
+            if error.validator != 'enum':
                 return None
             allowed = error.validator_value
             if not _scalar(original) or not isinstance(allowed, list) or not allowed or not all(map(_scalar, allowed)):
@@ -120,7 +138,8 @@ def correction_plan(value, schema, *, protected_roots=()):
 def _patch_schema(plan):
     choices = [{'type': 'object', 'properties': {
         'pointer': {'type': 'string', 'enum': [field['pointer']]},
-        'value': {'enum': deepcopy(field['allowed_values'])}},
+        'value': deepcopy(field['value_schema']) if 'value_schema' in field else
+                 {'enum': deepcopy(field['allowed_values'])}},
         'required': ['pointer', 'value'], 'additionalProperties': False} for field in plan]
     return {'type': 'object', 'properties': {'corrections': {
         'type': 'array', 'items': choices[0] if len(choices) == 1 else {'anyOf': choices},
@@ -164,8 +183,8 @@ def _correction_request(client):
 
 
 def repair_schema_response(client, model, public_response, schema, cancel, *, protected_roots=(),
-                           failed_fingerprints=()):
-    """Try one bounded enum patch; return a full validated value or abstain.
+                           shorten_roots=(), failed_fingerprints=()):
+    """Try one bounded scalar patch; return a full validated value or abstain.
 
     Callers supply only explicitly public output from a completed provider
     response, and retain their normal reference/state/permission checks. Unsafe
@@ -185,7 +204,7 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
         original = parse_structured_json(public_response).value
     except StructuredJSONError:
         return None
-    plan = correction_plan(original, schema, protected_roots=protected_roots)
+    plan = correction_plan(original, schema, protected_roots=protected_roots, shorten_roots=shorten_roots)
     digest = schema_correction_fingerprint(public_response, schema)
     if not plan or digest in failed_fingerprints:
         return None
@@ -202,7 +221,8 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
     ]
     before = deepcopy(getattr(client, 'last_metrics', {}))
     receipt = {'attempted': True, 'accepted': False, 'thinking_enabled': False, 'image_count': 0,
-               'mode': 'enum_fields_only', 'fingerprint': digest,
+               'mode': 'declared_scalar_fields' if any('value_schema' in field for field in plan) else 'enum_fields_only',
+               'fingerprint': digest,
                'source_sha256': hashlib.sha256(public_response.encode('utf-8', errors='surrogatepass')).hexdigest(),
                'fields': [field['pointer'] for field in plan]}
     stream = None
@@ -251,8 +271,11 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
             seen.add(pointer)
             field = planned[pointer]
             replacement_value = replacement['value']
-            if not _scalar(replacement_value) or not any(
-                    _same_value(replacement_value, allowed) for allowed in field['allowed_values']):
+            approved = (type(replacement_value) is str and
+                        len(replacement_value) <= field['value_schema']['maxLength']) if 'value_schema' in field else (
+                        _scalar(replacement_value) and any(
+                            _same_value(replacement_value, allowed) for allowed in field['allowed_values']))
+            if not approved:
                 raise failure('invalid_correction', 'Schema correction supplied an unapproved scalar value or type.')
             parent = _at_path(candidate, field['path'][:-1])
             parent[field['path'][-1]] = deepcopy(replacement_value)

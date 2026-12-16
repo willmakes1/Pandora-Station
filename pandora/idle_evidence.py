@@ -17,9 +17,35 @@ def eligible_planning_context(memory, context):
     This only projects automatic context. Historical reads, knowledge, skills
     and their source records remain available through their ordinary tools.
     """
+    from .drafts import eligible_saved_outputs
+    context = eligible_saved_outputs(memory, context)
     from .work_eligibility import eligibility_context
     from .goal_review import _goal_candidate_context, review_context
     current = eligibility_context(memory)
+    brief = context.get('project_brief') or {}
+    execution = brief.get('code_execution') or {}
+    if execution:
+        from .work_eligibility import assert_goal_eligible
+        try:
+            complete = (eligibility_context(memory, limit=None)
+                if current.get('restricted_count', 0) > len(current.get('restricted_work', ())) else current)
+            assert_goal_eligible({'work_item_id': execution.get('task_id')}, complete)
+            read_brief = getattr(memory, 'work_brief', None)
+            if callable(read_brief):
+                saved_brief = read_brief(ident=execution.get('task_id'))
+                if not saved_brief or saved_brief.get('status') != 'in_progress':
+                    raise ValueError('Saved execution context is no longer active work.')
+            reset = current.get('reset_at')
+            if reset:
+                from .work_eligibility import _before
+                observations = list(execution.get('projects', ()))
+                if execution.get('runtime_capabilities'):
+                    observations.append(execution['runtime_capabilities'])
+                if any(_before(row.get('observed_at', ''), reset) for row in observations):
+                    raise ValueError('Saved execution context predates the user reset.')
+        except ValueError:
+            brief = {key: value for key, value in brief.items() if key != 'code_execution'}
+            context = dict(context, project_brief=brief)
     if not current.get('reset_at') and not current.get('restricted_work'):
         return context
     state = context.get('goal_reconsideration') or {}
@@ -156,6 +182,7 @@ def planner_skill_list(skills):
 def draft_planning_context(context):
     """Prepare the saved-work decision without duplicating its underlying read or tool catalog."""
     keep = ('draft_followthrough', 'working_agenda_id', 'question_state', 'current_speaker',
+            'owner_request', 'user_updates', 'project_brief',
             'creator_mission', 'knowledge_claims', 'expert_library', 'agenda_progress', 'skills', 'source_messages',
             'saved_skill_tests', 'background_skill_work', 'goal_reconsideration', 'historical_recall', 'work_eligibility',
             'recent_activities', 'recent_reflections', 'activity_outcome', 'inspection_result',
@@ -597,6 +624,31 @@ def reviewed_skill_evidence(activity, *, max_chars=6000):
             'note': 'Source exceeds this planner context; do not revise from an incomplete view. No saved tests or expert advice were read.'}
 
 
+def _historical_workspace_diagnostic(result, inspection):
+    """Retain only the bounded host projection, never a source/coverage claim."""
+    summary = result.get('workspace_outcome')
+    required = {'activity_id', 'source', 'scope', 'status', 'ok', 'correctness_verified'}
+    optional = {'operation', 'exit_code', 'diagnostic', 'diagnostic_scope', 'diagnostic_truncated'}
+    if (inspection.get('section') != 'activities' or not isinstance(summary, dict)
+            or not required <= set(summary) or set(summary) - required - optional
+            or not inspection.get('id') or summary['activity_id'] != inspection['id']
+            or result.get('id') != inspection['id']
+            or summary['source'] != 'host_saved_tool_receipt'
+            or summary['scope'] != 'untrusted_historical_operation_diagnostic'
+            or summary['correctness_verified'] is not False
+            or not isinstance(summary['status'], str) or not 1 <= len(summary['status']) <= 80
+            or summary['ok'] is not (summary['status'] == 'execution_completed')
+            or 'operation' in summary and (not isinstance(summary['operation'], str) or len(summary['operation']) > 120)
+            or 'exit_code' in summary and type(summary['exit_code']) is not int
+            or 'diagnostic' in summary and (not isinstance(summary['diagnostic'], str)
+                or summary.get('diagnostic_scope') != 'terminal_output_tail')
+            or 'diagnostic_scope' in summary and summary['diagnostic_scope'] != 'terminal_output_tail'
+            or 'diagnostic_truncated' in summary and summary['diagnostic_truncated'] is not True
+            or _size(summary) > 1600):
+        return None
+    return deepcopy(summary)
+
+
 def latest_inspection_evidence(activity, outcome=None, *, max_chars=6000, history=()):
     if max_chars == 0:
         from .reflection import MAX_PLAN_CHARS
@@ -666,8 +718,20 @@ def latest_inspection_evidence(activity, outcome=None, *, max_chars=6000, histor
         # The summarized counts still describe the actual snapshot, but the
         # source itself is absent from this reduced context.
         inspection = inspection_outcome(call, result, visible_complete=False)
-    return {'truncated': True, 'activity_id': activity['id'],
+        inspection.pop('next_offset', None)
+        inspection.pop('next_read', None)
+    reduced = {'truncated': True, 'activity_id': activity['id'],
             **({'inspection': inspection} if inspection is not None else {}),
             'note': ('Read the full test receipt and any proposal using read_self section skill_tests, id=activity_id, with offset paging.'
                      if candidate or action == 'test_skill' else
                      'Inspection result exceeds context budget. Read a smaller page with read_self.')}
+    if inspection is not None:
+        summary = _historical_workspace_diagnostic(result, inspection)
+        if summary is not None and _size(dict(reduced, workspace_outcome=summary)) <= max_chars:
+            reduced['workspace_outcome'] = summary
+        # Retry the original page or narrow it; its unread body cannot justify
+        # advancing to the original result's next offset.
+        retry = {'action': 'read_self', 'parameters': deepcopy(call['parameters'])}
+        if _size(dict(reduced, retry_read=retry)) <= max_chars:
+            reduced['retry_read'] = retry
+    return reduced

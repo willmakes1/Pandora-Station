@@ -58,16 +58,24 @@ def runtime_tuning_manifest(settings, *, env=None):
         notes.append('The selected engine/model pairing is not registered; no substitute was selected.')
     engine = ('llamampere' if family == 'ampere_ai3' else 'llama.cpp' if selected_engine in ('auto', 'llama_cpp_qwen4')
               else selected_engine)
-    defaults = {'agent_context': 65536, 'agent_max_tokens': 0, 'agent_reasoning_budget': 1024,
+    defaults = {'agent_context': 65536, 'agent_max_tokens': 0, 'agent_reasoning_budget': 65536,
+                'agent_route_reasoning_budget': 65536, 'agent_lookup_reasoning_budget': 16384,
                 'agent_temperature': 0., 'agent_top_p': .9, 'agent_top_k': 20, 'agent_min_p': 0.,
                 'agent_native_threads': 8, 'agent_native_batch_threads': settings.get('agent_native_threads', 8)}
     values = {key: _number(settings, key, default) for key, default in defaults.items()}
+    for key in ('agent_route_reasoning_budget', 'agent_lookup_reasoning_budget'):
+        if type(values[key]) is not int or not 64 <= values[key] <= 131072:
+            raise ValueError('Invalid stage thinking-token ceiling: ' + key)
     for key in ('enable_thinking', 'agent_strata_prompt_cache', 'agent_qwen4_mtp'):
         values[key] = _boolean(settings, key)
     effort = settings.get('agent_reasoning_effort', 'xhigh')
     if effort not in ('low', 'high', 'xhigh'):
         raise ValueError('Invalid reasoning effort selection.')
     values['agent_reasoning_effort'] = effort
+    routine_effort = settings.get('agent_routine_reasoning_effort', 'low')
+    if routine_effort not in ('low', 'high', 'xhigh', 'off', 'inherit'):
+        raise ValueError('Invalid routine reasoning effort selection.')
+    values['agent_routine_reasoning_effort'] = routine_effort
     context, threads, batch_threads = values['agent_context'], values['agent_native_threads'], values['agent_native_batch_threads']
     gpu = settings.get('reasoning_gpu_device') != 'cpu'
     configured = {key: {'value': value, 'editable': True, 'setting': key} for key, value in values.items()}
@@ -84,9 +92,9 @@ def runtime_tuning_manifest(settings, *, env=None):
                    'offline_inference': _constraint(True, 'owned runtime launch'),
                    'gpu_reserve_mib': _constraint(None, '512 for speech-disabled AI3; otherwise 2048 if speech/studio share reasoning GPU, else 1024. Resolved at launch.', conditional=True),
                    'actual_gpu_layers': _constraint(None, 'Measured auto-fit at launch; not a portable setting.', conditional=True),
-                   'reasoning_budget_policy': _constraint({'route_ceiling': 1280, 'lookup_argument_ceiling': 2560,
+                   'reasoning_budget_policy': _constraint({'route_ceiling': values['agent_route_reasoning_budget'], 'lookup_argument_ceiling': values['agent_lookup_reasoning_budget'],
                        'other_turns': values['agent_reasoning_budget'], 'finite_output_fraction_ceiling': .75,
-                       'routine_lookup_thinking': 'may be disabled by harness phase'}, 'qwen_reasoned_tools._reasoning_budget', conditional=True)}
+                       'routine_lookup_thinking': routine_effort, 'overall_budget_remains_ceiling': True}, 'qwen_reasoned_tools._reasoning_budget', conditional=True)}
     versions = {'verification': 'pinned recipe only; installed binary not probed'}
     exported_environment = {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1',
                             'ignored_external_prefixes': ['LLAMA_ARG_'], 'secrets_and_device_identifiers': 'excluded'}

@@ -110,9 +110,11 @@ def describe(symbol, *, roots, version):
     return result
 
 
-def page_description(description, *, offset=0, limit=3000):
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 5000:
-        raise ValueError('API paging uses a nonnegative character offset and limit from1 to5000.')
+def page_description(description, *, offset=0, limit=12000):
+    # A fixed standalone probe cannot load host settings. Its caller passes
+    # the frozen policy's resolved page size; None means no optional text cap.
+    if type(offset) is not int or offset < 0 or limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError('API paging uses a nonnegative character offset and a positive limit, or null for Off.')
     lines = [f"Installed symbol: {description['symbol']}", f"CadQuery version: {description['cadquery_version']}",
              f"Exists: {description['exists']}", f"Kind: {description['kind']}",
              f"Signature: {description['signature'] or '(not available; inspect documentation)'}"]
@@ -123,11 +125,13 @@ def page_description(description, *, offset=0, limit=3000):
     text = '\n'.join(lines)
     if offset > len(text):
         raise ValueError('API page offset is beyond the installed symbol documentation.')
-    end = min(offset + limit, len(text))
+    end = len(text) if limit is None else min(offset + limit, len(text))
     return {key: description[key] for key in ('source', 'symbol', 'cadquery_version', 'exists', 'kind', 'signature',
             'user_code_executed', 'artifact_created')} | {
         'content': text[offset:end], 'content_sha256': hashlib.sha256(text.encode('utf8')).hexdigest(),
         'offset': offset, 'offset_unit': 'characters', 'total_characters': len(text),
+        'page_limit': max(1, len(text)) if limit is None else limit,
+        'page_character_limit': limit,
         'next_offset': end if end < len(text) else None}
 
 
@@ -219,7 +223,7 @@ def main(argv=None):
              requested_symbol=symbol), ensure_ascii=False, separators=(',', ':')))
         return
     description = describe(symbol, roots=roots, version=cadquery.__version__)
-    print(PREFIX + json.dumps(page_description(description, offset=int(values[1]), limit=int(values[2])),
+    print(PREFIX + json.dumps(page_description(description, offset=int(values[1]), limit=json.loads(values[2])),
                               ensure_ascii=False, separators=(',', ':')))
 
 

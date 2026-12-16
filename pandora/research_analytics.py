@@ -91,6 +91,44 @@ def result_page(state, row, *, offset=0, limit=20):
     return result
 
 
+def _historical_screen_contract(regenerated, expected):
+    """Replay old saved screens under their original derived-clock shape."""
+    if expected.get('analysis_type') != 'screen' or any(
+            key in expected for key in ('recheck_at', 'time_basis')):
+        return regenerated
+    from datetime import timedelta
+    from .research_workspace import _timestamp
+    result = deepcopy(regenerated)
+    result.pop('recheck_at', None)
+    result.pop('time_basis', None)
+    # The previous builder used the earliest observed source/metric time plus
+    # its requested TTL. Derive it, never accept a stored expiry as authority.
+    if result.get('observed_at') is not None:
+        result['valid_until'] = (_timestamp(result['observed_at']) +
+                                 timedelta(seconds=result['max_age_seconds'])).isoformat()
+    else:
+        result.pop('valid_until', None)
+    return result
+
+
+def _current_inputs_result(value):
+    """Compare inputs/classifications, allowing only expected clock drift."""
+    result = deepcopy(value)
+    result.pop('as_of', None)
+    time_criteria = {row['id'] for row in result.get('criteria', [])
+                     if row.get('transform') == 'days_until'} if result.get('analysis_type') == 'screen' else set()
+    if time_criteria:
+        for key in ('recheck_at', 'time_basis', 'valid_until'):
+            result.pop(key, None)
+        for row in result.get('rows', []):
+            for metric in row.get('metrics', []):
+                if metric.get('id') in time_criteria:
+                    metric.pop('value', None)
+        # Status, timestamp, units, criteria, observations and dependencies all
+        # remain compared. Historical arithmetic separately checks exact values.
+    return result
+
+
 def verify_analysis(state, row, *, now, check, memory=None, data_root=None):
     from .research_workspace import _freshness, _timestamp
     value = row['payload']
@@ -101,16 +139,15 @@ def verify_analysis(state, row, *, now, check, memory=None, data_root=None):
     snapshot['revision'] = request['expected_revision']
     regenerated, _, _ = build(snapshot, request, now=_timestamp(value['as_of']), check=check)
     expected = {key: item for key, item in value.items() if key != 'request'}
+    regenerated = _historical_screen_contract(regenerated, expected)
     stale = _freshness(state, row, now, memory=memory, data_root=data_root)
     try:
         current, dependencies, _ = build(state, dict(request, expected_revision=state['revision']), now=now, check=check)
         # The clock is expected to advance. Freshness, data and membership are not.
-        ignore = {'as_of'}
         def semantic_pins(pins):
             return [{k: v for k, v in pin.items() if not (k == 'revision' and pin.get('scope') in {'cost', 'forecast'})}
                     for pin in pins]
-        if semantic_pins(dependencies) != semantic_pins(row['dependencies']) or {k: v for k, v in current.items() if k not in ignore} != {
-                k: v for k, v in expected.items() if k not in ignore}:
+        if semantic_pins(dependencies) != semantic_pins(row['dependencies']) or _current_inputs_result(current) != _current_inputs_result(expected):
             stale.append('calculation_inputs_or_population_changed')
     except (ValueError, KeyError) as exc:
         stale.append('calculation_inputs_unavailable:' + type(exc).__name__)

@@ -120,6 +120,7 @@ def _remote_model(item: dict) -> bool:
 class OllamaClient:
     service_name = "Ollama"
     supports_operation_routes = True
+    supports_payload_mode_routes = True
     supports_tool_reconsideration = True
 
     def __init__(self, base_url: str = "http://127.0.0.1:11434", timeout: float = MODEL_TIMEOUT,
@@ -391,24 +392,30 @@ class OllamaClient:
                 raise LocalServiceError('The local model selected an unavailable action.')
             yield value['action']
 
-    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, payload_mode=None, allow_reconsider=False):
         from .conversation_tools import CONVERSATION_ACTIONS, TOOL_SCHEMAS, validate_tool_call
         from .operation_routes import validate_selected_operation, operation_schema, validate_operation_binding
         if action not in CONVERSATION_ACTIONS:
             raise ValueError('Unknown selected conversation action.')
         validate_selected_operation(action, operation)
+        if payload_mode is not None and (action != 'mini_task' or operation is None):
+            raise ValueError('A payload mode requires a selected workspace operation.')
         if catalog is not None:
             from .tool_grounding import validate_catalog
             validate_catalog(catalog)
         from .capability_registry import parameter_schema
         if type(allow_reconsider) is not bool:
             raise ValueError('allow_reconsider must be a boolean.')
-        schema = _object_schema(action={'type': 'string', 'enum': [action]},
-                                parameters=parameter_schema(action, operation=operation, catalog=catalog))
+        parameters = parameter_schema(action, operation=operation, catalog=catalog)
+        if payload_mode is not None:
+            parameters = operation_schema(operation, payload_mode=payload_mode)
+        schema = _object_schema(action={'type': 'string', 'enum': [action]}, parameters=parameters)
         if allow_reconsider:
             from .tool_reconsideration import SCHEMA
             schema = {'anyOf':[schema, _object_schema(reconsider=SCHEMA)]}
         value = self._structured_json(model, messages, cancel, schema)
+        if payload_mode is not None and cancel.is_set():
+            return
         if allow_reconsider and isinstance(value, dict) and set(value)=={'reconsider'}:
             from .tool_reconsideration import validate
             yield '[reconsider]' + json.dumps(validate(value['reconsider']), ensure_ascii=False)
@@ -417,7 +424,10 @@ class OllamaClient:
             # The backend constrains the envelope; the existing host validator
             # owns every argument and enabled-action boundary before dispatch.
             value = validate_tool_call(json.dumps(value, ensure_ascii=False), [action])
-            validate_operation_binding(value, operation)
+            validate_operation_binding(value, operation, payload_mode=payload_mode)
+            if payload_mode is not None:
+                from .tool_grounding import validate_grounded_call
+                validate_grounded_call(value, catalog)
             yield '[tool]' + json.dumps(value, ensure_ascii=False)
 
     def stream_reply(self, model, messages, cancel):
@@ -478,19 +488,21 @@ class OllamaClient:
     def stream_grounded_plan(self, model, messages, cancel, *, catalog, actions=None):
         from .reflection_grammar import IDLE_PLAN_ACTIONS, grounded_idle_grammar
         from .reflection import validate_plan
-        from .operation_routes import pinned_operation, validate_operation_binding
+        from .operation_routes import pinned_operation, pinned_payload_mode, operation_schema, validate_operation_binding
         operation = pinned_operation(actions)
+        payload_mode = pinned_payload_mode(actions)
         grounded_idle_grammar(catalog, actions)  # Validate the same host action/catalog contract.
         names = sorted(IDLE_PLAN_ACTIONS if actions is None else actions)
         from .capability_registry import parameter_schema
         from .reflection_grammar import IDLE_APPRAISAL_FIELDS
         appraisal={'type':'object','properties':{k:{'type':'number','minimum':-.08,'maximum':.08} for k in IDLE_APPRAISAL_FIELDS},'additionalProperties':False}
         schema={'anyOf':[_object_schema(intent={'type':'string'},action={'type':'string','enum':[name]},
-            parameters=parameter_schema(name,operation=operation,catalog=catalog,idle=True),appraisal=appraisal,summary={'type':'string'}) for name in names]}
+            parameters=(operation_schema(operation, payload_mode=payload_mode) if name == 'mini_task' and payload_mode
+                else parameter_schema(name,operation=operation,catalog=catalog,idle=True)),appraisal=appraisal,summary={'type':'string'}) for name in names]}
         value = self._structured_json(model, messages, cancel, schema)
         if value is not None:
             value = validate_plan(value)
-            validate_operation_binding(value, operation)
+            validate_operation_binding(value, operation, payload_mode=payload_mode)
             if value['action'] not in names:
                 raise LocalServiceError('The local model selected an unavailable planning action.')
             yield json.dumps(value, ensure_ascii=False)
@@ -706,13 +718,30 @@ class LlamaCppClient(OllamaClient):
         must still validate every result before allowing an environment action.
         Unsupported servers fail explicitly, never silently retry unstructured.
         """
+        yield from self._stream_structured_response(model, messages, cancel, response_schema, visual=True)
+
+    def _structured_json(self, model, messages, cancel, schema, *, visual=False, thinking=None):
+        """Use this provider's schema transport, never the inherited Ollama route."""
+        raw = ''.join(self._stream_structured_response(model, messages, cancel, schema,
+                                                       visual=visual, thinking=thinking))
+        if cancel.is_set():
+            return None
+        try:
+            from .reflection import _unique_object
+            return json.loads(raw, object_pairs_hook=_unique_object,
+                              parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite JSON number')))
+        except ValueError as exc:
+            raise LocalServiceError('The local model returned incomplete structured data.') from exc
+
+    def _stream_structured_response(self, model, messages, cancel, response_schema, *, visual=False, thinking=None):
+        """Share schema validation without requiring images for text corrections."""
         from jsonschema import Draft202012Validator
         from jsonschema.exceptions import SchemaError
         from .agent_runtime import current_planning_reasoning
         from .local_schema_refs import validate_local_schema_refs
         if cancel.is_set():
             return
-        if not self.supports_images:
+        if visual and not self.supports_images:
             raise LocalServiceError('Structured visual decisions require an explicit local vision capability.',
                                     failure_kind='configuration')
         try:
@@ -724,10 +753,11 @@ class LlamaCppClient(OllamaClient):
         except (TypeError, ValueError, RecursionError, SchemaError) as exc:
             raise LocalServiceError('Invalid self-contained visual response schema.', failure_kind='configuration') from exc
         visible = [{'role': row.get('role'), 'content': row.get('content', '')} for row in messages]
-        if bounded_messages(messages, **conversation_budget(self.sampling), allow_images=True) != visible:
+        if bounded_messages(messages, **conversation_budget(self.sampling), allow_images=visual) != visible:
             raise LocalServiceError('The complete visual decision must fit in the configured context.', failure_kind='context')
         planning = current_planning_reasoning()
-        thinking = self.enable_thinking if planning is None else planning
+        if thinking is None:
+            thinking = self.enable_thinking if planning is None else planning
         self._active_cancel = cancel
         try:
             yield from self._llama_request(model, messages, cancel, thinking=thinking,
@@ -745,11 +775,47 @@ class LlamaCppClient(OllamaClient):
         finally:
             self._reasoning_budget_scope = previous
 
-    def stream_tool(self, model: str, messages: list[dict], cancel: threading.Event, action: str, *, catalog=None, operation=None, allow_reconsider=False) -> Iterator[str]:
+    def stream_tool(self, model: str, messages: list[dict], cancel: threading.Event, action: str, *, catalog=None, operation=None, payload_mode=None, allow_reconsider=False) -> Iterator[str]:
         from .conversation_grammar import selected_tool_grammar
         # This builder validates the action/catalog; no model-supplied grammar.
-        grammar = selected_tool_grammar(action, catalog=catalog, operation=operation, allow_reconsider=allow_reconsider)
-        yield from self._stream_chat(model, messages, cancel, grammar=grammar)
+        grammar = selected_tool_grammar(action, catalog=catalog, operation=operation,
+                                        payload_mode=payload_mode, allow_reconsider=allow_reconsider)
+        stream = self._stream_chat(model, messages, cancel, grammar=grammar)
+        if payload_mode is None:
+            yield from stream
+            return
+        # GBNF constrains the outer tool envelope. Embedded JSON remains a
+        # string on the wire, so validate its canonical mode before emission.
+        from .conversation_tools import ConversationToolStream
+        from .operation_routes import validate_operation_binding
+        from .tool_grounding import validate_grounded_call
+        from .tool_reconsideration import SelectionReconsideration
+        parser = ConversationToolStream([action], allow_plain_reply=False, allow_reconsider=allow_reconsider)
+        chunks = []
+        try:
+            for chunk in stream:
+                if cancel.is_set():
+                    return
+                parser.feed(chunk)
+                chunks.append(chunk)
+            if cancel.is_set():
+                return
+            try:
+                call = parser.finish()
+            except SelectionReconsideration:
+                # The existing parser validated this explicitly permitted
+                # alternative. Preserve its envelope for the controller.
+                yield ''.join(chunks)
+                return
+            if call is None:
+                raise LocalServiceError('The selected payload mode requires a tool call.')
+            validate_operation_binding(call, operation, payload_mode=payload_mode)
+            validate_grounded_call(call, catalog)
+            yield ''.join(chunks)
+        finally:
+            close = getattr(stream, 'close', None)
+            if callable(close):
+                close()
 
     def stream_route_summary(self, model, messages, cancel, actions=None, *, allow_unavailable=False):
         from .conversation_router import route_summary_grammar

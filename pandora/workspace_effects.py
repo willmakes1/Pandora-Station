@@ -103,7 +103,7 @@ class WorkspaceEffects:
         operation = params.get('operation')
         # Reads cannot reset the guard. Only committed source bytes, actual
         # execution and persisted output changes contribute to this revision.
-        if operation not in _SOURCE_MUTATIONS | RUN_OPERATIONS | {'blender_edit', 'blender_preview', 'document_template', 'document_build', 'document_render', 'document_calculate'}:
+        if operation not in _SOURCE_MUTATIONS | RUN_OPERATIONS | {'blender_edit', 'blender_preview', 'document_template', 'document_build', 'document_edit', 'document_render', 'document_calculate'}:
             return
         manifest = result.get('after_manifest')
         if isinstance(manifest, dict) and all(isinstance(path, str) and _digest(digest)

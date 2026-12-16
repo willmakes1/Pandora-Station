@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="405" viewBox="0 0 1200 405" role="img" aria-labelledby="title desc">
+  <title id="title">Choose what to share in Pandora Station</title>
+  <desc id="desc">A Harness shares reusable definitions. A Project Example adds files and a starting prompt. A private Agent Backup includes identity, memory and durable workspace data. Recipients review dependencies and access before starting work.</desc>
+  <rect width="1200" height="405" rx="16" fill="#101823"/>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <text x="36" y="43" font-size="14" font-weight="600" fill="#8cadd0" letter-spacing="2">PANDORA STATION · SHARING</text>
+    <text x="36" y="80" font-size="29" font-weight="600" fill="#f1f6fc">Send the method, the project, or the whole agent.</text>
+    <g transform="translate(36 108)">
+      <rect width="360" height="206" rx="10" fill="#182737" stroke="#36536d"/>
+      <rect width="5" height="206" rx="2" fill="#70b4ec"/>
+      <text x="24" y="39" font-size="23" font-weight="600" fill="#9bd0ff">Harness</text>
+      <text x="24" y="73" font-size="17" fill="#ecf2f8">Workflows · skills · prompts · tuning</text>
+      <text x="24" y="105" font-size="16" fill="#acbdcc">Recipient supplies their own inputs.</text>
+      <text x="24" y="161" font-size="14" fill="#9bd0ff" font-family="Consolas,monospace">.pandora-harness.json</text>
+      <text x="24" y="186" font-size="13" fill="#93a8bb">Kanban → Share</text>
+    </g>
+    <g transform="translate(420 108)">
+      <rect width="360" height="206" rx="10" fill="#192d2d" stroke="#355a56"/>
+      <rect width="5" height="206" rx="2" fill="#78d7b4"/>
+      <text x="24" y="39" font-size="23" font-weight="600" fill="#9fe8ce">Project Example</text>
+      <text x="24" y="73" font-size="17" fill="#ecf2f8">Definitions + selected files + prompt</text>
+      <text x="24" y="105" font-size="16" fill="#acbdcc">A starting point for someone's work.</text>
+      <text x="24" y="161" font-size="14" fill="#9fe8ce" font-family="Consolas,monospace">.pandora-project.zip</text>
+      <text x="24" y="186" font-size="13" fill="#93a8bb">Kanban → Share</text>
+    </g>
+    <g transform="translate(804 108)">
+      <rect width="360" height="206" rx="10" fill="#302331" stroke="#664960"/>
+      <rect width="5" height="206" rx="2" fill="#e79fc8"/>
+      <text x="24" y="39" font-size="23" font-weight="600" fill="#f0b6d6">Agent Backup</text>
+      <text x="24" y="73" font-size="17" fill="#ecf2f8">Identity · memory · saved workspace</text>
+      <text x="24" y="105" font-size="16" fill="#acbdcc">Private recovery or moving computers.</text>
+      <text x="24" y="161" font-size="14" fill="#f0b6d6" font-family="Consolas,monospace">.pandora-agent</text>
+      <text x="24" y="186" font-size="13" fill="#93a8bb">Manage agents</text>
+    </g>
+    <text x="36" y="352" font-size="17" fill="#e8eef5">Review contents → Import → Check local setup and permissions → Start when ready</text>
+    <text x="36" y="380" font-size="14" fill="#a3b5c7">Importing does not run the project. Model weights and runtime installers are separate.</text>
+  </g>
+</svg>

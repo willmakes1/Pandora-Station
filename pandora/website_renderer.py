@@ -146,18 +146,19 @@ def _table(table, identity):
                          + ('" title="Saved value: ' + _e(scalar) if numeric else '') + '">' + content + '</td>')
         body.append('<tr>' + ''.join(cells) + '</tr>')
     description = '<p class="muted">' + _e(table['description']) + '</p>' if table.get('description') else ''
+    source_note = '<p class="dataset-note">' + _e(table['note']) + '</p>' if table.get('note') else ''
     empty = '<p class="empty-table">No saved rows yet.</p>' if not rows else ''
     return ('<section class="record-table" data-table><div class="table-heading"><div><h3>' + _e(title)
             + '</h3>' + description + '</div><label class="filter">Filter records<input type="search" '
               'placeholder="Search this table" aria-controls="' + identity + '"></label></div>'
             '<div class="table-scroll"><table id="' + identity + '"><thead><tr>' + head + '</tr></thead><tbody>'
-            + ''.join(body) + '</tbody></table></div>' + empty
+            + ''.join(body) + '</tbody></table></div>' + empty + source_note
             + '<div class="table-controls"><span data-table-count aria-live="polite">' + str(len(rows))
             + ' saved rows</span><div><button type="button" data-prev>Previous</button><button type="button" data-next>Next</button></div></div></section>')
 
 
 def _artifacts(project):
-    media, files = [], []
+    media, files, documents = [], [], []
     for row in _rows(project.get('artifacts')):
         href = _safe_href(row.get('href'), remote=False)
         label = row.get('label') or row.get('path') or 'Saved artifact'
@@ -179,10 +180,21 @@ def _artifacts(project):
             viewer = 'viewer.html?asset=' + quote(href, safe='')
             media.append('<figure class="model"><iframe loading="lazy" src="' + _e(viewer) + '" title="3D view: '
                          + _e(label) + '"></iframe><figcaption>' + caption + '</figcaption></figure>')
+        elif suffix in {'.pdf', '.docx', '.pptx', '.xlsx', '.csv', '.ods', '.odt', '.odp'}:
+            format_label = {'.pdf': 'PDF', '.docx': 'Document', '.pptx': 'Slides', '.xlsx': 'Workbook',
+                            '.csv': 'Dataset', '.ods': 'Workbook', '.odt': 'Document', '.odp': 'Slides'}[suffix]
+            documents.append('<a class="document-card" href="' + _e(href) + '" download><span class="document-format">'
+                + _e(format_label) + '</span><strong>' + _e(label) + '</strong><small>'
+                + ('Recorded check · ' if row.get('verified') else '') + 'Open saved file ↗</small></a>')
+        if isinstance(row.get('preview_text'), str):
+            media.append('<details class="source-preview"><summary>' + _e(label) + ' · saved text'
+                         + (' excerpt' if row.get('preview_excerpt') else '') + '</summary><pre><code>'
+                         + _e(row['preview_text']) + '</code></pre><p class="muted">Read-only preview; code is never executed.</p></details>')
         files.append('<li><a href="' + _e(href) + '" download>' + _e(label) + '</a><small>'
                      + _e(row.get('kind') or suffix.lstrip('.') or 'File')
                      + (' · recorded check' if row.get('verified') is True else '') + '</small></li>')
     return (('<div class="media-grid">' + ''.join(media) + '</div>') if media else '') + (
+        '<div class="document-grid">' + ''.join(documents) + '</div>' if documents else '') + (
         '<details class="files"><summary>Saved files <span>' + str(len(files)) + '</span></summary><ul>'
         + ''.join(files) + '</ul></details>' if files else '')
 

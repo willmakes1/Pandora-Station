@@ -1,0 +1,75 @@
+# Limits and context
+
+Open **Agent Config → Basic → Limits & Context…**. The same panel is available from **Kanban → More → Limits & context**. Save agent settings after editing.
+
+## Start with Common
+
+![Common limits controls with detailed overrides and a model-budget shortcut](../../assets/docs/limits-common.png)
+
+Four controls cover the usual text adjustments. They edit the existing settings together; there is no second layer of limits.
+
+| Control | Default characters | Applies to |
+|---|---:|---|
+| Read text | 16,000 | Web/browser text, structured web pages, normalized source fields, self-knowledge, library search and the knowledge bridge |
+| Guides & records | 12,000 | Workflow help, library documents and saved research record pages |
+| Workspace files | 32,000 | Default workspace file page |
+| Context previews | 16,000 | Research context and conversation tool-result previews |
+
+Hover over a control for its individual settings. **Mixed** means those settings differ; opening the panel or saving unrelated settings does not replace them. Use **Detailed overrides** to inspect or change just one.
+
+- **Default** uses the application's defaults and supported per-request ranges.
+- **Custom** sets a shared ceiling for the selected control or group.
+- **Off** removes that optional character ceiling. It does not remove model context, permissions or resource checks.
+
+These numbers are ceilings, not requested answer lengths. Larger pages may reduce repeated reads, but they can also add input tokens and processing time. A tool may still request a smaller page explicitly. Paging keeps larger sources available.
+
+Pages also need room for JSON formatting, source IDs and diagnostics. Self-knowledge pages fit within both the reader and tool-result ceilings; Off on one does not disable the other. A background preview can be smaller than the saved page.
+
+## Tokens and thinking
+
+Characters measure returned text. Tokens measure the model's input and generation capacity. Increasing one does not increase the other.
+
+| Setting | Where | Meaning |
+|---|---|---|
+| Context window | Basic → Reasoning model | Space shared by input, thinking and output |
+| Reasoning level | Basic → Reasoning model | Main effort setting |
+| Maximum generated tokens | Advanced → Generation tuning | Total generation ceiling; `0` uses available context |
+| Thinking tokens · per decision | Advanced → Generation tuning | Main requested thinking ceiling |
+| Action selection · tokens | Advanced → Generation tuning | Next-action/tool selection ceiling; default 65,536 |
+| Routine steps · tokens | Advanced → Generation tuning | Supported lookup/continuation ceiling; default 16,384 |
+| Routine thinking | Advanced → Generation tuning | Low by default; select Off here to disable it for those stages |
+
+The panel's **Model budgets…** shortcut opens the existing model controls. Kanban's core Harness → Reasoning exposes the same underlying settings. Existing profile/model preferences are preserved.
+
+The effective thinking allowance is the smallest applicable main, phase and request budget, constrained by available generation/context space. Models can finish sooner. Supported routine stages use the routine effort; narrow syntax repairs and certain separate reviews keep their own thinking-off policy. [See the exact exceptions](Limits-Reference.md#thinking-and-generation).
+
+## Detailed overrides
+
+The Reads tab exposes each member of the Common groups. Context and Tool fields also retain these independent controls:
+
+| Setting | Default characters | Purpose |
+|---|---:|---|
+| Automatic tool preview | 12,000 | Saved results included in autonomous work |
+| Workspace result envelope | 120,000 | Returned workspace tool envelope |
+| Conversation feedback | 2,200 | Tool feedback in conversation continuations |
+| Decision summary | 32,000 | Public next-step explanation |
+| Agenda text | 65,536 | Agenda details and progress |
+| Goal review explanation | 8,000 | Public explanation accompanying a review |
+| Draft content | 262,144 | Text supplied to a saved draft |
+| Tool query text | 300 | Search/query prose in applicable tools |
+
+Required fields, reference IDs and schema validation still apply. An editable workflow schema may add a narrower rule; inspect **Kanban → Prompts & Schemas** when a reported field limit differs from this panel.
+
+## What a limit does not mean
+
+- A tool's `limit` may count records, lines or characters. Check its tooltip/schema. A 100-record page does not cap a project at 100 candidates or artifacts.
+- Smaller previews do not erase saved evidence. Expanding a limit cannot recover text already omitted from an old saved record; read its preserved source when available.
+- ARC evidence contracts and trial settings are separate. General text controls do not change trial rules.
+- Display buffering is separate from model context. Clearing the chat/readout does not wipe memory.
+- Off does not mean unlimited RAM or model capacity. Transport and storage guards remain.
+
+New requests use saved settings; active work can retain its captured settings until the next safe boundary. Restart to load new code. These changes do not require starting a fresh project.
+
+For all 22 individual controls, per-call ranges, automatic previews, display limits and code locations, see the [Limits reference](Limits-Reference.md).
+
+Related: [Harness](Harness.md) · [Using Pandora Station](Using-Pandora.md).

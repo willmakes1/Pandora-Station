@@ -367,12 +367,12 @@ def search_library(query='', *, memory=None, data_root=None, domain='', action='
     if type(limit) is not int or not 1 <= limit <= 30 or type(offset) is not int or not 0 <= offset <= 100000:
         raise ValueError('Invalid library page.')
     from .limits_policy import page_limit_schema, request_limit, limit_mode
-    bounds = page_limit_schema('library_search_chars', default=5000, maximum=30000, minimum=100)
+    bounds = page_limit_schema('library_search_chars', maximum=30000, minimum=100)
     if max_chars is not None and (type(max_chars) is not int or max_chars < bounds['minimum']):
         raise ValueError('Invalid library retrieval budget.')
     if max_chars is not None and limit_mode('library_search_chars') == 'default' and max_chars > 30000:
         raise ValueError('Invalid library retrieval budget.')
-    max_chars = request_limit('library_search_chars', max_chars, default=5000, maximum=30000)
+    max_chars = request_limit('library_search_chars', max_chars, maximum=30000)
     from .memory import _STOP_WORDS
     def words(text):
         return [w for w in re.findall(r'[^\W_]+', text.casefold()) if len(w) > 1 and w not in _STOP_WORDS]
@@ -441,13 +441,13 @@ def read_library(identifier, *, memory=None, data_root=None, offset=0, max_chars
     if len(parts) not in {1, 3, 4} or any(not _IDENTIFIER.fullmatch(p) for p in parts):
         raise ValueError('Use a library id or library:card|source|evidence:record[:revision].')
     from .limits_policy import page_limit_schema, request_limit, limit_mode
-    bounds = page_limit_schema('library_read_chars', default=3000, maximum=10000, minimum=100)
+    bounds = page_limit_schema('library_read_chars', maximum=12000, minimum=100)
     if (type(offset) is not int or offset < 0 or max_chars is not None and
             (type(max_chars) is not int or max_chars < bounds['minimum'])):
         raise ValueError('Invalid library page.')
-    if max_chars is not None and limit_mode('library_read_chars') == 'default' and max_chars > 10000:
+    if max_chars is not None and limit_mode('library_read_chars') == 'default' and max_chars > 12000:
         raise ValueError('Invalid library page.')
-    max_chars = request_limit('library_read_chars', max_chars, default=3000, maximum=10000)
+    max_chars = request_limit('library_read_chars', max_chars, maximum=12000)
     path = library_root(memory, data_root) / (parts[0] + '.json')
     with _LOCK:
         if not path.exists(): return {'found': False, 'id': identifier}

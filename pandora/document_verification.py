@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 import re
 
 
-DOCUMENT_OPERATIONS = frozenset({'document_build', 'document_inspect', 'document_render', 'document_calculate'})
+DOCUMENT_OPERATIONS = frozenset({'document_build', 'document_edit', 'document_inspect', 'document_render', 'document_calculate'})
 DOCUMENT_SUFFIXES = frozenset({'.pdf', '.docx', '.pptx', '.xlsx'})
 
 
@@ -94,7 +94,7 @@ def document_receipt(result, parameters):
     if (tool.get('source') != 'pandora.documents' or tool.get('operation') != operation
             or tool.get('reopened') is not True or tool.get('correctness_verified') is not False):
         raise ValueError('Missing fixed document receipt provenance')
-    area = 'work' if operation == 'document_build' else 'data'
+    area = 'work' if operation in {'document_build', 'document_edit'} else 'data'
     source_path = _path(parameters.get('path'), area)
     if tool.get('path') != source_path:
         raise ValueError('Document receipt source differs from its recorded call')
@@ -122,19 +122,30 @@ def document_receipt(result, parameters):
         if not isinstance(asset, dict) or asset.get('provenance') != 'captured_local_image_bytes':
             raise ValueError('Document source asset lacks captured-byte provenance')
         asset_rows.append(_identity(dict(asset, area='data')))
-    if tool['artifacts'] != declarations or rows != [source, *asset_rows, *outputs]:
+    edit_sources = []
+    if operation == 'document_edit':
+        original = tool.get('edited_source')
+        if not isinstance(original, dict):
+            raise ValueError('Document edit has no original-file identity')
+        edit_sources = [_identity(dict(original, area='data'))]
+        if (edit_sources[0]['path'] == tool.get('output') or
+                PurePosixPath(edit_sources[0]['path']).suffix.lower() != PurePosixPath(str(tool.get('output'))).suffix.lower()):
+            raise ValueError('Edited output must be a distinct revision of the same document format')
+    elif tool.get('edited_source'):
+        raise ValueError('Unexpected edited-source declaration')
+    if tool['artifacts'] != declarations or rows != [source, *edit_sources, *asset_rows, *outputs]:
         raise ValueError('Document output declarations disagree with host-attested files')
     output = None
     if operation != 'document_inspect':
         output = _path(tool.get('output'))
-        if operation != 'document_build' and output != _path(parameters.get('output')):
+        if operation not in {'document_build', 'document_edit'} and output != _path(parameters.get('output')):
             raise ValueError('Document output differs from its recorded call')
         manifest = output + ('/manifest.json' if operation == 'document_render' else '.manifest.json')
         if not outputs or outputs[-1]['path'] != manifest or tool.get('manifest_path') != manifest:
             raise ValueError('Document receipt has no matching persisted manifest')
     elif outputs:
         raise ValueError('Read-only document inspection cannot claim new outputs')
-    if operation in {'document_build', 'document_calculate'}:
+    if operation in {'document_build', 'document_edit', 'document_calculate'}:
         if [row['path'] for row in outputs] != [output, output + '.manifest.json']:
             raise ValueError('Built/calculated document output list is inconsistent')
         readback_path = output

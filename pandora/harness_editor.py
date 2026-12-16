@@ -15,7 +15,8 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QSplitter, QWidg
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QToolButton, QListWidget,
     QListWidgetItem, QScrollArea, QFormLayout, QCheckBox, QComboBox, QSpinBox,
     QDoubleSpinBox, QGraphicsView, QGraphicsScene, QGraphicsObject,
-    QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsItem, QDialogButtonBox, QSizePolicy)
+    QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsItem, QDialogButtonBox, QSizePolicy,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView)
 
 MIME = 'application/x-pandora-harness-node'
 COLORS = {'core': '#EA6B83', 'settings': '#79BB8C', 'prompt': '#B299F0', 'schema': '#65C8CC',
@@ -29,6 +30,9 @@ QPushButton,QToolButton { background:#233149; color:#E2EAF8; border:1px solid #4
 QPushButton:disabled,QToolButton:disabled { color:#6D7A8D; background:#1C2330; }
 QListWidget { background:#151E2B; color:#DFE8F7; border:0; outline:0; }
 QListWidget::item { padding:7px 5px; } QListWidget::item:selected { background:#344B70; }
+QTableWidget { background:#151E2B; color:#DFE8F7; gridline-color:#34445B; }
+QTableWidget::item:selected { background:#344B70; }
+QHeaderView::section { background:#233149; color:#DFE8F7; padding:5px; border:0; }
 QScrollArea { background:#151E2B; border:0; } QScrollArea>QWidget>QWidget { background:#151E2B; }
 QCheckBox { color:#CAD6E8; spacing:5px; } QSplitter::handle { background:#273348; }
 QToolTip { color:#EEF3FA; background:#24334A; border:1px solid #596B88; padding:6px; }
@@ -432,7 +436,7 @@ class HarnessEditor(QDialog):
             phase_button.setToolTip('Edit optional reusable phase guidance and completion criteria. Included in Harness exports; no automatic routing or model calls.')
             phase_button.clicked.connect(self._edit_phase); top.addWidget(phase_button)
             details_button = QPushButton('Settings…')
-            details_button.setToolTip('Origin, management and lifecycle. Changes stay in this draft until Save; permissions and running revisions are unchanged.')
+            details_button.setToolTip('Management, lifecycle and resource files. Changes stay in this draft until Save; permissions and running revisions are unchanged.')
             details_button.clicked.connect(self._edit_management); top.addWidget(details_button)
         if mode == 'profile' and self._definition.get('id') == 'core-harness':
             templates = QPushButton('Prompts…')
@@ -668,7 +672,9 @@ class HarnessEditor(QDialog):
 
     def _edit_management(self):
         from .kanban_ui import provenance_text, manager_value
-        dialog = QDialog(self); dialog.setWindowTitle('Workflow settings'); dialog.resize(470, 280)
+        class SettingsDialog(QDialog):
+            def accept(self): accept_settings()
+        dialog = SettingsDialog(self); dialog.setWindowTitle('Workflow settings'); dialog.resize(590, 490)
         layout = QVBoxLayout(dialog); form = QFormLayout()
         owner = self.parentWidget()
         while owner is not None and not hasattr(owner, 'agent_name'):
@@ -690,13 +696,58 @@ class HarnessEditor(QDialog):
         lifecycle.setToolTip('Only Active definitions can start new runs. Drafts and archives stay editable. Archiving does not cancel an existing run, which keeps its saved revision.')
         managed.setEnabled(not self.readonly); lifecycle.setEnabled(not self.readonly)
         form.addRow('Managed by', managed); form.addRow('Lifecycle', lifecycle); layout.addLayout(form)
+        resource_bar = QHBoxLayout(); resource_bar.addWidget(QLabel('Resources')); resource_bar.addStretch()
+        add = QPushButton('Add'); remove = QPushButton('Remove')
+        add.setObjectName('resourceAdd'); remove.setObjectName('resourceRemove')
+        add.setToolTip('Add a sandbox file or folder needed by this workflow.')
+        remove.setToolTip('Remove the selected declarations. Files are not deleted.')
+        add.setEnabled(not self.readonly); remove.setEnabled(not self.readonly)
+        resource_bar.addWidget(add); resource_bar.addWidget(remove); layout.addLayout(resource_bar)
+        resources = QTableWidget(0, 2); resources.setObjectName('workflowResources')
+        resources.setHorizontalHeaderLabels(['Path', 'Description (optional)'])
+        resources.setToolTip('Extra files or folders bundled on export. Use /work/… or /data/…; this grants no permissions.')
+        resources.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        resources.verticalHeader().hide(); resources.setMinimumHeight(130)
+        resources.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        if self.readonly: resources.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        def add_resource(value=None):
+            value = value if isinstance(value, dict) else {}
+            row = resources.rowCount(); resources.insertRow(row)
+            resources.setItem(row, 0, QTableWidgetItem(value.get('path', '')))
+            description = QTableWidgetItem(value.get('description', ''))
+            description.setData(Qt.ItemDataRole.UserRole, 'description' in value)
+            resources.setItem(row, 1, description)
+            resources.setCurrentCell(row, 0)
+        for value in self.graph.get('resources', []): add_resource(value)
+        add.clicked.connect(add_resource)
+        remove.clicked.connect(lambda: [resources.removeRow(row) for row in
+            sorted({item.row() for item in resources.selectedItems()}, reverse=True)])
+        layout.addWidget(resources, 1)
+        error = QLabel(); error.setObjectName('resourceError'); error.setWordWrap(True)
+        error.setStyleSheet('color:#F294A3'); layout.addWidget(error)
+        accepted_resources = None
+        def accept_settings():
+            nonlocal accepted_resources
+            from .workflow_portability import validate_resources
+            values = []
+            for row in range(resources.rowCount()):
+                value = {'path': resources.item(row, 0).text()}
+                description = resources.item(row, 1)
+                if description.text() or description.data(Qt.ItemDataRole.UserRole):
+                    value['description'] = description.text()
+                values.append(value)
+            try: accepted_resources = validate_resources(values)
+            except ValueError as exc: error.setText(str(exc)); return
+            QDialog.accept(dialog)
         hint = QLabel('Saving does not start work. Existing runs keep their saved revision.'); hint.setWordWrap(True); layout.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close if self.readonly else
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
         if dialog.exec() == QDialog.DialogCode.Accepted and not self.readonly:
+            if accepted_resources is None: return
             self._definition.update(managed_by=managed.currentData(), lifecycle=lifecycle.currentData())
-            self.status.setText('Management and lifecycle updated in this draft. Save to persist.')
+            if accepted_resources or 'resources' in self.graph: self.graph['resources'] = accepted_resources
+            self.status.setText('Settings updated in this draft. Save to persist.')
 
     def _edit_phase(self):
         from .phase_workflow_ui import PhaseDefinitionDialog

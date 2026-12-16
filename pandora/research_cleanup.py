@@ -199,6 +199,12 @@ def _execute_research_cleanup(memory, identifiers, confirmation, *, workers_stop
                 result.update(status='partial', errors=[str(exc)], graph_changed=True)
             result.update(files=removed, diagnostics=plan['diagnostics'], plan_id=plan['plan_id'],
                           archived_task_ids=[row['id'] for row in plan['archive_tasks']])
+        # Graph changes are committed before their read-only website mirror.
+        # Keep exact tombstones even if deletion was partial, so old outbox
+        # curation cannot revive a selected project after the maintenance lock.
+        from .website_lifecycle import mark_deleted, mirror
+        mark_deleted(memory, plan['research'])
+        mirror(memory)
     try:
         storage = getattr(memory, '_checkpoint_storage', None)
         if storage is not None:

@@ -6,7 +6,7 @@ retrieved source, descriptions and tool-result prose never become instructions.
 """
 import re
 
-from .operation_routes import OPERATION_ROUTES, route_menu
+from .operation_routes import OPERATION_ROUTES, PAYLOAD_MODE_ROUTES, route_menu
 
 
 _FAMILIES = {
@@ -20,7 +20,7 @@ _FAMILIES = {
                   'blender_inspect', 'blender_edit', 'blender_preview', 'geometry_check', 'verify_project', 'review_artifact', 'inspect_artifact', 'list_artifacts'}),
     'code': ('Sandbox source and execution',
              {'list', 'read', 'read_lines', 'write', 'append', 'edit', 'delete',
-              'execute_code', 'replace_lines', 'replace_lines_and_run', 'run_python', 'run_script'}),
+              'execute_code', 'replace_lines', 'replace_lines_and_run', 'run_python', 'run_script', 'project'}),
     'web': ('Web research, visible browser and local website checks', {'web_search', 'read_web', 'browser_test', 'audit_project', 'browser_open', 'browser_observe', 'browser_action', 'browser_close', 'browser_login'}),
     'avatar': ('Avatar and wardrobe',
                {name for name in OPERATION_ROUTES.values() if name.startswith(('avatar_', 'wardrobe_'))}),
@@ -33,7 +33,7 @@ _REQUEST_TERMS = {
     'interaction': r'\b(?:play|game|games|arc[- ]agi|visual trial|interactive environment)\b',
     'design': r'\b(?:concept|multi[- ]?view|render|renders|silhouette|visual|design histor(?:y|ies)|reference images?|image references?)\b',
     'geometry': r'\b(?:blender|cad|mesh|geometry|stl|3d|printable|render|renders)\b|\.step\b|\bstep (?:file|model|export)\b',
-    'code': r'\b(?:code|coding|script|python|repair|debug|test|tests)\b',
+    'code': r'\b(?:code|coding|script|python|repair|debug|test|tests|software|application|app|godot|gdscript|pygame|javascript|typescript|nodejs|cmake)\b|\bc\+\+(?!\w)',
     'web': r'\b(?:website|webpage|browser|research|online)\b',
     'avatar': r'\b(?:avatar|wardrobe|outfit|hair|face|animation|dance)\b',
     'improvement': r'\b(?:self[- ]improvement|regression|experiment|benchmark)\b',
@@ -44,6 +44,15 @@ def capability_focus(request, receipts=()):
     """Presentation relevance only; no inferred plan or compulsory workflow."""
     selected = [name for name, pattern in _REQUEST_TERMS.items()
                 if re.search(pattern, request, flags=re.I)]
+    # Building software and playing an existing visual environment expose the
+    # same complete catalog, but should not foreground the same family.
+    software_build = re.search(r'\b(?:build|create|make|develop|implement|program|code|design)\b[^.!?\n]{0,140}\b(?:game|app|application|software|program)\b', request, re.I)
+    if software_build:
+        if 'code' in selected:
+            selected.remove('code')
+        selected.insert(0, 'code')
+        if 'interaction' in selected and not re.search(r'\b(?:arc[- ]agi|visual trial|interactive environment|play (?:the |an? )?existing)\b', request, re.I):
+            selected.remove('interaction')
     # A short follow-up such as 'continue' can retain the family of an observed
     # operation, without interpreting arbitrary source/log content as a request.
     for receipt in receipts:
@@ -57,16 +66,17 @@ def capability_focus(request, receipts=()):
     return tuple(selected)
 
 
-def focused_route_menu(actions, purposes, *, operations=False, focus=()):
+def focused_route_menu(actions, purposes, *, operations=False, focus=(), payload_modes=False):
     """Show relevant families together; preserve every original allowed line."""
-    original = route_menu(actions, purposes, operations=operations)
+    original = route_menu(actions, purposes, operations=operations, payload_modes=payload_modes)
     if not operations or not focus:
         return original
     remaining = dict(line.split(': ', 1) for line in original.splitlines())
     groups = []
     for family in focus:
         title, members = _FAMILIES[family]
-        names = sorted(name for name in remaining if OPERATION_ROUTES.get(name) in members)
+        names = sorted(name for name in remaining
+                       if OPERATION_ROUTES.get(name, PAYLOAD_MODE_ROUTES.get(name, (None,))[0]) in members)
         if names:
             groups.append(title + ':\n' + '\n'.join(name + ': ' + remaining.pop(name) for name in names))
     if not groups:
@@ -82,18 +92,19 @@ def visual_navigation(actions, focus, *, operation_choices=False):
     if 'mini_task' not in actions or not {'design', 'geometry'}.intersection(focus):
         return ''
     name = lambda operation: ('vm_' if operation_choices else 'mini_task operation=') + operation
-    from .design_route_evidence import SCENE_REFINEMENT_GUIDANCE
-    scene_navigation = '\nSaved-scene refinement choices: ' + SCENE_REFINEMENT_GUIDANCE
+    scene_navigation = ('\nScene refinement: inspect current .blend IDs/hash, use blender_edit for targeted edits '
+        'and blender_preview to check. New processes need scene_input + expected_scene_sha256 (or explicit open); '
+        'scene_output saves/reopens. Use Python for unsupported construction and material preview for colors. '
+        'Images do not prove saved geometry. Exact operation guides remain available.')
     if 'design' not in focus:
         return scene_navigation
-    return ('\nVisual project navigation (use only when relevant): ' + name('design_list')
-            + ' discovers project histories and saved concept/render IDs; read_self references searches uploaded documents, not design histories. '
-            + name('design_update') + ' records explicit criteria and per-view comparison targets. '
-            'Render the actual saved Blender build with harley_blender.render_saved_views; '
-            + name('design_add_views') + ' imports its manifest, and ' + name('design_review_views')
-            + ' compares matched views. Missing references remain missing; review does not prove printable geometry. '
-            'These are available capabilities, not mandatory steps or evidence of completion.'
-            + (' Full method: read_self workflows id=design.visual_iteration.' if 'read_self' in actions else '')
+    return ('\nVisual references: ' + name('design_list')
+            + ' lists concept/render IDs; read_self references searches uploaded documents, not design histories. '
+            + name('design_update') + ' sets criteria/view targets. '
+            'Render saved builds with harley_blender.render_saved_views; '
+            + name('design_add_views') + ' imports the manifest; ' + name('design_review_views')
+            + ' compares matched views.'
+            + (' Method: read_self workflows id=design.visual_iteration.' if 'read_self' in actions else '')
             + scene_navigation)
 
 

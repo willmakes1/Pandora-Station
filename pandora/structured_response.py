@@ -161,12 +161,54 @@ def schema_diagnostics(value, schema, *, max_errors=8):
                 recovery='model_correction_required')
 
 
+JSON_SYNTAX_ISSUES = frozenset({'object_key_expected', 'value_expected', 'colon_expected',
+    'comma_expected', 'unterminated_string', 'extra_data', 'invalid_escape', 'control_character',
+    'duplicate_key', 'nonfinite_number', 'depth_limit'})
+JSON_TOKEN_KINDS = frozenset({'end_of_input', 'single_quote', 'double_quote', 'unicode_quote',
+    'backslash', 'letter', 'digit', 'whitespace', 'open_object', 'close_object',
+    'open_array', 'close_array', 'colon', 'comma', 'markup', 'other'})
+
+
+def _syntax_shape(raw, diagnostic):
+    """Describe a parser failure using fixed labels; never store token text.
+
+    These observations improve diagnostics only. They neither infer missing
+    values nor broaden the deliberately narrow formatting-repair contract.
+    Positions describe the original response, not a speculative repaired one.
+    """
+    issue = {
+        'Expecting property name enclosed in double quotes': 'object_key_expected',
+        'Expecting value': 'value_expected', "Expecting ':' delimiter": 'colon_expected',
+        "Expecting ',' delimiter": 'comma_expected', 'Extra data': 'extra_data',
+        'Unterminated string starting at': 'unterminated_string',
+        'Invalid \\escape': 'invalid_escape', 'Invalid \\uXXXX escape': 'invalid_escape',
+        'Invalid control character at': 'control_character',
+        'Duplicate JSON fields are not permitted.': 'duplicate_key',
+        'Nonfinite JSON numbers are not permitted.': 'nonfinite_number',
+        'JSON nesting exceeds the parser capacity.': 'depth_limit',
+    }.get(diagnostic.get('message'))
+    shape = {'syntax_issue': issue} if issue is not None else {}
+    position = diagnostic.get('offset')
+    if type(position) is int and isinstance(raw, str) and 0 <= position <= len(raw):
+        char = raw[position:position + 1]
+        kind = {'': 'end_of_input', "'": 'single_quote', '"': 'double_quote',
+            '\\': 'backslash', '{': 'open_object', '}': 'close_object', '[': 'open_array',
+            ']': 'close_array', ':': 'colon', ',': 'comma', '<': 'markup'}.get(char)
+        if kind is None:
+            kind = ('unicode_quote' if char in '\u2018\u2019\u201c\u201d' else
+                'letter' if char.isalpha() else 'digit' if char.isdigit() else
+                'whitespace' if char.isspace() else 'other')
+        shape['token_kind'] = kind
+    return shape
+
+
 def public_response_diagnostic(raw, schema):
     """No response excerpt is added to the diagnostic; output remains separate."""
     try:
         parsed = parse_structured_json(raw)
     except StructuredJSONError as exc:
         detail = dict(exc.diagnostic)
+        detail.update(_syntax_shape(raw, detail))
         detail['repairable'] = can_repair_format(raw)
         if isinstance(raw, str) and ('<tool_call' in raw or '<function=' in raw):
             detail['protocol_mismatch'] = 'tool_markup_in_json_response'

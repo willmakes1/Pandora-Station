@@ -11,26 +11,37 @@ class WorkspaceReassessment(RuntimeError):
     """Internal routing continuation; no tool or user-visible reply occurred."""
 
 
-def requested_artifact_build(request):
+def requested_build_kind(request):
     """Conservative explicit build-and-check scope, never a general intent parser.
 
     Ambiguous followups retain ordinary routing. This guard must not turn an
     explanation, plan review, or hypothetical example into permission to build.
     """
     if not isinstance(request, str):
-        return False
+        return None
     text = request.strip().lower()
     text = re.sub(r"^(?:(?:okay|ok|please)[,!. ]+|let[’']?s\s+|(?:can|could|would|will) you\s+|i(?:[’']d| would) like you to\s+|i want you to\s+)+", '', text)
     if not re.match(r'(?:build|create|make|design|generate|choose|pick|implement|modify|repair|fix|improve|update)\b', text):
-        return False
+        return None
     if re.search(r'\b(?:only|just)\s+(?:a\s+)?(?:plan|outline|explain|describe|review|discuss)|\b(?:do not|don[’\']t|without)\s+(?:build|creat\w*|execut\w*|chang\w*|edit\w*)|\b(?:wait|pause)\b.{0,50}\b(?:approval|confirmation)\b', text):
-        return False
+        return None
     if re.match(r'(?:create|make|generate|design)\s+(?:me\s+)?(?:an?\s+)?(?:plan|outline|explanation|description|list of ideas)\b', text):
-        return False
-    target = re.search(r'\b(?:blender|bpy|cad|cadquery|3d|printable)\b|\.(?:blend|step|stp|stl|glb)\b', text)
+        return None
+    geometry = re.search(r'\b(?:blender|bpy|cad|cadquery|3d|printable)\b|\.(?:blend|step|stp|stl|glb)\b', text)
+    software = re.search(r'\b(?:game|software|application|app|program|website|webpage|python|godot|gdscript|pygame|javascript|typescript|nodejs|cmake)\b|\bc\+\+(?!\w)', text)
+    software_product = re.search(r'\b(?:game|software|application|app|program|website|webpage|godot|gdscript|pygame)\b', text)
+    explicit_geometry = re.search(r'\b(?:cad|cadquery|printable)\b|\.(?:step|stp|stl)\b', text)
     building = re.search(r'\b(?:build|create|make|model|design|generate|implement|modify|repair|fix|improve|update)\b', text)
     checking = re.search(r'\b(?:run|execute|test|verify|validate|inspect|check)\b', text)
-    return bool(target and building and checking)
+    if not building or not checking:
+        return None
+    if geometry and (explicit_geometry or not software_product):
+        return 'geometry'
+    return 'software' if software else None
+
+
+def requested_artifact_build(request):
+    return requested_build_kind(request) is not None
 
 
 def explicit_build_resume(request):
@@ -63,10 +74,139 @@ def workspace_source_version(observed):
     return value if _digest(value) else None
 
 
+def coding_project_observation(receipt, result):
+    """Project RPC evidence only; authored log text never becomes a test verdict."""
+    from .project_contract import validate_project, relative_path, identifier, PROFILES
+    if not isinstance(receipt, dict) or receipt.get('type') != 'completed_tool_observation' or receipt.get('ok') is not True:
+        return None
+    call, outcome = receipt.get('call') or {}, receipt.get('outcome') or {}
+    if (call.get('action') != 'mini_task' or (call.get('parameters') or {}).get('operation') != 'project'
+            or outcome.get('scope') != 'isolated_vm_project' or outcome.get('operation') != 'project'
+            or outcome.get('correctness_verified') is not False):
+        return None
+    observed = result.get('result', result) if isinstance(result, dict) else {}
+    if (not isinstance(observed, dict) or observed.get('operation') != 'project'
+            or observed.get('ok') is not True or observed.get('execution_scope') != 'isolated_vm_project'
+            or observed.get('correctness_verified') is not False):
+        return None
+    try:
+        payload = validate_project(json.loads(call['parameters']['payload']))
+        session = identifier(observed.get('session_id'))
+        data = observed.get('result')
+        if not isinstance(data, dict) or data.get('ok') is not True:
+            return None
+        project, run = data.get('project'), data.get('run')
+        mode = payload['mode']
+        if mode == 'capabilities' or not isinstance(project, dict) and not isinstance(run, dict):
+            return None
+        paths = [relative_path(item['project_path'], root=True) for item in (project, run) if isinstance(item, dict)]
+        if not paths or len(set(paths)) != 1 or payload.get('project_path', paths[0]) != paths[0]:
+            return None
+        row = {'project_path': paths[0], 'session_id': session, 'mode': mode}
+        if isinstance(project, dict):
+            if not _digest(project.get('revision')):
+                return None
+            row['source_revision'] = project['revision']
+        if isinstance(run, dict):
+            run_id = identifier(run.get('run_id'))
+            if (not _digest(run.get('revision')) or run.get('runtime') not in PROFILES
+                    or run.get('state') not in {'starting', 'running', 'exited', 'failed', 'lost', 'timeout', 'stopped'}
+                    or payload.get('run_id', run_id) != run_id
+                    or run.get('session_id') != session
+                    or mode == 'launch' and run['revision'] != payload['expected_revision']):
+                return None
+            row['run'] = {key: run[key] for key in ('run_id', 'revision', 'runtime', 'state')}
+            if type(run.get('exit_code')) is int:
+                row['run']['exit_code'] = run['exit_code']
+            if isinstance(run.get('error'), str):
+                row['run']['diagnostic'] = run['error'][:500]
+            # A launch receipt, including an immediately exited process, is
+            # not an independently observed output/behavior check.
+            row['run']['status_observed'] = mode in {'status', 'logs'}
+            logs = data.get('logs')
+            if mode == 'logs' and isinstance(logs, dict) and isinstance(logs.get('content'), str):
+                row['run']['logs_observed'] = True
+                row['run']['log_page'] = {key: logs[key] for key in ('offset', 'next_offset', 'truncated') if key in logs}
+                row['run']['log_page']['sha256'] = hashlib.sha256(logs['content'].encode('utf8')).hexdigest()
+        file = data.get('file')
+        if isinstance(file, dict) and _digest(file.get('sha256')):
+            row['file'] = {'path': relative_path(file.get('path')), 'sha256': file['sha256']}
+            if payload.get('path', row['file']['path']) != row['file']['path']:
+                return None
+            if mode == 'inspect':
+                if not isinstance(file.get('content'), str) or file.get('offset') != payload['offset']:
+                    return None
+                row['source_inspected'] = True
+        return row
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def merge_coding_project(previous, observed):
+    """Retain saved source identity separately from an isolated run snapshot."""
+    row = deepcopy(previous or {})
+    if row and row.get('session_id') != observed['session_id']:
+        row = {}
+    row.update(project_path=observed['project_path'], session_id=observed['session_id'],
+               goal_completion_verified=False)
+    if 'source_revision' in observed:
+        row['source_revision'] = observed['source_revision']
+        row.pop('historical_observation', None)
+    if observed['mode'] in {'save', 'apply', 'launch'}:
+        row['accepted_work'] = True
+    if observed.get('file'):
+        row['file'] = deepcopy(observed['file'])
+    run, prior = observed.get('run'), row.get('run') or {}
+    if run and (not prior or run['run_id'] == prior.get('run_id') or observed['mode'] == 'launch'
+                or run['revision'] == row.get('source_revision') and prior.get('revision') != row.get('source_revision')):
+        same = run['run_id'] == prior.get('run_id')
+        saved_checks = {key: prior[key] for key in ('logs_observed', 'log_page', 'observed_before_stop')
+                        if same and not prior.get('historical_observation') and key in prior}
+        row['run'] = dict(run, **saved_checks)
+        if run.get('logs_observed'):
+            row['run'].update(logs_observed=True, log_page=deepcopy(run['log_page']))
+        if same and prior.get('status_observed') and observed['mode'] == 'stop':
+            row['run']['status_observed'] = True
+            if prior.get('logs_observed') and (prior.get('state') == 'running'
+                    or prior.get('state') == 'exited' and prior.get('exit_code') == 0):
+                row['run']['observed_before_stop'] = True
+        row['run'].pop('historical_observation', None)
+    return row
+
+
+def coding_project_missing(row):
+    """Minimum process evidence; never asserts visual/functional correctness."""
+    if row.get('historical_observation'):
+        return 'reinspect_current_project_source'
+    revision, run = row.get('source_revision'), row.get('run') or {}
+    if not revision:
+        return 'inspect_current_project_source'
+    if not run or run.get('revision') != revision:
+        return 'run_current_saved_project_revision'
+    if run.get('historical_observation'):
+        return 'recheck_saved_run_status_and_output'
+    if run.get('state') in {'failed', 'lost', 'timeout'} or type(run.get('exit_code')) is int and run['exit_code'] != 0 and run.get('state') != 'stopped':
+        return 'resolve_project_run_failure'
+    if run.get('runtime') == 'editor':
+        return 'run_project_outside_editor'
+    if not run.get('status_observed') or run.get('state') == 'starting':
+        return 'inspect_project_run_status'
+    if run.get('state') == 'stopped' and not run.get('observed_before_stop'):
+        return 'verify_stopped_project_behavior'
+    if run.get('state') == 'exited' and run.get('exit_code') != 0:
+        return 'inspect_project_exit_status'
+    if not run.get('logs_observed'):
+        return 'inspect_project_run_output'
+    return None
+
+
 class BuildFollowThrough:
     """Necessary delivery evidence, explicitly never a proof of correctness."""
     def __init__(self, request, workspace, *, suggestion=False, current_request=None):
+        self.request = request
         self.enabled = requested_artifact_build(request) or resumed_build_request(request) is not None
+        self.kind = requested_build_kind(request) or requested_build_kind(resumed_build_request(request))
+        self.coding_projects = {}
         self.current_request = current_request if isinstance(current_request, str) else request
         self.adopted = not suggestion
         self.workspace = workspace
@@ -88,6 +228,20 @@ class BuildFollowThrough:
         """Restore unmet obligations only. Old successes never become current evidence."""
         if not self.enabled: return
         if self.workspace.resume_pending(checkpoint):
+            self.adopted = True
+            self.historical_checkpoint_id = checkpoint['activity_id']
+        from .task_handoff import validate_task_handoff
+        saved = validate_task_handoff(checkpoint['payload'])
+        for project in saved['evidence'].get('coding_projects', []):
+            # Paths/hashes were validated before persistence; the checkpoint
+            # is still historical, never a current source or successful run.
+            if not isinstance(project, dict) or not project.get('accepted_work'):
+                continue
+            row = deepcopy(project)
+            row['historical_observation'] = True
+            if row.get('run'):
+                row['run']['historical_observation'] = True
+            self.coding_projects[row['project_path']] = row
             self.adopted = True
             self.historical_checkpoint_id = checkpoint['activity_id']
 
@@ -113,6 +267,13 @@ class BuildFollowThrough:
             return
         params = call.get('parameters') or {}
         operation, path = params.get('operation'), params.get('path')
+        project = coding_project_observation(receipt, result) if operation == 'project' else None
+        if project is not None:
+            path = project['project_path']
+            self.coding_projects[path] = merge_coding_project(self.coding_projects.get(path), project)
+            if self.coding_projects[path].get('accepted_work'):
+                self.adopted = True
+            return
         if (receipt.get('type') == 'completed_tool_observation' and call.get('action') == 'mini_task'
                 and (operation in RUN_OPERATIONS or operation in {'blender_edit', 'blender_preview', 'write', 'edit', 'replace_lines', 'append', 'delete'})):
             # Choosing a real build/edit operation adopts work even if the
@@ -185,6 +346,16 @@ class BuildFollowThrough:
     def missing(self):
         if not self.enabled or not self.adopted:
             return []
+        if self.kind == 'software':
+            projects = [row for row in self.coding_projects.values() if row.get('accepted_work')]
+            missing = [f"{coding_project_missing(row)}: /work/{row['project_path']}" for row in projects if coding_project_missing(row)]
+            if not projects and not self.successful_runs:
+                missing.append('successful execution of saved software or a checked project run')
+            if self.workspace.unresolved_report():
+                missing.append('a successful repair of the recorded execution failure')
+            if any(row.get('changed_since_run') for row in self.workspace.files.values()):
+                missing.append('rerun of code changed after its last execution')
+            return missing
         missing = []
         if not self.successful_runs:
             missing.append('successful execution of saved build/check code')
@@ -215,15 +386,21 @@ class BuildFollowThrough:
                 'physical_print_verified': False, 'missing_necessary_evidence': self.missing(),
                 'successful_runs': compact(list(self.successful_runs.values())),
                 'inspected_geometry_files': compact(list(self.inspected_artifacts.values())),
+                **({'coding_projects': deepcopy(list(self.coding_projects.values())[-8:])} if self.coding_projects else {}),
+                'deliverable_kind': self.kind,
                 'pending_work': self.pending_work(),
                 'drafts_saved': self.drafts_saved,
                 **({'tool_kind_mismatch_count': self.tool_kind_mismatches,
                     'last_tool_kind_mismatch': self.last_tool_kind_mismatch} if self.last_tool_kind_mismatch else {}),
-                'scope': 'Minimum execution/readback evidence only; not geometry quality, usefulness, full goal acceptance or printability.'}
+                'scope': 'Minimum execution/readback evidence only; not behavior, visual quality, full goal acceptance or printability.'}
 
     def pending_work(self):
         """Describe unmet evidence without choosing a tool or authorizing work."""
         pending = []
+        for row in self.coding_projects.values():
+            if row.get('accepted_work') and coding_project_missing(row):
+                pending.append({'project_path': row['project_path'], 'source_revision': row.get('source_revision'),
+                    'needed_evidence': coding_project_missing(row), 'run_id': (row.get('run') or {}).get('run_id')})
         for row in self.workspace.files.values():
             path, run = row.get('path'), row.get('last_run') or {}
             if not isinstance(path, str) or len(path) > 400:
@@ -242,13 +419,13 @@ class BuildFollowThrough:
                 continue
             pending.append({'path': path, 'needed_evidence': need,
                             'scope': 'Current request only; no new execution permission.'})
-        if self.successful_runs and self.data_version not in self.produced_versions:
+        if self.kind != 'software' and self.successful_runs and self.data_version not in self.produced_versions:
             pending.append({'needed_evidence': 'saved_outputs_from_successful_build'})
-        if self.produced_versions and not self.inspected_artifacts:
+        if self.kind != 'software' and self.produced_versions and not self.inspected_artifacts:
             pending.append({'needed_evidence': 'readback_current_saved_geometry'})
         if not self.missing():
             pending.append({'needed_evidence': 'review_original_acceptance_criteria',
-                            'note': 'Process success and file readback do not prove geometry quality or physical printability.'})
+                            'note': 'Process state, logs and file readback do not prove requested behavior or visual quality.'})
         return pending[:12]
 
     def note(self):
@@ -276,6 +453,7 @@ class BuildFollowThrough:
             return False
         state = {'missing': self.missing(), 'files': self.workspace.snapshot(),
                  'runs': self.successful_runs, 'artifacts': self.inspected_artifacts,
+                 'coding_projects': self.coding_projects,
                  'data_version': self.data_version, 'source_version': self.source_version}
         # Ignore last read operation: rereading an unchanged script isn't progress.
         if state['files']:

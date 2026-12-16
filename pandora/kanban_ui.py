@@ -144,8 +144,12 @@ class TaskDialog(QDialog):
     def __init__(self, task=None, tasks=(), parent=None, *, agent_name='Agent'):
         super().__init__(parent)
         self.task = task or {}
-        self.setWindowTitle('Task'); self.resize(560, 540)
+        self.setWindowTitle('Task'); self.resize(760, 620)
         layout = QVBoxLayout(self); form = QFormLayout()
+        tabs = QTabWidget(); layout.addWidget(tabs, 1)
+        details = QWidget(); detail_layout = QVBoxLayout(details)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(details)
+        tabs.addTab(scroll, 'Task')
         self.title = QLineEdit(self.task.get('title', ''))
         self.title.setToolTip('Short name for this saved task.')
         self.goal = QPlainTextEdit(self.task.get('goal', '')); self.goal.setMaximumHeight(130)
@@ -182,7 +186,13 @@ class TaskDialog(QDialog):
         for title, widget in [('Title', self.title), ('Goal', self.goal), ('Status', self.status), ('Managed by', self.managed_by), ('Priority', self.priority),
                               ('Depends on', self.dependencies), ('Verification note', self.note), ('', self.verified)]:
             form.addRow(title, widget)
-        layout.addLayout(form)
+        detail_layout.addLayout(form)
+        from .project_brief_ui import BriefEditor, ChecksEditor
+        self.brief_editor = BriefEditor(self.task.get('brief'), self)
+        self.checks_editor = ChecksEditor(self.task.get('checks', []), self)
+        self._initial_brief = self.brief_editor.value()
+        self._initial_checks = self.checks_editor.value()
+        tabs.addTab(self.brief_editor, 'Brief'); tabs.addTab(self.checks_editor, 'Checks')
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
 
@@ -194,6 +204,9 @@ class TaskDialog(QDialog):
                  for i in range(self.dependencies.count()) if self.dependencies.item(i).checkState() == Qt.CheckState.Checked]}
         if self.task.get('id'):
             value['id'] = self.task['id']
+        brief, checks = self.brief_editor.value(), self.checks_editor.value()
+        if brief != self._initial_brief: value['brief'] = brief
+        if checks != self._initial_checks: value['checks'] = checks
         return value
 
 
@@ -231,13 +244,24 @@ class KanbanPanel(QWidget):
         for title, command, help_text in (
             ('New task', 'new_task', 'Save a work item with dependencies and priority. This does not interrupt current work.'),
             ('New workflow', 'new_workflow', 'Build a reusable executable graph from existing sandbox operations.'),
-            ('Core map', 'profile', 'Explore core Harness stages and tune their controls. Use New workflow to create executable connections.'),
-            ('Import…', 'import_package', 'Review a Harness package before importing workflows, skills, prompt templates and supported tuning.'),
-            ('Export…', 'export_package', 'Export reusable workflows, skills, prompt templates and supported tuning without personal data or projects.')):
+            ('Core map', 'profile', 'Explore core Harness stages and tune their controls. Use New workflow to create executable connections.')):
             button = QPushButton(title); button.setToolTip(help_text)
             button.setObjectName('KanbanPrimary' if command == 'new_task' else 'KanbanAction')
             button.clicked.connect(lambda _, c=command: self.requested.emit(c, {}))
             self.toolbar.addWidget(button); self.navigation_buttons[command] = button
+        self.share = QToolButton(); self.share.setText('Share'); self.share.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.share.setToolTip('Share a complete project example, or selected reusable Harness components.')
+        share_menu = QMenu(self.share); self.share_actions = {}
+        for title, command, help_text in (
+            ('Export project as example…', 'export_project_example', 'Package a project, its starting prompt, workflows, skills and files. Selected content is copied unchanged.'),
+            ('Import project example…', 'import_project_example', 'Review a project example, copy its files and install its selected definitions. Nothing starts automatically.'),
+            ('Export Harness…', 'export_package', 'Share selected reusable workflows, skills, prompt templates and supported tuning.'),
+            ('Import Harness…', 'import_package', 'Review a Harness package before importing reusable definitions and supported tuning.')):
+            if command == 'export_package': share_menu.addSeparator()
+            action = share_menu.addAction(title)
+            action.triggered.connect(lambda checked=False, c=command: self.requested.emit(c, self.selected or {}))
+            action.setToolTip(help_text); self.share_actions[command] = action
+        share_menu.setToolTipsVisible(True); self.share.setMenu(share_menu); self.toolbar.addWidget(self.share)
         self.more = QToolButton(); self.more.setText('More'); self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.more.setToolTip('Tools, trials, pending changes and refresh')
         menu = QMenu(self.more)
@@ -354,6 +378,7 @@ class KanbanPanel(QWidget):
         side.addWidget(self.inspector)
         actions = ActionFlow(); self.action_buttons = {}
         for title, command, tip in [('Edit', 'edit', 'Edit the selected task or workflow in a versioned editor.'),
+                                  ('Checklist', 'checklist', 'Inspect completion criteria and the actual task-bound evidence behind their assessments.'),
                                   ('Phase…', 'phase', 'Inspect or save this task’s phase, criteria, evidence references and open questions at a checkpoint. Does not start work.'),
                                   ('Focus next', 'focus', 'Make this task the agenda preference for the next assessment. Current work is not interrupted.'),
                                   ('Run', 'execute', 'Execute the selected saved workflow or resume an eligible run through the normal sandbox dispatcher.'),
@@ -531,6 +556,7 @@ class KanbanPanel(QWidget):
         row = self.selected or {}; kind = row.get('record_type'); state = row.get('status')
         allowed = {
             'edit': kind in {'task', 'workflow', 'skill'},
+            'checklist': kind == 'task',
             'phase': kind == 'task' and state not in {'completed', 'archived'},
             'focus': kind == 'task' and state not in {'completed', 'archived'},
             'execute': row.get('revision') is not None and ((kind == 'workflow' and row.get('lifecycle', 'active') == 'active') or
@@ -540,6 +566,7 @@ class KanbanPanel(QWidget):
             'inspect_run': kind in {'run', 'activity', 'trial', 'agenda'},
         }
         visible = {'edit': kind in {None, 'task', 'workflow', 'skill'}, 'focus': kind == 'task',
+                   'checklist': kind == 'task',
                    'phase': kind == 'task',
                    'execute': kind in {'workflow', 'run'}, 'inspect_run': allowed['inspect_run'],
                    'history': allowed['history'], 'fork': allowed['fork']}
@@ -586,6 +613,9 @@ class KanbanPanel(QWidget):
             lines.append('<p><b>Created by:</b> ' + escape(label(creator)) + ' · <b>Last edit:</b> ' + escape(label(editor)) + '</p>')
             if row.get('forked_from'):
                 lines.append('<p><b>Based on:</b> ' + escape(str(row['forked_from'])) + '</p>')
+        if kind == 'task':
+            from .project_brief_ui import task_progress_html
+            lines.append(task_progress_html(row, self.snapshot.get('activities', [])))
         for key in ('goal', 'description', 'completion_note', 'reason', 'error'):
             if row.get(key) not in (None, '', []):
                 value = row[key]
@@ -594,6 +624,9 @@ class KanbanPanel(QWidget):
                 else:
                     text = str(value); shown = text[:2000] + ('… See Record for the full text.' if len(text) > 2000 else '')
                 lines.append(f'<p><b>{escape(key.replace("_", " ").title())}</b><br>{escape(shown).replace(chr(10), "<br>")}</p>')
+        if kind == 'task':
+            from .project_brief_ui import brief_html
+            lines.append(brief_html(row))
         if kind == 'workflow':
             graph = row.get('graph') or {}
             phase = graph.get('phase') or {}

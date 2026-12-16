@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from threading import Thread
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QSignalBlocker
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QSplitter, QListWidget,
     QListWidgetItem, QLabel, QPlainTextEdit, QPushButton, QCheckBox, QFileDialog,
     QLineEdit, QSpinBox)
@@ -31,6 +31,10 @@ class HarnessPackageDialog(QDialog):
         self.items = QListWidget(); self.items.setMinimumWidth(280); self.items.currentItemChanged.connect(self.inspect)
         self.detail = QPlainTextEdit(); self.detail.setReadOnly(True)
         split.addWidget(self.items); split.addWidget(self.detail); split.setSizes([360, 750]); layout.addWidget(split, 1)
+        from .harness_import_conflicts_ui import ImportConflictChoice
+        self.conflict_choice = ImportConflictChoice(self); layout.addWidget(self.conflict_choice)
+        self.conflict_choice.changed.connect(self.selection_changed)
+        self.conflict_status = QLabel(); self.conflict_status.setWordWrap(True); layout.addWidget(self.conflict_status)
         self.requirements = QLabel(); self.requirements.setWordWrap(True); layout.addWidget(self.requirements)
         self.minimum = QSpinBox(); self.minimum.setRange(0, 2147483647); self.minimum.setSpecialValueText('No declared minimum')
         self.minimum.setToolTip('Optional author-declared minimum context tokens. This is separate from the recommended context setting; it is not inferred from it.')
@@ -46,7 +50,7 @@ class HarnessPackageDialog(QDialog):
         self.apply.clicked.connect(self.commit); footer.addWidget(self.apply)
         close = QPushButton('Close'); close.clicked.connect(self.reject); footer.addWidget(close); layout.addLayout(footer)
         self.search.textChanged.connect(self.filter); self.reviewed.toggled.connect(self.update_button)
-        self.items.itemChanged.connect(self.update_button)
+        self.items.itemChanged.connect(self.selection_changed)
         self.completed.connect(self.done_work, Qt.ConnectionType.QueuedConnection)
         self.setStyleSheet('QDialog{background:#0e151f;color:#dbe5f2;} QLabel,QCheckBox{color:#dbe5f2;} '
             'QListWidget,QPlainTextEdit,QLineEdit,QSpinBox{background:#151f2c;color:#e0e8f3;border:1px solid #354459;border-radius:4px;} '
@@ -87,15 +91,16 @@ class HarnessPackageDialog(QDialog):
 
     def loaded(self, packet, error):
         if error: self.status.setText(error); return
-        self.packet = packet; self.items.clear(); self.reviewed.setChecked(False)
+        blocker = QSignalBlocker(self.items)
+        self.packet = packet; self.items.clear(); self.reviewed.setChecked(False); self.conflict_choice.reset()
         defaults = set(packet.get('default_selection', []))
         for row in packet['items']:
             status = row.get('status', 'available' if row.get('eligible') else 'excluded')
             item = QListWidgetItem(f"{row.get('name', row['id'])}\n{row['kind']} · {status}"); item.setData(ROLE, row)
-            available = row.get('eligible', True) and status not in {'conflict', 'incompatible', 'identical', 'excluded'}
+            available = row.get('eligible', True) and status not in {'incompatible', 'identical', 'excluded'}
             if available:
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                selected = row['id'] in defaults if self.mode == 'export' else status in {'new', 'recommended'}
+                selected = row['id'] in defaults if self.mode == 'export' else status in {'new', 'recommended', 'conflict'}
                 item.setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
             item.setToolTip(str(row.get('reason') or row.get('issues') or 'Inspect the exact saved definition.'))
             self.items.addItem(item)
@@ -109,9 +114,11 @@ class HarnessPackageDialog(QDialog):
         self.requirements.setText('Requirements: ' + json.dumps(requirements, ensure_ascii=False) if requirements else '')
         warnings = [str(r.get('reason', r)) for r in packet.get('incompatible', [])] + packet.get('warnings', [])
         self.status.setText(' · '.join(str(w) for w in warnings) or 'Review the definitions. Import does not run code or start work.')
+        del blocker
         self.filter(); self.update_button()
 
     def inspect(self, item, previous=None):
+        self.conflict_choice.inspect(item.data(ROLE) if item and self.mode == 'import' else None)
         if item:
             self.detail.setPlainText(json.dumps(item.data(ROLE), ensure_ascii=False, indent=2))
 
@@ -126,13 +133,21 @@ class HarnessPackageDialog(QDialog):
                 if self.items.item(i).checkState() == Qt.CheckState.Checked]
 
     def update_button(self, *args):
+        from .harness_import_conflicts_ui import selection_error
+        error = selection_error(self.packet, self.selection(), self.conflict_choice.choices) if self.mode == 'import' else ''
+        self.conflict_status.setText(error); self.conflict_status.setVisible(bool(error))
         self.apply.setEnabled(not self.busy and self.reviewed.isChecked() and bool(self.selection())
-                              and (self.mode == 'export' or self.packet.get('can_import', False)))
+                              and not error and (self.mode == 'export' or self.packet.get('can_import', False)))
+
+    def selection_changed(self, *args):
+        self.reviewed.setChecked(False)
+        self.update_button()
 
     def commit(self):
         if self.busy or not self.reviewed.isChecked() or not self.selection(): return
         from .harness_packages import export_package, import_package
         memory = self.controller.memory; settings = deepcopy(self.controller.current()); selected = self.selection()
+        choices = deepcopy(self.conflict_choice.choices)
         if self.mode == 'export':
             filename, _ = QFileDialog.getSaveFileName(self, 'Save Harness package', 'Pandora.pandora-harness.json', 'Pandora Harness (*.pandora-harness.json)')
             if not filename: return
@@ -153,7 +168,7 @@ class HarnessPackageDialog(QDialog):
                 if read_json(owner.pending_path, {}):
                     raise ValueError('Review or discard the existing pending Harness changes before importing another package.')
             return import_package(memory, settings, self.path, expected_snapshot=self.packet['snapshot'],
-                expected_package_sha256=self.packet['package_sha256'], reviewed=True, selected_ids=selected)
+                expected_package_sha256=self.packet['package_sha256'], reviewed=True, selected_ids=selected, conflict_choices=choices)
         def done(result, error):
             if error: self.status.setText(error); return
             if result.get('errors'):
@@ -167,5 +182,6 @@ class HarnessPackageDialog(QDialog):
                                     'templates': templates})
             self.apply.setEnabled(False); self.reviewed.setChecked(False)
             self.status.setText(f"Imported {len(result.get('imported', []))} definitions; skipped {len(result.get('skipped', []))}. "
-                + ('Settings/templates await a safe boundary; review Pending changes in Kanban.' if changes or templates else 'No task or code was executed.'))
+                + ('Settings/templates await a safe boundary; review Pending changes in Kanban.' if changes or templates else 'No task or code was executed.')
+                + (' Copies: ' + json.dumps(result['id_mapping']) if result.get('id_mapping') else ''))
         self.work(task, done)

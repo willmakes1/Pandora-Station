@@ -58,7 +58,7 @@ def redact_source(text):
 
 def page_text(text, offset=0, limit=None):
     from .limits_policy import page_limit_schema
-    bounds = page_limit_schema('browser_read_chars', default=4000, maximum=16000)
+    bounds = page_limit_schema('browser_read_chars', maximum=16000)
     limit = bounds.get('default') if limit is None else limit
     if (type(offset) is not int or offset < 0 or limit is not None and
             (type(limit) is not int or limit < 1 or 'maximum' in bounds and limit > bounds['maximum'])):

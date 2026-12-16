@@ -112,6 +112,7 @@ def _policy_values(settings):
     return {
         'agent_web_access_enabled': settings.get('agent_web_access_enabled') is True,
         'agent_web_interaction_enabled': settings.get('agent_web_interaction_enabled') is True,
+        'agent_web_allow_all_domains': settings.get('agent_web_allow_all_domains') is True,
         'agent_web_allowed_sites': normalize_sites(settings.get('agent_web_allowed_sites', [])),
     }
 
@@ -174,7 +175,7 @@ def require_access(interaction=False):
         raise WebPolicyError('Agent web access is disabled in operator settings')
     if interaction and not policy['agent_web_interaction_enabled']:
         raise WebPolicyError('Agent web interaction is disabled in operator settings')
-    if not policy['agent_web_allowed_sites']:
+    if not policy['agent_web_allow_all_domains'] and not policy['agent_web_allowed_sites']:
         raise WebPolicyError('Agent web allowed sites is empty; access denied')
     return policy
 
@@ -185,6 +186,8 @@ def check_url(url, interaction=False):
         normalized, host = normalize_url(url)
     except ValueError as exc:
         raise WebPolicyError(str(exc)) from exc
+    if policy['agent_web_allow_all_domains']:
+        return normalized
     for site in policy['agent_web_allowed_sites']:
         if (site.startswith('*.') and host.endswith('.' + site[2:])) or host == site:
             return normalized

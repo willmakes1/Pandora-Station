@@ -172,7 +172,9 @@ def export_draft(memory, identifier, *, storage_budget=None, cancel=None):
                     storage_budget.commit(token, growth)
         return {'id': draft['id'], 'path': str(path), 'bytes': len(encoded),
                 'sha256': draft['sha256'], 'reused': reused, 'published': False,
-                'format': 'text/plain; charset=utf-8'}
+                'format': 'text/plain; charset=utf-8', 'storage_scope': 'host',
+                'read_saved': {'action': 'read_self', 'parameters': {'section': 'drafts', 'id': draft['id']}},
+                'location_note': 'Host export, not a sandbox /work file. Read its saved draft by ID.'}
 
 
 def draft_outcome(call, observed):
@@ -206,7 +208,94 @@ def draft_outcome(call, observed):
             not re.fullmatch(r'[a-f0-9]{64}', observed['sha256'])):
         return unavailable
     return {'status': 'draft_export_reused' if observed['reused'] else 'draft_exported',
-            'draft_id': identifier, 'path': path, 'bytes': observed['bytes'], 'sha256': observed['sha256']}
+            'draft_id': identifier, 'path': path, 'bytes': observed['bytes'], 'sha256': observed['sha256'],
+            'storage_scope': 'host',
+            'read_saved': {'action': 'read_self', 'parameters': {'section': 'drafts', 'id': identifier}}}
+
+
+def saved_output_context(memory, *, agenda_id, history=(), max_chars=2200):
+    """Exact task-scoped export receipts; no title-to-path guessing or disk IO."""
+    from .research_continuity import research_scope
+    keys = research_scope(memory, agenda_id=agenda_id)
+    work = next((key[5:] for key in keys if key.startswith('work:')), None)
+    if not work:
+        return None
+    rows, seen = [], set()
+    for activity in history:
+        if activity.get('status') != 'completed' or activity.get('harness_work_item_id') != work:
+            continue
+        plan, result = activity.get('plan') or {}, activity.get('result') or {}
+        if not isinstance(result, dict):
+            continue
+        outcomes = []
+        if plan.get('action') == 'export_draft':
+            outcomes.append(draft_outcome(plan, result))
+        elif plan.get('action') == 'run_skill':
+            steps, completed = result.get('resolved_steps'), result.get('results')
+            if not isinstance(steps, list) or not isinstance(completed, list):
+                continue
+            for index, entry in enumerate(completed):
+                if (index >= len(steps) or not isinstance(entry, dict) or not isinstance(steps[index], dict)
+                        or steps[index].get('action') != 'export_draft' or entry.get('action') != 'export_draft'):
+                    continue
+                saved = entry.get('exported_draft')
+                if not isinstance(saved, dict) or saved.get('status') not in {'draft_exported', 'draft_export_reused'}:
+                    continue
+                params = steps[index].get('parameters') or {}
+                if 'from_step' in params:
+                    source = params['from_step']
+                    if (type(source) is not int or not 0 <= source < index
+                            or not isinstance(completed[source], dict)
+                            or completed[source].get('draft_id') != saved.get('draft_id')):
+                        continue
+                elif params.get('id') != saved.get('draft_id'):
+                    continue
+                # Revalidate historical typed receipts, including those written
+                # before explicit storage_scope/read_saved fields were added.
+                outcome = draft_outcome({'action': 'export_draft', 'parameters': {'id': saved.get('draft_id')}},
+                    dict(saved, id=saved.get('draft_id'), published=False,
+                         reused=saved['status'] == 'draft_export_reused', format='text/plain; charset=utf-8'))
+                outcomes.append(outcome)
+        for outcome in outcomes:
+            if not outcome or outcome.get('status') not in {'draft_exported', 'draft_export_reused'}:
+                continue
+            key = (outcome['draft_id'], outcome['path'], outcome['sha256'])
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(dict(outcome, activity_id=activity['id'], historical=True))
+    if not rows:
+        return None
+    value = {'source': 'host_saved_output_receipts', 'work_item_id': work, 'agenda_id': agenda_id,
+             'history_complete': False, 'rows': [], 'omitted_outputs': len(rows),
+             'meaning': 'Historical host export receipts, not a current file-existence check. '
+                        'Use each read_saved draft ID; never turn its title or host path into a sandbox filename.'}
+    for row in rows:
+        value['rows'].append(row)
+        value['omitted_outputs'] -= 1
+        if len(json.dumps(value, ensure_ascii=False, separators=(',', ':'))) > max_chars:
+            value['rows'].pop()
+            value['omitted_outputs'] += 1
+    return value
+
+
+def eligible_saved_outputs(memory, context):
+    """A saved resume cannot inject outputs from a different or retired task."""
+    outputs = context.get('saved_outputs')
+    if outputs is None:
+        return context
+    if not isinstance(outputs, dict):
+        return {key: value for key, value in context.items() if key != 'saved_outputs'}
+    from .research_continuity import research_scope
+    agenda = memory.current_agenda() or {}
+    try:
+        keys = research_scope(memory, agenda_id=agenda.get('id', '')) if agenda.get('id') else []
+    except (ValueError, RuntimeError, OSError):
+        keys = []
+    if (outputs.get('source') == 'host_saved_output_receipts'
+            and 'work:' + str(outputs.get('work_item_id', '')) in keys):
+        return context
+    return {key: value for key, value in context.items() if key != 'saved_outputs'}
 
 
 def purge_draft_exports(memory):

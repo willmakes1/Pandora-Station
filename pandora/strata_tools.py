@@ -67,6 +67,7 @@ def _schema_prompt_messages(messages, schema, *, metrics=None):
         metrics['agent_schema_characters_saved'] = original_chars - len(schema_text)
     directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching the JSON Schema below. "
                  "This is JSON data, not a native tool invocation: do not use XML or tool-call markers. "
+                 "Use double quotes for property names and string values; emit the object itself, not an escaped string or Python representation. "
                  "No Markdown, headings, code fences, commentary, or text outside the JSON. "
                  "Use every required field, correct types, and only allowed fields. "
                  "Put all requested writing inside the appropriate JSON string fields.\nJSON Schema:\n" +
@@ -288,6 +289,7 @@ def _grounded_parameters(action, catalog=None, operation=None, *, idle=False):
 
 class StrataToolClient(QwenReasonedToolClient):
     service_name = 'Strata'
+    supports_payload_mode_routes = True
     tool_argument_format = 'json'  # stream_tool adds [tool] only after full validation.
 
     def __init__(self, *args, reasoning_effort='xhigh', **kwargs):
@@ -307,10 +309,11 @@ class StrataToolClient(QwenReasonedToolClient):
         payload = dict(payload)
         template = dict(payload.get('chat_template_kwargs') or {})
         thinking = bool(template.get('enable_thinking'))
-        effort = self.reasoning_effort if thinking else 'none'
+        effort = self._effective_reasoning_effort() if thinking else 'none'
         template.update(enable_thinking=thinking, reasoning_effort=effort)
         payload['chat_template_kwargs'] = template
         payload['reasoning_effort'] = effort
+        self.last_metrics['agent_reasoning_effort'] = effort
         cap = payload.pop('thinking_budget_tokens', None)
         if thinking:
             budget = self._reasoning_budget(payload.get('max_tokens'))
@@ -430,7 +433,7 @@ class StrataToolClient(QwenReasonedToolClient):
         self._active_cancel = cancel
         try:
             raw = ''.join(self._llama_request(model, messages, cancel,
-                thinking=False if routine else effective, response_schema=schema))
+                thinking=effective and not (routine and self.routine_reasoning_effort == 'off'), response_schema=schema))
             if cancel.is_set():
                 return None
             # The shared tracker supplies a default "stop" for [DONE]-only
@@ -504,17 +507,22 @@ class StrataToolClient(QwenReasonedToolClient):
         finally:
             self._reasoning_budget_scope = previous
 
-    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, payload_mode=None, allow_reconsider=False):
         from .conversation_tools import CONVERSATION_ACTIONS, validate_tool_call
-        from .operation_routes import validate_selected_operation, validate_operation_binding
+        from .operation_routes import validate_selected_operation, validate_operation_binding, operation_schema
         from .tool_grounding import validate_grounded_call
         if action not in CONVERSATION_ACTIONS:
             raise ValueError('Unknown selected conversation action.')
         if type(allow_reconsider) is not bool:
             raise ValueError('allow_reconsider must be a boolean.')
         validate_selected_operation(action, operation)
+        if payload_mode is not None and (action != 'mini_task' or operation is None):
+            raise ValueError('A payload mode requires a selected workspace operation.')
+        parameters = _grounded_parameters(action, catalog, operation)
+        if payload_mode is not None:
+            parameters = operation_schema(operation, payload_mode=payload_mode)
         schema = _object_schema(action={'type': 'string', 'enum': [action]},
-            parameters=_grounded_parameters(action, catalog, operation))
+            parameters=parameters)
         if allow_reconsider:
             from .tool_reconsideration import SCHEMA
             schema = {'type': 'object', 'anyOf': [schema, _object_schema(reconsider=SCHEMA)]}
@@ -526,7 +534,7 @@ class StrataToolClient(QwenReasonedToolClient):
             yield '[reconsider]' + json.dumps(validate(value['reconsider']), ensure_ascii=False)
             return
         value = validate_tool_call(json.dumps(value, ensure_ascii=False), [action])
-        validate_operation_binding(value, operation)
+        validate_operation_binding(value, operation, payload_mode=payload_mode)
         validate_grounded_call(value, catalog)
         if not cancel.is_set():
             yield '[tool]' + json.dumps(value, ensure_ascii=False)
@@ -546,8 +554,9 @@ class StrataToolClient(QwenReasonedToolClient):
         from .reflection_grammar import IDLE_PLAN_ACTIONS, IDLE_APPRAISAL_FIELDS, is_pinned_draft_correction
         from .reflection import validate_plan
         from .tool_grounding import validate_catalog, available_route_actions, validate_grounded_call
-        from .operation_routes import pinned_operation, validate_operation_binding
+        from .operation_routes import pinned_operation, pinned_payload_mode, operation_schema, validate_operation_binding
         operation = pinned_operation(actions)
+        payload_mode = pinned_payload_mode(actions)
         catalog = validate_catalog(catalog)
         catalog.setdefault('test_suites', [])
         names = IDLE_PLAN_ACTIONS if actions is None else actions
@@ -564,12 +573,13 @@ class StrataToolClient(QwenReasonedToolClient):
         schema = {'type': 'object', 'anyOf': [_object_schema(
             intent={'type': 'string', 'minLength': 1, **({'maxLength': 96} if pinned else {})},
             action={'type': 'string', 'enum': [name]},
-            parameters=_grounded_parameters(name, catalog, operation=operation, idle=True), appraisal=appraisal,
+            parameters=(operation_schema(operation, payload_mode=payload_mode) if name == 'mini_task' and payload_mode
+                else _grounded_parameters(name, catalog, operation=operation, idle=True)), appraisal=appraisal,
             summary={'type': 'string', 'minLength': 1, **({'maxLength': 160} if pinned else {})}) for name in names]}
         value = self._structured_json(model, messages, cancel, schema)
         if value is not None and not cancel.is_set():
             value = validate_plan(value)
-            validate_operation_binding(value, operation)
+            validate_operation_binding(value, operation, payload_mode=payload_mode)
             validate_grounded_call({'action': value['action'], 'parameters': value['parameters']}, catalog)
             yield json.dumps(value, ensure_ascii=False)
 

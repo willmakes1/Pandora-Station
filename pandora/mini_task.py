@@ -11,6 +11,7 @@ import uuid
 
 from .mini_task_contract import OPERATIONS, RUN_OPERATIONS, COMBINED_RUN_OPERATIONS, validate_mini_task, validate_recorded_mini_task, workspace_file_location, installed_helper_documentation
 from .workspace_registry import DEFAULT_FILE_READ_CHARS, MAX_FILE_READ_CHARS
+from .performance_timeline import tracked_tool
 
 
 def checkpoint_before_workspace_effect(memory, operation):
@@ -51,6 +52,7 @@ def available():
         return False
 
 
+@tracked_tool
 def execute_mini_task(params, *, activity_id, cancel, controller=None, client=None, store=None, config_path=None,
                       authorize=None, on_sequence_step=None, parent_activity_id=None, invocation_source='autonomous'):
     """Called from an existing action worker; remote identity is host-injected."""
@@ -65,6 +67,18 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         authorize()
     if on_sequence_step is not None and not callable(on_sequence_step):
         raise ValueError('The sequence observation callback must be callable.')
+    if params['operation'] in {'connector_list', 'connector_call'}:
+        from .connectors import execute_connector
+        def connector_check():
+            if cancel.is_set() or getattr(controller, '_closed', False):
+                raise RuntimeError('Connector operation interrupted.')
+            if callable(authorize):
+                authorize()
+        value = execute_connector(params, cancel=cancel, check=connector_check)
+        return dict(ok=value.get('ok', False), operation=params['operation'], result=value,
+                    actor='harley-pc', request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
+                    session_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:connectors')),
+                    execution_scope='operator_approved_connector', correctness_verified=False)
     if params['operation'] == 'tool_help':
         from .tool_documentation import uses_host_documentation
         if uses_host_documentation(params['id'], params.get('mode')):
@@ -100,7 +114,7 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         if memory is None or cancel.is_set() or getattr(controller, '_closed', False):
             raise RuntimeError('Harness access needs an active local controller and memory.')
         request = json.loads(params['payload'])
-        if request['mode'] != 'list':
+        if request['mode'] not in {'list', 'brief'}:
             if store is None:
                 from .group_control import GroupControlStore, default_path
                 store = GroupControlStore(default_path())
@@ -172,6 +186,28 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         return dict(ok=True, operation='visual_interact', result=value, actor='harley-pc',
                     request_id=request_id, session_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:visual-interaction')),
                     execution_scope='fixed_offline_visual_environment', correctness_verified=False)
+    if params['operation'] == 'lesson':
+        from .reusable_lessons import execute_lesson
+        memory = getattr(controller, 'memory', None)
+        if memory is None:
+            raise RuntimeError('Local knowledge storage is unavailable.')
+        request = json.loads(params['payload'])
+        policy = getattr(getattr(getattr(controller, 'idle', None), 'engine', None), 'policy', None)
+        if request['mode'] in {'save', 'retire'} and invocation_source != 'user' and not (getattr(policy, 'allow_knowledge', False) and getattr(policy, 'allow_learning', False)):
+            raise PermissionError('Knowledge updates are disabled in the activity policy.')
+        def lesson_check():
+            if cancel.is_set() or getattr(controller, '_closed', False):
+                raise RuntimeError('Lesson operation interrupted.')
+            if callable(authorize):
+                authorize()
+        lesson_check()
+        value = execute_lesson(memory, request, settings=controller.current(),
+                               source='user' if invocation_source == 'user' else 'agent',
+                               budget=getattr(controller, 'storage', None), check=lesson_check)
+        return dict(ok=True, operation='lesson', result=value, actor='harley-pc',
+                    request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
+                    session_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:local-lessons')),
+                    correctness_verified=False)
     if params['operation'] == 'library':
         from .expert_library import library_execute
         if cancel.is_set() or controller is not None and getattr(controller, '_closed', False):
@@ -238,7 +274,23 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
     check()
     checkpoint_before_workspace_effect(getattr(controller, 'memory', None), params['operation'])
     check()
-    if params['operation'].startswith('design_'):
+    if params['operation'] == 'project':
+        payload = json.loads(params['payload'])
+        if payload['mode'] in {'save', 'apply'}:
+            checkpoint_before_workspace_effect(getattr(controller, 'memory', None), 'write')
+        check()
+        if callable(authorize):
+            authorize()
+        request = {'op': 'project_control', 'session_id': session_id, 'payload': payload}
+        if payload['mode'] == 'launch':
+            request['request_id'] = request_id
+        result = client.remote.request(request)
+        if not isinstance(result, dict):
+            raise RuntimeError('Project operation returned an invalid result.')
+        receipt = dict(ok=result.get('ok', True) is True, operation='project', result=result,
+                       request_id=request_id, actor='harley-pc', session_id=session_id,
+                       execution_scope='isolated_vm_project', correctness_verified=False)
+    elif params['operation'].startswith('design_'):
         from .design_workflow import execute
         from .vm_file_client import VMFileClient
         receipt = execute(params,controller=controller,files=VMFileClient(sandbox=client),
@@ -284,6 +336,9 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         receipt.update(request_id=request_id, actor='harley-pc', session_id=session_id)
     elif params['operation'].startswith('improvement_'):
         from .improvement_experiments import execute
+        from .improvement_dashboard import enforce_improvement_policy
+        enforce_improvement_policy(params, controller.current() if controller else {},
+                                   source='user' if invocation_source == 'user' else 'agent')
         from .vm_file_client import VMFileClient
         receipt = execute(params, memory=getattr(controller, 'memory', None), files=VMFileClient(sandbox=client),
                           client=client, session_id=session_id, check=check, cancel=cancel,
@@ -862,6 +917,17 @@ def task_outcome(call, observed):
             'operation': observed.get('operation'), 'exit_code': observed.get('exit_code'),
             'request_id': observed.get('request_id')}
     outcome.update(_workspace_read_evidence(call, observed))
+    if observed.get('operation') == 'project':
+        result = observed.get('result') or {}
+        project, run = result.get('project') or {}, result.get('run') or {}
+        outcome.update(scope='isolated_vm_project',
+            project={key: project[key] for key in ('project_path', 'revision') if key in project},
+            run={key: run[key] for key in ('run_id', 'state', 'runtime', 'exit_code', 'revision') if key in run},
+            note='Run acceptance is not success. Inspect status, output and behavior for the captured source revision.')
+        if run.get('state') in {'starting', 'running'}:
+            outcome['status'] = 'execution_running'
+        elif run.get('state') in {'failed', 'lost', 'timeout'} or (type(run.get('exit_code')) is int and run['exit_code'] != 0):
+            outcome['status'] = 'execution_failed'
     if observed.get('operation') == 'action_sequence':
         result = observed.get('result') or {}
         outcome.update(scope='existing_workspace_operations', sequence={key: result[key] for key in
@@ -981,7 +1047,7 @@ def task_outcome(call, observed):
         outcome['document'] = {k: doc[k] for k in ('operation', 'output', 'format', 'artifacts', 'manifest_path',
             'page_count', 'next_offset', 'calculation_verified', 'formula_results_verified') if k in doc}
         outcome['document'].update({k: observed[k] for k in ('inspection', 'reopened', 'evidence', 'calculation_verified') if k in observed})
-        outcome['follow_up_required'] = observed.get('operation') in {'document_template', 'document_build', 'document_calculate', 'document_render'}
+        outcome['follow_up_required'] = observed.get('operation') in {'document_template', 'document_build', 'document_edit', 'document_calculate', 'document_render'}
         outcome['inspection_guidance'] = ('Saved-file readback and calculation receipts concern the current file bytes. '
             'Inspect required pages/records and real rendered previews; they do not automatically verify facts, formulas against the brief, or visual quality. '
             'Reuse unchanged source/data and fetch only the needed document_help topic; ordinary checks can be chained with action_sequence.')

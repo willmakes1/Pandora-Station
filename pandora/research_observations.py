@@ -1,5 +1,6 @@
 """Checked saved-research read coverage, without selecting or judging findings."""
 from copy import deepcopy
+import json
 import re
 
 
@@ -127,3 +128,82 @@ def research_read_observation(call, observed):
         coverage.update(unit='workspace_summary')
     return {'request': deepcopy(request), 'result': deepcopy(result), 'task_id': request['task_id'],
             'workspace_revision': revision, 'workspace_sha256': result.get('sha256'), 'coverage': coverage}
+
+
+def next_research_read(observation):
+    """Reconstruct a forward request from checked coverage, never source advice.
+
+    Call only with research_read_observation's validated receipt. This returns
+    an optional request; it neither executes a read nor decides it is needed.
+    """
+    from .research_tools import parse_request
+    coverage = observation['coverage']
+    following, offset = coverage.get('next_offset'), coverage.get('offset')
+    if type(following) is not int or type(offset) is not int or following <= offset:
+        return None
+    request = dict(observation['request'], expected_revision=observation['workspace_revision'])
+    if coverage['unit'] == 'characters':
+        request.update(content_offset=following, revision=coverage['record_revision'])
+    elif coverage['unit'] in {'records', 'context_entries'}:
+        request['offset'] = following
+    else:
+        return None
+    try:
+        return parse_request('research', json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
+    except (ValueError, TypeError):
+        return None
+
+
+def current_read_observation(observation, state):
+    """Rebase coverage only when every delivered record/source is unchanged.
+
+    An unrelated assessment must not erase a candidate-page inspection. Changed
+    values, ordering, source pins and uncheckable projections remain invalidated.
+    This does not establish freshness or truth of the saved data.
+    """
+    if observation['task_id'] != state.get('task', {}).get('id'):
+        return None
+    if observation['workspace_revision'] > state['revision']:
+        return None
+    if observation['workspace_revision'] == state['revision']:
+        return deepcopy(observation)
+    request, result, coverage = (observation[key] for key in ('request', 'result', 'coverage'))
+    kind = request.get('kind')
+    records = state['records'].get(kind, {})
+    if coverage.get('unit') != 'records' or not kind or request.get('id'):
+        return None
+    rows = result.get('rows', [])
+    identifiers = sorted(records)
+    if (coverage.get('total') != len(identifiers)
+            or [row['id'] for row in rows] != identifiers[coverage['offset']:coverage['end']]):
+        return None
+    for row in rows:
+        saved = records[row['id']][-1]
+        if row['sha256'] != saved['sha256'] or row['revision'] != saved['revision']:
+            return None
+    sources = result.get('sources', {})
+    if not isinstance(sources, dict):
+        return None
+    for source in sources.values():
+        if not isinstance(source, dict):
+            return None
+        revisions = state['records'].get('evidence', {}).get(source.get('id'), [])
+        if (not revisions or source.get('sha256') != revisions[-1]['sha256']
+                or source.get('revision') != revisions[-1]['revision']):
+            return None
+    if kind == 'candidates' and result.get('view') == 'source':
+        # Every projected source must have a checked source record, even if its
+        # request omitted the default view=source selector.
+        for row in rows:
+            if row.get('source_status') != 'available':
+                return None  # A formerly missing source may now exist.
+            ref = (row.get('source') or {}).get('ref')
+            if ref and ref not in sources:
+                return None
+    rebased = deepcopy(observation)
+    rebased['observed_workspace_revision'] = observation['workspace_revision']
+    rebased['workspace_revision'] = state['revision']
+    rebased['workspace_sha256'] = state.get('sha256')
+    if 'expected_revision' in rebased['request']:
+        rebased['request']['expected_revision'] = state['revision']
+    return rebased

@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 from contextlib import closing
+import csv
 from datetime import datetime, timezone
 import hashlib
+from io import StringIO
 import json
 import math
 from pathlib import Path, PurePosixPath
@@ -97,15 +99,40 @@ def _table(value):
     for column in value['columns']:
         if not isinstance(column, dict) or not _ID.fullmatch(_text(column.get('key'))):
             raise ValueError('Invalid table column key.')
-        columns.append({'key': column['key'], 'label': _text(column.get('label'), column['key'])})
+        item = {'key': column['key'], 'label': _text(column.get('label'), column['key'])}
+        if column.get('type') in {'number', 'text'}:
+            item['type'] = column['type']
+        columns.append(item)
     if not columns or len(columns) > 32:
         raise ValueError('Website tables support 1–32 columns.')
     rows = [{c['key']: _scalar(row.get(c['key'])) for c in columns}
             for row in value['rows'][:MAX_TABLE_ROWS] if isinstance(row, dict)]
     result = {'title': _text(value.get('title'), 'Saved data'), 'columns': columns, 'rows': rows}
+    if isinstance(value.get('description'), str): result['description'] = value['description']
+    if isinstance(value.get('note'), str): result['note'] = value['note']
     if len(value['rows']) > len(rows):
         result['note'] = f"Showing {len(rows)} of {len(value['rows'])} saved rows."
     return result
+
+
+def _source_reference(value):
+    if not isinstance(value, dict) or value.get('area') not in {'work', 'data'}:
+        raise ValueError('Dataset sources must select work or data.')
+    source = {'area': value['area'], 'path': _relative(value.get('path'))}
+    format = value.get('format') or PurePosixPath(source['path']).suffix.lower().lstrip('.')
+    if format not in {'csv', 'json'}:
+        raise ValueError('Dataset sources must be CSV or JSON.')
+    source['format'] = format
+    pointer = value.get('pointer', '')
+    if not isinstance(pointer, str) or pointer and not pointer.startswith('/') or re.search(r'~(?![01])', pointer):
+        raise ValueError('Dataset pointer must be a JSON pointer.')
+    if pointer and format != 'json': raise ValueError('Only JSON datasets accept a pointer.')
+    source['pointer'] = pointer
+    if 'sha256' in value:
+        if not isinstance(value['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', value['sha256']):
+            raise ValueError('Dataset sha256 must be a saved content hash.')
+        source['sha256'] = value['sha256']
+    return source
 
 
 def parse_manifest(document, *, source='manifest'):
@@ -121,7 +148,7 @@ def parse_manifest(document, *, source='manifest'):
     result = {'id': project['id'], 'title': project['title'], 'summary': _text(project.get('summary')),
               'status': status, 'updated_at': _stamp(project.get('updated_at')), 'kind': _text(project.get('kind'), 'general'),
               'source': source, 'featured': project.get('featured') is True, 'artifacts': [], 'metrics': [],
-              'tables': [], 'notes': [], 'verification': {'ready': False, 'source': 'author',
+              'tables': [], 'table_sources': [], 'notes': [], 'verification': {'ready': False, 'source': 'author',
                   'meaning': 'Authored project content; verification is not independently established.'}}
     result['_provided'] = list(project)
     for artifact in project.get('artifacts', []):
@@ -132,12 +159,20 @@ def parse_manifest(document, *, source='manifest'):
                 'kind': _text(artifact.get('kind'), 'file'), 'verified': False}
         if isinstance(artifact.get('sha256'), str) and re.fullmatch('[0-9a-f]{64}', artifact['sha256']):
             item['sha256'] = artifact['sha256']
+        if artifact.get('preview') is True:
+            item['preview'] = True
         result['artifacts'].append(item)
     for metric in project.get('metrics', []):
         if isinstance(metric, dict) and isinstance(metric.get('label'), str):
             result['metrics'].append({'label': metric['label'], 'value': _scalar(metric.get('value')),
                                       'detail': _text(metric.get('detail'))})
-    result['tables'] = [_table(table) for table in project.get('tables', [])]
+    for table in project.get('tables', []):
+        if isinstance(table, dict) and 'source' in table:
+            value = _table(dict(table, rows=[]))
+            value['source'] = _source_reference(table['source'])
+            result['table_sources'].append(value)
+        else:
+            result['tables'].append(_table(table))
     result['notes'] = [note for note in project.get('notes', []) if isinstance(note, str)]
     if isinstance(project.get('verification'), dict):
         meaning = _text(project['verification'].get('meaning'))
@@ -160,13 +195,96 @@ def _merge_project(projects, incoming):
         return
     provided = set(incoming.get('_provided', []))
     for key in ('title', 'summary', 'status', 'updated_at', 'kind', 'featured', 'discovery_source', 'verification_ref'):
-        if key in provided:
+        if key in provided and not (key == 'status' and previous.get('_lifecycle_authoritative')):
             previous[key] = incoming[key]
-    for key in ('artifacts', 'metrics', 'tables', 'notes'):
-        for value in incoming[key]:
+    for key in ('artifacts', 'metrics', 'tables', 'table_sources', 'notes'):
+        for value in incoming.get(key, []):
+            previous.setdefault(key, [])
             if value not in previous[key]:
                 previous[key].append(value)
     previous['curation_source'] = incoming['source']
+
+
+def _resolve_pointer(value, pointer):
+    for part in pointer.split('/')[1:] if pointer else []:
+        key = part.replace('~1', '/').replace('~0', '~')
+        if isinstance(value, list) and re.fullmatch('0|[1-9][0-9]*', key):
+            value = value[int(key)]
+        elif isinstance(value, dict):
+            value = value[key]
+        else:
+            raise ValueError('Dataset pointer was not found.')
+    return value
+
+
+def _saved_views(project, vm_reader, cache):
+    """Explicit file references only; no network, inference, or implicit scans."""
+    def read(area, path):
+        key = (area, path)
+        if key not in cache:
+            if vm_reader is None or not callable(getattr(vm_reader, 'read_file', None)):
+                raise ValueError('Workspace source unavailable.')
+            raw = vm_reader.read_file(area, path, MAX_SOURCE_BYTES)
+            if not isinstance(raw, bytes) or len(raw) > MAX_SOURCE_BYTES:
+                raise ValueError('Incomplete or oversized dataset.')
+            if sum(len(value) for value in cache.values()) + len(raw) > 64 * 1024**2:
+                raise ValueError('Website reference read budget reached.')
+            cache[key] = raw
+        return cache[key]
+    for table in project.pop('table_sources', []):
+        source = table['source']
+        try:
+            raw = read(source['area'], source['path'])
+            digest = hashlib.sha256(raw).hexdigest()
+            if source.get('sha256') and source['sha256'] != digest:
+                raise ValueError('Source revision changed.')
+            text = raw.decode('utf-8-sig')
+            if source['format'] == 'csv':
+                records, total = [], 0
+                for record in csv.DictReader(StringIO(text)):
+                    total += 1
+                    if len(records) < MAX_TABLE_ROWS: records.append(record)
+            else:
+                records = _resolve_pointer(json.loads(text), source.get('pointer', ''))
+            if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
+                raise ValueError('Dataset must select an array of records.')
+            if source['format'] == 'json': total = len(records)
+            rows, invalid = [], 0
+            for row in records[:MAX_TABLE_ROWS]:
+                selected = {}
+                for col in table['columns']:
+                    value = row.get(col['key'])
+                    if col.get('type') == 'number' and value is not None:
+                        try:
+                            if isinstance(value, bool) or isinstance(value, (dict, list)): raise ValueError()
+                            value = float(value)
+                            if not math.isfinite(value): raise ValueError()
+                        except (ValueError, TypeError):
+                            value = None; invalid += 1
+                    selected[col['key']] = _scalar(value)
+                rows.append(selected)
+            projected = _table(dict(table, rows=rows))
+            projected['source_sha256'] = digest
+            projected['note'] = f'{len(rows)} of {total} saved rows · {invalid} unavailable numeric values. '
+            projected['note'] += 'Saved data only; not a new analysis or verification.'
+            project['tables'].append(projected)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, UnicodeError, RuntimeError, csv.Error):
+            project['notes'].append('Dataset unavailable or changed: ' + table['title'] + '. Check its selected file and revision.')
+    for artifact in project['artifacts']:
+        if artifact.get('preview') is not True or artifact.get('area') not in {'work', 'data'}:
+            continue
+        if PurePosixPath(artifact['path']).suffix.lower() not in {'.py', '.txt', '.md', '.json', '.csv'}:
+            continue
+        try:
+            raw = read(artifact['area'], artifact['path'])
+            if artifact.get('sha256') and hashlib.sha256(raw).hexdigest() != artifact['sha256']:
+                raise ValueError('Preview revision changed.')
+            text = raw.decode('utf-8-sig')
+            artifact['preview_text'] = text[:12000]
+            artifact['preview_excerpt'] = len(text) > 12000
+            artifact['preview_sha256'] = hashlib.sha256(raw).hexdigest()
+        except (OSError, ValueError, UnicodeError, TypeError, RuntimeError):
+            artifact['preview_unavailable'] = True
 
 
 def _ledger_verification(root, project):
@@ -209,6 +327,7 @@ def _research_project(root, path):
     task = state['task']
     counts = {kind: len(rows) for kind, rows in state['records'].items()}
     project = {'id': 'research-'+task['id'], 'title': task['title'], 'summary': 'Saved cited research records and numerical analysis.',
+               '_canonical_source_sha256': state['sha256'],
                'status': 'in_progress', 'updated_at': state['updated_at'], 'kind': 'research',
                'source': 'saved_research_workspace', 'featured': False, 'artifacts': [], 'tables': [],
                'metrics': [{'label': kind.capitalize(), 'value': counts.get(kind, 0), 'detail': 'Saved records'}
@@ -339,11 +458,82 @@ def _attach_discovery(project, sources):
     project['notes'].append('Source dates and raw counts are unverified metadata, not completed research or a ranking.')
 
 
+def _apply_lifecycle(root, projects, source_status):
+    """Join exact saved identities, never inferred topics or the live graph."""
+    path = _safe_file(root, 'website_lifecycle.json')
+    if not path.exists():
+        return  # Old installations keep their existing presentation behavior.
+    try:
+        index = _read_json(root, 'website_lifecycle.json', maximum=8 * 1024**2)
+        if index.get('version') != 1 or not isinstance(index.get('tasks'), list) or not isinstance(index.get('deleted'), dict):
+            raise ValueError('Unknown lifecycle index.')
+        bindings = {}
+        links = _safe_file(root, 'research_workspace_links.json')
+        if links.exists():
+            links = _read_json(root, 'research_workspace_links.json', maximum=4 * 1024**2)
+            for row in links['bindings']:
+                for scope in row['scope_keys']:
+                    if scope.startswith('work:'):
+                        bindings.setdefault(scope[5:], set()).add('research-' + row['task_id'])
+        design_links = {}
+        ledger = _safe_file(root, 'project_verification.sqlite')
+        if ledger.is_file():
+            with closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro', uri=True, timeout=.2)) as db:
+                db.execute('PRAGMA query_only=ON')
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agenda_design'").fetchone():
+                    for agenda_id, project_id in db.execute('SELECT agenda_id,project FROM agenda_design'):
+                        design_links.setdefault(agenda_id, set()).add('design-' + project_id)
+        states = {}
+        for task in index['tasks']:
+            targets = set(bindings.get(task['id'], ()))
+            project_id = task.get('project_id')
+            if project_id in projects:
+                targets.add(project_id)
+            elif project_id:
+                # Raw project IDs require an unambiguous existing canonical match.
+                matches = [key for key in ('research-'+project_id, 'design-'+project_id) if key in projects]
+                if len(matches) == 1: targets.add(matches[0])
+            for agenda_id in task.get('agenda_ids', []):
+                targets.update(design_links.get(agenda_id, ()))
+            for target in targets:
+                states.setdefault(target, set()).add(task['status'])
+        for key, project in projects.items():
+            deleted = index['deleted'].get(key)
+            if deleted is not None:
+                current = project.get('_canonical_source_sha256')
+                # A new canonical revision can intentionally reuse an ID. An
+                # old manifest or a partially deleted unchanged source cannot.
+                if not current or current == deleted.get('source_sha256'):
+                    project['status'] = 'archived'
+                    continue
+            statuses = states.get(key)
+            if not statuses or project['status'] in {'archived', 'parked'}:
+                continue
+            if statuses <= {'archived', 'paused'}:
+                project['status'] = 'archived' if statuses == {'archived'} else 'parked'
+            elif statuses <= {'completed', 'archived'}:
+                project['status'] = 'completed'
+            elif 'in_progress' in statuses:
+                project['status'] = 'in_progress'
+            elif 'blocked' in statuses:
+                project['status'] = 'blocked'
+            else:
+                project['status'] = 'planned'
+        source_status.append({'label': 'Project lifecycle', 'status': 'ready', 'detail': 'Saved task states applied.'})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):
+        # Do not publish stale curation when the authoritative visibility index
+        # is present but unreadable. This does not modify source work.
+        projects.clear()
+        source_status.append({'label': 'Project lifecycle', 'status': 'unavailable',
+                              'detail': 'Project visibility could not be checked. Refresh after memory is ready.'})
+
+
 def collect_snapshot(data_root, settings, vm_reader=None):
     """Return a data-only page projection; vm_reader is an optional read adapter.
 
     Adapter methods: list_entries(area, path) -> iterable of names or row dicts;
-    read_json(area, path, max_bytes) -> dict. Only fixed website-outbox is read.
+    read_json(area, path, max_bytes) -> dict; read_file(area,path,max_bytes) -> bytes.
+    Reads fixed website-outbox and explicit bounded data/preview references only.
     Source failures are isolated, reported generically, and never expose paths
     or arbitrary exception text. Inputs and canonical files are never modified.
     """
@@ -358,8 +548,10 @@ def collect_snapshot(data_root, settings, vm_reader=None):
         for path in files:
             try:
                 project = converter(root, path)
-                if project['status'] not in {'archived', 'parked'}:
-                    projects[project['id']] = project
+                # Keep hidden canonical records through the merge so an older
+                # manifest cannot resurrect or relabel archived/parked work.
+                project['_lifecycle_authoritative'] = project['source'] == 'saved_design_history'
+                projects[project['id']] = project
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 failed += 1
         source_status.append({'label': label, 'status': 'warning' if failed or omitted else 'ready',
@@ -395,13 +587,18 @@ def collect_snapshot(data_root, settings, vm_reader=None):
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
             source_status.append({'label': 'Workspace publishing manifests', 'status': 'unavailable',
                                   'detail': 'Workspace outbox is not available yet.'})
+    _apply_lifecycle(root, projects, source_status)
     discovery, omitted = _public_discovery(root)
     source_status.append({'label': 'Saved web sources', 'status': 'warning' if omitted else 'ready',
                           'detail': f'{len(discovery)} hosts with cached responses; {omitted} files beyond this scan.'})
+    reference_cache = {}
     for project in projects.values():
         if project['status'] in {'parked', 'archived'}:
             continue
         project.pop('_provided', None)
+        project.pop('_lifecycle_authoritative', None)
+        project.pop('_canonical_source_sha256', None)
+        _saved_views(project, vm_reader, reference_cache)
         _attach_discovery(project, discovery)
         try:
             _ledger_verification(root, project)

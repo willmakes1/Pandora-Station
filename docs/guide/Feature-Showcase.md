@@ -16,7 +16,7 @@ Select a stage to inspect its supported settings and instructions. The core map 
 
 ![Core map with editable properties for the selected reasoning stage](../../assets/docs/harness.png)
 
-[Edit and share a workflow](Harness-Quickstart.md) · [Read the detailed reference](Harness.md)
+[Edit a workflow](Harness-Quickstart.md) · [Share it with another user](Sharing.md) · [Read the detailed reference](Harness.md)
 
 ## Keep connections explicit
 
@@ -32,7 +32,17 @@ Create a clean profile or import a private backup as a new inactive agent. Its s
 
 ![Profile manager with clean and imported demonstration agents](../../assets/docs/agent-profiles.png)
 
-[Back up or restore an agent](Agent-Profiles.md)
+[Back up or restore an agent](Agent-Profiles.md) · [Compare sharing formats](Sharing.md#what-travels-with-a-package)
+
+## Code and play in the sandbox
+
+The **Code** workspace brings shared source editing, runtime logs and interactive previews together. Launch a supported web app or stream a native game window from the sandbox. The optional IDE uses a separate run copy; review its changes before applying them to shared source.
+
+[Shared coding and live previews](Code-Workspace.md) explains the controls and platform requirements. For an offline project you can import and customize, try [Orbit Garden](Orbit-Garden.md).
+
+![Orbit Garden authored starter with interactive color and motion controls](../../assets/docs/orbit-garden.png)
+
+*Actual rendering of the supplied example. This is a preview of authored starter code, not a recorded agent-created game or a completed clean-profile test.*
 
 ## Run inspectable visual experiments
 
@@ -46,6 +56,6 @@ Choose a protocol, model, vision path and memory policy. Watch observations and 
 
 The local **Progress** and **Profile** sites use selectable templates and supported images, documents, data tables, charts and 3D previews. Saved records drive their updates, so routine presentation does not require the agent to rewrite a website each turn. Blueprint is the default theme; Sculpture House is another option.
 
-The completed collection starts empty. Add actual work and its recorded checks before using it as a portfolio. See [practical workflows](Workflows.md#follow-and-present-the-work).
+The completed collection starts empty. Add actual work and its recorded checks before using it as a portfolio. See [present your work](Workflows.md#4-present-the-work).
 
-[Guide home](Home.md) · [Getting started](Getting-Started.md)
+[Try three project ideas](Project-Examples.md) · [Guide home](Home.md) · [Getting started](Getting-Started.md)

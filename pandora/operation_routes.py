@@ -5,6 +5,7 @@ already enabled action, binds its selected operation, and uses the ordinary
 argument and dispatcher validators. No choice is made on the model's behalf.
 """
 import json
+from copy import deepcopy
 
 from .mini_task_contract import OPERATIONS, REQUIRED_FIELDS, OPTIONAL_FIELDS, MAX_TEXT_CHARS, MAX_READ_LINES
 
@@ -24,7 +25,7 @@ SELECTOR_PURPOSES = {**OPERATION_PURPOSES,
     'design_create': 'Create a major-design image history with subject type, subject and a new or existing project slug.',
     'harness': 'Share tasks/workflows with the user; edit/fork/archive/restore revisions, hand off phases or run pinned flows.',
     'research': 'Read saved research (payload mode=read), inspect source fields, screen, save assessments, rank and verify; create only when needed.',
-    'read': 'Read a sandbox text file by path. Saved research records use research with payload mode=read.',
+    'read': 'Read /work source/text. /data output text/JSON uses inspect_artifact; saved research uses research mode=read.',
     'market_research': 'Capture up to100 public Polymarket US records plus provenance into research in one call; no trades.',
     'read_web': 'Read allowed public sources; page JSON by whole records/selected fields, or text by pinned snapshot.',
     'web_search': 'Search allowed Bing/DuckDuckGo providers for public links; Google uses browser_open.',
@@ -40,19 +41,83 @@ SELECTOR_PURPOSES = {**OPERATION_PURPOSES,
     'blender_inspect': 'Inspect saved .blend objects (100/page) or observed object details; no scene writes or design acceptance.',
     'browser_test': 'Test a saved local website in a browser; report screenshots/errors. No public browsing.',
     'audit_project': 'Check saved project syntax/assets/accessibility hints/deliverables; no execution or visual proof.',
+    'document_edit': 'Edit an existing PDF/DOCX/XLSX/PPTX from a saved hash-guarded patch; preserve the original and verify a new revision.',
     'document_build': 'Build PDF/DOCX/XLSX/PPTX from saved JSON; verify formulas by calculation and layout by rendering.',
     'design_add_views': 'Import a hash-checked saved multi-view render manifest/images with provenance; no render or geometry verification.',
 }
 
 OPERATION_ROUTES = {'vm_' + operation: operation for operation in sorted(OPERATIONS)}
 
+# These are choices in the existing selector, not additional model turns or
+# executable tools. The complete canonical payload schema still owns validity.
+_MODE_PURPOSES = {
+    'project': {
+        'capabilities': 'Discover installed Code runtimes and preview support.',
+        'list': 'List saved project source paths and its current revision.',
+        'inspect': 'Read a project source file and its current hash.',
+        'save': 'Save a project source file with its current hash, or new for a missing file.',
+        'launch': 'Start an isolated Run/Play preview of an observed project revision.',
+        'status': 'Read the actual state of an observed Code run.',
+        'logs': 'Read output/errors from an observed Code run.',
+        'stop': 'Stop an observed Code run.',
+        'changes': 'Review source changes made in a Code editor run.',
+        'apply': 'Apply explicitly reviewed Code changes with their observed revision.',
+    },
+    'harness': {
+        'list': 'List saved tasks, workflows, runs or templates.',
+        'brief': 'Read a saved task and its current revision/checkpoint.',
+        'history': 'Read revisions of a saved task or workflow.',
+        'save_task': 'Save task fields, milestone, next step or checks using its current revision.',
+        'save_workflow': 'Save an owned workflow definition using its current revision.',
+        'fork_workflow': 'Copy an observed workflow revision into an agent-managed workflow.',
+        'restore_revision': 'Restore an owned task/workflow revision using its current revision.',
+        'focus_task': 'Focus an existing eligible task using its current revision.',
+        'handoff': 'Save a task phase handoff using its current revision.',
+        'run': 'Run an observed workflow revision with declared inputs.',
+        'continue': 'Continue an observed workflow run at its current revision.',
+    },
+    'research': {
+        'create': 'Create a research workspace only when no suitable saved one exists.',
+        'read': 'Read saved research records, source fields or coverage by page.',
+        'context': 'Retrieve saved research relevant to a query or focus.',
+        'upsert': 'Save sourced evidence, candidates or conclusions in existing research.',
+        'assess': 'Save an evidence-linked candidate assessment with uncertainty.',
+        'rank': 'Compare assessed candidates using declared criteria.',
+        'verify': 'Check saved ranking inputs and calculations.',
+        'publish': 'Export saved research results.',
+        'cost': 'Compute quantity-aware costs from declared inputs.',
+        'screen': 'Apply explicit numerical criteria to saved candidates.',
+        'sensitivity': 'Compare ranking changes across declared assumptions.',
+        'forecast': 'Save a forecast for later outcome comparison.',
+        'resolve': 'Record an observed forecast outcome.',
+        'calibration': 'Compare saved forecasts with observed outcomes.',
+    },
+    'market_research': {
+        'markets': 'Read public market listings.',
+        'detail': 'Read details of an observed public market.',
+        'book': 'Read a public market order book.',
+        'capture': 'Capture a public source page and provenance into saved research.',
+    },
+}
+PAYLOAD_MODE_ROUTES = {'vm_' + operation + '_' + mode: (operation, mode)
+    for operation, modes in _MODE_PURPOSES.items() for mode in modes}
 
-def route_choices(actions):
+
+def route_purpose(choice, effects):
+    if choice in PAYLOAD_MODE_ROUTES:
+        operation, mode = PAYLOAD_MODE_ROUTES[choice]
+        return _MODE_PURPOSES[operation][mode]
+    return SELECTOR_PURPOSES[OPERATION_ROUTES[choice]] if choice in OPERATION_ROUTES else effects[choice]
+
+
+def route_choices(actions, *, payload_modes=False):
     """Expand canonical enabled actions, never infer permissions from aliases."""
     from .conversation_tools import _enabled
     names = _enabled(actions)
     operations = set(OPERATION_ROUTES) if 'mini_task' in names else set()
     if operations:
+        if payload_modes:
+            operations.update(PAYLOAD_MODE_ROUTES)
         from .public_web import search_availability
         if not search_availability()['providers']:
             operations.discard('vm_web_search')
@@ -68,26 +133,27 @@ def enabled_route_choices(actions):
         names = frozenset(actions)
     except TypeError as exc:
         raise ValueError('Route choices must be known string names.') from exc
-    canonical = names - OPERATION_ROUTES.keys()
+    canonical = names - OPERATION_ROUTES.keys() - PAYLOAD_MODE_ROUTES.keys()
     _enabled(canonical)
     return names
 
 
-def resolve_route(choice, actions):
+def resolve_route(choice, actions, *, payload_modes=False):
     """Bind only a choice actually offered under current canonical permissions."""
     if choice == 'reply':
         return choice, None
-    if choice not in route_choices(actions):
+    if choice not in route_choices(actions, payload_modes=payload_modes):
         raise ValueError('The model selected an unavailable operation route.')
+    if choice in PAYLOAD_MODE_ROUTES:
+        return 'mini_task', PAYLOAD_MODE_ROUTES[choice][0]
     operation = OPERATION_ROUTES.get(choice)
     return ('mini_task', operation) if operation is not None else (choice, None)
 
 
-def route_menu(actions, purposes, *, operations=False):
+def route_menu(actions, purposes, *, operations=False, payload_modes=False):
     from .conversation_tools import _enabled
-    names = route_choices(actions) if operations else sorted(_enabled(actions))
-    return '\n'.join(name + ': ' + (SELECTOR_PURPOSES[OPERATION_ROUTES[name]]
-                    if name in OPERATION_ROUTES else purposes[name]) for name in sorted([*names, 'reply']))
+    names = route_choices(actions, payload_modes=payload_modes) if operations else sorted(_enabled(actions))
+    return '\n'.join(name + ': ' + route_purpose(name, purposes) for name in sorted([*names, 'reply']))
 
 
 def validate_selected_operation(action, operation):
@@ -96,11 +162,29 @@ def validate_selected_operation(action, operation):
     return operation
 
 
-def validate_operation_binding(call, operation):
+def validate_operation_binding(call, operation, *, payload_mode=None):
     if operation is not None:
         validate_selected_operation('mini_task', operation)
         if call.get('action') != 'mini_task' or call.get('parameters', {}).get('operation') != operation:
             raise ValueError('Tool arguments must keep the selected workspace operation: ' + operation)
+    if payload_mode is not None:
+        _mode_schema(operation, payload_mode)
+        # Parse and validate the full canonical payload before checking the
+        # selection. Never repair, infer or silently substitute its mode.
+        payload = call.get('parameters', {}).get('payload')
+        if operation in {'harness', 'project'}:
+            if operation == 'harness':
+                from .harness_workflows import validate_request
+            else:
+                from .project_contract import validate_project as validate_request
+            if not isinstance(payload, str):
+                raise ValueError(operation.capitalize() + ' payload must be a JSON object encoded as text.')
+            request = validate_request(json.loads(payload))
+        else:
+            from .research_tools import parse_request
+            request = parse_request(operation, payload)
+        if request['mode'] != payload_mode:
+            raise ValueError('Tool arguments must keep the selected payload mode: ' + payload_mode)
     return call
 
 
@@ -110,12 +194,15 @@ class PinnedOperationActions(list):
     List compatibility preserves older planners; the binding is host metadata,
     never a guess extracted from an agenda, remembered text or tool output.
     """
-    def __init__(self, operation):
+    def __init__(self, operation, *, payload_mode=None):
         validate_selected_operation('mini_task', operation)
         if operation is None:
             raise ValueError('A pinned operation requires an explicit selection.')
         super().__init__(['mini_task'])
         self.operation = operation
+        if payload_mode is not None:
+            _mode_schema(operation, payload_mode)
+        self.payload_mode = payload_mode
 
 
 def pinned_operation(actions):
@@ -127,9 +214,31 @@ def pinned_operation(actions):
     return operation
 
 
-def operation_schema(operation):
+def pinned_payload_mode(actions):
+    mode = getattr(actions, 'payload_mode', None)
+    if mode is not None:
+        _mode_schema(pinned_operation(actions), mode)
+    return mode
+
+
+def _mode_schema(operation, mode):
+    if not isinstance(operation, str) or not isinstance(mode, str) or operation not in _MODE_PURPOSES or mode not in _MODE_PURPOSES[operation]:
+        raise ValueError('A pinned payload mode must name an existing operation mode.')
+    schema = _registry_schema(operation)['properties']['payload']['contentSchema']
+    matches = [part for part in schema.get('oneOf', [])
+               if part.get('properties', {}).get('mode', {}).get('const') == mode]
+    if len(matches) != 1:
+        raise ValueError('The selected payload mode has no unique canonical schema.')
+    return matches[0]
+
+
+def operation_schema(operation, *, payload_mode=None):
     validate_selected_operation('mini_task', operation)
-    return _registry_schema(operation)
+    schema = _registry_schema(operation)
+    if payload_mode is not None:
+        schema = deepcopy(schema)
+        schema['properties']['payload']['contentSchema'] = deepcopy(_mode_schema(operation, payload_mode))
+    return schema
 
 
 def operation_parameter_grammar(operation):
@@ -144,6 +253,25 @@ def operation_argument_guide(operation):
     website, mail and modeling operations on every source read or edit.
     This changes presentation only, never permissions or dispatcher validation.
     """
+    if operation == 'harness':
+        return {'use_when': SELECTOR_PURPOSES[operation], 'verification': (
+            'payload is a JSON-encoded object. For save_task its top-level keys are mode, '
+            'expected_revision and fields. Put the observed task id and changed brief/checks inside fields; '
+            'put milestone and next_step inside fields.brief. expected_revision is the observed current '
+            'task revision, or 0 only for creation. Read mode=brief/list if the id/revision is unknown. '
+            'A saved checkpoint is not proof of completed work. Ownership, dependencies and exact revisions '
+            'remain enforced; saving never changes permissions.')}
+    if operation == 'project':
+        return {'use_when': 'Shared coding and isolated live app/game runs. Reuse observed runtime and project facts; '
+                'capabilities discovers unknown runtimes and list/inspect reads needed source or missing current hashes. '
+                'project_path is relative to /work or an explicit /work/... '
+                'folder; omit it for /work. path/entry are relative to that project folder, without repeating its prefix. '
+                'save needs expected_sha256: the observed file hash, or literal new only for a missing file. '
+                'An empty file still has a hash. launch needs runtime and the observed project expected_revision '
+                'from list/inspect, not a file hash. Omit entry for the runtime default, never pass an empty entry. '
+                'Read tool_help project for other mode fields.',
+                'verification': 'Runs use a captured source revision. status/logs report actual process state; '
+                'a launch is not proof of working software. Stop unused runs. No host execution or external network.'}
     if operation in {'research', 'market_research'}:
         return {'use_when': SELECTOR_PURPOSES[operation], 'verification': (
             'Saving requires Adapt own memory; autonomous saves also require Save task research. '
@@ -341,8 +469,10 @@ def operation_argument_guide(operation):
         notes.append('Omit path for the root; list limits count entries. Follow observed next_offset. '
                      'list reads source inventory, list_artifacts reads generated output inventory.')
     elif operation=='read':
-        notes.append('offset and limit count characters (maximum5000 per page). Follow next_offset; '
+        notes.append('offset and limit count characters within the supplied schema limit. Follow next_offset; '
                      'a partial source page is not a complete file. Preserve content_sha256 for edits.')
+        notes.append('This reads /work only. For /data text/JSON use inspect_artifact, not read. '
+                     'Activity /result/stdout is a read_self activities JSON pointer, not a VM filename.')
     elif operation=='read_lines':
         notes.append('start_line is one-based; limit counts up to200 whole lines within5000characters. '
                      'Use actual numbered lines/content_sha256/next_line; follow a returned character-read cursor for an oversized line.')
@@ -392,7 +522,9 @@ def operation_argument_guide(operation):
             notes.append('symbol is a public dotted installed API name, never an expression or workspace/scene access. '
                          'An absent symbol or nearby name is not a verified replacement.')
     if operation=='inspect_artifact':
-        notes.append('Read persisted bytes/hash/metadata for a saved /data file. This is not a render, modeling '
+        notes.append('Read persisted bytes/hash/metadata and text/JSON preview for a saved /data file. '
+                     'offset/next_offset count bytes; follow the returned cursor. /work source uses read. '
+                     'This is not a render, modeling '
                      'operation, proof of watertightness, usefulness or physical printability.')
     return {'use_when':OPERATION_PURPOSES[operation], 'verification':' '.join(notes)}
 

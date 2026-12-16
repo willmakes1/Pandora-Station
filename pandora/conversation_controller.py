@@ -120,10 +120,31 @@ class ConversationControllerMixin:
 
     def stream_conversation(self, client, settings, messages, cancel, epoch, controls, *, turn_context=None):
         from .limits_policy import limit_scope
-        with limit_scope(settings):
-            yield from self._stream_conversation_with_limits(client, settings, messages, cancel, epoch, controls, turn_context=turn_context)
+        from .conversation_status import ConversationWorkStatus
+        def report(payload):
+            emit = getattr(self, 'emit', None)
+            if callable(emit) and epoch == self.chat_epoch and not getattr(self, '_closed', False):
+                emit('work_status', epoch=epoch, status=payload)
+        status = ConversationWorkStatus(report, automatic=settings.get('reflection_enabled', False))
+        status.start()
+        ended = False
+        try:
+            with limit_scope(settings):
+                yield from self._stream_conversation_with_limits(client, settings, messages, cancel, epoch, controls,
+                    turn_context=turn_context, work_status=status)
+            ended = True
+        except GeneratorExit:
+            raise
+        except Exception:
+            status.stop('The request stopped because of an error. See Activity and the chat error for details.')
+            raise
+        finally:
+            status.finish(cancelled=not ended or cancel.is_set())
 
-    def _stream_conversation_with_limits(self, client, settings, messages, cancel, epoch, controls, *, turn_context=None):
+    def _stream_conversation_with_limits(self, client, settings, messages, cancel, epoch, controls, *, turn_context=None, work_status=None):
+        if work_status is None:
+            from .conversation_status import ConversationWorkStatus
+            work_status = ConversationWorkStatus(lambda payload: None)
         from .runtime_charter import with_runtime_charter
         messages = with_runtime_charter(messages)
         prepare_context = getattr(type(client), 'prepare_context', None)
@@ -206,7 +227,10 @@ class ConversationControllerMixin:
             return value if isinstance(value, str) else None
         resumed = resumed_build_handoff(dispatcher.memory, request, speaker_id=turn_identifier('speaker_id') or '')
         original_request = resumed['original_request'] if resumed else request
-        handoff = TaskHandoff(original_request, current_request=request, session_id=turn_identifier('session_id'), prompt_id=turn_identifier('prompt_id'),
+        origin = resumed['payload']['original_request'] if resumed else {}
+        handoff = TaskHandoff(original_request, current_request=request,
+                              session_id=origin.get('session_id') or turn_identifier('session_id'),
+                              prompt_id=origin.get('prompt_id') or turn_identifier('prompt_id'),
                               speaker_id=turn_identifier('speaker_id') or '')
         if resumed:
             handoff.checkpoint_id = resumed['activity_id']
@@ -218,6 +242,34 @@ class ConversationControllerMixin:
             completion.resume_pending(resumed)
         if completion is not None and not completion.enabled:
             completion = None
+        if completion is not None:
+            work_status.pending = True
+            # Host bookkeeping of an explicit request, not an invented plan or
+            # permission to resume held work. Existing agendas are not replaced.
+            save_request = getattr(dispatcher, 'resume_build_request' if resumed else 'record_build_request', None)
+            if callable(save_request):
+                try:
+                    intake = save_request(resumed if resumed else original_request, cancel)
+                    if isinstance(intake, dict) and intake.get('task_status') in {'paused', 'archived', 'completed'}:
+                        work_status.stop('The saved request is paused, archived or complete; it was not restarted.',
+                            state='paused', next_step='Review that task in Kanban before resuming it.', action='kanban')
+                        yield 'This saved task is not active. Review its status in Kanban before resuming it.'
+                        return
+                    if isinstance(intake, dict) and intake.get('work_item_id'):
+                        completion.task_id = intake['work_item_id']
+                        if intake.get('focused'):
+                            completion.adopted = True
+                        work_status.checkpoint(intake['work_item_id'], focused=bool(intake.get('focused')))
+                    elif isinstance(intake, dict) and intake.get('error') not in {None, 'agenda_occupied'}:
+                        work_status.stop('The project request could not be saved; work has not started.',
+                            next_step='Check memory and the current task in Kanban, then try again.', action='kanban')
+                        yield 'I could not preserve this project request for reliable continuation (' + intake['error'] + '). No build action ran.'
+                        return
+                except (ValueError, RuntimeError, OSError) as exc:
+                    work_status.stop('The project could not be opened for reliable continuation; no build action ran.',
+                        next_step='Check memory and the saved task status in Kanban before continuing.', action='kanban')
+                    yield 'I could not open this project for reliable continuation: ' + str(exc)[:300]
+                    return
         inspection_failure = None
         context_checkpoint = None
         def absorb_updates():
@@ -234,6 +286,8 @@ class ConversationControllerMixin:
             dispatcher.input_sources = input_sources(messages)
             budget.update_input_sources(dispatcher.input_sources)
             handoff.current_request = request
+            if completion is not None:
+                completion.current_request = request
             actions = scope_image_actions(conversation_action_names(settings), request)
             project_image_binding = explicit_project_images(request, getattr(self, 'memory', None))
             actions = scoped_actions(actions, project_image_binding)
@@ -270,6 +324,7 @@ class ConversationControllerMixin:
                 if isinstance(metrics, dict):
                     metrics['agent_selection_reconsidered'] = {'action':exc.action,'operation':exc.operation,'reason':exc.reason}
                 if not reconsiderations.accept(exc, handoff.evidence_revision):
+                    work_status.stop('Tool selection repeated without new progress; the task is unfinished.')
                     yield ('I reconsidered the same step without new evidence. No tool ran for those selections; '
                            'the task remains unfinished.')
                     return
@@ -294,6 +349,7 @@ class ConversationControllerMixin:
                 try:
                     saved = persist_generation_draft(dispatcher, exc, request, cancel)
                 except (ValueError, RuntimeError, OSError) as save_error:
+                    work_status.stop('A tool call ended incomplete and its recovery draft could not be saved.')
                     metrics['agent_generation_recovery_error'] = str(save_error)[:500]
                     yield ("The code tool call did not finish, and I couldn't preserve its partial draft: "
                            + str(save_error)[:240] + '. No tool ran for that call.')
@@ -304,12 +360,14 @@ class ConversationControllerMixin:
                 observations.append(evidence)
                 working = list(working) + [evidence]
                 if not exc.recoverable:
+                    work_status.stop('The provider stopped an incomplete tool call. Its recovery draft is saved in Activity.')
                     metrics['agent_generation_recovery'] = 'saved_draft_provider_failure_stop'
                     yield ("The code tool call stopped before completion. Its partial draft is saved in Activities "
                            "for resuming, but this provider failure cannot be retried automatically. "
                            "No tool ran for that incomplete call.")
                     return
                 if generation_recovery.repeated(exc, fields, handoff.evidence_revision):
+                    work_status.stop('Repeated incomplete tool calls; recovery drafts are saved in Activity.')
                     metrics['agent_generation_recovery'] = 'repeated_failure_without_workspace_progress'
                     yield ("I couldn't complete the code tool call after another incomplete generation without "
                            "new workspace progress. The partial drafts are saved in Activities for resuming; "
@@ -336,11 +394,13 @@ class ConversationControllerMixin:
                 known_results = workspace_progress.unresolved_report() or terminal_report or reply_prefix
                 prefix = known_results + ' ' if known_results else ''
                 if isinstance(exc, ConversationContextError):
+                    work_status.stop('The next step could not fit the active context. No further action ran.')
                     metrics['agent_context_error'] = str(exc)[:500]
                     yield prefix + "The tool results exceeded this step's routing context limit. I stopped before another action."
                     return
                 action = metrics.get('agent_selected_action')
                 label = f"the {action.replace('_', ' ')} tool" if action else 'the next tool'
+                work_status.stop(f'The model produced an invalid call for {label}. No further action ran.')
                 yield prefix + f"I couldn't use {label}. {str(exc)[:300]} No further tool ran."
                 return
             if cancel.is_set() or epoch != self.chat_epoch:
@@ -355,6 +415,17 @@ class ConversationControllerMixin:
                 if finish is not None and not finish(epoch):
                     yield '\n\n'
                     continue
+                unresolved = workspace_progress.unresolved_report()
+                if unresolved:
+                    work_status.stop(unresolved)
+                elif work_status.task_id:
+                    try:
+                        saved_tasks = dispatcher.memory.harness_records('tasks', ident=work_status.task_id, include_phase=False)
+                        if saved_tasks and saved_tasks[0]['status'] == 'completed':
+                            work_status.pending = False
+                    except (ValueError, RuntimeError, OSError):
+                        # An unavailable status read cannot invent completion.
+                        pass
                 return
             try:
                 budget.consume(call)
@@ -384,6 +455,7 @@ class ConversationControllerMixin:
                 from .conversation_tools import documentation_loop_report
                 stopped=documentation_loop_report(observations)
                 if stopped is not None:
+                    work_status.stop('Repeated documentation reads did not advance the requested work.')
                     if cancel.is_set() or epoch!=self.chat_epoch:return
                     metrics=getattr(client,'last_metrics',None)
                     if isinstance(metrics,dict):
@@ -477,16 +549,21 @@ class ConversationControllerMixin:
                 receipt = self._conversation_ui_call(lambda: self._queue_conversation_image(
                     prompt, cancel, epoch, result['activity_id'], session_id=dispatcher.session_id,
                     use_references=use_references), cancel, epoch)
+                work_status.stop('Image generation is queued.' if receipt else 'Image generation could not be queued.',
+                    state='waiting' if receipt else 'error', next_step='Check the Images panel for its result.', action='prompt')
                 yield ('That image is queued. You can keep talking.' if receipt else
                        'I couldnâ€™t add that image to the queue; check the image panel.')
                 return
             if (result and call['action'] == 'ask_user'
                     and result.get('result', {}).get('status') != 'decision_needed'):
                 question = result['result']
+                work_status.stop('Work is waiting for your answer.', state='waiting',
+                                 next_step='Answer the pending question in Questions.', action='activity')
                 yield ('Iâ€™m waiting for your answer in Questions.' if question.get('already_asked')
                        else question['text'])
                 return
             reconsiderations.observe(evidence.get('_tool_receipt'), result)
+            work_status.observed(call, result)
             evidence = attach_plan_progress(evidence, plan_progress.observe(call, result, cancel=cancel))
             evidence = attach_workspace_progress(evidence, workspace_progress)
             if completion is not None:
@@ -505,12 +582,15 @@ class ConversationControllerMixin:
             evidence = handoff.attach(evidence)
             observations.append(evidence)
             if result and result.get('result',{}).get('_design_queue_handoff'):
+                work_status.stop('The project concept image is queued; design work is still open.', state='waiting',
+                                 next_step='Check Images and the saved task in Kanban.', action='kanban')
                 # The queue is already populated. Release the foreground worker
                 # after saving its evidence so the normal renderer can start.
                 yield 'The project concept is queued. Its image history will update when it finishes; the design work is still in progress.'
                 return
             effects = evidence['_tool_receipt'].get('workflow_effects')
             if effect_recovery.repeated(effects):
+                work_status.stop('Repeated saves did not produce new build progress. The task is unfinished.')
                 # The model selected the same non-building effect again after
                 # its rejection. Finish honestly instead of producing an
                 # unbounded sequence of differently titled text exports.
@@ -580,6 +660,7 @@ class ConversationControllerMixin:
                     if isinstance(metrics, dict):
                         metrics.update(agent_context_checkpoint=context_checkpoint, agent_context_paged_observations=paged)
             except (ConversationContextError, ValueError, RuntimeError, OSError) as exc:
+                work_status.stop('Context checkpointing failed; work stopped before the next action.')
                 if cancel.is_set() or epoch != self.chat_epoch:
                     return
                 known_results = terminal_report or reply_prefix
@@ -674,7 +755,7 @@ class ConversationControllerMixin:
     def _stream_routed_choice(self, client, settings, messages, cancel, epoch, actions, *, terminal_report=None, completion=None,
                               project_image_binding=None):
         from .conversation_router import routing_messages, validate_route, scoped_routing_for_model
-        from .operation_routes import route_choices, resolve_route, validate_operation_binding
+        from .operation_routes import route_choices, resolve_route, validate_operation_binding, PAYLOAD_MODE_ROUTES
         from .conversation import bounded_messages, conversation_budget, LocalServiceError
         from .project_image_request import scoped_actions, routing_note
         actions = scoped_actions(actions, project_image_binding)
@@ -683,13 +764,24 @@ class ConversationControllerMixin:
         routing_budget = conversation_budget(sampler if isinstance(sampler, dict) else settings)
         scope_policy = scoped_routing_for_model(client, settings)
         operation_choices = getattr(client, 'supports_operation_routes', False) is True
+        payload_modes = operation_choices and getattr(client, 'supports_payload_mode_routes', False) is True
         operation = None
+        payload_mode = None
         stage_metrics = {'agent_route_seconds': 0., 'agent_argument_seconds': 0.,
                          'agent_selected_action': None,
                          'agent_routing_mode': 'model_action_then_arguments',
                          'agent_route_scope_policy': 'original_q4_per_operation' if scope_policy else 'default'}
+        # One small canonical checkpoint per selection, reused for its argument
+        # pass. The model authors its milestone; the host supplies no task plan.
+        project_note = ''
+        if completion is not None:
+            from .project_brief import conversation_context, PROJECT_ITERATION_GUIDE
+            checkpoint = conversation_context(getattr(self, 'memory', None), completion.request,
+                                               task_id=getattr(completion, 'task_id', ''))
+            if checkpoint:
+                project_note = '\n' + PROJECT_ITERATION_GUIDE + '\nSaved task checkpoint: ' + json.dumps(checkpoint, ensure_ascii=False)
         def build_routing_messages(rows, available, **kwargs):
-            note = (completion.note() if completion is not None else '') + routing_note(project_image_binding)
+            note = (completion.note() if completion is not None else '') + routing_note(project_image_binding) + project_note
             try:
                 built = routing_messages(rows, available, max_chars=routing_budget['max_chars']-len(note),
                                          max_turns=routing_budget['max_turns'],
@@ -710,12 +802,12 @@ class ConversationControllerMixin:
                                              include_images=bool({'show_image', 'remove_artifact'}.intersection(actions)))
                            if getattr(self, 'memory', None) is not None else None)
                 route_actions = available_route_actions(actions, catalog)
-                visible_choices = route_choices(route_actions) if operation_choices else route_actions
+                visible_choices = route_choices(route_actions, payload_modes=payload_modes) if operation_choices else route_actions
                 started = time.perf_counter()
                 stream = self._conversation_generation_stream(client, client.stream_route(settings['agent_model'],
                     build_routing_messages(messages, route_actions, catalog=catalog,
                                            scoped_prohibitions=scope_policy,
-                                           operation_choices=operation_choices), cancel, visible_choices), epoch, 'route')
+                                           operation_choices=operation_choices, payload_modes=payload_modes), cancel, visible_choices), epoch, 'route')
                 chunks = []
                 try:
                     for chunk in stream:
@@ -729,8 +821,10 @@ class ConversationControllerMixin:
                     selected = validate_route(''.join(chunks), visible_choices)
                     stage_metrics['agent_selected_route'] = selected
                     if operation_choices:
-                        selected, operation = resolve_route(selected, route_actions)
+                        payload_mode = PAYLOAD_MODE_ROUTES.get(selected, (None, None))[1]
+                        selected, operation = resolve_route(selected, route_actions, payload_modes=payload_modes)
                     stage_metrics['agent_selected_operation'] = operation
+                    stage_metrics['agent_selected_payload_mode'] = payload_mode
                 except ValueError as exc: raise ConversationToolError(str(exc)) from exc
             else:
                 selected = 'reply'
@@ -784,7 +878,8 @@ class ConversationControllerMixin:
                 for attempt in range(2):
                     working = build_routing_messages(messages, actions, selected=selected, catalog=catalog,
                                                      creator_context=creator, scoped_prohibitions=scope_policy,
-                                                     argument_error=argument_error, operation=operation, allow_reconsider=allow_reconsider)
+                                                     argument_error=argument_error, operation=operation,
+                                                     payload_mode=payload_mode, allow_reconsider=allow_reconsider)
                     # Both attempts keep the original user request anchored.
                     try: normalized = bounded_messages(working, **routing_budget)
                     except LocalServiceError as exc: raise ConversationContextError(str(exc)) from exc
@@ -794,6 +889,7 @@ class ConversationControllerMixin:
                     stream = self._conversation_generation_stream(client, client.stream_tool(settings['agent_model'], working, cancel, selected,
                                                 **({'catalog':catalog} if catalog is not None else {}),
                                                 **({'operation':operation} if operation is not None else {}),
+                                                **({'payload_mode':payload_mode} if payload_mode is not None else {}),
                                                 **({'allow_reconsider':True} if allow_reconsider else {})),
                         epoch, 'arguments', action=selected, operation=operation)
                     argument_chunks = []
@@ -806,12 +902,12 @@ class ConversationControllerMixin:
                                     raise ConversationToolError('Selected tool phase cannot produce a spoken reply.')
                                 call = parser.completed_tool()
                                 if call is not None:
-                                    try:return validate_grounded_call(validate_operation_binding(call, operation),catalog)
+                                    try:return validate_grounded_call(validate_operation_binding(call, operation, payload_mode=payload_mode),catalog)
                                     except ValueError as exc:raise ConversationToolError(str(exc)) from exc
                             call = parser.finish()
                             if call is None:
                                 raise ConversationToolError('The selected action needs a complete tool object.')
-                            try:return validate_grounded_call(validate_operation_binding(call, operation),catalog)
+                            try:return validate_grounded_call(validate_operation_binding(call, operation, payload_mode=payload_mode),catalog)
                             except ValueError as exc:raise ConversationToolError(str(exc)) from exc
                         except LocalServiceError as exc:
                             from .conversation import LocalGenerationError

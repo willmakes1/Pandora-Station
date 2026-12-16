@@ -58,7 +58,7 @@ def record_page(value, base, metadata, params, *, budget=5500):
                   selected_kind=kind, total_rows=len(entries), values_included=True,
                   sha256=hashlib.sha256(encoded.encode('utf-8')).hexdigest(),
                   full_content_chars=len(encoded), source_complete=False,
-                  omitted_values=False)
+                  omitted_values=False, page_exhausted=False, page_values_complete=False)
     if fields is not None:
         result['fields'] = fields
         if isinstance(value, dict):
@@ -70,8 +70,13 @@ def record_page(value, base, metadata, params, *, budget=5500):
         collections = collection_reads(selected, params)
         if collections:
             result['collections'] = collections
-    # Save enough room for cursors/flags, even when the final row exactly fits.
-    available = budget - len(_json(result)) - 650
+    next_parameters = {key: params[key] for key in ('section', 'id', 'pointer', 'fields') if key in params}
+    next_parameters.update(view='records', offset=len(entries), limit=params['limit'])
+    # Reserve the real projected cursor, including potentially long field names.
+    reserve = max(650, len(_json({'next_read': {'action': 'read_self',
+                                             'parameters': next_parameters}})) + 220)
+    available = budget - len(_json(result)) - reserve
+    selected_values_omitted = False
     for key, item in entries[params['offset']:params['offset'] + params['limit']]:
         escaped = str(key).replace('~', '~0').replace('/', '~1') if key is not None else ''
         child_pointer = pointer + '/' + escaped if key is not None else pointer
@@ -81,18 +86,23 @@ def record_page(value, base, metadata, params, *, budget=5500):
             row['missing_fields'] = [name for name in fields if name not in item]
             row['record_truncated'] = set(row['value']) != set(item)
             row['fields_total'] = len(item)
-        from .limits_policy import limit_mode
-        row_budget = min(2800, available) if limit_mode('self_result_chars') == 'default' else available
-        if len(_json(row)) > row_budget and isinstance(row['value'], dict):
+        if len(_json(row)) > available and result['rows']:
+            # A complete row may fit on its own next page. Do not consume it
+            # merely to squeeze an incomplete prefix into this page's remainder.
+            break
+        row_budget = available
+        oversized = len(_json(row)) > row_budget
+        if oversized and isinstance(row['value'], dict):
             selected = row['value']
             row['value'] = {}
             row['record_truncated'] = True
             row['fields_total'] = len(item)
             row['omitted_fields'] = []
-            # Preserve complete small values, never cut a quote or a condition.
+            # Only a first row too large for a whole page needs a narrower read.
+            # Preserve any complete child that fits, including nested values.
             for name, child in selected.items():
                 candidate = dict(row, value=dict(row['value'], **{name: child}))
-                if len(_json(child)) <= 900 and len(_json(candidate)) <= row_budget - 500:
+                if len(_json(candidate)) <= row_budget - 500:
                     row['value'][name] = child
                 elif len(_json(row['omitted_fields'] + [name])) <= 300:
                     row['omitted_fields'].append(name)
@@ -113,6 +123,7 @@ def record_page(value, base, metadata, params, *, budget=5500):
         if len(_json(row)) > available:
             break
         result['rows'].append(row)
+        selected_values_omitted |= oversized
         available -= len(_json(row)) + 1
     consumed = len(result['rows'])
     end = params['offset'] + consumed
@@ -121,6 +132,8 @@ def record_page(value, base, metadata, params, *, budget=5500):
     result.update(next_offset=end if more and consumed else None,
                   truncated=more or params['offset'] > 0 or omitted,
                   omitted_values=omitted,
+                  page_exhausted=not more,
+                  page_values_complete=not selected_values_omitted and not (more and not consumed),
                   source_complete=params['offset'] == 0 and not more and not omitted)
     if more and consumed:
         result['next_read'] = {'action': 'read_self', 'parameters': {
@@ -128,4 +141,7 @@ def record_page(value, base, metadata, params, *, budget=5500):
             'view': 'records', 'offset': end, 'limit': params['limit']}}
     if more and not consumed:
         result['note'] = 'This row needs an exact pointer read; no rows were skipped.'
+    elif selected_values_omitted:
+        result['note'] = ('Some selected values did not fit; use the marked rows\' read links. '
+                          'Omitted values are saved, not missing. Page exhaustion does not resolve these omissions.')
     return result

@@ -16,9 +16,15 @@ import subprocess
 import sys
 import threading
 
-FILES = ('limits_policy.py', 'mini_harley_worker.py', 'workspace_registry.py',
+FILES = ('limits_policy.py', 'mini_harley_worker.py', 'workspace_registry.py', 'contract_validation.py',
+         'project_contract.py', 'project_runtime.py', 'project_runner.py', 'project_transport.py',
+         'lesson_contract.py',
          'mini_task_contract.py', 'mini_task_executor.py', 'workspace_edits.py',
-         'workspace_source.py', 'peer_work_protocol.py')
+         'blender_api_probe.py', 'cad_api_probe.py',
+         'workspace_source.py', 'peer_work_protocol.py',
+         'document_contract.py', 'document_guides.py', 'document_templates.py',
+         'harley_documents.py', 'document_edits.py', 'document_publications.py',
+         'document_spreadsheets.py', 'document_office.py', 'document_runner.py', 'connector_contract.py')
 _LOCK = threading.Lock()
 _READY = set()
 
@@ -26,7 +32,7 @@ _READY = set()
 class WorkspaceRuntimeBusy(RuntimeError):
     """A live workspace operation temporarily owns the runtime update lock."""
 
-# This fixed operator program accepts only the eight named runtime modules and
+# This fixed operator program accepts only the named runtime modules and
 # the existing fixed entry script. Nothing beneath /work, /data or /srv changes.
 _GUEST_SYNC = r'''
 import base64, fcntl, hashlib, json, os, pathlib, sys, tempfile
@@ -37,9 +43,15 @@ if instance:
  if marker.is_symlink() or not marker.is_file() or marker.read_text().strip() != instance:
   raise RuntimeError('Workspace installation identity does not match the runtime update.')
 base = pathlib.Path('/opt/mini-harley')
-allowed = {'limits_policy.py','mini_harley_worker.py','workspace_registry.py',
+allowed = {'limits_policy.py','mini_harley_worker.py','workspace_registry.py','contract_validation.py',
+ 'project_contract.py','project_runtime.py','project_runner.py','project_transport.py',
+ 'lesson_contract.py',
  'mini_task_contract.py','mini_task_executor.py','workspace_edits.py',
- 'workspace_source.py','peer_work_protocol.py','local_workspace_entry.sh'}
+ 'blender_api_probe.py','cad_api_probe.py',
+ 'workspace_source.py','peer_work_protocol.py','local_workspace_entry.sh',
+ 'document_contract.py','document_guides.py','document_templates.py',
+ 'harley_documents.py','document_edits.py','document_publications.py',
+ 'document_spreadsheets.py','document_office.py','document_runner.py','connector_contract.py'}
 if not base.is_dir() or base.is_symlink() or set(payload) != allowed:
  raise RuntimeError('Local runtime bundle or installation is invalid.')
 decoded = {}

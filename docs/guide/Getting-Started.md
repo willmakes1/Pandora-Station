@@ -52,6 +52,6 @@ In **Manage agents**, choose **New agent** for a clean profile or **Import…** 
 
 After opening an imported agent, review **Settings → Activity** and use **Resume saved work** to remove its import pause. This does not unarchive or reactivate parked tasks. A pending sandbox restore must finish first. Check **Run autonomous activity** separately; resuming does not enable activity, web or email permissions.
 
-Use **Kanban → Export** to share a Harness bundle instead. It contains selected reusable workflows, skills, templates and supported tuning, without project memories. Review **Import** before applying a bundle; dependencies and permissions remain explicit.
+Use **Kanban → Share** to export reusable Harness definitions or a complete Project Example with its files. Imports require review and do not start work or grant permissions. Follow the [sharing tutorial](Sharing.md) to choose the right package.
 
-Next: try a [practical workflow](Workflows.md), explore the [visual tour](Feature-Showcase.md), or follow the [Harness quickstart](Harness-Quickstart.md). The [guide home](Home.md) links all topics.
+Next: try one of [three project examples](Project-Examples.md), explore the [visual tour](Feature-Showcase.md), or follow the [Harness quickstart](Harness-Quickstart.md). The [guide home](Home.md) links all topics.

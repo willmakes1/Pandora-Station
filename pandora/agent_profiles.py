@@ -197,7 +197,9 @@ class ProfileStore:
         imported = (hold == IMPORT_ACTIVITY_HOLD or profile.get('imported_application_version') is not None
                     or (not profile.get('legacy') and _unlinked(self.home / 'profiles' / identifier / 'restore_manifest.json').is_file()))
         required = not profile.get('legacy') and bool((profile.get('restore_review_required') and imported) or hold == IMPORT_ACTIVITY_HOLD)
-        state = {'required': required, 'can_resume': False, 'message': ''}
+        state = {'required': required, 'can_resume': False, 'message': '',
+                 'imported': bool(imported), 'sandbox_state': profile.get('sandbox_state', 'not_configured'),
+                 'sandbox_verified': False}
         if not required:
             return state
         if hold not in ('', IMPORT_ACTIVITY_HOLD):
@@ -213,6 +215,7 @@ class ProfileStore:
                 config, _ = _owned_config(self, identifier)
                 if config.get('executor_available') is not True:
                     raise ValueError('Sandbox execution is not enabled after restore.')
+                state['sandbox_verified'] = True
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 state['message'] = 'Sandbox needs attention before resuming: ' + str(exc)
                 return state

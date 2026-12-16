@@ -19,12 +19,15 @@ def harness_request_schema():
                        owner_verified={'type': 'boolean'},
                        managed_by={'enum': ['user', 'agent', 'shared'],
                                    'description': 'Only the user can change management of an existing item.'})
+    from .project_brief import brief_schema, checks_schema
+    task_fields.update(brief=brief_schema(), checks=checks_schema())
     variants = []
     def mode(name, required=(), **properties):
         variants.append({'type': 'object', 'properties': {'mode': {'const': name}, **properties},
                          'required': ['mode', *required], 'additionalProperties': False})
     mode('list', kind={'enum': ['tasks', 'workflows', 'runs', 'templates']}, id=ident,
          offset={'type': 'integer', 'minimum': 0}, limit={'type': 'integer', 'minimum': 1, 'maximum': 500})
+    mode('brief', ('id',), id=ident, compact={'type': 'boolean'})
     mode('history', ('kind', 'id'), kind={'enum': ['tasks', 'workflows']}, id=ident,
          offset={'type': 'integer', 'minimum': 0}, limit={'type': 'integer', 'minimum': 1, 'maximum': 500})
     mode('fork_workflow', ('id', 'revision'), id=ident, revision={'type': 'integer', 'minimum': 1},
@@ -36,6 +39,7 @@ def harness_request_schema():
          fields={'type': 'object', 'properties': task_fields, 'additionalProperties': False})
     from .harness_phases import workflow_phase_schema
     from .harness_bindings import binding_schema
+    from .workflow_portability import resource_schema
     mode('save_workflow', ('fields', 'expected_revision'), expected_revision=revision,
          fields={'type': 'object', 'anyOf': [{'required': ['id']}, {'required': ['title', 'graph']}],
                  'additionalProperties': False,
@@ -43,7 +47,7 @@ def harness_request_schema():
                      'managed_by': task_fields['managed_by'],
                      'lifecycle': {'enum': ['draft', 'active', 'archived']},
                      'description': {'type': 'string'}, 'graph': {'type': 'object', 'required': ['nodes', 'edges'],
-                         'properties': {'start': ident, 'phase': workflow_phase_schema(), 'nodes': {'type': 'array', 'minItems': 1,
+                         'properties': {'start': ident, 'phase': workflow_phase_schema(), 'resources': resource_schema(), 'nodes': {'type': 'array', 'minItems': 1,
                             'items': {'type': 'object', 'properties': {'bindings': {'type': 'object', 'additionalProperties': binding_schema()}}}},
                                         'edges': {'type': 'array', 'items': {'type': 'object'}}}}}})
     mode('focus_task', ('id', 'expected_revision'), id=ident, expected_revision=revision)
@@ -61,6 +65,7 @@ def validate_request(request):
     if not isinstance(request, dict):
         raise ValueError('Harness payload must be a JSON object.')
     fields = {
+        'brief': ({'mode', 'id'}, {'compact'}),
         'list': ({'mode'}, {'kind', 'id', 'offset', 'limit'}),
         'history': ({'mode', 'kind', 'id'}, {'offset', 'limit'}),
         'fork_workflow': ({'mode', 'id', 'revision'}, {'title'}),
@@ -278,6 +283,8 @@ def _run_workflow(memory, request, *, dispatch, cancel, invocation_id, journal, 
 def execute_harness(memory, request, *, dispatch=None, cancel=None, invocation_id='', source='agent', activity_id=None):
     request = validate_request(request)
     mode = request['mode']
+    if mode == 'brief':
+        return memory.work_brief(request['id'], compact=request.get('compact', False))
     if mode == 'list':
         if request.get('kind') == 'templates':
             from .research_workflows import phase_starters

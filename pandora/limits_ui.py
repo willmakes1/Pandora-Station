@@ -7,6 +7,15 @@ from PyQt6.QtWidgets import (QWidget, QLabel, QVBoxLayout, QHBoxLayout, QGridLay
 from .limits_policy import LIMIT_SPECS, LIMIT_MINIMUMS, limit_value, policy_from_settings
 
 
+COMMON_LIMIT_GROUPS = (
+    ('read_text', 'Read text', ('self_result_chars', 'self_source_chars', 'source_field_chars',
+        'web_read_chars', 'web_json_page_chars', 'browser_read_chars', 'library_search_chars', 'knowledge_bridge_chars')),
+    ('guides_records', 'Guides & records', ('library_read_chars', 'guide_read_chars', 'research_record_chars')),
+    ('workspace_files', 'Workspace files', ('workspace_read_chars',)),
+    ('context_previews', 'Context previews', ('research_context_chars', 'tool_result_chars')),
+)
+
+
 class CharacterValue(QLineEdit):
     """Positive integer input without QSpinBox's 32-bit artificial ceiling."""
     valueChanged = pyqtSignal(object)
@@ -44,7 +53,8 @@ class LimitsPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.rows = {}; self._baseline = {}; self._loading = False
+        self.rows = {}; self.common_rows = {}; self.common_titles = {}
+        self._baseline = {}; self._loading = False; self._syncing_common = False
         layout = QVBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0)
         intro = QLabel('Characters · Default keeps existing behavior. Off removes only the selected text cap.')
         intro.setWordWrap(True); intro.setObjectName('muted'); layout.addWidget(intro)
@@ -53,6 +63,12 @@ class LimitsPanel(QWidget):
             'A custom prompt/schema can further restrict a field. Explicit per-call read sizes still select smaller pages. '
             'Save agent settings to persist changes; current work keeps its captured settings.')
         self.tabs = QTabWidget(); self.tabs.setAccessibleName('Character limit groups'); layout.addWidget(self.tabs)
+        self._build_common()
+        detailed = QWidget(); detailed_layout = QVBoxLayout(detailed)
+        detailed_layout.setContentsMargins(0, 0, 0, 0)
+        self.detailed_tabs = QTabWidget(); self.detailed_tabs.setAccessibleName('Detailed character limit overrides')
+        detailed_layout.addWidget(self.detailed_tabs)
+        self.tabs.addTab(detailed, 'Detailed overrides')
         for group in ('Reads', 'Context', 'Tool fields'):
             scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumHeight(290)
             scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -84,7 +100,7 @@ class LimitsPanel(QWidget):
                 grid.addWidget(title, row, 0); grid.addWidget(mode, row, 1); grid.addWidget(field, row, 2)
                 row += 1
             grid.setColumnStretch(0, 1); grid.setRowStretch(row, 1)
-            scroll.setWidget(body); self.tabs.addTab(scroll, group)
+            scroll.setWidget(body); self.detailed_tabs.addTab(scroll, group)
         about = QWidget(); about_layout = QVBoxLayout(about)
         for text in (
             'Generation uses tokens, not characters. Context, output and thinking budgets remain in their existing model controls.',
@@ -97,9 +113,9 @@ class LimitsPanel(QWidget):
         ):
             note = QLabel(text); note.setWordWrap(True); note.setObjectName('muted'); about_layout.addWidget(note)
         budgets = QPushButton('Model budgets…'); budgets.clicked.connect(self.generationRequested.emit)
-        budgets.setToolTip('Go to the existing context-window controls. Output and thinking budgets are under Advanced sampling.')
+        budgets.setToolTip('Go to the existing context-window controls. Output and thinking budgets are under Advanced → Generation tuning.')
         about_layout.addWidget(budgets, alignment=Qt.AlignmentFlag.AlignLeft); about_layout.addStretch()
-        self.tabs.addTab(about, 'Tokens & display')
+        self.tabs.addTab(about, 'Tokens && display')
         footer = QHBoxLayout()
         self.summary = QLabel(); self.summary.setObjectName('muted'); self.summary.setWordWrap(True)
         footer.addWidget(self.summary, 1)
@@ -107,6 +123,101 @@ class LimitsPanel(QWidget):
         reset.setToolTip('Clear these optional overrides in the editor. Save agent settings to apply. Existing model settings stay unchanged.')
         reset.clicked.connect(self.reset_defaults); footer.addWidget(reset); layout.addLayout(footer)
         self.set_settings({})
+
+    def _build_common(self):
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumHeight(290)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        body = QWidget(); layout = QVBoxLayout(body)
+        layout.setContentsMargins(10, 12, 10, 12); layout.setSpacing(12)
+        description = QLabel('Change related limits together. Mixed keeps your individual overrides.')
+        description.setWordWrap(True); description.setObjectName('muted'); layout.addWidget(description)
+        grid = QGridLayout(); grid.setHorizontalSpacing(12); grid.setVerticalSpacing(12)
+        for column, title in enumerate(('Setting', 'Mode', 'Characters')):
+            heading = QLabel(title); heading.setObjectName('muted'); grid.addWidget(heading, 0, column)
+        for index, (key, title, members) in enumerate(COMMON_LIMIT_GROUPS, 1):
+            label = QLabel(title); label.setWordWrap(True)
+            mode = QComboBox()
+            for text, data in (('Default', 'default'), ('Custom', 'custom'), ('Off', 'off'), ('Mixed', 'mixed')):
+                mode.addItem(text, data)
+            mode.model().item(mode.findData('mixed')).setEnabled(False)
+            field = CharacterValue(LIMIT_SPECS[members[0]].default,
+                                   max(LIMIT_MINIMUMS.get(member, 1) for member in members))
+            mode.setAccessibleName(title + ' grouped mode'); field.setAccessibleName(title + ' grouped characters')
+            for control in (label, mode, field):
+                control.setProperty('nextTurnPreference', True)
+                control.setToolTipDuration(18000)
+            self.common_rows[key] = (mode, field); self.common_titles[key] = label
+            mode.currentIndexChanged.connect(lambda _, k=key: self._common_mode_changed(k))
+            field.valueChanged.connect(lambda _, k=key: self._common_value_changed(k))
+            grid.addWidget(label, index, 0); grid.addWidget(mode, index, 1); grid.addWidget(field, index, 2)
+        grid.setColumnStretch(0, 1); layout.addLayout(grid)
+        footer = QHBoxLayout()
+        self.common_model_budgets = QPushButton('Model budgets…')
+        self.common_model_budgets.setToolTip('Open model context controls. Output and thinking token budgets are under Advanced → Generation tuning; character limits never change those values.')
+        self.common_model_budgets.clicked.connect(self.generationRequested.emit)
+        footer.addWidget(self.common_model_budgets)
+        self.common_details = QPushButton('Detailed overrides')
+        self.common_details.setToolTip('Adjust one reader, preview or tool field without changing the rest of its group.')
+        self.common_details.clicked.connect(lambda: self.tabs.setCurrentIndex(1))
+        footer.addWidget(self.common_details); footer.addStretch(); layout.addLayout(footer)
+        layout.addStretch(); scroll.setWidget(body); self.tabs.addTab(scroll, 'Common')
+
+    def _sync_common(self):
+        if self._loading or self._syncing_common or not self.rows:
+            return
+        self._syncing_common = True
+        try:
+            for key, title, members in COMMON_LIMIT_GROUPS:
+                states = [(self.rows[member][0].currentData(),
+                           0 if self.rows[member][0].currentData() == 'off' else self.rows[member][1].value())
+                          for member in members]
+                common = states[0] if all(state == states[0] for state in states) else ('mixed', None)
+                mode, field = self.common_rows[key]
+                with QSignalBlocker(mode), QSignalBlocker(field):
+                    mode.setCurrentIndex(mode.findData(common[0]))
+                    # A later explicit Custom selection starts from the shared base default,
+                    # never silently chooses one member's conflicting override.
+                    field.setValue(common[1] or LIMIT_SPECS[members[0]].default)
+                    field.setEnabled(common[0] == 'custom')
+                    if common[0] in {'mixed', 'off'}:
+                        field.setText('Varies' if common[0] == 'mixed' else 'No cap')
+                details = []
+                for member, (member_mode, value) in zip(members, states):
+                    effective = 'Off' if member_mode == 'off' else f'{value:,} characters ({member_mode})'
+                    details.append(f'{LIMIT_SPECS[member].label} [{member}]: {effective}')
+                tip = (title + ' changes these existing limits together:\n' + '\n'.join(details)
+                       + '\n\nMixed means the modes or values differ. Opening or saving this panel keeps each override.'
+                         ' Choose Default, Custom or Off to change all listed members. Default retains operation-specific page ranges;'
+                         ' explicit smaller read requests still apply. This does not change model context.')
+                for control in (self.common_titles[key], mode, field):
+                    control.setToolTip(tip)
+        finally:
+            self._syncing_common = False
+
+    def _apply_common(self, key, mode_name, value=None):
+        if self._loading or self._syncing_common or mode_name not in {'default', 'custom', 'off'}:
+            return
+        members = next(members for group, _, members in COMMON_LIMIT_GROUPS if group == key)
+        self._loading = True
+        try:
+            for member in members:
+                mode, field = self.rows[member]
+                if mode_name == 'custom':
+                    field.setValue(value)
+                mode.setCurrentIndex(mode.findData(mode_name))
+                self._mode_changed(member)
+        finally:
+            self._loading = False
+        self._refresh_summary()
+
+    def _common_mode_changed(self, key):
+        mode, field = self.common_rows[key]
+        self._apply_common(key, mode.currentData(), field.value())
+
+    def _common_value_changed(self, key):
+        mode, field = self.common_rows[key]
+        if mode.currentData() == 'custom':
+            self._apply_common(key, 'custom', field.value())
 
     def _edited(self, key):
         if not self._loading:
@@ -122,11 +233,12 @@ class LimitsPanel(QWidget):
         field.setVisible(mode.currentData() != 'off'); self._refresh_summary()
 
     def _refresh_summary(self):
-        if not hasattr(self, 'summary'):
+        if not hasattr(self, 'summary') or self._loading:
             return
         custom = sum(mode.currentData() == 'custom' for mode, _ in self.rows.values())
         off = sum(mode.currentData() == 'off' for mode, _ in self.rows.values())
         self.summary.setText(f'{custom} custom · {off} off · save agent settings to apply')
+        self._sync_common()
 
     def set_settings(self, settings):
         policy = policy_from_settings(settings)

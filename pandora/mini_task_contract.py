@@ -17,6 +17,14 @@ WORKSPACE_OPERATIONS = OPERATIONS - HOST_ONLY_OPERATIONS
 
 
 def relative_path(value):
+    if isinstance(value, str) and (value == '/result' or value.startswith('/result/')):
+        raise ValueError('An activity JSON pointer is not a VM path. Use read_self section=activities '
+                         'with the observed activity id and pointer=' + repr(value)[:160] + '.')
+    if isinstance(value, str) and value.startswith('research:'):
+        raise ValueError('research:<task_id> identifies saved research, not a VM path. '
+                         'Use mini_task operation=research with a JSON payload containing '
+                         'mode=read and the exact task_id after research:, plus the desired kind; '
+                         'use tool_help id=research mode=read for its schema.')
     if (not isinstance(value, str) or not 1 <= len(value) <= 4096 or '\\' in value or ':' in value
             or any(ord(char) < 32 for char in value) or value.startswith('/')
             or any(part in {'', '.', '..'} for part in value.split('/'))
@@ -127,6 +135,30 @@ def _validate_mini_task(params, *, recorded=False):
     if not required <= set(params) <= allowed:
         raise ValueError('mini_task accepts only fields for its selected workspace operation.')
     params = dict(params)
+    if operation == 'project':
+        import json
+        try:
+            from .project_contract import validate_project
+        except ImportError:
+            from project_contract import validate_project
+        if not isinstance(params['payload'], str):
+            raise ValueError('Project payload must be a JSON object encoded as text.')
+        validate_project(json.loads(params['payload']))
+        return params
+    if operation in {'connector_list', 'connector_call'}:
+        try:
+            from .contract_validation import validate_contract
+        except ImportError:
+            from contract_validation import validate_contract
+        validate_contract(params, operation_schema(operation))
+        return params
+    if operation == 'lesson':
+        try:
+            from .lesson_contract import parse_request
+        except ImportError:
+            from lesson_contract import parse_request
+        parse_request(params['payload'])
+        return params
     if operation in {'research', 'market_research'}:
         from .research_tools import parse_request
         parse_request(operation, params['payload'])
@@ -224,7 +256,7 @@ def _validate_mini_task(params, *, recorded=False):
             from .tool_documentation import uses_host_documentation
             host_documentation = uses_host_documentation(params['id'], params.get('mode'))
         if not host_documentation and type(params.get('limit')) is int:
-            params['limit'] = request_limit('guide_read_chars', params['limit'], maximum=5000)
+            params['limit'] = request_limit('guide_read_chars', params['limit'], maximum=24000)
         if params['id'] not in WORKSPACE_REGISTRY:
             if __package__:
                 # Flat VM installs remain workspace-only: no host policy imports.
@@ -310,7 +342,12 @@ def _validate_mini_task(params, *, recorded=False):
         else:
             expected = 'data' if operation in {'list_artifacts','inspect_artifact','review_artifact','geometry_check','wardrobe_install','avatar_stage','design_add_render','design_add_views'} else 'work'
             if area != expected:
-                raise ValueError('This operation uses /' + expected + ', not /' + area + '.')
+                hint = ''
+                if operation in {'read', 'read_lines'} and area == 'data':
+                    hint = ' Use inspect_artifact for /data files, including JSON/text; list_artifacts lists outputs. Start at offset 0; its cursor counts bytes.'
+                elif operation == 'inspect_artifact' and area == 'work':
+                    hint = ' Use read for /work text/source. Start at offset 0; its cursor counts characters.'
+                raise ValueError('This operation uses /' + expected + ', not /' + area + '.' + hint)
         params['path'] = relative_path(relative)
     if 'path' in params:
         relative_path(params['path'])

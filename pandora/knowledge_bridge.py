@@ -264,9 +264,9 @@ class KnowledgeBridgeReader:
             raise ValueError('Knowledge result limit must be 1–8.')
         if max_chars is not None and (type(max_chars) is not int or max_chars < 1):
             raise ValueError('Knowledge context budget must be a positive integer.')
-        if max_chars is not None and limit_mode('knowledge_bridge_chars') == 'default' and not 200 <= max_chars <= 6000:
-            raise ValueError('Default knowledge context budget must be 200–6000 characters.')
-        max_chars = request_limit('knowledge_bridge_chars', max_chars, default=4000, maximum=6000)
+        if max_chars is not None and limit_mode('knowledge_bridge_chars') == 'default' and not 200 <= max_chars <= 16000:
+            raise ValueError('Default knowledge context budget must be 200–16000 characters.')
+        max_chars = request_limit('knowledge_bridge_chars', max_chars, maximum=16000)
         try:
             settings = load_settings()
         except (ValueError, OSError):
@@ -306,8 +306,7 @@ class KnowledgeBridgeReader:
             folded = text.casefold()
             positions = [folded.find(term) for term in terms if term in folded]
             start = 0 if max_chars is None else max(0, min(positions, default=0) - 100)
-            excerpt = text[start:] if max_chars is None else text[start:start +
-                (1500 if limit_mode('knowledge_bridge_chars') == 'default' else max_chars)]
+            excerpt = text[start:] if max_chars is None else text[start:start + max_chars]
             row['content'] = excerpt
             row['excerpt'] = start != 0 or len(text) > len(excerpt)
             def length():

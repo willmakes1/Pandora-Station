@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QHBoxLayout,
     QLabel, QListWidget, QListWidgetItem, QPushButton, QTextBrowser,
     QFileDialog, QInputDialog, QMessageBox, QSplitter, QProgressBar, QWidget)
 from .agent_profiles import ProfileStore
+from .profile_restore_ui import RestoreChecklist
 
 
 class AgentProfilesDialog(QDialog):
@@ -46,18 +47,21 @@ class AgentProfilesDialog(QDialog):
         self.details.setAccessibleName('Selected agent details')
         self.details.setStyleSheet('QTextBrowser { background: transparent; border: none; padding: 4px; }')
         panel_layout.addWidget(self.details, 1)
+        self.restore_checklist = RestoreChecklist()
+        self.restore_checklist.hide()
+        panel_layout.addWidget(self.restore_checklist)
         actions = QHBoxLayout()
         self.rename_button = self.button('Rename', self.rename, 'Rename this profile. Its conversational name stays in Persona Lab.')
         self.rename_button.setObjectName('quiet'); actions.addWidget(self.rename_button)
         actions.addWidget(self.button('Export…', self.export_backup,
-            'Back up this agent’s identity, memory, projects and sandbox work. Models and credentials are excluded. A running agent must save and close first.'))
+            'Back up this agent’s identity, memory, projects and sandbox work. Models and managed credentials are excluded; project files can still contain secrets. A running agent must save and close first.'))
         actions.addStretch(); panel_layout.addLayout(actions)
         split.addWidget(self.profiles); split.addWidget(panel); split.setSizes([270, 490])
         split.setStretchFactor(0, 0); split.setStretchFactor(1, 1)
         layout.addWidget(split, 1)
         self.privacy_notice = QLabel('Backups contain private data and are not encrypted.')
         self.privacy_notice.setObjectName('muted'); self.privacy_notice.setWordWrap(True)
-        self.privacy_notice.setToolTip('To share capabilities without personal data, use Kanban → Harness export.')
+        self.privacy_notice.setToolTip('For selected capabilities, use Kanban → Share → Export Harness. Review selected content before sharing; project files are not scrubbed for secrets.')
         layout.addWidget(self.privacy_notice)
         self.status = QLabel(''); self.status.setObjectName('status')
         self.status.setWordWrap(True); self.status.setMinimumHeight(18); layout.addWidget(self.status)
@@ -103,27 +107,44 @@ class AgentProfilesDialog(QDialog):
 
     def inspect(self, *_):
         p = self.selected()
-        if not p: self.details.clear(); return
+        if not p:
+            self.details.clear(); self.restore_checklist.hide()
+            self.select_button.setEnabled(False); self.sandbox_button.setEnabled(False)
+            self.rename_button.setEnabled(False)
+            return
         self.rename_button.setEnabled(not self.busy and not p.get('legacy'))
         self.sandbox_button.setEnabled(not self.busy and not p.get('legacy')
             and p['id'] != self.current_id and p.get('sandbox_state') != 'ready')
         state = p.get('sandbox_state', 'not_configured')
+        imported = bool(p.get('imported_application_version') is not None or
+                        (not p.get('legacy') and (Path(p['data_root']).parent / 'restore_manifest.json').is_file()))
+        pending_restore = imported and state in {'restore_pending', 'setup_incomplete'}
+        self.select_button.setEnabled(not self.busy and not pending_restore)
+        self.select_button.setToolTip('Finish Set up sandbox before selecting this imported profile.' if pending_restore else
+            'Open this agent the next time Pandora starts. The running agent continues unchanged.')
+        self.restore_checklist.setVisible(imported)
+        if imported:
+            self.restore_checklist.set_state(imported=True, sandbox_state=state,
+                current=p['id'] == self.current_id, review_confirmed=not p.get('restore_review_required', True))
         sandbox_state = {'not_configured': 'No sandbox', 'restore_pending': 'Sandbox restore pending',
                          'setup_incomplete': 'Sandbox setup incomplete', 'ready': 'Sandbox ready',
                          'existing': 'Existing sandbox'}.get(state, 'Sandbox needs review')
         guidance = ''
         if p['id'] == self.current_id and state in {'not_configured', 'restore_pending', 'setup_incomplete'}:
             guidance = 'This profile is in use. Set up its sandbox from the launcher after closing Pandora.'
+        elif pending_restore:
+            guidance = 'Next: Set up sandbox, then Use next launch.'
         elif not p.get('legacy') and state != 'ready':
             guidance = 'Set up sandbox before Use next launch if you need code or file tools.'
         elif p.get('restore_review_required'):
-            guidance = 'Imported work is paused. Review connections before resuming.'
+            guidance = 'Next: Use next launch, then open Settings → Activity to review and resume.'
         self.details.setHtml(
-            '<h2 style="font-size:22px; font-weight:600; margin-bottom:16px;">' + escape(p['name']) + '</h2>'
-            '<p style="color:#A7B5F8;">' + escape(sandbox_state) + '</p>'
+            '<h2 style="font-size:22px; font-weight:600; margin-bottom:10px;">' + escape(p['name']) + '</h2>'
+            + ('' if imported else '<p style="color:#A7B5F8;">' + escape(sandbox_state) + '</p>')
             + ('<p style="line-height:140%;">' + escape(guidance) + '</p>' if guidance else '')
-            + '<p style="color:#929FB5; font-size:11px; margin-top:24px;">'
-            + escape(p['data_root']).replace('\\', '\\<wbr>').replace('/', '/<wbr>') + '</p>')
+            + ('' if imported else '<p style="color:#929FB5; font-size:11px; margin-top:24px;">'
+               + escape(p['data_root']).replace('\\', '\\<wbr>').replace('/', '/<wbr>') + '</p>'))
+        self.details.setToolTip('Profile files: ' + p['data_root'])
 
     def create(self):
         name, ok = QInputDialog.getText(self, 'New agent', 'Profile name:')
@@ -143,6 +164,14 @@ class AgentProfilesDialog(QDialog):
         p = self.selected()
         if p:
             try:
+                # Re-read metadata so a stale selection cannot bypass pending restore.
+                fresh = self.store.get(p['id'])
+                if fresh.get('sandbox_state') in {'restore_pending', 'setup_incomplete'} and (
+                        fresh.get('imported_application_version') is not None or
+                        (not fresh.get('legacy') and (Path(fresh['data_root']).parent / 'restore_manifest.json').is_file())):
+                    self.refresh(p['id'])
+                    self.status.setText('Finish Set up sandbox before Use next launch. No profile selection changed.')
+                    return
                 self.store.select_next(p['id']); self.refresh(p['id'])
                 override = os.environ.get('PANDORA_AGENT_PROFILE')
                 self.status.setText((p['name'] + ' is selected. Remove PANDORA_AGENT_PROFILE from your launcher to use this selection.'
@@ -206,7 +235,8 @@ class AgentProfilesDialog(QDialog):
             from .agent_archive import import_archive
             return import_archive(self.store, path, name, progress=self.report_progress)
         def done(p):
-            self.refresh(p['id']); self.status.setText('Verified and restored. Review sandbox setup and reconnect accounts before use.')
+            self.refresh(p['id'])
+            self.status.setText('Archive imported. Follow the restore checklist; saved work remains paused.')
         self.work(task, done)
 
     def work(self, task, callback):

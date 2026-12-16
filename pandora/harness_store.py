@@ -7,6 +7,7 @@ from copy import deepcopy
 import json
 import re
 import uuid
+from .website_lifecycle import after_work_change
 
 HARNESS_SCHEMA = (
     'CREATE NODE TABLE IF NOT EXISTS WorkItem(id STRING, payload STRING, PRIMARY KEY(id))',
@@ -151,6 +152,9 @@ def validate_workflow(value):
     value = _copy(value)
     if not isinstance(value, dict) or not isinstance(value.get('nodes'), list) or not isinstance(value.get('edges'), list):
         raise ValueError('A workflow needs nodes and edges arrays.')
+    if 'resources' in value:
+        from .workflow_portability import validate_resources
+        value['resources'] = validate_resources(value['resources'])
     if 'phase' in value:
         from jsonschema import Draft202012Validator
         from .harness_phases import workflow_phase_schema
@@ -317,11 +321,12 @@ class HarnessStoreMixin:
             row.pop('owner_id', None); row.pop('kind', None)
         return record_metadata(row, workflow=True) if row else None
 
+    @after_work_change
     def save_work_item(self, fields, *, expected_revision=0, source='user', restored_from=None, source_message_id=None):
         from .memory import _now, _rows
         if source not in {'user', 'agent'} or not isinstance(fields, dict):
             raise ValueError('Invalid work-item source or fields.')
-        allowed = {'id', 'title', 'goal', 'status', 'priority', 'dependencies', 'project_id', 'workflow_id', 'activity_ids', 'completion_note', 'owner_verified', 'agenda_id', 'managed_by'}
+        allowed = {'id', 'title', 'goal', 'status', 'priority', 'dependencies', 'project_id', 'workflow_id', 'activity_ids', 'completion_note', 'owner_verified', 'agenda_id', 'managed_by', 'brief', 'checks'}
         if set(fields) - allowed:
             raise ValueError('Unknown work-item fields: ' + ', '.join(sorted(set(fields) - allowed)))
         ident = identifier(fields.get('id', uuid.uuid4().hex))
@@ -345,6 +350,8 @@ class HarnessStoreMixin:
             for key in ('project_id', 'workflow_id', 'agenda_id', 'completion_note'):
                 if key in row and not isinstance(row[key], str):
                     raise ValueError(f'{key} must be text.')
+            from .project_brief import validate_fields, require_checks
+            validate_fields(row, fields, old, source=source, lookup=lambda aid: _load(conn, 'Activity', aid))
             from .work_eligibility import assert_work_eligible, hold_work, release_work
             if source == 'agent':
                 # Metadata edits are permitted, but cannot release an owner hold.
@@ -380,6 +387,7 @@ class HarnessStoreMixin:
                         raise ValueError('Confirm that you reviewed the result, or archive unfinished work instead.')
                     row['verification_source'] = 'owner_review'
                 else:
+                    require_checks(row, lambda aid: _load(conn, 'Activity', aid))
                     agenda = self.current_agenda()
                     if not row.get('agenda_id') or row['agenda_id'] != agenda.get('id') or not row['activity_ids']:
                         raise ValueError('Agent completion needs the current bound agenda and saved verification activity IDs.')
@@ -391,12 +399,15 @@ class HarnessStoreMixin:
                         if not bound:
                             raise ValueError('Completion activity evidence must belong to this work item or its current agenda.')
                     from .project_verification import completion_guard
-                    completion_guard(self)
+                    if row.get('checks') or 'checks' in fields:
+                        completion_guard(self, checklist_task=row)
+                    else:
+                        completion_guard(self)
                     row['owner_verified'] = False
                     row['verification_source'] = 'existing_completion_guard'
                 if any(items[d]['status'] != 'completed' for d in row['dependencies']):
                     raise ValueError('Complete or remove outstanding dependencies first.')
-            elif row['status'] != (old or {}).get('status') or any(key in fields for key in ('goal', 'workflow_id', 'dependencies')):
+            elif row['status'] != (old or {}).get('status') or any(key in fields for key in ('goal', 'workflow_id', 'dependencies', 'checks')):
                 row['owner_verified'] = False
                 row.pop('verification_source', None)
             row.update(metadata)
@@ -418,6 +429,25 @@ class HarnessStoreMixin:
                 elif 'status' in fields or not old:
                     release_work(conn, row)
         return deepcopy(row)
+
+    def work_brief(self, ident='', *, agenda_id='', compact=False):
+        """Read the canonical task brief/checklist without creating work or files."""
+        from .memory import _rows
+        from .project_brief import projection
+        if not ident and not agenda_id:
+            return {}
+        with self._operation() as conn:
+            if ident:
+                row = _load(conn, 'WorkItem', identifier(ident))
+            else:
+                identifier(agenda_id)
+                candidates = [json.loads(item['payload']) for item in _rows(conn,
+                    'MATCH(w:WorkItem) WHERE w.payload CONTAINS $agenda RETURN w.payload AS payload', {'agenda': agenda_id})]
+                row = next((item for item in candidates if item.get('agenda_id') == agenda_id
+                            and item.get('status') == 'in_progress'), None)
+            if not row or compact and not (row.get('brief') or row.get('checks')):
+                return {}
+            return projection(row, lambda aid: _load(conn, 'Activity', aid), compact=compact)
 
     def _detach_held_agenda(self, conn, row):
         """An owner-held card stops being the active agenda, retaining its lineage."""
@@ -563,6 +593,11 @@ class HarnessStoreMixin:
                 'description': old.get('description', ''), 'graph': old['graph'], 'lifecycle': 'draft'},
                 expected_revision=expected_revision, source=source, restored_from=revision)
         fields = {key: old[key] for key in ('title', 'goal', 'priority', 'dependencies', 'project_id', 'workflow_id') if key in old}
+        # Missing optional fields in older revisions mean absent, not "merge
+        # today's assessments back in". Normal save validation still prevents
+        # agent restores from removing/redefining user-authored criteria.
+        fields['brief'] = old.get('brief') or {}
+        fields['checks'] = [dict(entry, assessment='pending', evidence_ids=[], note='') for entry in old.get('checks', [])]
         fields.update(id=ident, status='paused', activity_ids=[], completion_note='', owner_verified=False)
         return self.save_work_item(fields, expected_revision=expected_revision, source=source, restored_from=revision)
 
@@ -621,7 +656,9 @@ class HarnessStoreMixin:
         if source not in {'user', 'agent'}:
             raise ValueError('Unknown agenda editor.')
         items = [json.loads(r['payload']) for r in _rows(conn, 'MATCH(n:WorkItem) RETURN n.payload AS payload')]
-        old = next((r for r in items if r.get('agenda_id') == (previous or {}).get('id') and r['status'] not in {'completed', 'archived'}), None)
+        previous_id = (previous or {}).get('id')
+        old = next((r for r in items if previous_id and r.get('agenda_id') == previous_id
+                    and r['status'] not in {'completed', 'archived'}), None)
         selected = _load(conn, 'WorkItem', focus_id) if focus_id else old
         if source == 'agent' and selected:
             assert_work_eligible(self, work_item_id=selected['id'], project_id=selected.get('project_id', ''), conn=conn)

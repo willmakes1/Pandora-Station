@@ -95,7 +95,15 @@ class UserUpdatesControllerMixin:
         return bool(target and self._updates().pending(target))
 
     def user_update_records(self, target):
-        return self._updates().included(target) if target else []
+        if not target:
+            return []
+        inbox = self._updates()
+        direct = inbox.included(target)
+        resolver = getattr(self.memory, 'agenda_user_update_ids', None)
+        bound = (inbox.included_by_ids(resolver(target[len('agenda:'):]))
+                 if target.startswith('agenda:') and callable(resolver) else [])
+        rows = {row['id']: row for row in (*bound, *direct)}
+        return sorted(rows.values(), key=lambda row: (row['created_at'], row['id']))
 
     def take_user_updates(self, target):
         rows = self._updates().include_pending(target) if target else []

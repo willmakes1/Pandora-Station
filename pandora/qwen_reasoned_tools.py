@@ -99,16 +99,22 @@ class _PublicToolFilter:
 class QwenReasonedToolClient(LlamaCppClient):
     """Reason directly toward the requested route/tool/plan, then constrain it."""
 
-    def __init__(self, *args, reasoning_budget_tokens=1024, **kwargs):
+    def __init__(self, *args, reasoning_budget_tokens=1024, route_reasoning_budget_tokens=65536,
+                 lookup_reasoning_budget_tokens=16384, routine_reasoning_effort='low', **kwargs):
         super().__init__(*args, **kwargs)
         self.reasoning_budget_tokens = validate_reasoning_budget(reasoning_budget_tokens)
+        self.route_reasoning_budget_tokens = validate_reasoning_budget(route_reasoning_budget_tokens)
+        self.lookup_reasoning_budget_tokens = validate_reasoning_budget(lookup_reasoning_budget_tokens)
+        if routine_reasoning_effort not in ('off', 'inherit', 'low', 'high', 'xhigh'):
+            raise ValueError('Routine reasoning must be off, inherit, low, high or xhigh.')
+        self.routine_reasoning_effort = routine_reasoning_effort
 
     def _routine_structure(self):
         """Host phase metadata only; never infer a fast path from prompt text.
 
-        Choosing a goal/tool, writing code, mutations and judging results retain
-        reasoning. Only fill an already-selected lookup or confirm a planner's
-        tool effect without another private deliberation.
+        Classify already-selected lookups, continuation checks and tool-effect
+        reviews for the configured routine effort. No classification depends on
+        model-written text, and choosing a new goal/tool retains normal effort.
         """
         context = getattr(self, 'generation_progress_context', None) or {}
         if context.get('phase') == 'idle_agenda_effect_review':
@@ -123,25 +129,34 @@ class QwenReasonedToolClient(LlamaCppClient):
             return 'lookup_arguments'
         return None
 
+    def _effective_reasoning_effort(self):
+        effort = getattr(self, 'reasoning_effort', 'high')
+        if getattr(self, '_routine_reasoning_scope', None) and self.routine_reasoning_effort != 'inherit':
+            return self.routine_reasoning_effort
+        return effort
+
     def _reasoning_budget(self, max_tokens=None):
         context = getattr(self, 'generation_progress_context', None) or {}
         scope = getattr(self, '_reasoning_budget_scope', None)
         if scope is None:
             scope = context.get('phase')
         route = scope in {'route', 'route_summary'}
-        # The model already chose the operation in the routing decision.
-        # Filling paths, offsets or design-history metadata must not spend the
-        # same private allowance as authoring code or a concept image prompt.
-        # Public output/context limits are unchanged.
+        # Per-stage ceilings are owner controls, never generation targets.
+        # Keep the global ceiling and finite answer-space reserve intact.
         inspection = scope in {'arguments', 'idle_agenda_arguments'} and (
             context.get('action') in {'read_self', 'read_skill'} or
             (context.get('action') == 'mini_task' and context.get('operation') in LOOKUP_OPERATIONS))
-        ceiling = 1280 if route else 2560 if inspection else self.reasoning_budget_tokens
+        routine = self._routine_structure()
+        inspection = inspection or routine is not None
+        ceiling = (self.lookup_reasoning_budget_tokens if inspection else
+                   self.route_reasoning_budget_tokens if route else self.reasoning_budget_tokens)
         budget = min(self.reasoning_budget_tokens, ceiling)
         if isinstance(max_tokens, int) and max_tokens > 0:
             budget = min(budget, max_tokens * 3 // 4)
         self.last_metrics['agent_reasoning_budget_tokens'] = budget
-        self.last_metrics['agent_reasoning_budget_scope'] = 'route' if route else 'metadata_arguments' if inspection else 'turn'
+        self.last_metrics['agent_reasoning_budget_scope'] = 'metadata_arguments' if inspection else 'route' if route else 'turn'
+        if routine:
+            self.last_metrics['agent_routine_reasoning_scope'] = routine
         return budget
 
     def _stream_chat(self, model, messages, cancel, *, idle_plan=False, grammar=None,
@@ -155,17 +170,21 @@ class QwenReasonedToolClient(LlamaCppClient):
             grammar = IDLE_PLAN_GRAMMAR
         routine = self._routine_structure() if thinking is None and grammar is not None and not allow_reply_images else None
         if effective_thinking and routine:
-            # An explicit thinking=True still wins. Do not change the checkbox
-            # or the shared client: the next creative/repair turn reasons normally.
+            # An explicit thinking=True still wins. Effort is request-local;
+            # model weights, shared controls and later turns stay unchanged.
             visible = [{'role': row.get('role'), 'content': row.get('content', '')} for row in messages]
             if bounded_messages(messages, **conversation_budget(self.sampling)) != visible:
                 raise LocalServiceError('The complete task and evidence must fit before structured generation.')
+            previous = getattr(self, '_routine_reasoning_scope', None)
             self._routine_reasoning_scope = routine
             try:
-                yield from super()._stream_chat(model, messages, cancel, idle_plan=idle_plan,
-                    grammar=grammar, allow_reply_images=allow_reply_images, thinking=False)
+                if self.routine_reasoning_effort == 'off':
+                    yield from super()._stream_chat(model, messages, cancel, idle_plan=idle_plan,
+                        grammar=grammar, allow_reply_images=allow_reply_images, thinking=False)
+                else:
+                    yield from self._stream_reasoned_structure(model, messages, cancel, grammar, idle_plan=idle_plan)
             finally:
-                self._routine_reasoning_scope = None
+                self._routine_reasoning_scope = previous
             return
         if effective_thinking and grammar is not None and not allow_reply_images:
             yield from self._stream_reasoned_structure(model, messages, cancel, grammar, idle_plan=idle_plan)
@@ -173,11 +192,11 @@ class QwenReasonedToolClient(LlamaCppClient):
         yield from super()._stream_chat(model, messages, cancel, idle_plan=idle_plan,
             grammar=grammar, allow_reply_images=allow_reply_images, thinking=thinking)
 
-    def stream_reasoned_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+    def stream_reasoned_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, payload_mode=None, allow_reconsider=False):
         # Compatibility for turn-pinned coding sessions; ordinary stream_tool
         # now follows the same single-generation protocol.
-        grammar = selected_tool_grammar(action, catalog=catalog, operation=operation, allow_reconsider=allow_reconsider)
-        yield from self._stream_chat(model, messages, cancel, grammar=grammar)
+        yield from self.stream_tool(model, messages, cancel, action, catalog=catalog,
+            operation=operation, payload_mode=payload_mode, allow_reconsider=allow_reconsider)
 
     def _stream_reasoned_structure(self, model, messages, cancel, grammar, *, idle_plan=False):
         if cancel.is_set():

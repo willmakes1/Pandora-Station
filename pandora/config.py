@@ -92,6 +92,9 @@ DEFAULTS = {
     # Qwen4 reasoning level while reasoning is on (low|high|xhigh); OFF is enable_thinking=False.
     "agent_reasoning_effort": "xhigh",
     "agent_reasoning_budget": 65536,
+    "agent_route_reasoning_budget": 65536,
+    "agent_lookup_reasoning_budget": 16384,
+    "agent_routine_reasoning_effort": "low",
     "fast_spoken_replies": True,
     "coding_specialist_enabled": True, "coding_specialist_model": "qwen36-35b-a3b-q4",
     "agent_cpu": False,
@@ -108,7 +111,8 @@ DEFAULTS = {
     "visual_trial_workflow": "compact",
     # Operator permissions, never granted by an imported harness or a webpage.
     "agent_web_access_enabled": False, "agent_web_interaction_enabled": False,
-    "agent_web_allowed_sites": [],
+    "agent_web_allowed_sites": [], "agent_web_allow_all_domains": False,
+    "agent_reusable_lessons_enabled": True, "agent_improvement_mode": "automatic",
     # Strata exact-prefix prompt reuse (conversation cache + checkpoints) is an opt-in.
     "agent_strata_prompt_cache": False,
     "agent_temperature": 0.0, "agent_top_p": 0.9, "agent_top_k": 20, "agent_min_p": 0.0,

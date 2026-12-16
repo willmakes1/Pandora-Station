@@ -101,6 +101,12 @@ def _excluded(relative):
     # machine configuration that its canonical spelling excludes on Windows.
     relative = relative.casefold()
     parts = PurePosixPath(relative).parts
+    # Explicit project imports are opaque reviewed artifacts, not connection
+    # settings. Keep their payload intact so its own manifest remains valid.
+    if (len(parts) >= 4 and parts[0] == 'project_examples' and parts[2] == 'files'
+            and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', parts[1])):
+        _path(relative)
+        return False
     if parts[0] in EXCLUDED_ROOTS or any(p in EXCLUDED_NAMES for p in parts): return True
     return relative in {'collaboration/pc_config.json', 'collaboration/mini_config.json',
         'website_publisher/service.json', 'website_publisher/service.lock'} or any(p.startswith('.env.') for p in parts)
@@ -178,6 +184,7 @@ def _restore_settings(value, *, graph_bytes=0):
     value['memory_ram_enabled'] = False
     value['memory_buffer_pool_mib'] = _import_memory_pool(source_pool, graph_bytes)
     for key in ('agent_web_access_enabled', 'agent_web_interaction_enabled',
+                'agent_web_allow_all_domains',
                 'autonomous_decisions', 'reflection_enabled', 'owner_email_enabled',
                 'email_owner_enabled', 'collaboration_enabled', 'desktop_control_enabled'):
         if key in value: value[key] = False
@@ -440,6 +447,8 @@ def import_archive(store, path, name, *, progress=None):
             native_bytes = sum(row['bytes'] for row in manifest['files']
                                if row['path'] == 'host/memory/pandora.kuzu')
             _write(settings, _restore_settings(value, graph_bytes=native_bytes))
+            from .connectors import reset_imported_grants
+            reset_imported_grants(root / 'connectors')
             from .archive_graph_validation import validate_imported_graph
             validate_imported_graph(root)
             rebind_backup_identity_after_restore(root / 'memory/pandora.kuzu')

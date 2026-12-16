@@ -115,7 +115,7 @@ def load_receipt(path, root, disk_gib, *, profile_id='legacy'):
     return receipt
 
 
-def setup(root, *, disk_gib=32, cpus=2, memory_gib=4):
+def setup(root, *, disk_gib=32, cpus=2, memory_gib=4, project_runtimes=False, project_editor=False):
     if sys.platform != 'darwin':
         raise RuntimeError('This installer requires macOS.')
     if int(platform.mac_ver()[0].split('.')[0]) < 13:
@@ -184,7 +184,8 @@ def setup(root, *, disk_gib=32, cpus=2, memory_gib=4):
     guest('/usr/bin/install', '-d', '-m', '0755', '/var/lib/pandora-install/source')
     guest('/usr/bin/tar', '-xzf', '-', '-C', '/var/lib/pandora-install/source', input=payload)
     guest('/bin/bash', '/var/lib/pandora-install/source/workspace/provision.sh',
-          str(disk_gib), receipt['instance_id'], 'lima')
+          str(disk_gib), receipt['instance_id'], 'lima',
+          'all,editor' if project_editor else 'all' if project_runtimes else '')
     guest('/bin/sh', ENTRY, '--install-check')
     result = guest('/usr/bin/cat', '/var/lib/pandora-install/checks/verification.json', capture_output=True)
     verification = json.loads(result.stdout)
@@ -219,6 +220,8 @@ def main(argv=None):
     parser.add_argument('--work-disk-gib', '--disk-gib', dest='disk_gib', type=int, default=32)
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--memory-gib', type=int, default=4)
+    parser.add_argument('--project-runtimes', action='store_true', help='Include the optional coding/game runtime bundle.')
+    parser.add_argument('--project-editor', action='store_true', help='Include coding runtimes and the optional code-server IDE.')
     parser.add_argument('--yes', action='store_true', help='Approve Lima, Ubuntu and tool downloads; no AI weights.')
     args = parser.parse_args(argv)
     if not args.yes:
@@ -226,7 +229,8 @@ def main(argv=None):
         if answer.strip().lower() not in {'y', 'yes'}:
             print('Workspace setup cancelled. Nothing was changed.')
             return 0
-    setup(args.root, disk_gib=args.disk_gib, cpus=args.cpus, memory_gib=args.memory_gib)
+    setup(args.root, disk_gib=args.disk_gib, cpus=args.cpus, memory_gib=args.memory_gib,
+          project_runtimes=args.project_runtimes, project_editor=args.project_editor)
     return 0
 
 

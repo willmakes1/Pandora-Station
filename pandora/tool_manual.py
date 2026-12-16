@@ -58,6 +58,26 @@ def workspace_operation_manual(operation, actions, *, policy=None, foreground=Fa
                  'verification': 'Actual environment state determines completion. A chosen action or a successful model response is not a win. '
                  'Only allowlisted offline environments are available; this does not control the desktop or grant network access.'}
     extra = {}
+    if operation == 'project':
+        from .project_contract import schema
+        extra['payload_schema'] = schema()
+        guide = {'use_when': 'Develop interactive software in the shared VM workspace. '
+                 'capabilities reports installed runtimes; list reads source paths and a revision. '
+                 'Use inspect to read source, save with its expected_sha256 (or new), then launch '
+                 'with the observed expected_revision. Paths are relative to project_path; an empty '
+                 'project_path means /work. Runs capture that source revision and continue separately '
+                 'from tool calls. Read status/logs, stop obsolete runs, and inspect actual outputs. '
+                 'The user can open Code for editing and live Run/Play. Optional editor changes '
+                 'need explicit review and apply; newer shared source is never overwritten silently.',
+                 'verification': 'Launch acceptance is not completion or a passing check. A preview '
+                 'shows the captured revision, not later edits. Programs execute only inside the VM '
+                 'with no external network; the preview bridge grants no host command access. '
+                 'Missing runtimes require operator setup in Code; do not install via authored scripts.'}
+    if operation == 'lesson':
+        from .reusable_lessons import request_schema
+        extra['payload_schema'] = request_schema()
+        guide = {'use_when': 'Retain a scoped method after observed work, or search/read relevant saved lessons on demand. Save requires actual activity IDs and dependency revisions. Retire contradicted lessons; history remains.',
+                 'verification': 'Authored methods are hypotheses about reuse. A successful process is not proof of general correctness; check applicability and dependency freshness. Retrieval never activates a project or grants tools.'}
     if operation in {'research', 'market_research'}:
         from .research_tools import payload_schema, research_permissions
         extra['payload_schema'] = payload_schema(operation)
@@ -96,9 +116,11 @@ def workspace_operation_manual(operation, actions, *, policy=None, foreground=Fa
         from .harness_workflows import harness_request_schema
         from .harness_phases import workflow_phase_schema
         from .harness_bindings import binding_schema
+        from .workflow_portability import resource_schema
         extra['payload_schema'] = harness_request_schema()
         extra['workflow_phase_schema'] = workflow_phase_schema()
         extra['parameter_binding_schema'] = binding_schema()
+        extra['workflow_resource_schema'] = resource_schema()
         guide = {'use_when': 'Inspect or maintain saved work items and reusable node workflows. '
                  'list kind=templates discovers optional phase starters; save a chosen definition before using it. '
                  'Use list for exact IDs/revisions; save_task/save_workflow require the observed expected_revision on edits. '
@@ -115,6 +137,9 @@ def workspace_operation_manual(operation, actions, *, policy=None, foreground=Fa
                  'Select phases only when useful within an ordinary decision, not through an extra router call. '
                  'Run inputs and operation bindings pass actual JSON values from inputs or prior receipts; '
                  'missing or invalid data stops before the operation. Graph phase guidance is advisory and portable. '
+                 'For reusable workflows, bind task-specific IDs and paths from inputs or receipts; do not bake them into code. '
+                 'Declare extra runtime files/folders under /work or /data in graph.resources (path, optional description), '
+                 'including dependencies used by dynamic code. Project exports preserve declared resources; imports restore original sandbox paths without overwriting conflicts. '
                  'Operation nodes call existing mini_task tools, branch nodes inspect real receipt fields, and checkpoint nodes yield. '
                  'Every loop must include a checkpoint; there is no imposed operation count or automatic replay after a crash. '
                  'Read full paged records through read_self sections work_items, harness_workflows and harness_runs. '
@@ -336,7 +361,7 @@ NOTES = {
         'Up to8changed output files receive persisted byte/hash/metadata readback, with omissions/errors explicit; this does not verify design quality or printability. '
         'For PDF/DOCX reports, smart XLSX workbooks and PPTX decks, discover document_help(topic) and document_template(name,path); document_build reads a saved JSON spec, document_calculate evaluates formulas in local LibreOffice, document_inspect reopens files and document_render creates actual page previews. Read documents workflows on demand; do not load every guide each turn. Native Python libraries remain available for advanced authoring. '
         'cad_api(symbol,offset?,limit?) reads actual installed cadquery/harley_cad signatures, public members and documentation without executing user source. '
-        'library(payload JSON) searches, reads and updates retained topic cards with sources and revision checks; read_self libraries retrieves them. slicer_profiles discovers exact printer/nozzle/filament/process profiles; slice_model writes G-code and validation, validate_gcode rereads it, neither sends to hardware. Import_asset source=design requires project and image ID. Blender runs start fresh: scene_input+expected_scene_sha256 opens the inspected scene; scene_output saves a new revision. '
+        'library(payload JSON) manages cited topic cards; lesson(payload JSON) manages scoped reusable methods with receipt evidence. read_self assets searches historical saved workspace file identities; recheck session/hash before reuse. read_self libraries retrieves topic cards. slicer_profiles discovers exact printer/nozzle/filament/process profiles; slice_model writes G-code and validation, validate_gcode rereads it, neither sends to hardware. Import_asset source=design requires project and image ID. Blender runs start fresh: scene_input+expected_scene_sha256 opens the inspected scene; scene_output saves a new revision. '
         'blender_api(symbol,offset?,limit?) reads the installed bpy/bmesh/harley_blender API without loading workspace source; operators expose their actual RNA parameters. '
         'avatar_behaviors discovers motions, face controls and saved emotion/performance presets; avatar_behavior_save(id,content JSON string) adds or updates them, avatar_behavior_remove(id) removes them, avatar_perform(id) requests full-duration playback. Author new Actions and face shape keys via local Blender; discover blender.avatar_performance workflow. avatar_source copies the current full avatar with face/hair/motion design instructions; avatar_stage(path,expected_sha256) saves a compatible candidate, avatar_versions lists revisions, avatar_activate(id:staged_hash|original) changes/restores the avatar. Use references/import_asset and render contact sheets for review_artifact before activation. wardrobe_source copies the actual rigged avatar into the VM with clothing design instructions. wardrobe_install(path,expected_sha256) installs clothing-only GLB from /data into designed; check fit before claiming completion. For list_artifacts, omit path to list the /data root; /data and . are also accepted. Paths are relative to /work (source) or /data (artifacts); explicit /work/ and /data/ prefixes are normalized when valid for the operation. Do not prepend bare work/ or data/ to a relative path. read/delete need path; write/append need path,content; edit needs path,old,new and replaces exactly one occurrence, preserving other code and tests. /work holds16MiB of text with no fixed file count; append builds larger files across calls. read/blender_help accept optional offset,limit and return next_offset (character pages up to5000). list_artifacts lists a /data directory (optional path,offset,limit); inspect_artifact needs a /data-relative file path, hashes the actual file and reports size,format,PNG dimensions or text byte pages. run_blender executes bpy for meshes, rigs, materials, animation, rendering and export under /data. run_python/run_blender need a saved .py path with optional args:string[] and positive timeout_seconds; omitted timeout runs until exit or Stop. Python can work on4GiB files under /data on the private local VM disk. '
         'review_artifact(path,goal) reads a saved PNG/JPEG/WebP up to12MiB and asks the existing local vision model for visual critique at768-pixel review resolution; its judgment is fallible. import_asset(source:reference|image,id) copies an observed original reference or generated image into /data/imports/<sha256>/<safe-name>, verifies actual bytes and reuses matching cache. Get IDs with read_self references/artifacts. Top-level references may be ZIP, .blend, model, image or code assets; archives are copied intact, never extracted or run by the transfer. Agent Python/Blender can inspect and use the returned path. '

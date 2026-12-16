@@ -1,5 +1,11 @@
 # Harness reference
 
+For project iteration guidance, open **Kanban → Prompts & Schemas** and search
+`PROJECT_ITERATION_GUIDE`. It applies to normal project work and continuation;
+it supplies a work/check/revise pattern, not a project design. Edit a task's
+**Brief** for its current milestone and next step. Model settings and ARC trial
+rules are separate.
+
 For a first edit or import/export, start with the [Harness quickstart](Harness-Quickstart.md). This page describes the saved contracts, mechanisms and boundaries in more detail.
 
 Open **Kanban** to see the compact task board above the embedded **Harness editor** and **Prompts & schemas**. Drag the divider to give the board or editor more room.
@@ -13,6 +19,18 @@ Use the board to follow work, the graph to inspect the agent's stages and build 
 ## Tasks and verification
 
 Open a task to inspect its details, dependencies and verification requirements. Dragging it between columns changes its state; it does not execute a tool. Completed work still needs evidence. **Focus next** schedules a ready item at the next safe assessment boundary.
+
+The task's **Overview → Progress** summarizes the existing brief, phase handoff
+and checklist: current milestone or focus, next step, open issues and recent linked receipts.
+It makes no model calls and does not infer success from an opened preview.
+**Edit → Brief**, **Edit → Checks** and **Phase…** edit those same saved records;
+**Checklist** resolves the linked observations against the task.
+
+For iterative work, the agent authors a milestone, works, checks the result,
+revises and saves its next step. It can repeat this within one project without
+creating a workflow for every change. Phase notes and checklist assessments are
+authored context; a completed tool run is execution evidence, not proof that
+the whole goal is finished.
 
 ## Shared authorship and management
 
@@ -131,11 +149,11 @@ For a working view, request `research` mode `context` for a task. Use a narrow `
   "task_id": "observed-task-id",
   "focus": [{"kind": "candidates", "id": "observed-candidate-id"}],
   "known": [{"kind": "evidence", "id": "observed-evidence-id", "revision": 2}],
-  "budget_chars": 6000
+  "budget_chars": 16000
 }
 ```
 
-The default `budget_chars` is **6000 characters**. It bounds the delivered context view, not the saved archive, and makes no model call. Cards select existing saved fields and label source observations, authored assessments and calculated results separately; they do not invent summaries or turn estimates into verified facts. An unchanged reference means its saved revision matches the supplied revision.
+The default `budget_chars` is **16000 characters**. It bounds the delivered context view, not the saved archive, and makes no model call. Cards select existing saved fields and label source observations, authored assessments and calculated results separately; they do not invent summaries or turn estimates into verified facts. An unchanged reference means its saved revision matches the supplied revision.
 
 Cards may include saved authored summaries with their caveats, never a host-generated summary; pass the returned `workspace_revision` as `expected_revision` when continuing a context page to reject a changed workspace.
 
@@ -180,6 +198,22 @@ Project wipe removes task research and phase journals while retained expertise a
 
 Large completed tool results stay intact in their saved Activities. Automatic planning receives compact structural references, source identity and page progress instead of copying bulk arrays into each prompt. This applies to ordinary planning and resumed work. It does not summarize unseen claims or treat omitted data as inspected evidence.
 
+Read coverage now includes completed history pages and repeated reads. Coverage survives unrelated research edits only when the saved records still match their checked versions. Progress shows the latest saved findings separately from reading activity; older agenda counts do not override current saved-state facts. These receipts neither prohibit a recheck nor require the agent to save a conclusion.
+
+Candidate edits preserve their source links when those fields are omitted. Replacing a link requires a complete, valid saved-source reference. Historical recovery accepts only an unambiguous, still-valid link and adds a new revision; it does not rewrite judgments or discard earlier records.
+
+Research status separates **unreviewed**, **in progress**, **missing**, **blocked**, **reviewed** and derived **stale** results. Candidate `review` records the agent's work status, reason and affected field pointers; it never establishes eligibility. Source views distinguish absent fields, explicit nulls, empty values, unavailable sources and omitted previews. Zero and false remain actual values. A blocked source needs its existing permission or access problem resolved; these labels grant no permissions.
+
+Progress separates discovered records, available source links, numeric screening, explicit eligibility, assessments and rankings. Compatible screening pages are combined without counting a candidate twice. Different criteria remain separate, and stale checks are excluded from current pass/fail counts. A numeric pass is not a completed assessment. Reads do not advance these milestones, and a discovery target never means "stop after the first page."
+
+Relative-time screens record the next threshold boundary. On reading an older or newer screen, Pandora checks that boundary independently of source freshness; crossing it requests a recheck without changing the saved result or criteria. Cached progress also expires by the clock, even if no research file changed.
+
+Source refreshes may update a candidate's source link only when its stable identity matches uniquely in both saved source versions. Reordered rows are handled by identity, not by assuming the old array position is unchanged. Missing or ambiguous identities stay visibly unresolved. Authored prices, judgments and their evidence pins remain unchanged until the agent revises them.
+
+Candidate `upsert` defaults to replacement for compatibility. Use `update_mode: "merge"` for a partial update that retains omitted fields and metadata keys; supplied structured fields such as `price` or `rules` replace as whole validated fields. Use replacement when deliberately removing content. Both modes retain revision checks and source-reference validation. These controls appear through the existing Kanban research payload schema and work with the same research tools across tasks.
+
+Routine continuation prompts reuse identical text within the same message and omit redundant goal-selection scaffolding after a goal has been accepted. Research mode selection can narrow the argument schema in the existing tool-selection pass. The final call still passes the complete schema, reference, permission and selected-mode checks. No model settings or task rules change.
+
 Use `read_self` with `section: "activities"`, the saved `id`, `pointer` and `view: "records"` to read whole records. Optional `fields` selects direct property names, and `offset`/`limit` page rows. Large omitted values retain exact pointer reads; omit `view` to retrieve a lossless character page. The returned hashes and timestamps identify the historical source. Existing research workspace revisions and raw reads remain unchanged.
 
 Public market pages now use the shared local fetch-cache mechanism. Identical authorized requests can reuse saved source data for 60 seconds for listings, 30 seconds for detail and 5 seconds for order books. `refresh: true` bypasses reuse. `expected_source_sha256` retrieves an available exact historical snapshot regardless of age; it is explicitly labeled historical. Continuity receipts retain observed page offsets, timestamps and next cursors. Changing page sizes never substitutes or skips requested pages, and changing filters/order/provider creates a separate scope. Reuse does not certify current quotes or complete market coverage. Prefer saved reads for ongoing analysis and fetch again when freshness matters.
@@ -190,7 +224,7 @@ Public `read_web` responses have a `snapshot_id`. Follow the returned cursor to 
 
 For JSON, `json_pointer` selects an array and `fields` selects record keys. Offsets then count whole records, with missing fields reported explicitly. This avoids reasoning through fragments of a large JSON document. Fractional numbers are returned as exact source strings. Existing structured adapters can capture normalized records directly into research; neither fetching nor saving establishes that a claim is true or a task is complete.
 
-The **Continue a saved read** node in Kanban shows a narrow optional branch: for an unchanged assessed goal, the model sees the last complete page and chooses its exact next page or returns to ordinary planning. The former avoids separate goal/tool/argument generations; supported Qwen runtimes disable thinking for this choice only. Changes, errors, user updates and unpinned reads retain normal planning. The host rebuilds and revalidates the cursor, rechecks the current agenda before dispatch, and preserves network permissions and cancellation. ARC trials do not use this branch. Its prompt is available in the Harness prompt editor as `idle_read_continuation:READ_CONTINUATION_PROMPT`.
+The **Continue a saved read** node in Kanban shows a narrow optional branch: for an unchanged assessed goal, the model sees the last complete page and chooses its exact next page or returns to ordinary planning. The former avoids separate goal/tool/argument generations. Supported Qwen runtimes use the configured **Routine thinking** policy (Low by default) and **Routine steps** token ceiling for this choice. Changes, errors, user updates and unpinned reads retain normal planning. The host rebuilds and revalidates the cursor, rechecks the current agenda before dispatch, and preserves network permissions and cancellation. ARC trials do not use this branch. Its prompt is available in the Harness prompt editor as `idle_read_continuation:READ_CONTINUATION_PROMPT`. See [Limits and context](Limits-and-Context.md) for the complete control map.
 
 Design references: [RFC 6901 JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901.html) defines record selection syntax. [Building effective agents](https://www.anthropic.com/research/building-effective-agents) supports keeping tool interfaces explicit and workflow composition simple; actual eligibility and speed decisions here come from Pandora's measured activity receipts, not a claimed benchmark improvement.
 
@@ -221,7 +255,7 @@ The inbox records queued, included, waiting, completed and dismissed states. Inc
 
 ## Share phase components
 
-The [research-phase starter package](../examples/research-phases.pandora-harness.json) contains the six editable definitions, their guidance and input bindings. Import through **Kanban → Import…**. Export your revisions through **Export…**. Compatibility checks cover required host tools, schemas and workflow features. A recipient needs a Pandora version with these host capabilities; a package cannot install Python implementations or grant network permissions.
+The [research-phase starter package](../examples/research-phases.pandora-harness.json) contains the six editable definitions, their guidance and input bindings. Use **Kanban → Share → Import Harness** or **Export Harness**. Compatibility checks cover required host tools, schemas and workflow features. A recipient needs a Pandora version with these host capabilities; a package cannot install Python implementations or grant network permissions.
 
 Phase state, run inputs, research records, credentials, project history, persona and model/device selections are not included in this starter package. Free-form custom instructions still require review for private text before sharing.
 
@@ -234,3 +268,42 @@ Packages exclude model weights, host implementations, device assignments, person
 Import checks contracts, source hashes and compatibility. Conflicting existing definitions are preserved, and new learned skills start disabled. Imported workflows retain the package hash, source revision and content hash locally, with Imported origin and User management. Grant agent editing per workflow in **Settings…** when wanted. Packages carry workflow lifecycle but not author identities, management authority or local lineage; an old package without lifecycle means Active. Re-exporting does not disclose local import receipts or creator metadata. Importing does not execute workflows, download dependencies or start an agenda.
 
 Related: [Using Pandora Station](Using-Pandora.md) · [ARC Benchmarks](ARC-Benchmarks.md).
+
+## Share a project or reusable workflow
+
+Select its card in **Kanban**, then choose **Share → Export Project as Example**. The `.pandora-project.zip` includes the start prompt, saved project records, linked research/design files, discovered sandbox dependencies, and selected workflows, skills and tuning. The shared capability library is selected by default because an agent can choose tools dynamically. **Contents** lets you omit items or add files, folders and explicit sandbox paths. Missing files are shown; resolve them or explicitly deselect them.
+
+Selected content is copied unchanged. There is no privacy scan or automatic redaction, including inside scripts, prompts or `.env` files. Review before sharing. Unrelated profile credentials, browser sessions and model weights are not automatically collected. Exports use the reviewed project snapshot while work continues; changing a selected file or definition requires a fresh review.
+
+The recipient chooses **Share → Import Project Example**, reviews the contents and imports. A complete reference copy is kept in an isolated folder. Sandbox source and data dependencies also restore to their original `/work/...` and `/data/...` paths when those paths are free or already contain identical bytes. Different existing files are never overwritten. A busy workspace, incompatible tool contract or missing dependency stops the import with an incomplete receipt; it does not start code or pretend that the installation succeeded.
+
+Imports add definitions through the same validators as local authoring. New skills start disabled; review and enable them before use. Imported workflows are user-managed. Proposed tuning changes use the normal reviewed-settings path. Web access, allowed sites and account connections stay under the recipient's control. Importing never resumes the source user's agenda or inserts their research as current conclusions. Copy or adapt the included prompt to start a new task with your own inputs.
+
+### Write workflows that travel
+
+The authoring rules are the same for a person and an agent:
+
+- Bind task-specific IDs, paths and options to run `inputs` or earlier node receipts. Do not embed one project's IDs as reusable defaults.
+- Put helper code and its assets in a project directory. In the node editor, open **Settings → Resources** to list extra files and folders. This edits the same `graph.resources` declarations used by agent authoring, including dynamically opened files that cannot be discovered from operation parameters.
+- Use registered operations and the normal schemas. Export/import checks those contracts against the recipient's installation.
+
+For example, a reusable read node takes the recipient's file path:
+
+```json
+{
+  "nodes": [{
+    "id": "read",
+    "kind": "operation",
+    "parameters": {"operation": "read", "path": "input.txt"},
+    "bindings": {"path": {"source": "inputs", "pointer": "/input_path"}}
+  }],
+  "edges": [],
+  "resources": [{"path": "/work/my_tool", "description": "Helper scripts and assets"}]
+}
+```
+
+Resource declarations describe what to package; they do not grant access or run anything. The agent sees this guidance on demand through its Harness tool documentation. Arbitrary code can construct paths dynamically, so automatic discovery is not proof that every dependency has been declared. Undeclared dependencies and third-party runtimes still need to be supplied by the author or installed by the recipient.
+
+### Full-agent backups
+
+Use **Manage Agents** for a complete personal-agent backup, rather than a reusable project example. Full backups include the database, workflows, skills, project-example payloads and a verified sandbox snapshot. They require the source agent to be closed. Restore creates an inactive profile for review; it does not replace a running agent. Models, machine-specific runtimes, account credentials and active browser sessions remain separate. Explicit imported project payloads are retained unchanged, including files with credential-like names; treat a full-agent archive as private.

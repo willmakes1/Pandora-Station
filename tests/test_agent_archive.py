@@ -22,7 +22,8 @@ class ArchiveTests(unittest.TestCase):
         self.store = ProfileStore(self.app, self.root / 'station')
         self.profile = self.store.create('Original'); self.data = Path(self.profile['data_root'])
         (self.data / 'settings.json').write_text(json.dumps({'persona_name':'Original',
-            'agent_web_access_enabled':True, 'smtp_password':'secret'}))
+            'agent_web_access_enabled':True, 'agent_web_allow_all_domains':True,
+            'smtp_password':'secret'}))
         (self.data / 'research').mkdir(); (self.data / 'research/work.json').write_text('{"evidence":"e1"}')
         (self.data / 'models').mkdir(); (self.data / 'models/weights.gguf').write_bytes(b'large model')
         (self.data / 'workspace_vm').mkdir()
@@ -40,6 +41,7 @@ class ArchiveTests(unittest.TestCase):
         settings = json.loads((root / 'settings.json').read_text())
         self.assertNotIn('smtp_password', settings)
         self.assertFalse(settings['agent_web_access_enabled'])
+        self.assertFalse(settings['agent_web_allow_all_domains'])
         self.assertTrue(settings['operator_activity_hold'])
         self.assertFalse(settings['memory_ram_enabled'])
         self.assertEqual(settings['memory_buffer_pool_mib'], 1024)
@@ -293,6 +295,93 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(result.get_next()[0], 'Historical file: ' + old); result.close()
         finally: graph.close()
         self.assertEqual(restored['graph_paths_rebound'], 1)
+
+    def test_project_examples_workflow_resources_and_guest_files_survive_full_archive(self):
+        from pandora.ram_memory import RamCheckpointStore
+        example_id = '9293a27a-b294-4c61-b5be-acac4917a74a'
+        resource = '/data/project-examples/' + example_id + '/files/tool.py'
+        workflow = {'id': 'research-flow', 'title': 'Research', 'revision': 3,
+                    'resources': [{'path': resource, 'description': 'Reusable helper'}],
+                    'nodes': [], 'edges': []}
+        prompt = 'Use the imported helper to investigate the supplied subject.'
+        payload = b'def score(value):\n    return value * 2\n'
+        host_files = {
+            'project_examples/' + example_id + '/files/tool.py': payload,
+            'project_examples/' + example_id + '/files/.env': b'PROJECT_VALUE=fixture\n',
+            'project_examples/' + example_id + '/files/settings.json': b'{"password":"literal project fixture"}',
+            'project_examples/' + example_id + '/files/credentials.json': b'{"token":"literal project fixture"}',
+            'project_examples/' + example_id + '/manifest.json': json.dumps({
+                'name': 'Research example', 'start_prompt': prompt,
+                'workflow': workflow}).encode(),
+            'project_examples/' + example_id + '/import-receipt.json': json.dumps({
+                'status': 'imported', 'workspace': {'root': resource.rsplit('/', 2)[0]},
+                'start_prompt': prompt}).encode(),
+        }
+        for name, content in host_files.items():
+            file = self.data / name; file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(content)
+        from pandora.project_example_archive import write_archive, _validate_manifest
+        project_rows = [{'source_path': str(self.data / name),
+                         'archive_path': name.partition(example_id + '/')[2],
+                         'bytes': len(content), 'sha256': hashlib.sha256(content).hexdigest()}
+                        for name, content in host_files.items() if '/files/' in name]
+        package = write_archive(self.root / 'project.pandora-project.zip', {
+            'name': 'Research example', 'start_prompt': prompt, 'project': {},
+            'definitions': {'fixture': True}}, project_rows)
+        manifest_name = 'project_examples/' + example_id + '/manifest.json'
+        host_files[manifest_name] = json.dumps(package['manifest'], ensure_ascii=False).encode()
+        (self.data / manifest_name).write_bytes(host_files[manifest_name])
+        for name in ['private_integrations/email.json', 'browser_sessions/state.json',
+                     'research/credentials.json', 'project_examples/not-a-uuid/files/.env']:
+            file = self.data / name; file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b'not project payload')
+        graph = RamCheckpointStore(self.data / 'memory/pandora.kuzu', buffer_pool_mib=64)
+        try:
+            result = graph.connection.execute(
+                'CREATE NODE TABLE HarnessWorkflow(id STRING,payload STRING,PRIMARY KEY(id))')
+            result.close()
+            result = graph.connection.execute('CREATE (w:HarnessWorkflow {id:$id,payload:$payload})',
+                {'id': workflow['id'], 'payload': json.dumps(workflow)})
+            result.close(); graph.mark_dirty()
+        finally:
+            graph.close()
+        guest = self.root / 'guest-example'; guest.mkdir()
+        guest_files = {
+            'data/project-examples/' + example_id + '/files/tool.py': payload,
+            'data/project-examples/' + example_id + '/files/.env': b'EXAMPLE_VALUE=fixture\n',
+            'work/research/assets/swatch.bin': b'\x00\x01\xff',
+        }
+        for name, content in guest_files.items():
+            file = guest / name; file.parent.mkdir(parents=True, exist_ok=True); file.write_bytes(content)
+        exported = export_archive(self.store, self.profile['id'], self.archive,
+            sandbox_snapshot={'format': 'pandora-workspace-snapshot', 'version': 1, 'root': guest})
+        paths = {row['path'] for row in exported['files']}
+        self.assertTrue({'host/' + p for p in host_files}.issubset(paths))
+        self.assertTrue({'sandbox/' + p for p in guest_files}.issubset(paths))
+        self.assertNotIn('host/private_integrations/email.json', paths)
+        self.assertNotIn('host/browser_sessions/state.json', paths)
+        self.assertNotIn('host/research/credentials.json', paths)
+        self.assertNotIn('host/project_examples/not-a-uuid/files/.env', paths)
+        restored = import_archive(self.store, self.archive, 'Example copy')
+        data = Path(restored['data_root'])
+        for name, content in host_files.items(): self.assertEqual((data / name).read_bytes(), content)
+        saved_manifest = json.loads((data / manifest_name).read_bytes())
+        _validate_manifest(saved_manifest)
+        for row in saved_manifest['files']:
+            content = (data / 'project_examples' / example_id / row['archive_path']).read_bytes()
+            self.assertEqual(len(content), row['bytes'])
+            self.assertEqual(hashlib.sha256(content).hexdigest(), row['sha256'])
+        self.assertNotIn('smtp_password', json.loads((data / 'settings.json').read_bytes()))
+        for name, content in guest_files.items():
+            self.assertEqual((data.parent / 'sandbox_restore' / name).read_bytes(), content)
+        # Restore stays inactive until the user's sandbox connection review.
+        self.assertEqual(restored['sandbox_state'], 'restore_pending')
+        graph = RamCheckpointStore(data / 'memory/pandora.kuzu', buffer_pool_mib=64)
+        try:
+            result = graph.connection.execute('MATCH (w:HarnessWorkflow) RETURN w.payload')
+            self.assertEqual(json.loads(result.get_next()[0]), workflow); result.close()
+        finally:
+            graph.close()
 
     def test_unicode_normalization_collisions_rejected_before_mac_extraction(self):
         export_archive(self.store, self.profile['id'], self.archive)

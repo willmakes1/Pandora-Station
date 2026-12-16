@@ -157,6 +157,14 @@ class KanbanController(QObject):
                 dialog = HarnessPackageDialog(self.controller, mode='export' if command == 'export_package' else 'import',
                                               queue_changes=self._queue)
                 dialog.exec(); return
+            if command in {'export_project_example', 'import_project_example'}:
+                from .project_examples_ui import ProjectExampleDialog
+                project_id = row.get('id') if row.get('record_type') == 'task' else None
+                if row.get('record_type') == 'workflow': project_id = 'workflow:' + row['id']
+                dialog = ProjectExampleDialog(self.controller,
+                    mode='export' if command == 'export_project_example' else 'import',
+                    project_id=project_id, queue_changes=self._queue)
+                dialog.exec(); return
             if command == 'trials':
                 return self.controller.open_visual_trials()
             if command == 'limits':
@@ -190,6 +198,19 @@ class KanbanController(QObject):
                     on_edit=lambda: self.panel.open_records(1))
             if command == 'new_task':
                 return self._task({})
+            if command == 'checklist':
+                if row.get('record_type') != 'task':
+                    raise ValueError('Select a task first.')
+                def show(value, error):
+                    if error:
+                        self.panel.status.setText(error); return
+                    from .project_brief_ui import checklist_html
+                    dialog = QDialog(self.panel); dialog.setWindowTitle('Completion checks'); dialog.resize(680, 540)
+                    layout = QVBoxLayout(dialog); browser = QTextBrowser(); browser.setOpenExternalLinks(False)
+                    browser.setHtml(checklist_html(value)); layout.addWidget(browser)
+                    close = QPushButton('Close'); close.clicked.connect(dialog.accept); layout.addWidget(close)
+                    dialog.exec()
+                return self._background(lambda: self.controller.memory.work_brief(row['id']), show)
             if command == 'phase':
                 if row.get('record_type') != 'task': raise ValueError('Select a task first.')
                 return self._phase(row)
@@ -598,7 +619,7 @@ class KanbanController(QObject):
         request = {'mode': 'run' if row['record_type'] == 'workflow' else 'continue', 'id': row['id'], 'revision': row['revision']}
         if row['record_type'] == 'workflow':
             from .phase_workflow_ui import WorkflowRunDialog
-            dialog = WorkflowRunDialog(self.panel.snapshot.get('tasks', []), c.window)
+            dialog = WorkflowRunDialog(self.panel.snapshot.get('tasks', []), c.window, graph=row.get('graph'))
             if dialog.exec() != QDialog.DialogCode.Accepted: return
             request.update(dialog.value())
         invocation = uuid.uuid4().hex

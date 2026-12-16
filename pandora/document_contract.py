@@ -8,6 +8,8 @@ DOCUMENT_OPERATIONS = {
         'purpose': 'save an editable document/workbook/presentation starter JSON at a NEW /work path; example data must be replaced, not verified results'},
     'document_build': {'required': ('path',), 'optional': (), 'host_only': False,
         'purpose': 'build actual PDF/DOCX/XLSX/PPTX from a saved /work JSON spec; persist new /data outputs, source and hash receipts; formulas need calculation and layout needs render review'},
+    'document_edit': {'required': ('path',), 'optional': (), 'host_only': False,
+        'purpose': 'apply saved /work edit JSON to an existing /data PDF/DOCX/XLSX/PPTX, guarded by its hash; retain the original and reopen a NEW revision. Read document_help topic=editing first'},
     'document_inspect': {'required': ('path',), 'optional': ('offset', 'limit'), 'host_only': False,
         'purpose': 'reopen a saved /data document/workbook/deck, inspect actual content, formulas and cached results with pagination; no aesthetic or calculation guarantee'},
     'document_render': {'required': ('path', 'output'), 'optional': ('offset', 'limit'), 'host_only': False,
@@ -21,10 +23,10 @@ def document_schema(operation):
     row = DOCUMENT_OPERATIONS[operation]
     fields = {
         'operation': {'type': 'string', 'enum': [operation]},
-        'path': {'type': 'string', 'minLength': 1, 'description': 'Relative /work JSON for build/template; relative /data document for inspect/render/calculate.'},
+        'path': {'type': 'string', 'minLength': 1, 'description': 'Relative /work JSON for build/edit/template; relative /data document for inspect/render/calculate.'},
         'output': {'type': 'string', 'minLength': 1, 'description': 'NEW relative /data file for calculate/template, or NEW /data folder for page renders. Existing outputs are never overwritten.'},
         'name': {'type': 'string', 'minLength': 1, 'description': 'Exact name from document_help topic=templates.'},
-        'topic': {'type': 'string', 'minLength': 1, 'description': 'overview, pdf, docx, xlsx, pptx, verification, publishing, python, templates, or template:<name>.'},
+        'topic': {'type': 'string', 'minLength': 1, 'description': 'overview, editing, pdf, docx, xlsx, pptx, verification, publishing, python, templates, or template:<name>.'},
         'offset': {'type': 'integer', 'minimum': 0},
         'limit': {'type': 'integer', 'minimum': 1, 'description': 'Read page size; help uses characters, inspect/render use records/pages. Continue returned pagination to inspect the entire artifact.'},
     }
@@ -43,7 +45,7 @@ def validate_document_request(operation, params):
     for field in ('path', 'output'):
         if field not in result:
             continue
-        area = 'work' if field == 'path' and operation in {'document_build', 'document_template'} else 'data'
+        area = 'work' if field == 'path' and operation in {'document_build', 'document_edit', 'document_template'} else 'data'
         value = result[field]
         if value.startswith('/' + area + '/'):
             value = value[len(area) + 2:]

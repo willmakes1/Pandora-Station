@@ -79,4 +79,4 @@ Enable optional speech only after setting up its software and approving the voic
 
 Use the red diamond tray controls when needed. **Sleep** pauses inference while keeping models loaded. **Stop** unloads them and closes the app. For visual trials, use the trial window's pause and stop controls; project work resumes only when requested.
 
-Next: [practical workflows](Workflows.md), [Harness quickstart](Harness-Quickstart.md), or [ARC benchmarks](ARC-Benchmarks.md).
+Next: [practical workflows](Workflows.md), [Harness quickstart](Harness-Quickstart.md), [sharing projects](Sharing.md), or [ARC benchmarks](ARC-Benchmarks.md).

@@ -38,13 +38,18 @@ CONVERSATION_TOOL_GBNF = CONVERSATION_TOOL_GRAMMAR
 REPLY_GRAMMAR = 'root ::= "[reply]" [^\\x00]+'
 
 
-def selected_tool_grammar(action, catalog=None, *, ground_read_lookups=True, operation=None, allow_reconsider=False):
+def selected_tool_grammar(action, catalog=None, *, ground_read_lookups=True, operation=None, payload_mode=None, allow_reconsider=False):
     if type(allow_reconsider) is not bool:
         raise ValueError('allow_reconsider must be a boolean.')
     if action not in CONVERSATION_ACTIONS:
         raise ValueError('Unknown selected conversation action.')
-    from .operation_routes import validate_selected_operation, operation_parameter_grammar
+    from .operation_routes import validate_selected_operation, operation_parameter_grammar, operation_schema
     validate_selected_operation(action, operation)
+    mode_schema = None
+    if payload_mode is not None:
+        if action != 'mini_task' or operation is None:
+            raise ValueError('A payload mode requires a selected workspace operation.')
+        mode_schema = operation_schema(operation, payload_mode=payload_mode)
     rule = action.replace('_', '-')
     selected = [line for line in _rules if not line.startswith(('root ::=', 'tool ::='))]
     if action == 'gesture':
@@ -66,8 +71,10 @@ def selected_tool_grammar(action, catalog=None, *, ground_read_lookups=True, ope
             ('path', _literal(json.dumps(SITE_PATH)) + ' ws'),
             ('content', 'string')))
     elif operation is not None:
+        from .schema_grammar import schema_rule
         selected = [line for line in selected if not line.startswith('params-mini-task ::=')]
-        selected.append('params-mini-task ::= ' + operation_parameter_grammar(operation))
+        selected.append('params-mini-task ::= ' + (schema_rule(mode_schema) if mode_schema is not None
+                                                  else operation_parameter_grammar(operation)))
     if action == 'remove_knowledge' and catalog is not None and 'knowledge_targets' in catalog:
         from .tool_grounding import validate_catalog
         catalog = validate_catalog(catalog)

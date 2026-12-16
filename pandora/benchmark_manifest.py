@@ -21,7 +21,8 @@ import sys
 
 
 PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinking',
-    'agent_reasoning_budget', 'agent_reasoning_effort', 'agent_max_tokens', 'agent_temperature', 'agent_top_p',
+    'agent_reasoning_budget', 'agent_reasoning_effort', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget',
+    'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature', 'agent_top_p',
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
     'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',

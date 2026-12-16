@@ -50,8 +50,8 @@ MAX_STRUCTURED_RECEIPT = 512 * 1024
 MAX_RUNTIME_RECOVERY_BYTES = 64 * 1024**2
 # JSON can escape each input byte into six bytes; filenames need space too.
 MAX_EXPORT = 7 * MAX_WORKSPACE_BYTES
-DOCUMENT_OPERATIONS = frozenset({'document_build', 'document_inspect', 'document_render', 'document_calculate'})
-DOCUMENT_HELPERS = ('harley_documents.py', 'document_publications.py', 'document_spreadsheets.py')
+DOCUMENT_OPERATIONS = frozenset({'document_build', 'document_edit', 'document_inspect', 'document_render', 'document_calculate'})
+DOCUMENT_HELPERS = ('harley_documents.py', 'document_publications.py', 'document_spreadsheets.py', 'document_edits.py')
 DOCUMENT_FIXED_HELPERS = (*DOCUMENT_HELPERS, 'document_runner.py', 'document_office.py')
 
 
@@ -315,22 +315,20 @@ def text_page(content, request, *, read_chars=None, legacy_read_defaults=False):
         chosen = request.get('limit', 3000 if legacy_read_defaults else read_chars)
         limit = min(chosen, read_chars) if read_chars else (chosen or max(1, len(content)))
     else:
-        limit = request_limit('guide_read_chars', request.get('limit'), default=3000,
-                              maximum=24000 if request['operation'] == 'tool_help' else 5000)
+        limit = request_limit('guide_read_chars', request.get('limit'), maximum=24000)
         limit = max(1, len(content)) if limit is None else limit
     end = min(offset + limit, len(content))
     next_offset = end if end < len(content) else None
     parameters = {'operation': request['operation'], **({'path': request['path']} if 'path' in request else {}),
                   **({'id': request['id']} if request['operation'] == 'tool_help' else {}),
                   **({'topic': request['topic']} if request['operation'] == 'document_help' and 'topic' in request else {}),
-                  'offset': next_offset, 'limit': limit if (file_read and not legacy_read_defaults or
-                      not file_read and limit_mode('guide_read_chars') != 'default') else 5000}
+                  'offset': next_offset, 'limit': 5000 if file_read and legacy_read_defaults else limit}
     return {'content': content[offset:end], 'offset': offset, 'offset_unit': 'characters',
             'total_characters': len(content), 'next_offset': end if end < len(content) else None,
             'content_sha256': hashlib.sha256(content.encode('utf8')).hexdigest(),
             'page_parameter_units': {'offset': 'characters', 'limit': 'characters'},
             'source_kind': 'installed_guide_not_workspace_file' if request['operation'] in {'tool_help', 'blender_help', 'cad_help', 'document_help'} else 'workspace_text_file',
-            **({'page_limit': limit} if file_read or limit_mode('guide_read_chars') != 'default' else {}),
+            'page_limit': limit,
             'next_call': {'action': 'mini_task', 'parameters': parameters} if next_offset is not None else None}
 
 
@@ -905,8 +903,13 @@ class MiniTaskExecutor:
                               source_sha256=source_sha256(files[path]), code_executed=False,
                               artifact_created=False)
             elif operation == 'blender_api':
+                try:
+                    from .limits_policy import request_limit
+                except ImportError:
+                    from limits_policy import request_limit
+                page_limit = request_limit('guide_read_chars', params.get('limit'), maximum=24000)
                 page = self._blender_probe(request_id,
-                    [params['symbol'], str(params.get('offset', 0)), str(params.get('limit', 3000))], BLENDER_API_PREFIX)
+                    [params['symbol'], str(params.get('offset', 0)), json.dumps(page_limit)], BLENDER_API_PREFIX)
                 if (page.get('source') != 'pandora.installed_blender_api' or page.get('symbol') != params['symbol']
                         or page.get('offset') != params.get('offset', 0)
                         or page.get('user_code_executed') is not False or page.get('artifact_created') is not False
@@ -914,7 +917,8 @@ class MiniTaskExecutor:
                     raise RuntimeError('The fixed Blender API probe returned mismatched metadata.')
                 result.update(page, documentation_only=True, agent_selected=True, origin='agent_selected_blender_api')
                 result['next_call'] = ({'action': 'mini_task', 'parameters': {'operation': 'blender_api',
-                    'symbol': params['symbol'], 'offset': page['next_offset'], 'limit': 5000}}
+                    'symbol': params['symbol'], 'offset': page['next_offset'],
+                    **({'limit': page_limit} if page_limit is not None else {})}}
                     if page.get('next_offset') is not None else None)
             elif operation == 'cad_help':
                 guide = self.cad_guide.read_text('utf8')
@@ -924,15 +928,21 @@ class MiniTaskExecutor:
                 if params.get('offset', 0) == 0:
                     self._attach_cad_contract(result, request_id, origin='host_cad_help_contract')
             elif operation == 'cad_api':
+                try:
+                    from .limits_policy import request_limit
+                except ImportError:
+                    from limits_policy import request_limit
+                page_limit = request_limit('guide_read_chars', params.get('limit'), maximum=24000)
                 page = self._cad_probe(request_id,
-                    [params['symbol'], str(params.get('offset', 0)), str(params.get('limit', 3000))], CAD_API_PREFIX)
+                    [params['symbol'], str(params.get('offset', 0)), json.dumps(page_limit)], CAD_API_PREFIX)
                 if (page.get('source') != 'pandora.installed_cad_api' or page.get('symbol') != params['symbol']
                         or page.get('offset') != params.get('offset', 0)
                         or page.get('user_code_executed') is not False or page.get('artifact_created') is not False):
                     raise RuntimeError('The fixed CAD API probe returned mismatched metadata.')
                 result.update(page, documentation_only=True, agent_selected=True, origin='agent_selected_cad_api')
                 result['next_call'] = ({'action': 'mini_task', 'parameters': {'operation': 'cad_api',
-                    'symbol': params['symbol'], 'offset': page['next_offset'], 'limit': 5000}}
+                    'symbol': params['symbol'], 'offset': page['next_offset'],
+                    **({'limit': page_limit} if page_limit is not None else {})}}
                     if page.get('next_offset') is not None else None)
             elif operation in {'read', 'read_lines'}:
                 result.update(workspace_file_location('work', path))
@@ -1189,7 +1199,8 @@ class MiniTaskExecutor:
             raise RuntimeError('The isolated document runtime is unavailable')
         operation, path = params['operation'], params['path']
         inputs, expected, output = {}, [], params.get('output')
-        if operation == 'document_build':
+        edited_source = None
+        if operation in {'document_build', 'document_edit'}:
             if path not in files:
                 raise FileNotFoundError('No saved document specification at /work/' + path)
             specification = json.loads(files[path])
@@ -1203,6 +1214,15 @@ class MiniTaskExecutor:
             inputs = {path: files[path]}
             before = {'area': 'work', 'path': path, 'sha256': source_sha256(files[path]),
                       'bytes': len(files[path].encode('utf8'))}
+            if operation == 'document_edit':
+                original = specification.get('source')
+                if isinstance(original, str) and original.startswith('/data/'):
+                    original = original[6:]
+                original = relative_path(original)
+                observed = self._inspect_artifact(directory, {'path': original})
+                edited_source = {key: observed[key] for key in ('path', 'sha256', 'bytes')}
+                if specification.get('source_sha256') != edited_source['sha256']:
+                    raise ValueError('Document source revision changed; inspect before editing')
         else:
             observed = self._inspect_artifact(directory, {'path': path})
             before = {key: observed[key] for key in ('path', 'sha256', 'bytes')}
@@ -1229,7 +1249,12 @@ class MiniTaskExecutor:
             if observed['sha256'] != asset.get('sha256') or observed['bytes'] != asset.get('bytes'):
                 raise RuntimeError('Document source asset differs from the captured bytes')
             source_assets.append({'area': 'data', 'path': asset['path'], 'sha256': observed['sha256'], 'bytes': observed['bytes']})
-        if operation != 'document_build':
+        if operation == 'document_edit':
+            if checked.get('edited_source') != edited_source:
+                raise RuntimeError('Document edit source differs from the inspected revision')
+            if self._inspect_artifact(directory, {'path': edited_source['path']})['sha256'] != edited_source['sha256']:
+                raise RuntimeError('Original document changed during editing')
+        elif operation != 'document_build':
             if self._inspect_artifact(directory, {'path': path})['sha256'] != before['sha256']:
                 raise RuntimeError('Source document changed during execution')
         if operation != 'document_inspect' and checked.get('output') != output:
@@ -1269,12 +1294,12 @@ class MiniTaskExecutor:
             recorded = json.loads(target.read_text('utf8'))
             if (not isinstance(recorded, dict) or recorded.get('artifacts') != declared[:-1]
                     or any(recorded.get(key) != checked.get(key) for key in
-                           ('source', 'operation', 'path', 'source_sha256', 'output', 'source_assets'))):
+                           ('source', 'operation', 'path', 'source_sha256', 'output', 'source_assets', 'edited_source'))):
                 raise RuntimeError('Saved document manifest differs from the fixed runner receipt')
         # A fresh read-only process reads the actual persisted document. This
         # rejects forged/misleading manifest inspection summaries and exercises
         # the document parser independently of the build/conversion process.
-        readback_path = (output if operation in {'document_build', 'document_calculate'} else
+        readback_path = (output if operation in {'document_build', 'document_edit', 'document_calculate'} else
                          output + '/document.pdf' if operation == 'document_render' and not path.lower().endswith('.pdf') else path)
         readback_params = {'operation': 'document_inspect', 'path': readback_path,
                            'offset': params.get('offset', 0), 'limit': params.get('limit', 20)}
@@ -1286,7 +1311,7 @@ class MiniTaskExecutor:
                 receipt_prefix='PANDORA_DOCUMENT=')
             readback = self._document_record(readback_run, readback_params)
         actual = self._inspect_artifact(directory, {'path': readback_path})
-        expected_hash = before['sha256'] if readback_path == path and operation != 'document_build' else next(
+        expected_hash = before['sha256'] if readback_path == path and operation not in {'document_build', 'document_edit'} else next(
             row['sha256'] for row in outputs if row['path'] == readback_path)
         if (actual['sha256'] != expected_hash or readback.get('source_sha256') != expected_hash
                 or readback.get('reopened') is not True or not isinstance(readback.get('inspection'), dict)
@@ -1309,7 +1334,7 @@ class MiniTaskExecutor:
             checked.update(calculation)
         return {'document_tool': checked, 'execution_started': True, 'exit_code': 0,
                 'execution_scope': 'offline_sandbox_documents', 'source_sha256': before['sha256'],
-                'outputs': outputs, 'evidence': [before, *source_assets, *outputs], 'reopened': True,
+                'outputs': outputs, 'evidence': [before, *([dict(edited_source, area='data')] if edited_source else []), *source_assets, *outputs], 'reopened': True,
                 'inspection': readback['inspection'], 'correctness_verified': False,
                 **calculation,
                 'visual_review_performed': False, 'next_offset': checked.get('next_offset',

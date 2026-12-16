@@ -5,6 +5,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QTabWidget,
                             QVBoxLayout, QWidget)
 from .settings_sections import SettingsSections
+from .profile_restore_ui import RestoreChecklist
 
 
 class SettingsWorkspace(QWidget):
@@ -47,29 +48,29 @@ class SettingsWorkspace(QWidget):
 
         activity = self.categories['activity']
         self.import_review_card, review = self._card('Imported agent · review before resuming')
+        self.import_review_checklist = RestoreChecklist()
+        review.addWidget(self.import_review_checklist)
         self.import_review_message = QLabel()
         self.import_review_message.setTextFormat(Qt.TextFormat.PlainText)
         self.import_review_message.setWordWrap(True)
         review.addWidget(self.import_review_message)
-        review_actions = QHBoxLayout()
         self.review_import_connections = QPushButton('Review connections')
         self.review_import_connections.setToolTip('Open web, email and connection permissions. Navigation grants no access.')
         self.review_import_connections.clicked.connect(lambda: self.show_category('connections'))
-        review_actions.addWidget(self.review_import_connections)
+        self.import_review_checklist.add_action('connections', self.review_import_connections)
         self.review_import_models = QPushButton('Review model')
         self.review_import_models.setToolTip('Open Agent Config to check the reasoner and its hardware. Settings are preserved until saved.')
         self.review_import_models.clicked.connect(lambda: self.location_requested.emit('agent'))
-        review_actions.addWidget(self.review_import_models)
+        self.import_review_checklist.add_action('model', self.review_import_models)
         self.review_import_profiles = QPushButton('Manage agents…')
         self.review_import_profiles.clicked.connect(self.profiles_requested.emit)
-        review_actions.addWidget(self.review_import_profiles)
-        review_actions.addStretch()
+        self.review_import_profiles.setToolTip('Open the profile manager to review sandbox setup. The current profile must be closed before setup.')
+        self.import_review_checklist.add_action('sandbox', self.review_import_profiles)
         self.resume_imported_work = QPushButton('Resume saved work…')
         self.resume_imported_work.setObjectName('primary')
         self.resume_imported_work.setToolTip('After confirmation, remove only the import pause. No browser, email, autonomous decision or Activity permission is enabled. Existing Activity settings determine whether background work can run.')
         self.resume_imported_work.clicked.connect(self.resume_imported_work_requested.emit)
-        review_actions.addWidget(self.resume_imported_work)
-        review.addLayout(review_actions)
+        self.import_review_checklist.add_action('activity', self.resume_imported_work)
         activity.add_card(self.import_review_card)
         self.import_review_card.hide()
         activity.add_card(reflection.policy)
@@ -142,6 +143,9 @@ class SettingsWorkspace(QWidget):
     def set_import_review(self, state):
         self.import_review_card.setVisible(bool(state.get('required')))
         self.import_review_message.setText(str(state.get('message', '')))
+        self.import_review_checklist.set_state(imported=bool(state.get('imported')),
+            sandbox_state=state.get('sandbox_state', 'unknown'), current=True,
+            sandbox_verified=state.get('sandbox_verified'))
         self.resume_imported_work.setEnabled(bool(state.get('can_resume')))
         self.review_import_profiles.setVisible(not bool(state.get('can_resume')))
 

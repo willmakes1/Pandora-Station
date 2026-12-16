@@ -4,7 +4,9 @@ param(
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_-]{0,63}$')][string]$DistroName = '',
     [ValidateRange(1,372)][int]$WorkDiskGiB = 32,
     [string]$PayloadRoot = '',
-    [switch]$Resume
+    [switch]$Resume,
+    [switch]$ProjectRuntimes,
+    [switch]$ProjectEditor
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -158,7 +160,10 @@ try { $inputFile.CopyTo($proc.StandardInput.BaseStream) } finally { $inputFile.D
 $proc.WaitForExit()
 if ($proc.ExitCode -ne 0) { throw 'Workspace source transfer failed.' }
 Write-SetupProgress 'Installing Blender, CAD, document and workspace dependencies.'
-Invoke-Guest @('/bin/bash','/var/lib/pandora-install/source/workspace/provision.sh',([string]$WorkDiskGiB),([string]$receipt.instance_id))
+$projectComponents = ''
+if ($ProjectRuntimes) { $projectComponents = 'all' }
+if ($ProjectEditor) { $projectComponents = 'all,editor' }
+Invoke-Guest @('/bin/bash','/var/lib/pandora-install/source/workspace/provision.sh',([string]$WorkDiskGiB),([string]$receipt.instance_id),'wsl2',$projectComponents)
 # Terminate only the newly installed distro so its no-interop/no-host-mount
 # settings take effect before validating the actual executor.
 Write-SetupProgress 'Applying isolation settings to the newly installed workspace.'

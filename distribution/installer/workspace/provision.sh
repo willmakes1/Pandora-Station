@@ -5,6 +5,7 @@ umask 022
 disk_gib=${1:?work disk GiB required}
 instance=${2:?installer instance UUID required}
 backend=${3:-wsl2}
+project_components=${4:-}
 [[ "$backend" = wsl2 || "$backend" = lima ]]
 [[ "$disk_gib" =~ ^[0-9]+$ ]] && (( disk_gib >= 1 && disk_gib <= 372 ))
 [[ "$instance" =~ ^[0-9a-fA-F-]{36}$ ]]
@@ -73,6 +74,12 @@ install -d -m 0700 -o miniharley -g miniharley /var/lib/mini-harley
 install -d -m 0750 -o miniharley -g miniharley /var/lib/pandora-install/checks
 source_root=/var/lib/pandora-install/source
 /bin/bash "$source_root/pandora/install_document_runtime.sh"
+# Coding/game runtimes are an explicit optional bundle. Plain workspace setup
+# carries the helper but avoids downloading an editor or engine unnecessarily.
+if [ -n "$project_components" ]; then
+    /usr/bin/python3 -I "$source_root/pandora/install_project_runtime.py" \
+        --components "$project_components" --instance "$instance"
+fi
 find "$source_root/pandora" -maxdepth 1 -type f \( -name '*.py' -o -name '*.md' \) \
     -exec install -o root -g root -m 0444 '{}' /opt/mini-harley/ \;
 install -o root -g root -m 0555 "$source_root/workspace/local_workspace_entry.sh" /opt/mini-harley/local_workspace_entry.sh

@@ -266,7 +266,7 @@ def _evidence(value, memory, data_root):
 
 def _candidate(value):
     _fields(value, {'id', 'title'}, {'contract_type', 'outcome', 'eligibility', 'skip_reason', 'price', 'rules',
-                                  'fee_per_contract', 'fee_assumptions', 'metadata', 'forecast_context', 'cost_id'})
+                                  'fee_per_contract', 'fee_assumptions', 'metadata', 'forecast_context', 'cost_id', 'review'})
     result = deepcopy(value)
     _id(result['id']); _text(result['title'], 'Candidate title')
     if 'cost_id' in result:
@@ -290,6 +290,9 @@ def _candidate(value):
     for field in ('metadata', 'forecast_context'):
         if field in result and not isinstance(result[field], dict):
             raise ValueError(f'Candidate {field} must be a JSON object.')
+    if 'review' in result:
+        from .research_status import validate_review
+        result['review'] = validate_review(result['review'])
     return result
 
 
@@ -345,6 +348,19 @@ def _assessment(value, state):
 def _freshness(state, row, now, *, memory=None, data_root=None, max_age=None, check_library=True, max_price_age=None):
     reasons = []
     value = row['payload']
+    metadata = value.get('metadata') or {}
+    source_id = metadata.get('source_evidence_id')
+    if isinstance(source_id, str) and metadata.get('source_sha256'):
+        source = _latest(state, 'evidence', source_id)
+        if source is None:
+            reasons.append('missing_source_evidence:' + source_id)
+        elif source['payload'].get('source_sha256') != metadata['source_sha256']:
+            reasons.append('source_binding_changed:' + source_id)
+    if value.get('analysis_type') == 'screen':
+        from .research_screen_validity import screen_time_validity
+        validity = screen_time_validity(value, now)
+        if validity.get('stale'):
+            reasons.append(validity.get('reason') or 'time_boundary_crossed')
     if value.get('policy', {}).get('method') in {METHOD, QUANTITY_METHOD}:
         max_age = value['policy']['max_evidence_age_seconds']
         max_price_age = value['policy']['max_price_age_seconds']
@@ -582,7 +598,8 @@ def capture_research_records(task_id, expected_revision, evidence, candidates, *
     """Atomically capture observed sources and new candidate inventory.
 
     Existing candidate decisions, prices, and assessments are never replaced by
-    discovery. Refreshing their selected quotes remains an explicit upsert.
+    discovery. Only exact uniquely matched source bindings can refresh; authored
+    claim dependencies keep their previous pins. Quote changes need explicit upsert.
     The public market adapter supplies observed data; this helper does no I/O
     beyond the same canonical storage and derived graph used by other modes.
     """
@@ -608,7 +625,9 @@ def capture_research_records(task_id, expected_revision, evidence, candidates, *
         state = _load(path)
         if type(expected_revision) is not int or expected_revision != state['revision']:
             raise ValueError('Research revision changed; supply current expected_revision.')
-        changed_evidence, created, existing = 0, 0, 0
+        changed_evidence, created, existing, refreshed = 0, 0, 0, 0
+        refresh_skipped = {}
+        source_cache = {}
         for record in evidence:
             checked()
             value = _evidence(record, memory, data_root)
@@ -618,16 +637,27 @@ def capture_research_records(task_id, expected_revision, evidence, candidates, *
         for record in candidates:
             checked()
             value = _candidate(record)
-            if _latest(state, 'candidates', value['id']) is not None:
+            previous = _latest(state, 'candidates', value['id'])
+            if previous is not None:
                 existing += 1
+                from .research_provenance import refresh_candidate_binding
+                updated, status = refresh_candidate_binding(state, previous['payload'], value, source_cache=source_cache)
+                if updated is not None:
+                    _append(state, 'candidates', updated, deepcopy(previous['dependencies']), current.isoformat())
+                    refreshed += 1
+                elif status != 'unchanged':
+                    refresh_skipped[status] = refresh_skipped.get(status, 0) + 1
                 continue
+            from .research_provenance import preserve_candidate_provenance
+            value = preserve_candidate_provenance(state, value, source_cache=source_cache)
             _append(state, 'candidates', value, _candidate_dependencies(value, state), current.isoformat())
             created += 1
         state['revision'] += 1
         state['updated_at'] = current.isoformat()
         _save(path, state, budget=budget, check=checked)
         result = dict(_receipt(state), captured_evidence_count=len(evidence), updated_evidence_count=changed_evidence,
-                      created_candidate_count=created, existing_candidate_count=existing)
+                      created_candidate_count=created, existing_candidate_count=existing,
+                      refreshed_candidate_count=refreshed, source_refresh_skipped=refresh_skipped)
     result.update(_project(memory, state, path))
     return result
 
@@ -655,13 +685,18 @@ def research_request_schema():
                    library_ref={'type': 'string', 'description': 'library:source|card|evidence:record[:revision]; host pins revision/hash.'},
                    metadata={'type': 'object'})
     evidence['anyOf'] = [{'required': ['library_ref']}, {'required': ['content', 'source_url']}, {'required': ['content', 'locator']}]
+    from .research_status import review_schema
     candidate = obj(('id', 'title'), id=ident, title=text, contract_type=text,
                     outcome=dict(text, description='Explicit yes/no selection for binary_contract_ev_v1; otherwise unsupported.'),
                     eligibility=dict(text, description='Only explicit eligible is rankable; unknown/ineligible are skipped.'),
                     skip_reason=text, price=obj(('value', 'evidence_id', 'observed_at'), value=number, evidence_id=ident, observed_at=timestamp),
                     rules=obj(('evidence_ids',), evidence_ids=references, summary=text), fee_per_contract=number,
-                    fee_assumptions=text, cost_id=dict(ident, description='Saved complete cost analysis ID for binary_quantity_ev_v2.'), metadata={'type': 'object'},
+                    fee_assumptions=text, cost_id=dict(ident, description='Saved complete cost analysis ID for binary_quantity_ev_v2.'),
+                    metadata={'type': 'object', 'description': 'Omitted source binding is preserved on updates. Rebinding requires source_evidence_id, source_locator and any existing source_sha256 pin together. Optional source_identity={namespace,pointer,value} declares an exact stable source item key (pointer relative to that object); source refresh follows it only when uniquely matched, retaining authored claims and their old evidence pins.'},
                     forecast_context={'type': 'object', 'description': 'Additional stable event facts that invalidate a forecast when changed; volatile quote metadata belongs in metadata.'})
+    candidate['properties']['review'] = review_schema()
+    candidate_patch = deepcopy(candidate)
+    candidate_patch['required'] = ['id']
     assessed = obj(('id', 'candidate_id', 'probability', 'probability_low', 'probability_high', 'rationale',
                     'evidence_ids', 'assumptions', 'uncertainties'), id=ident, candidate_id=ident,
                    status={'const': 'assessed'}, probability=dict(number, description='Author-supplied YES probability in [0,1].'),
@@ -688,10 +723,15 @@ def research_request_schema():
          separate_workspace={'type': 'boolean', 'default': False,
              'description': 'Default resumes this task’s saved workspace, even if a different name is proposed. True explicitly creates a separate dataset, keeping the previous data.'})
     mode('upsert', ('task_id', 'kind', 'records', 'expected_revision'), task_id=ident, expected_revision=revision,
-         kind={'enum': ['evidence', 'candidates']}, records=records({'anyOf': [evidence, candidate]}))
+         kind={'enum': ['evidence', 'candidates']}, records=records({'anyOf': [evidence, candidate_patch]}),
+         update_mode={'enum': ['replace', 'merge'], 'default': 'replace',
+                      'description': 'Candidate updates: merge preserves omitted fields and metadata keys; replace intentionally replaces authored fields while retaining source binding. Evidence supports replace only. Use merge for partial progress/review updates; null is not deletion.'})
     variants[-1]['allOf'] = [
-        {'if': {'properties': {'kind': {'const': 'evidence'}}}, 'then': {'properties': {'records': records(evidence)}}},
-        {'if': {'properties': {'kind': {'const': 'candidates'}}}, 'then': {'properties': {'records': records(candidate)}}}]
+        {'if': {'properties': {'kind': {'const': 'evidence'}}}, 'then': {'properties': {'records': records(evidence), 'update_mode': {'const': 'replace'}}}},
+        {'if': {'properties': {'kind': {'const': 'candidates'}}}, 'then': {
+            'if': {'required': ['update_mode'], 'properties': {'update_mode': {'const': 'merge'}}},
+            'then': {'properties': {'records': records(candidate_patch)}},
+            'else': {'properties': {'records': records(candidate)}}}}]
     mode('assess', ('task_id', 'records', 'expected_revision'), task_id=ident, expected_revision=revision,
          records=records({'anyOf': [assessed, skipped]}))
     mode('rank', ('task_id', 'id', 'policy', 'expected_revision'), task_id=ident, id=ident,
@@ -733,7 +773,9 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
     """Execute a task operation. Mutations require task expected_revision.
 
     create uses task={id,title,scope?,expected_count?,metadata?}. upsert accepts
-    kind=candidates|evidence and records. assess accepts assessment records. rank
+    kind=candidates|evidence and records. Candidate update_mode=merge preserves
+    omitted authored fields; default replace keeps the existing replacement contract.
+    assess accepts assessment records. rank
     accepts id and explicit policy. read lists workspaces when task_id is absent,
     or pages records by kind; read with id returns one version (large records
     use explicit content_offset/content_limit JSON pages). verify/publish
@@ -758,7 +800,7 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
     mode = request.get('mode')
     from .research_analytics import BUILDERS
     common = {'mode', 'task_id'}
-    allowed = {'create': {'task', 'expected_revision', 'separate_workspace'}, 'upsert': {'kind', 'records', 'expected_revision'},
+    allowed = {'create': {'task', 'expected_revision', 'separate_workspace'}, 'upsert': {'kind', 'records', 'expected_revision', 'update_mode'},
                'assess': {'records', 'expected_revision'}, 'rank': {'id', 'policy', 'expected_revision', 'offset', 'limit'},
                'read': {'kind', 'id', 'revision', 'offset', 'limit', 'content_offset', 'content_limit', 'view', 'expected_revision', 'columns', 'budget_chars'}, 'verify': {'id', 'kind'},
                'publish': {'id'}, 'context': {'query', 'focus', 'known', 'offset', 'limit', 'budget_chars', 'expected_revision'}}
@@ -838,7 +880,10 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 row = revisions[number - 1]
                 if request.get('view') == 'summary':
                     from .research_analytics import result_page
-                    return result_page(state, row, offset=request.get('offset', 0), limit=request.get('limit', 20))
+                    page = result_page(state, row, offset=request.get('offset', 0), limit=request.get('limit', 20))
+                    stale = _freshness(state, row, current, memory=memory, data_root=data_root)
+                    page.update(stale=bool(stale), stale_reasons=stale)
+                    return page
                 encoded = _json(row)
                 offset = request.get('content_offset', 0)
                 limit = read_budget(request, 'content_limit', record_page_schema())
@@ -873,10 +918,13 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
             kind = request.get('kind') if mode == 'upsert' else 'assessments'
             if kind not in {'evidence', 'candidates', 'assessments'} or mode == 'upsert' and kind == 'assessments':
                 raise ValueError('Upsert supports candidates/evidence; use assess for assessments.')
+            update_mode = request.get('update_mode', 'replace')
+            if update_mode not in {'replace', 'merge'} or update_mode == 'merge' and kind != 'candidates':
+                raise ValueError('update_mode=merge is supported only for candidate updates.')
             records = request.get('records')
             if not isinstance(records, list) or not 1 <= len(records) <= MAX_RECORDS:
                 raise ValueError('Provide 1–2000 research records.')
-            seen = set()
+            seen, source_cache = set(), {}
             for record in records:
                 checked()
                 if not isinstance(record, dict) or record.get('id') in seen:
@@ -885,11 +933,36 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 if kind == 'evidence':
                     value, dependencies = _evidence(record, memory, data_root), []
                 elif kind == 'candidates':
-                    value = _candidate(record)
+                    previous = _latest(state, kind, record['id'])
+                    incoming = deepcopy(record)
+                    if update_mode == 'merge' and previous is not None:
+                        incoming.setdefault('title', previous['payload']['title'])
+                    value = _candidate(incoming)
+                    from .research_provenance import preserve_candidate_provenance, merge_candidate_update
+                    value = preserve_candidate_provenance(state, value, previous['payload'] if previous else None,
+                                                          source_cache=source_cache)
+                    if update_mode == 'merge':
+                        value = merge_candidate_update(previous['payload'] if previous else None, value)
                     dependencies = _candidate_dependencies(value, state)
+                    if update_mode == 'merge' and previous is not None:
+                        # A partial progress update does not reaffirm old price,
+                        # rules or cost claims against a newly fetched source.
+                        retained = set()
+                        old = previous['payload']
+                        if 'price' not in record and old.get('price'):
+                            retained.add(('evidence', old['price']['evidence_id']))
+                        if 'rules' not in record:
+                            retained.update(('evidence', item) for item in old.get('rules', {}).get('evidence_ids', []))
+                        if 'cost_id' not in record and old.get('cost_id'):
+                            retained.add(('analyses', old['cost_id']))
+                        old_pins = [deepcopy(pin) for pin in previous['dependencies'] if (pin['kind'], pin['id']) in retained]
+                        dependencies = [pin for pin in dependencies if (pin['kind'], pin['id']) not in retained] + old_pins
                 else:
                     value, dependencies = _assessment(record, state)
                 _append(state, kind, value, dependencies, current.isoformat())
+            if kind == 'evidence':
+                from .research_provenance import refresh_evidence_bindings
+                source_refresh = refresh_evidence_bindings(state, seen, current.isoformat(), check=checked)
         if mode == 'rank':
             value, dependencies = _calculate(state, _policy(request.get('policy')), current, memory, data_root)
             value['id'] = _id(request.get('id'))
@@ -952,6 +1025,8 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
         state['updated_at'] = current.isoformat()
         _save(path, state, budget=budget, check=checked)
         result = _receipt(state)
+        if mode == 'upsert' and kind == 'evidence':
+            result.update(source_refresh)
         if mode in BUILDERS:
             if kind == 'analyses':
                 from .research_analytics import result_page

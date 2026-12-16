@@ -148,6 +148,11 @@ def inspection_outcome(call, observed, *, visible_complete=True):
     if params.get('view') == 'records':
         result.update(view='records', scope='selected_json_records')
         result['record_values_complete'] = visible_complete and observed.get('omitted_values') is not True
+        # End of the row selection and completeness of its values are separate.
+        # A later page is not the whole source, even when that page is lossless.
+        for key in ('page_exhausted', 'page_values_complete'):
+            if visible_complete and type(observed.get(key)) is bool:
+                result[key] = observed[key]
         for key in ('total_rows', 'selected_kind', 'omitted_values', 'document_sha256', 'sha256'):
             if key in observed: result[key] = observed[key]
         if 'fields' in params: result['fields'] = params['fields']

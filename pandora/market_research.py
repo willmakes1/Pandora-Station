@@ -15,6 +15,7 @@ never filled with estimates. No model or credential access occurs. Only explicit
 capture mode saves observations into an existing task research workspace. Exact
 public requests can reuse full owned source snapshots within a disclosed TTL.
 """
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import http.client
 import json
@@ -27,11 +28,19 @@ PUBLIC_BASE = 'https://gateway.polymarket.us'
 SCHEMA_VERSION = 1
 MAX_MARKETS = 100
 MAX_DEPTH = 100
-MAX_RAW_CHARACTERS = 5000
+MAX_RAW_CHARACTERS = 16000
 CACHE_TTL_SECONDS = {'markets': 60, 'detail': 30, 'book': 5}
 _SLUG = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,255}')
 _HASH = re.compile(r'[a-f0-9]{64}')
 _DECIMAL = re.compile(r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
+_DATE_TIME = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)')
+_ORDER_FIELDS = ('createdAt', 'endDate', 'updatedAt')
+
+
+def raw_page_schema():
+    from .limits_policy import page_limit_schema
+    return page_limit_schema('web_json_page_chars', maximum=MAX_RAW_CHARACTERS,
+                             description='Raw source text page; shares the Web data page setting. Smaller explicit pages remain available.')
 
 
 class MarketSourceError(ValueError):
@@ -47,6 +56,13 @@ def _market_data_fields():
                 'offset': {'type': 'integer', 'minimum': 0, 'maximum': 2147483647},
                 'active': {'type': 'boolean'}, 'closed': {'type': 'boolean'},
                 'archived': {'type': 'boolean'},
+                'endDateMin': {'type': 'string', 'format': 'date-time',
+                               'description': 'Minimum source endDate, with timezone. End date is not a verified settlement deadline.'},
+                'endDateMax': {'type': 'string', 'format': 'date-time',
+                               'description': 'Maximum source endDate, with timezone. Check contract event and settlement terms separately.'},
+                'orderBy': {'type': 'array', 'minItems': 1, 'maxItems': len(_ORDER_FIELDS),
+                            'uniqueItems': True, 'items': {'type': 'string', 'enum': list(_ORDER_FIELDS)}},
+                'orderDirection': {'type': 'string', 'enum': ['asc', 'desc']},
                 'categories': {'type': 'array', 'minItems': 1, 'maxItems': 8,
                                'items': {'type': 'string', 'minLength': 1, 'maxLength': 80}},
                 'slug': {'type': 'string', 'pattern': _SLUG.pattern},
@@ -55,10 +71,11 @@ def _market_data_fields():
                 'include_raw': {'type': 'boolean'},
                 'refresh': {'type': 'boolean', 'description': 'Fetch this exact page again; bypass saved source reuse.'},
                 'raw_offset': {'type': 'integer', 'minimum': 0, 'maximum': public_web.MAX_RESPONSE_BYTES},
-                'raw_limit': {'type': 'integer', 'minimum': 1, 'maximum': MAX_RAW_CHARACTERS},
+                'raw_limit': raw_page_schema(),
                 'expected_source_sha256': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}},
             'description': ('Read one bounded Polymarket US public API v1 page. markets defaults: '
-                            'limit=100, offset=0, active=true, closed=false, archived=false. '
+                            'limit=100, offset=0, active=true, closed=false, archived=false, orderBy=[createdAt], orderDirection=asc. '
+                            'Use endDateMin/endDateMax and orderBy=[endDate] for near-term discovery; verify returned dates locally. '
                             'detail requires exactly one slug/market_id; book requires slug. '
                             'depth is for book only. Raw source is opt-in and character-paged; '
                             'expected_source_sha256 pins a saved source when available, otherwise rejects a changed source. '
@@ -71,7 +88,8 @@ def _market_data_schemas():
     shared = _market_data_fields()
     common = {'include_raw', 'raw_offset', 'raw_limit', 'expected_source_sha256', 'refresh'}
     variants = []
-    for mode, fields in (('markets', {'limit', 'offset', 'active', 'closed', 'archived', 'categories'}),
+    for mode, fields in (('markets', {'limit', 'offset', 'active', 'closed', 'archived', 'categories',
+                                    'endDateMin', 'endDateMax', 'orderBy', 'orderDirection'}),
                          ('detail', {'slug', 'market_id'}), ('book', {'slug', 'depth'})):
         properties = {key: value for key, value in shared['properties'].items() if key in common | fields}
         properties['mode'] = {'const': mode}
@@ -110,6 +128,15 @@ def _integer(request, name, default, low, high):
     return value
 
 
+def _end_date(value, field):
+    if not isinstance(value, str) or not _DATE_TIME.fullmatch(value):
+        raise ValueError(field + ' must be an ISO 8601 timestamp with a timezone')
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError as exc:
+        raise ValueError(field + ' must be a valid timestamp with a timezone') from exc
+
+
 def _request(request):
     if not isinstance(request, dict):
         raise ValueError('market_research payload must be a JSON object')
@@ -117,7 +144,8 @@ def _request(request):
     if not isinstance(mode, str) or mode not in {'markets', 'detail', 'book'}:
         raise ValueError('mode must be markets, detail or book')
     allowed = {'mode', 'include_raw', 'raw_offset', 'raw_limit', 'expected_source_sha256', 'refresh'}
-    allowed |= {'markets': {'limit', 'offset', 'active', 'closed', 'archived', 'categories'},
+    allowed |= {'markets': {'limit', 'offset', 'active', 'closed', 'archived', 'categories',
+                           'endDateMin', 'endDateMax', 'orderBy', 'orderDirection'},
                 'detail': {'slug', 'market_id'}, 'book': {'slug', 'depth'}}[mode]
     if set(request) - allowed:
         raise ValueError('Unsupported fields for this market mode: ' + ', '.join(sorted(set(request) - allowed)))
@@ -132,12 +160,23 @@ def _request(request):
         raise ValueError('expected_source_sha256 must be a lowercase SHA256 hash')
     if params.get('include_raw'):
         params['raw_offset'] = _integer(params, 'raw_offset', 0, 0, public_web.MAX_RESPONSE_BYTES)
-        params['raw_limit'] = _integer(params, 'raw_limit', MAX_RAW_CHARACTERS, 1, MAX_RAW_CHARACTERS)
+        from .research_read_limits import read_budget
+        params['raw_limit'] = read_budget(params, 'raw_limit', raw_page_schema())
     if mode == 'markets':
         params['limit'] = _integer(params, 'limit', 100, 1, MAX_MARKETS)
         params['offset'] = _integer(params, 'offset', 0, 0, 2147483647)
         for field, default in (('active', True), ('closed', False), ('archived', False)):
             params.setdefault(field, default)
+        dates = {field: _end_date(params[field], field) for field in ('endDateMin', 'endDateMax') if field in params}
+        if len(dates) == 2 and dates['endDateMin'] > dates['endDateMax']:
+            raise ValueError('endDateMin must not be later than endDateMax')
+        ordering = params.setdefault('orderBy', ['createdAt'])
+        if (not isinstance(ordering, list) or not 1 <= len(ordering) <= len(_ORDER_FIELDS)
+                or any(not isinstance(field, str) or field not in _ORDER_FIELDS for field in ordering)
+                or len(set(ordering)) != len(ordering)):
+            raise ValueError('orderBy must be a unique list of createdAt, endDate or updatedAt fields')
+        if params.setdefault('orderDirection', 'asc') not in ('asc', 'desc'):
+            raise ValueError('orderDirection must be asc or desc')
         if 'categories' in params:
             categories = params['categories']
             if (not isinstance(categories, list) or not 1 <= len(categories) <= 8
@@ -162,8 +201,10 @@ def _request(request):
 def _source_url(params):
     if params['mode'] == 'markets':
         query = [(key, str(params[key]).lower()) for key in ('limit', 'offset', 'active', 'closed', 'archived')]
-        query += [('orderBy', 'createdAt'), ('orderDirection', 'asc')]
+        query += [('orderBy', value) for value in params['orderBy']]
+        query += [('orderDirection', params['orderDirection'])]
         query += [('categories', value) for value in params.get('categories', [])]
+        query += [(key, params[key]) for key in ('endDateMin', 'endDateMax') if key in params]
         return PUBLIC_BASE + '/v1/markets?' + urlencode(query)
     if params['mode'] == 'book':
         return PUBLIC_BASE + '/v1/markets/' + params['slug'] + '/book'
@@ -184,12 +225,15 @@ def _nonfinite(value):
     raise MarketSourceError('Source JSON contains a non-finite number')
 
 
-def _text(value, field, notes, maximum=600):
+def _text(value, field, notes, maximum=None):
     if value is None:
         return None
     if not isinstance(value, str):
         raise MarketSourceError('Source field ' + field + ' must be text')
-    if len(value) > maximum:
+    if maximum is None:
+        from .limits_policy import limit_value
+        maximum = limit_value('source_field_chars')
+    if maximum is not None and len(value) > maximum:
         notes.append(field + ': truncated; inspect raw source for complete content')
     return value[:maximum]
 
@@ -254,10 +298,12 @@ def _market(row, provenance, *, detail=False):
             raise MarketSourceError('Source market side is not an object')
         outcomes.append({'id': _identity(side.get('id'), 'marketSides.id'),
                          'identifier': _identity(side.get('identifier'), 'marketSides.identifier'),
-                         'description': _text(side.get('description'), 'marketSides.description', notes, 200),
+                         'description': _text(side.get('description'), 'marketSides.description', notes),
                          'long': _boolean(side.get('long'), 'marketSides.long'),
                          'price': _decimal(side.get('price'), 'marketSides.price', nonnegative=True),
                          'quote': _amount(side.get('quote'), 'marketSides.quote', notes)})
+        if 'tradable' in side:
+            outcomes[-1]['tradable'] = _boolean(side['tradable'], 'marketSides.tradable')
     result = {'id': identifier, 'slug': slug,
               'title': _text(row.get('title', row.get('question')), 'title', notes),
               'question': _text(row.get('question'), 'question', notes),
@@ -283,14 +329,17 @@ def _market(row, provenance, *, detail=False):
     for source, target in (('oneDayPriceChange', 'price_change_1d'), ('oneWeekPriceChange', 'price_change_7d')):
         if source in row:
             result['statistics'][target] = _decimal(row[source], source)
-    if detail:
-        result['rules'] = {'description': _text(row.get('description'), 'description', notes, 4000),
-                           'disclaimer': _text(row.get('rulesDisclaimer'), 'rulesDisclaimer', notes, 2000),
-                           'complete': False, 'source_id': provenance['id']}
-        result['fee_coefficient'] = _decimal(row.get('feeCoefficient'), 'feeCoefficient', nonnegative=True)
-        result['minimum_trade_quantity'] = _decimal(row.get('minimumTradeQty'), 'minimumTradeQty', nonnegative=True)
-        result['price_tick_size'] = _decimal(row.get('orderPriceMinTickSize'), 'orderPriceMinTickSize', nonnegative=True)
-        result['fee_note'] = 'Source coefficient only; no fee schedule or per-contract cost has been inferred.'
+    # Listings already carry these fields. Retain them for screening without
+    # requiring a detail fetch, while keeping missing values unknown. Explicit
+    # marketSides above are the price mapping; outcomes/outcomePrices can disagree.
+    result['rules'] = {'description': _text(row.get('description'), 'description', notes),
+                       'disclaimer': _text(row.get('rulesDisclaimer'), 'rulesDisclaimer', notes),
+                       'contract_terms_url': _text(row.get('contractTermsUrl'), 'contractTermsUrl', notes),
+                       'complete': False, 'source_id': provenance['id']}
+    result['fee_coefficient'] = _decimal(row.get('feeCoefficient'), 'feeCoefficient', nonnegative=True)
+    result['minimum_trade_quantity'] = _decimal(row.get('minimumTradeQty'), 'minimumTradeQty', nonnegative=True)
+    result['price_tick_size'] = _decimal(row.get('orderPriceMinTickSize'), 'orderPriceMinTickSize', nonnegative=True)
+    result['fee_note'] = 'Source coefficient only; no fee schedule or per-contract cost has been inferred.'
     if slug:
         result['detail_request'] = {'mode': 'detail', 'slug': slug}
         result['book_request'] = {'mode': 'book', 'slug': slug}
@@ -351,7 +400,8 @@ def _cache_scope(params):
     query = {key: value for key, value in params.items() if key not in {
         'offset', 'limit', 'depth', 'include_raw', 'raw_offset', 'raw_limit', 'expected_source_sha256', 'refresh'}}
     return {'provider': 'polymarket_us', 'api_version': 'v1', 'base_url': PUBLIC_BASE, 'query': query,
-            'ordering': {'orderBy': 'createdAt', 'orderDirection': 'asc'} if params['mode'] == 'markets' else None}
+            'ordering': {'orderBy': params['orderBy'], 'orderDirection': params['orderDirection']}
+            if params['mode'] == 'markets' else None}
 
 
 def execute_market_research(request, config=None, memory=None, *, cancel=None, check=None, data_root=None, budget=None):
@@ -443,8 +493,8 @@ def execute_market_research(request, config=None, memory=None, *, cancel=None, c
                                       next_offset=next_offset, end_of_page_sequence_observed=not rows,
                                       requested_page_full=len(rows) == params['limit'],
                                       total_available=None, filters={key: params[key] for key in
-                                          ('active', 'closed', 'archived', 'categories') if key in params},
-                                      ordering={'orderBy': ['createdAt'], 'orderDirection': 'asc'},
+                                          ('active', 'closed', 'archived', 'categories', 'endDateMin', 'endDateMax') if key in params},
+                                      ordering={'orderBy': params['orderBy'], 'orderDirection': params['orderDirection']},
                                       note='One observed page. Offset paging can shift as markets change; deduplicate identities and recheck candidates.')
             next_request = dict(params, offset=next_offset) if next_offset is not None else None
             if next_request:
@@ -464,7 +514,7 @@ def execute_market_research(request, config=None, memory=None, *, cancel=None, c
                                       note='One book observation with bounded depth. Quotes can change immediately; no fills or eligibility are established.')
         if params.get('include_raw'):
             raw, offset, limit = page['body'], params['raw_offset'], params['raw_limit']
-            end = min(offset + limit, len(raw))
+            end = len(raw) if limit is None else min(offset + limit, len(raw))
             next_raw = dict(params, raw_offset=end, expected_source_sha256=provenance['id']) if end < len(raw) else None
             if next_raw:
                 next_raw.pop('refresh', None)

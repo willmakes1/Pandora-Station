@@ -585,13 +585,18 @@ def inspect_publication(path: Path, offset=0, limit=20) -> dict:
         from docx.text.paragraph import Paragraph
         document = Document(BytesIO(data))
         blocks = []
+        paragraph_index, table_index = 0, 0
         for child in document.element.body:
             if child.tag == qn('w:p'):
                 paragraph = Paragraph(child, document)
-                blocks.append({'type': 'paragraph', 'text': paragraph.text, 'style': paragraph.style.name})
+                blocks.append({'type': 'paragraph', 'paragraph': paragraph_index,
+                               'text': paragraph.text, 'style': paragraph.style.name})
+                paragraph_index += 1
             elif child.tag == qn('w:tbl'):
                 table = Table(child, document)
-                blocks.append({'type': 'table', 'rows': [[cell.text for cell in row.cells] for row in table.rows]})
+                blocks.append({'type': 'table', 'table': table_index,
+                               'rows': [[cell.text for cell in row.cells] for row in table.rows]})
+                table_index += 1
         total = len(blocks)
         rows = blocks[offset:offset+limit]
         result.update(unit='blocks', paragraph_count=len(document.paragraphs), table_count=len(document.tables),
@@ -606,10 +611,12 @@ def inspect_publication(path: Path, offset=0, limit=20) -> dict:
         rows = []
         for i in range(offset, min(total, offset+limit)):
             slide = document.slides[i]
-            entry = {'slide': i+1, 'text': [], 'tables': [], 'charts': [], 'notes': '', 'image_count': 0}
+            entry = {'slide': i+1, 'text': [], 'text_targets': [], 'tables': [], 'charts': [], 'notes': '', 'image_count': 0}
             for shape in slide.shapes:
                 if shape.has_text_frame:
                     entry['text'].append(shape.text)
+                    entry['text_targets'].append({'shape_id': shape.shape_id,
+                        'paragraphs': [p.text for p in shape.text_frame.paragraphs]})
                 if shape.has_table:
                     entry['tables'].append([[cell.text for cell in row.cells] for row in shape.table.rows])
                 if shape.has_chart:

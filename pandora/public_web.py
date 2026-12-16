@@ -24,7 +24,7 @@ from . import agent_web_policy, web_access_guard
 
 MAX_RESPONSE_BYTES = 4 * 1024**2
 MAX_WIRE_BYTES = 8 * 1024**2
-PAGE_CHARACTERS = 4000
+PAGE_CHARACTERS = 16000
 MAX_SNAPSHOTS = 16
 MAX_SNAPSHOT_BYTES = 32 * 1024**2
 MAX_JSON_PAGE_CHARACTERS = 16000
@@ -510,7 +510,7 @@ def _read_options(params):
     structured = 'json_pointer' in params
     offset = params.get('offset', 0)
     bounds = ({'default': 50, 'maximum': 100} if structured else
-              page_limit_schema('web_read_chars', default=PAGE_CHARACTERS, maximum=5000))
+              page_limit_schema('web_read_chars', maximum=16000))
     limit = params.get('limit', bounds.get('default'))
     if (type(offset) is not int or offset < 0
             or limit is None and 'limit' in params

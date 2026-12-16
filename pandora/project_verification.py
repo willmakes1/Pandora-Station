@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import PurePosixPath
 
 MUTATIONS={'blender_edit','blender_preview','write','append','edit','delete','replace_lines','run_python','run_blender','run_script','execute_code','replace_lines_and_run','import_asset',
-           'document_build','document_render','document_calculate'}
+           'document_build','document_render','document_calculate','document_edit'}
 
 
 @contextmanager
@@ -185,9 +185,16 @@ def record_workspace_result(memory, result, *, activity_id=None):
                    (agenda['id'],result['request_id']))
 
 
-def completion_guard(memory):
+def completion_guard(memory, *, checklist_task=None):
     agenda=memory.current_agenda()
     if not agenda.get('text'): return
+    from .project_brief import guard_active_checks, require_checks
+    if checklist_task is None:
+        guard_active_checks(memory)
+    else:
+        if checklist_task.get('agenda_id') != agenda.get('id'):
+            raise ValueError('The checklist task no longer belongs to the current agenda.')
+        require_checks(checklist_task, memory.get_activity)
     from .design_prerequisites import guard_completion
     guard_completion(memory)
     with ledger(memory) as db:

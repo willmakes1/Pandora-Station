@@ -2,7 +2,7 @@
 
 The GET adapter owns transport and provenance. Research workspace owns validation,
 atomic writes, budget accounting and revision checks. Captures never fill trading
-inputs or replace existing candidate/assessment records.
+inputs or replace authored candidate decisions or assessments.
 """
 import hashlib
 import json
@@ -63,8 +63,15 @@ def _records(snapshot, query):
                 'metadata': {'capture_schema_version': 1, 'provider': 'polymarket_us',
                              'query': query, 'market_count': len(snapshot.get('markets', []))}}
     candidates = {}
+    identities = {}
+    for market in snapshot.get('markets', []):
+        identifier = market_candidate_id(market)
+        identities[identifier] = identities.get(identifier, 0) + 1
+    evidence['metadata']['ambiguous_source_identity_count'] = sum(count > 1 for count in identities.values())
     for index, market in enumerate(snapshot.get('markets', [])):
         identifier = market_candidate_id(market)
+        if identities[identifier] != 1:
+            continue
         candidates.setdefault(identifier, {
             'id': identifier,
             'title': market.get('title') or market.get('question') or 'Polymarket US market ' + (market.get('id') or market['slug']),
@@ -73,6 +80,9 @@ def _records(snapshot, query):
             'metadata': {'provider': 'polymarket_us', 'market_id': market.get('id'), 'slug': market.get('slug'),
                          'source_market_type': market.get('market_type'), 'source_evidence_id': evidence_id,
                          'source_sha256': provenance['source_sha256'], 'observed_at': provenance['observed_at'],
+                         'source_identity': {'namespace': 'polymarket_us:market',
+                                             'pointer': '/id' if market.get('id') else '/slug',
+                                             'value': market.get('id') or market['slug']},
                          'source_locator': '/markets/' + str(index)}})
     return evidence, list(candidates.values())
 
@@ -114,6 +124,7 @@ def execute_market_capture(request, config=None, memory=None, *, cancel=None, ch
                       observed_at=evidence['observed_at'], source_url=evidence['source_url'],
                       coverage=snapshot['coverage'], query_mode=query['mode'],
                       captured_market_count=len(snapshot.get('markets', [])),
+                      ambiguous_source_identity_count=evidence['metadata']['ambiguous_source_identity_count'],
                       read_next_calls=[
                           _call('research', {'mode': 'read', 'task_id': task_id, 'kind': 'evidence', 'id': evidence['id']}),
                           _call('research', {'mode': 'read', 'task_id': task_id, 'kind': 'candidates', 'limit': 100})])

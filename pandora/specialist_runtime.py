@@ -117,6 +117,10 @@ class SpecialistSessionClient:
         return getattr(self.active, 'supports_tool_reconsideration', False) is True
 
     @property
+    def supports_payload_mode_routes(self):
+        return getattr(self.active, 'supports_payload_mode_routes', False) is True
+
+    @property
     def options(self):
         return self.active.options
 
@@ -128,7 +132,10 @@ class SpecialistSessionClient:
         sampling = dict(self.primary.sampling)
         sampling['context_size'] = self.settings.get('agent_context',
             getattr(self.primary, 'requested_context_size', sampling['context_size']))
-        runtime = dict(threads_batch=self.primary.threads_batch, gpu_reserve_mib=self.primary.gpu_reserve_mib)
+        runtime = dict(threads_batch=self.primary.threads_batch, gpu_reserve_mib=self.primary.gpu_reserve_mib,
+            route_reasoning_budget_tokens=getattr(self.primary, 'route_reasoning_budget_tokens', 65536),
+            lookup_reasoning_budget_tokens=getattr(self.primary, 'lookup_reasoning_budget_tokens', 16384),
+            routine_reasoning_effort=getattr(self.primary, 'routine_reasoning_effort', 'low'))
         if model == QWEN4_MODEL_ID:
             # Recompute placement controls for the target model: AI3's smaller
             # reserve and runtime do not apply to the Qwen4 worker.
@@ -212,7 +219,7 @@ class SpecialistSessionClient:
         """Called by the controller before routing strips host-only metadata."""
         self.failed_repairs = failed_repair_count(messages)
 
-    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, allow_reconsider=False):
+    def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, payload_mode=None, allow_reconsider=False):
         if cancel.is_set():
             return
         self._consider(action, operation, messages)
@@ -220,6 +227,11 @@ class SpecialistSessionClient:
             from .conversation import LocalServiceError
             raise LocalServiceError('The selected specialist does not support tool reconsideration.')
         reconsider = {'allow_reconsider': True} if allow_reconsider else {}
+        if payload_mode is not None:
+            if not self.supports_payload_mode_routes:
+                from .conversation import LocalServiceError
+                raise LocalServiceError('The selected specialist does not support selected payload modes.')
+            reconsider['payload_mode'] = payload_mode
         # Keep full private Qwen reasoning, then constrain its exact selected
         # tool envelope. Public JSON still passes ordinary host validation.
         source_operation = operation in {'write', 'append', 'edit', 'replace_lines', 'execute_code', 'replace_lines_and_run'}

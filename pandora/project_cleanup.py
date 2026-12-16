@@ -33,7 +33,7 @@ PROTECTED_TABLES = ('Character', 'CharacterTrait', 'Speaker', 'SpeakerEmbedding'
 HOST_TARGETS = {
     'projects': ('design_history', 'draft_exports', 'local_site_previews',
                  'harness_runs', 'research_workspaces', 'research_workspace_links.json', 'user_updates',
-                 'website_outbox', 'website_publisher/published.json', 'website_publisher/previous.json',
+                 'website_outbox', 'website_lifecycle.json', 'website_publisher/published.json', 'website_publisher/previous.json',
                  'project_verification.sqlite', 'project_verification.sqlite-wal',
                  'project_verification.sqlite-shm'),
     'generated_images': ('generated_images', 'image_jobs.json', 'last_generated_image.json'),
@@ -208,7 +208,7 @@ def _graph_plan(conn, options, projects, diagnostics, mentions_image=lambda valu
                        'n.predicate AS predicate,n.object AS object,n.object_kind AS object_kind,n.evidence AS evidence')
         identity = {r['id'] for r in entities if r['kind'] in ('user', 'character')}
         selected = {r['id'] for r in entities if options['project_knowledge'] and r['id'] not in identity and (
-            r['kind'] in ('project', 'design_project', 'task', 'work_item')
+            r['kind'] in ('project', 'design_project', 'task', 'work_item', 'workspace_asset')
             or r['id'] in projects or r['name'] in projects or r['id'].startswith('repair.'))}
         selected.update(r['object'] for r in claims if options['project_knowledge'] and r['predicate'] == 'working_on'
                         and r['object_kind'] == 'entity' and r['object'] not in identity)
@@ -261,7 +261,7 @@ def _graph_plan(conn, options, projects, diagnostics, mentions_image=lambda valu
             try:
                 data = json.loads(row['payload'])
                 if data.get('type_name') not in ('user', 'character') and (
-                    data.get('type_name') in ('project', 'design_project', 'task', 'work_item')
+                    data.get('type_name') in ('project', 'design_project', 'task', 'work_item', 'workspace_asset')
                     or row['item_id'] in projects or row['item_id'].startswith('repair.')):
                     project_trash.add(row['item_id'])
             except (ValueError, TypeError):

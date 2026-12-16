@@ -16,7 +16,7 @@ from .tool_reconsideration import RAW_MAX as RECONSIDER_RAW_MAX
 
 
 MAX_TOOL_CHARS = MAX_PLAN_CHARS - 256
-MAX_RESULT_CHARS = 6000
+MAX_RESULT_CHARS = 16000
 # Workspace results (script output, reviews, pages) are shown up to this size; the owner raised it from 9000 (2026-12-02).
 # At about 3 characters per token a full-size result takes roughly 40,000 tokens of the model's context window.
 WORKSPACE_RESULT_CHARS = 120000
@@ -64,7 +64,7 @@ TOOL_SCHEMAS = {
     'repair_skill': '{operation:"request",id:enabled_skill_id,revision:integer>=1,goal:string<=16384,from_test:original_saved_test_id} queues automatic coding/testing/save-on-pass; OR {operation:"status|cancel|delete",id:observed_repair_id}; status gives complete progress/test/save summary. Detailed record only: {operation:"inspect",id:observed_repair_id,offset?:integer}.',
     'adopt_skill': '{id:observed_skill_id,expected_revision:current_integer,proposal_id:observed_ready_code_job_id,from_test?:observed_test_activity_id}. Test and install that exact saved proposal; no source rewriting. Existing skill: unchanged enabled revision and saved regressions. New creation: expected_revision=0 uses its captured cases, omit from_test; name must remain unused. Failed tests install nothing.',
     'code_assist': '{operation:"create",id:new_skill_id,name:string<=120,description:string<=1000,goal:string<=16384,cases:[1..8 context/expected pairs, <=2500 UTF8 bytes total]} queues an uninstalled reusable JavaScript skill against fixed tests; Actual Blender/Python execution uses mini_task execute_code with complete Python source. Imports select Blender/CAD automatically; omit runtime. code_assist does not execute that source. {operation:"inspect",id:observed_job_id,offset?:integer} reads a stored job. {operation:"compare",id:completed_plan_id,activity_ids:[1..12 observed activity IDs]} compares saved receipts without inference/execution. {operation:"request|review",id:saved_skill_id,revision:current_integer,goal:string<=16384} queues code/advice. {operation:"consult",goal:string<=16384,draft_id?:observed_draft_id} queues advice. {operation:"plan",goal?:string<=16384} queues a task plan: chat captures original request, optional goal is subordinate focus; idle requires goal. {operation:"cancel|delete",id:observed_job_id}. No automatic execution/installation.',
-    'read_self': '{section:"capabilities|tools|workflows|schema|entities|claims|skills|skill_tests|code_jobs|repairs|activities|drafts|references|libraries|approved_facts|configuration|architecture|state|persona|history|agenda|work_items|harness_workflows|harness_runs|artifacts|tasks",query?:string,id?:string,offset?:integer,limit?:1..10,pointer?:string,compare_to?:string,view?:"fields|records",fields?:[string]} (configuration: view=fields lists paths/types for exact id, query filters paths, no pointer/compare_to; omit view to read values using actual JSON keys/indices in pointer; compare_to=second id reads both versions, same pointer, offset0/no query; activities: view=records pages whole saved rows at pointer, fields optionally selects direct properties)',
+    'read_self': '{section:"capabilities|tools|workflows|schema|entities|claims|skills|skill_tests|code_jobs|repairs|activities|drafts|references|libraries|approved_facts|configuration|architecture|state|persona|history|agenda|work_items|harness_workflows|harness_runs|artifacts|assets|tasks",query?:string,id?:string,offset?:integer,limit?:1..10,pointer?:string,compare_to?:string,view?:"fields|records",fields?:[string]} (configuration: view=fields lists paths/types for exact id, query filters paths, no pointer/compare_to; omit view to read values using actual JSON keys/indices in pointer; compare_to=second id reads both versions, same pointer, offset0/no query; activities: view=records pages whole saved rows at pointer, fields optionally selects direct properties)',
     'read_knowledge': '{query:string,limit:1..5} (external knowledge read-only)',
     'adjust_self': '{persona?:{exposed_trait:0..100},voice?:{exposed_slider:0..100},appearance?:{physics:0..100,speed:0.25..2,blend:0.05..2,height:180..720}} (1ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“6 exposed numeric controls; inspect persona/capabilities for names)',
     'gesture': '{clip:exact_available_clip_name,duration:0.25..2147483647}',
@@ -515,6 +515,14 @@ class ToolCallBudget:
                 request = json.loads(call['parameters']['payload'])
                 if request.get('mode') in {'read', 'context', 'verify'}:
                     key = (key, self._vm_read_generation)
+            elif operation == 'project':
+                request = json.loads(call['parameters']['payload'])
+                if request.get('mode') in {'status', 'logs', 'changes'}:
+                    # Managed programs progress independently of tool calls.
+                    # Polling their current state is not replaying execution.
+                    key = (key, self.used)
+                elif request.get('mode') in {'list', 'inspect', 'capabilities'}:
+                    key = (key, self._vm_read_generation)
             elif operation == 'market_research':
                 if json.loads(call['parameters']['payload']).get('mode') in {'markets', 'detail', 'book'}:
                     key = (key, self._vm_read_generation)
@@ -540,6 +548,12 @@ class ToolCallBudget:
             raise DuplicateToolCallError(key)
         self._seen.add(key)
         self.used += 1
+        if operation == 'project':
+            project_mode = json.loads(call['parameters']['payload']).get('mode')
+            if project_mode in {'save', 'apply'}:
+                self._vm_generation += 1
+            if project_mode in {'save', 'apply', 'launch', 'stop'}:
+                self._vm_read_generation += 1
         if operation in {'write', 'append', 'edit', 'replace_lines', 'delete', 'import_asset', 'improvement_decide'} | COMBINED_RUN_OPERATIONS:
             self._vm_generation += 1
         if operation in {'write', 'append', 'edit', 'replace_lines', 'delete', 'import_asset', 'improvement_begin', 'improvement_evaluate', 'improvement_decide', 'browser_open', 'browser_action', 'browser_close', 'browser_login'} | RUN_OPERATIONS:

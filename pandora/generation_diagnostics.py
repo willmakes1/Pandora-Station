@@ -29,7 +29,8 @@ def private_generation_scope():
         _PRIVATE_GENERATION.reset(token)
 _LABEL_FIELDS = ('generation_id', 'model', 'provider', 'phase', 'generation_pass', 'action',
                  'operation', 'state', 'finish_reason', 'exception_type', 'failure_category',
-                 'agent_reasoning_budget_scope', 'agent_argument_field', 'agent_argument_operation',
+                 'agent_reasoning_budget_scope', 'agent_routine_reasoning_scope', 'agent_reasoning_effort',
+                 'agent_argument_field', 'agent_argument_operation',
                  'generation_finish_reason')
 _NUMBER_FIELDS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_characters',
                   'context_capacity', 'prompt_tokens', 'output_tokens', 'tokens_per_second', 'context_remaining',
@@ -44,6 +45,7 @@ def validation_summary(detail, schema):
     Object keys not declared by the host schema become '*'. This matters for
     dictionary-valued fields whose keys may themselves contain private data.
     """
+    from .structured_response import JSON_SYNTAX_ISSUES, JSON_TOKEN_KINDS
     fields, pending = set(), [schema]
     while pending:
         node = pending.pop()
@@ -62,6 +64,9 @@ def validation_summary(detail, schema):
         for key, allowed in (
             ('category', {'invalid_json', 'schema_violation', 'incomplete', 'unknown'}),
             ('phase', {'parse', 'schema'}),
+            ('syntax_issue', JSON_SYNTAX_ISSUES),
+            ('token_kind', JSON_TOKEN_KINDS),
+            ('protocol_mismatch', {'tool_markup_in_json_response'}),
             ('validator', {'json', 'provider_schema', 'type', 'enum', 'const', 'required',
                            'additionalProperties', 'pattern', 'anyOf', 'oneOf', 'allOf', 'not',
                            'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum',
@@ -373,6 +378,7 @@ class GenerationTracker:
         snapshot = {'generation_id': self.identifier, 'model': self.model,
                     'phase': self.context.get('phase', 'generation'),
                     'generation_pass': self.context.get('generation_pass'),
+                    'task_id': self.context.get('task_id'),
                     'action': self.context.get('action'), 'operation': self.context.get('operation'),
                     'state': self.state, 'elapsed_seconds': time.monotonic() - self.started,
                     'output_characters': self.characters,

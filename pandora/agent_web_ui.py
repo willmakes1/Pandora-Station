@@ -18,22 +18,28 @@ WEB_WARNING = (
     'Those sites receive network requests and information sent to them. '
     'This changes the browser’s internet boundary; the existing VM isolation stays in place. '
     'It does not grant other tools unrestricted network access.\n\n'
-    'Only listed hosts are allowed; an empty list blocks all sites. '
+    'The allowed-sites list applies unless Allow all public domains is enabled. '
     'Autonomous clicking, typing and form submission remain disabled until enabled separately.')
 INTERACTION_WARNING = (
     'Autonomous Web Interaction lets the agent click, type and submit forms on allowed sites. '
     'These actions can send information or change accounts, including accounts you signed into manually.\n\n'
     'Watch the Agent Browser monitor. Pause or Take control stops agent interaction; '
-    'Stop closes the dedicated browser. Allowed-site restrictions still apply.')
+    'Stop closes the dedicated browser. Your selected domain policy still applies.')
+ALL_DOMAINS_WARNING = (
+    'Allowing all public domains bypasses your allowed-sites list for agent web requests. '
+    'The agent may send task data to any public HTTPS site and encounter malicious or misleading content.\n\n'
+    'Keep this off for tighter control. Web access must still be enabled; browser interaction '
+    'requires its separate setting. Local/private network protections and VM isolation remain in place.')
 
 
-def confirm_web_permission(parent, *, interaction=False):
+def confirm_web_permission(parent, *, interaction=False, all_domains=False):
     dialog = QMessageBox(parent)
-    dialog.setWindowTitle('Enable autonomous web interaction' if interaction else 'Enable Agent Web Access')
+    dialog.setWindowTitle('Allow all public domains' if all_domains else
+                         'Enable autonomous web interaction' if interaction else 'Enable Agent Web Access')
     dialog.setIcon(QMessageBox.Icon.Warning)
     dialog.setTextFormat(Qt.TextFormat.PlainText)
-    dialog.setText(INTERACTION_WARNING if interaction else WEB_WARNING)
-    accept = dialog.addButton('I understand', QMessageBox.ButtonRole.AcceptRole)
+    dialog.setText(ALL_DOMAINS_WARNING if all_domains else INTERACTION_WARNING if interaction else WEB_WARNING)
+    accept = dialog.addButton('Okay' if all_domains else 'I understand', QMessageBox.ButtonRole.AcceptRole)
     cancel = dialog.addButton('Cancel', QMessageBox.ButtonRole.RejectRole)
     dialog.setDefaultButton(cancel)
     dialog.setEscapeButton(cancel)
@@ -48,8 +54,8 @@ class AllowedSitesDialog(QDialog):
         self.resize(560, 430)
         self.sites = list(sites)
         layout = QVBoxLayout(self)
-        note = QLabel('One domain or HTTPS origin per line. Only listed hosts are allowed; '
-            'an empty list blocks all sites.\n\n'
+        note = QLabel('One domain or HTTPS origin per line. When domain restrictions are on, '
+            'an empty list blocks all sites. The list is retained while Allow all public domains is enabled.\n\n'
             '*.example.com allows subdomains; list example.com separately for the apex. '
             'Add required CDN and login hosts explicitly. Blocked hosts appear in the browser monitor.')
         note.setTextFormat(Qt.TextFormat.PlainText)
@@ -92,31 +98,45 @@ class AgentWebControls(QFrame):
         heading.setObjectName('section')
         layout.addWidget(heading)
         self.access = QCheckBox('Enable Agent Web Access')
+        self.all_domains = QCheckBox('Allow all public domains')
         self.interaction = QCheckBox('Enable Autonomous Web Interaction')
-        self.access.setToolTip('Allow the dedicated agent browser to contact your allowed sites. Disabled by default. Changes save immediately.')
-        self.interaction.setToolTip('Permit agent clicks, typing and form submissions on allowed sites. Requires web access and a separate confirmation.')
-        for field in (self.access, self.interaction):
+        self.access.setToolTip('Allow agent web requests under your selected domain policy. Disabled by default. Changes save immediately.')
+        self.all_domains.setToolTip('Bypass the allowed-sites list for public HTTPS domains. Requires web access and risk acknowledgment. Local/private network protections remain.')
+        self.interaction.setToolTip('Permit agent clicks, typing and form submissions on permitted sites. Requires web access and a separate confirmation.')
+        for field in (self.access, self.all_domains, self.interaction):
             field.setProperty('nextTurnPreference', True)
             layout.addWidget(field)
         self.edit_sites = QPushButton('Edit Allowed Sites')
+        self.edit_sites.setToolTip('Edit the saved domain restrictions. This list is preserved but not enforced while Allow all public domains is enabled.')
         self.open_browser = QPushButton('Open Agent Browser')
         self.open_browser.setToolTip('Open the live monitor and dedicated browser controls. Sign in manually in the actual browser window.')
         actions = QHBoxLayout()
         actions.addWidget(self.edit_sites)
         actions.addWidget(self.open_browser)
+        self.connectors_button = QPushButton('Connectors')
+        self.connectors_button.setToolTip('Browse native capabilities and configure optional approved remote tools. Remote connectors start disabled.')
+        self.connectors_button.clicked.connect(self._connectors)
+        actions.addWidget(self.connectors_button)
         layout.addLayout(actions)
         self.note = QLabel('')
         self.note.setWordWrap(True)
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.note)
         self.access.toggled.connect(self._access_changed)
+        self.all_domains.toggled.connect(self._all_domains_changed)
         self.interaction.toggled.connect(self._interaction_changed)
         self.edit_sites.clicked.connect(self._edit_sites)
         self.open_browser.clicked.connect(self.browser_requested.emit)
         self._sync()
 
+    def _connectors(self):
+        from .connector_ui import ConnectorsDialog
+        self._connectors_dialog = ConnectorsDialog(self)
+        self._connectors_dialog.show()
+
     def settings(self):
         return {'agent_web_access_enabled': self.access.isChecked(),
+                'agent_web_allow_all_domains': self.all_domains.isChecked(),
                 'agent_web_interaction_enabled': self.access.isChecked() and self.interaction.isChecked(),
                 'agent_web_allowed_sites': list(self._sites)}
 
@@ -126,15 +146,21 @@ class AgentWebControls(QFrame):
             self._sites = normalize_sites(settings['agent_web_allowed_sites'])
         access = bool(settings.get('agent_web_access_enabled', self.access.isChecked()))
         interaction = access and bool(settings.get('agent_web_interaction_enabled', self.interaction.isChecked()))
-        with QSignalBlocker(self.access), QSignalBlocker(self.interaction):
+        all_domains = settings.get('agent_web_allow_all_domains', self.all_domains.isChecked()) is True
+        with QSignalBlocker(self.access), QSignalBlocker(self.interaction), QSignalBlocker(self.all_domains):
             self.access.setChecked(access)
             self.interaction.setChecked(interaction)
+            self.all_domains.setChecked(all_domains)
         self._sync()
 
     def _sync(self):
         self.interaction.setEnabled(self.access.isChecked())
+        self.all_domains.setEnabled(self.access.isChecked())
         self.open_browser.setEnabled(self.access.isChecked())
-        sites = f'{len(self._sites)} allowed site rule(s).' if self._sites else 'No allowed sites: all web requests are blocked.'
+        sites = ('All public domains allowed; saved site rules are bypassed.' if self.all_domains.isChecked() else
+                 f'{len(self._sites)} allowed site rule(s).' if self._sites else 'No allowed sites: all web requests are blocked.')
+        if not self.access.isChecked():
+            sites = 'Web access is off. ' + sites
         self.note.setText(sites + ' Changes save immediately. VM isolation remains in place.')
 
     def _access_changed(self, enabled):
@@ -153,6 +179,15 @@ class AgentWebControls(QFrame):
         if enabled and (not self.access.isChecked() or not confirm_web_permission(self, interaction=True)):
             with QSignalBlocker(self.interaction):
                 self.interaction.setChecked(False)
+            self._sync()
+            return
+        self._sync()
+        self.policy_changed.emit(self.settings())
+
+    def _all_domains_changed(self, enabled):
+        if enabled and (not self.access.isChecked() or not confirm_web_permission(self, all_domains=True)):
+            with QSignalBlocker(self.all_domains):
+                self.all_domains.setChecked(False)
             self._sync()
             return
         self._sync()
