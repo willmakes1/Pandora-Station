@@ -32,7 +32,8 @@ def calculate_quantity_ranking(state, policy, now, memory, data_root, *, check_l
     rows, skipped, dependencies, assessments = [], [], [], {}
     for identifier in sorted(state['records']['assessments']):
         row = _latest(state, 'assessments', identifier)
-        assessments.setdefault(row['payload']['candidate_id'], []).append(row)
+        if row['payload']['status'] != 'superseded':
+            assessments.setdefault(row['payload']['candidate_id'], []).append(row)
         dependencies.append(_pin(state, 'assessments', identifier))
     for identifier in sorted(state['records']['candidates']):
         row = _latest(state, 'candidates', identifier)

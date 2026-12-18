@@ -32,7 +32,7 @@ SELECTOR_PURPOSES = {**OPERATION_PURPOSES,
     'design_update': 'Update criteria, verified source-geometry bindings, targets and status; supplied geometry governs.',
     'design_generate_component': "Generate one declared component's isolated concept image for its own mesh; declare components first.",
     'run_blender': 'Run saved bpy/Python in sandbox Blender; optional scene_output saves/reopens a new /data .blend.',
-    'action_sequence': 'Run chosen operations with durable checkpoints; continue without replaying completed steps.',
+    'action_sequence': 'Chain tools in one plan. Pass earlier results to later steps and pause at chosen checkpoints.',
     'avatar_behavior_save': 'Save or replace an avatar performance/emotion preset with clip, expression and presentation controls.',
     'benchmark_report': 'Read/compare saved benchmark metrics/configuration; no game hints, execution or agenda changes.',
     'slice_model': 'Slice saved /data geometry with installed printer/material/process profiles; save G-code, never print.',
@@ -53,11 +53,13 @@ OPERATION_ROUTES = {'vm_' + operation: operation for operation in sorted(OPERATI
 _MODE_PURPOSES = {
     'project': {
         'capabilities': 'Discover installed Code runtimes and preview support.',
-        'list': 'List saved project source paths and its current revision.',
+        'list': 'List project source, revision and active preview runs.',
         'inspect': 'Read a project source file and its current hash.',
         'save': 'Save a project source file with its current hash, or new for a missing file.',
         'launch': 'Start an isolated Run/Play preview of an observed project revision.',
         'status': 'Read the actual state of an observed Code run.',
+        'observe': 'Capture a frame from a ready native preview by run_id.',
+        'interact': 'Send actions to an agent-controlled native run and capture the resulting frame.',
         'logs': 'Read output/errors from an observed Code run.',
         'stop': 'Stop an observed Code run.',
         'changes': 'Review source changes made in a Code editor run.',
@@ -81,7 +83,7 @@ _MODE_PURPOSES = {
         'read': 'Read saved research records, source fields or coverage by page.',
         'context': 'Retrieve saved research relevant to a query or focus.',
         'upsert': 'Save sourced evidence, candidates or conclusions in existing research.',
-        'assess': 'Save an evidence-linked candidate assessment with uncertainty.',
+        'assess': 'Assess or skip once per candidate. Revise the same ID when evidence changes.',
         'rank': 'Compare assessed candidates using declared criteria.',
         'verify': 'Check saved ranking inputs and calculations.',
         'publish': 'Export saved research results.',
@@ -269,7 +271,9 @@ def operation_argument_guide(operation):
                 'save needs expected_sha256: the observed file hash, or literal new only for a missing file. '
                 'An empty file still has a hash. launch needs runtime and the observed project expected_revision '
                 'from list/inspect, not a file hash. Omit entry for the runtime default, never pass an empty entry. '
-                'Read tool_help project for other mode fields.',
+                'Check list.active_runs and status before launching another preview. Once display.ready, observe '
+                'by run_id or interact with actions when input_owner=agent. Review frame.path with review_artifact '
+                'and optional before_path. Omit legacy max_seconds. Read tool_help project for other mode fields.',
                 'verification': 'Runs use a captured source revision. status/logs report actual process state; '
                 'a launch is not proof of working software. Stop unused runs. No host execution or external network.'}
     if operation in {'research', 'market_research'}:
@@ -294,7 +298,11 @@ def operation_argument_guide(operation):
             'The sequence stops at each chosen checkpoint and at its end. '
             '{"mode":"continue","id":"returned id"} continues the unexecuted tail; '
             '{"mode":"status","id":"returned id","offset":0,"limit":20} reads receipts. '
-            'Steps use literal known arguments, not invented variables or result placeholders. '
+            'Omit a bound field and add bindings to its step, e.g. {"operation":"review_artifact","goal":"Check layout",'
+            '"bindings":{"path":{"step":1,"pointer":"/result/frame/path"}}}. References use earlier successful '
+            '1-based receipts. Bind path for local inspection, before_path for comparison, payload.run_id from '
+            '/result/run/run_id for project status/logs/observe, or payload.expected_revision from '
+            '/result/project/revision to launch the same project. Keep operation and mode literal. '
             'Use a checkpoint when further choices need new information. No nested action_sequence. '
             'There is no fixed operation-count or lifetime cutoff.',
             'verification': 'Each step keeps its existing permissions and checks. Completed steps are not replayed. '

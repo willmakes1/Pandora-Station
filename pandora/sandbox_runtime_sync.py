@@ -17,8 +17,8 @@ import sys
 import threading
 
 FILES = ('limits_policy.py', 'mini_harley_worker.py', 'workspace_registry.py', 'contract_validation.py',
-         'project_contract.py', 'project_runtime.py', 'project_runner.py', 'project_transport.py',
-         'lesson_contract.py',
+         'project_contract.py', 'project_runtime.py', 'project_runner.py', 'project_display.py', 'project_transport.py',
+         'lesson_contract.py', 'fabrication_contract.py', 'slicer_backend.py',
          'mini_task_contract.py', 'mini_task_executor.py', 'workspace_edits.py',
          'blender_api_probe.py', 'cad_api_probe.py',
          'workspace_source.py', 'peer_work_protocol.py',
@@ -44,8 +44,8 @@ if instance:
   raise RuntimeError('Workspace installation identity does not match the runtime update.')
 base = pathlib.Path('/opt/mini-harley')
 allowed = {'limits_policy.py','mini_harley_worker.py','workspace_registry.py','contract_validation.py',
- 'project_contract.py','project_runtime.py','project_runner.py','project_transport.py',
- 'lesson_contract.py',
+ 'project_contract.py','project_runtime.py','project_runner.py','project_display.py','project_transport.py',
+ 'lesson_contract.py','fabrication_contract.py','slicer_backend.py',
  'mini_task_contract.py','mini_task_executor.py','workspace_edits.py',
  'blender_api_probe.py','cad_api_probe.py',
  'workspace_source.py','peer_work_protocol.py','local_workspace_entry.sh',
@@ -64,8 +64,13 @@ for name, item in payload.items():
  if path.is_symlink() or (path.exists() and not path.is_file()):
   raise RuntimeError('Runtime target is not a regular installed file.')
  decoded[name] = content
+# A live streaming preview holds a shared lock. An identical bundle needs
+# no exclusive upgrade and can safely join it without disturbing the viewer.
 lock = open('/run/pandora-workspace-runtime.lock', 'a+b')
 try:
+ fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+ if all((base/name).is_file() and (base/name).read_bytes()==content for name,content in decoded.items()):
+  print(json.dumps({'ok':True,'updated':False,'files':len(decoded)})); sys.exit(0)
  fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
  print(json.dumps({'ok':False,'reason':'busy'})); sys.exit(0)
@@ -89,6 +94,10 @@ if changed:
   if not proc.name.isdecimal() or int(proc.name) == os.getpid(): continue
   try: args = (proc/'cmdline').read_bytes().split(b'\0')
   except OSError: continue
+  # A detached supervisor already loaded its code. Its immutable namespace
+  # binds the original runner inode, unaffected by the atomic replacements.
+  if args[:5] == [b'/usr/bin/python3',b'-I',b'-B',b'/opt/mini-harley/project_runtime.py',b'--supervise']: continue
+  if args[:2] == [b'/usr/bin/bwrap', b'--unshare-all'] and b'/opt/mini-harley/project_runner.py' in args: continue
   if any(arg.startswith(b'/opt/mini-harley/') and arg.endswith((b'.py', b'.sh')) for arg in args):
    print(json.dumps({'ok':False,'reason':'busy'})); sys.exit(0)
  previous = {name: (base/name).read_bytes() if (base/name).exists() else None

@@ -520,6 +520,9 @@ def agenda_step(client, model, messages, cancel, actions, observe, *, record_goa
     matching_progress = agenda.get('id') and agenda['id'] == progress.get('agenda_id')
     if (agenda.get('text') and agenda.get('id') and (matching_progress or continuing)
             and callable(reviewer)):
+        from .idle_evidence import scoped_resume_context
+        context = scoped_resume_context(context, agenda)
+        data = dict(data, context=context)
         if not matching_progress:
             # An assessed new task has no receipts yet. It can still select its
             # next operation before seeing that operation's argument schema.

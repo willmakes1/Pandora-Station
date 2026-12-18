@@ -19,6 +19,7 @@ def ledger(memory):
     try:
         db.execute('CREATE TABLE IF NOT EXISTS agenda(id TEXT PRIMARY KEY, revision TEXT NOT NULL, verification TEXT)')
         db.execute('CREATE TABLE IF NOT EXISTS agenda_design(agenda_id TEXT NOT NULL, project TEXT NOT NULL, verification TEXT, PRIMARY KEY(agenda_id,project))')
+        db.execute('CREATE TABLE IF NOT EXISTS native_build(agenda_id TEXT, session TEXT, project TEXT, build TEXT NOT NULL, PRIMARY KEY(agenda_id,session,project))')
         db.execute('CREATE TABLE IF NOT EXISTS source_geometry_check(source_path TEXT,source_sha256 TEXT,scene_path TEXT,scene_sha256 TEXT,observation TEXT NOT NULL,PRIMARY KEY(source_path,source_sha256,scene_path,scene_sha256))')
         yield db
         db.commit()
@@ -160,6 +161,37 @@ def design_followthrough(memory):
 
 def record_workspace_result(memory, result, *, activity_id=None):
     if memory is None: return
+    if result.get('operation') == 'project':
+        # A project save changes /work. Status, captured frames, and log reads
+        # do not. A new native build can change assets without any source edit.
+        if result.get('ok') is not True or result.get('execution_scope') != 'isolated_vm_project':
+            return
+        data = result.get('result') or {}
+        if not data.get('ok') or not data.get('project'):
+            return
+        changed = (data.get('source_edit') or {}).get('workspace_changed') is True or bool(data.get('applied'))
+        run = data.get('run') or {}
+        launched = (run.get('build_id') and (run.get('preview') or {}).get('kind') == 'native'
+                    and run.get('project_path') == data['project'].get('project_path'))
+        if not changed and not launched:
+            return
+        agenda = memory.current_agenda()
+        if not agenda.get('text') or not agenda.get('id'):
+            return
+        with ledger(memory) as db:
+            if launched:
+                db.execute('INSERT OR REPLACE INTO native_build VALUES(?,?,?,?)',
+                    (agenda['id'], result['session_id'], run['project_path'], run['build_id']))
+                row = db.execute('SELECT verification FROM agenda WHERE id=?', (agenda['id'],)).fetchone()
+                previous = json.loads(row[0]) if row and row[0] else {}
+                changed = (previous.get('kind') == 'interactive' and previous.get('project_path') == run['project_path']
+                           and previous.get('build_id') != run['build_id'])
+            if changed:
+                # Invalidate existing evidence. A Code-only edit does not
+                # automatically impose a testing requirement on a simple save.
+                db.execute('UPDATE agenda SET revision=?,verification=NULL WHERE id=?',
+                           (result['request_id'], agenda['id']))
+        return
     if result.get('operation') == 'blender_inspect' and result.get('ok') is True and result.get('exit_code') == 0:
         probe = result.get('source_geometry') or (result.get('scene_tool') or {}).get('source_geometry')
         if (isinstance(probe, dict) and probe.get('source') == 'pandora.source_geometry_check'
@@ -200,7 +232,7 @@ def completion_guard(memory, *, checklist_task=None):
     with ledger(memory) as db:
         row=db.execute('SELECT revision,verification FROM agenda WHERE id=?',(agenda['id'],)).fetchone()
     if row and (not row[1] or json.loads(row[1]).get('workspace_revision')!=row[0]):
-        raise ValueError('This agenda changed VM files without current completion evidence. Use mini_task verify_project with actual browser/geometry/test/document activity IDs and required_files, then inspect its result before closing. You may explicitly defer or abandon the goal instead of claiming completion.')
+        raise ValueError('This agenda changed VM files without current completion evidence. Use mini_task verify_project with actual browser/geometry/test/document or interactive frame activity IDs and required_files, then inspect its result before closing. You may explicitly defer or abandon the goal instead of claiming completion.')
     # An explicitly parked project stays unfinished and is not claimed by this completion.
     active, _ = _project_states(memory, _design_bindings(memory, agenda['id']))
     for project, encoded in active:
@@ -225,6 +257,76 @@ def carry_agenda_revision(memory, previous_id, disposition=None):
                        (current['id'],row[0]))
         db.execute('INSERT OR IGNORE INTO agenda_design(agenda_id,project,verification) '
                    'SELECT ?,project,NULL FROM agenda_design WHERE agenda_id=?', (current['id'],previous_id))
+        db.execute('INSERT OR IGNORE INTO native_build SELECT ?,session,project,build FROM native_build WHERE agenda_id=?',
+                   (current['id'],previous_id))
+
+
+def _native_frame(plan, result, project_path):
+    from .mini_task import task_outcome
+    from .workspace_progress import coding_project_observation
+    receipt = {'type': 'completed_tool_observation', 'ok': True,
+               'call': plan, 'outcome': task_outcome(plan, result)}
+    observed = coding_project_observation(receipt, {'result': result})
+    run = (observed or {}).get('run') or {}
+    if (not run.get('frame') or run['state'] != 'running' or observed['project_path'] != project_path
+            or run['runtime'] == 'editor' or result.get('error') or result.get('failure')):
+        raise ValueError('Use a successful project observe/interact activity for this running native app.')
+    return run
+
+
+def _verify_native_files(files, session_id, project_path, runs, required, cancel, check):
+    """Verify a whole source tree in one guest query, then hash only the linked binary inputs and frames."""
+    from .project_contract import relative_path
+    run = runs[0]
+    identity = ('run_id', 'runtime', 'revision', 'build_id')
+    if any(any(other[k] != run[k] for k in identity) for other in runs[1:]):
+        raise ValueError('Use frames from one run of the same build.')
+
+    def request(**payload):
+        check()
+        if cancel.is_set():
+            raise InterruptedError('Verification cancelled.')
+        response = files.remote.request({'op': 'project_control', 'session_id': session_id, 'payload': payload})
+        if not isinstance(response, dict) or response.get('ok') is not True:
+            raise ValueError('Cannot recheck native project. Inspect the saved run and project.')
+        return response
+
+    status = request(mode='status', run_id=run['run_id'])['run']
+    if (any(status.get(k) != run[k] for k in identity) or status.get('project_path') != project_path
+            or status.get('session_id', session_id) != session_id or status.get('preview', {}).get('kind') != 'native'
+            or not (status.get('state') in {'running', 'stopped'}
+                    or status.get('state') == 'exited' and status.get('exit_code') == 0)):
+        raise ValueError('The observed native run failed or its build identity no longer matches.')
+    checked = {}
+    for item in [*status['assets'], *(r['frame'] for r in runs)]:
+        path = relative_path(item['path'])
+        if path in checked:
+            if checked[path]['sha256'] != item['sha256']:
+                raise ValueError('Conflicting evidence for /data/' + path)
+            continue
+        digest = hashlib.sha256()
+        class Sink:
+            def write(self, chunk):
+                check()
+                if cancel.is_set():
+                    raise InterruptedError('Verification cancelled.')
+                digest.update(chunk)
+                return len(chunk)
+        check()
+        size = files.copy(session_id, 'data', path, Sink())
+        if size <= 0 or digest.hexdigest() != item['sha256']:
+            raise ValueError('Stale asset or frame: /data/' + path)
+        checked[path] = dict(area='data', path=path, bytes=size, sha256=item['sha256'])
+    project = request(mode='list', project_path=project_path)['project']
+    if project.get('project_path') != project_path or project['revision'] != run['revision']:
+        raise ValueError('The source tree changed after launch. Run and observe the current build.')
+    prefix = project_path + '/' if project_path else ''
+    sources = {prefix + row['path']: row for row in project['files']}
+    for path in sorted(required):
+        if path not in sources or not sources[path]['bytes']:
+            raise ValueError('Missing or empty required source: /work/' + path)
+    return ([dict(sources[path], area='work', path=path) for path in sorted(required)]
+            + list(checked.values())), status['assets']
 
 
 def verify_project(params, *, memory, files, session_id, cancel, check):
@@ -233,10 +335,12 @@ def verify_project(params, *, memory, files, session_id, cancel, check):
     bindings = _design_bindings(memory, agenda.get('id', '')) if agenda.get('text') else []
     with ledger(memory) as db:
         start_row = db.execute('SELECT revision FROM agenda WHERE id=?',(agenda.get('id',''),)).fetchone()
-    prefix=params['path'].rstrip('/')+'/'
+    interactive = params['kind'] == 'interactive'
+    project_path = '' if interactive and params['path'] == '/work' else params['path'].rstrip('/')
+    prefix = project_path + '/' if project_path else ''
     area=params.get('area','data' if params['kind'] in {'cad','document'} else 'work')
     findings=[]; evidence={}; receipts=[]; coverage={}; source_checks=[]; source_requirements=[]
-    document_checks = []
+    document_checks, runs, native_evidence, assets = [], [], [], []
     for identifier in params['evidence_ids']:
         check()
         row=memory.get_activity(identifier)
@@ -247,6 +351,18 @@ def verify_project(params, *, memory, files, session_id, cancel, check):
         op=result.get('operation')
         if plan.get('parameters',{}).get('operation')!=op:
             findings.append('Receipt operation does not match its tool call: '+identifier);continue
+        if interactive:
+            if op != 'project' or area != 'work':
+                findings.append('Native checks require project frame receipts for /work source.')
+                continue
+            try:
+                run = _native_frame(plan, result, project_path)
+            except (ValueError, TypeError, KeyError) as exc:
+                findings.append('Invalid frame receipt '+identifier+': '+str(exc)[:240])
+                continue
+            runs.append(run)
+            receipts.append(dict(id=identifier, operation=op, frame=run['frame']))
+            continue
         if params['kind'] == 'document':
             from .document_verification import document_receipt
             try:
@@ -295,8 +411,15 @@ def verify_project(params, *, memory, files, session_id, cancel, check):
                 evidence[item['path']]=item
                 coverage.setdefault(op,set()).add(item['path'])
     required={prefix+p for p in params['required_files']}
+    if interactive and runs and not findings:
+        try:
+            native_evidence, assets = _verify_native_files(files, session_id, project_path, runs, required, cancel, check)
+        except InterruptedError:
+            raise
+        except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
+            findings.append('Native verification failed: '+str(exc)[:300])
     design_evidence = {}; objectives = []; geometry_requirements = []
-    for project, _ in bindings:
+    for project, _ in ([] if interactive else bindings):
         quality = _design_quality(memory, project)
         captured = quality.get('evidence', [])
         if not any(item.get('area') == area and str(item.get('path','')).startswith(prefix) for item in captured):
@@ -335,11 +458,13 @@ def verify_project(params, *, memory, files, session_id, cancel, check):
             if previous and previous['sha256'] != item['sha256']:
                 findings.append('Bound visual objectives disagree on current artifact '+path)
             design_evidence[path] = item
-    if bindings and not objectives:
+    if bindings and not objectives and not interactive:
         findings.append('This agenda has bound visual objectives, but the declared path/area/output files do not cover their captured artifacts. '
                         'Inspect design_followthrough/design_list and verify the actual project outputs after current visual review.')
-    all_paths=set(evidence)|required|set(design_evidence)
-    current=[]
+    # Independent design objectives retain their own completion gate. A
+    # captured application frame cannot substitute for design verification.
+    all_paths = set() if interactive else set(evidence)|required|set(design_evidence)
+    current = native_evidence
     source_current=[]
     for source in {row['path']:row for row in source_requirements}.values():
         check()
@@ -385,7 +510,7 @@ def verify_project(params, *, memory, files, session_id, cancel, check):
         from .document_verification import verify_document_coverage
         document_findings, document_summaries = verify_document_coverage(required, document_checks, current, area=area)
         findings.extend(document_findings)
-    if not evidence:findings.append('No executed checks cover this project folder/area.')
+    if not evidence and not native_evidence:findings.append('No executed checks cover this project folder/area.')
     current_agenda = memory.current_agenda()
     if bindings:
         if current_agenda.get('id') != agenda.get('id') or _design_bindings(memory,agenda['id']) != bindings:
@@ -403,6 +528,12 @@ def verify_project(params, *, memory, files, session_id, cancel, check):
             'verification_scope':'declared_outputs_and_referenced_checks','kind':kind,'area':area,'path':params['path'],
             'required_files':params['required_files'],'evidence':current,'check_activities':receipts,'findings':findings,
             'limits':'Confirms declared files and freshness of referenced executed checks. Does not certify subjective quality, unspecified requirements, test adequacy, physical manufacture or public publication.'}
+    if interactive and runs:
+        result.update(project_path=project_path, build_id=runs[0]['build_id'], run_id=runs[0]['run_id'],
+                      source_revision=runs[0]['revision'], assets=assets,
+                      verification_scope='native_build_inputs_and_observed_frames',
+                      visual_quality_verified=False, behavior_verified=False,
+                      limits='Checks source revision, imported assets and saved frame bytes. Assess behavior and appearance separately.')
     if kind == 'document':
         result.update(document_checks=document_summaries, visual_quality_verified=False,
             document_verification_scope='Current saved files and fixed structural readback; formula workbooks additionally require '
@@ -428,10 +559,22 @@ def verify_project(params, *, memory, files, session_id, cancel, check):
             visual_review_scope='Current saved criteria and fallible model review, bound to captured artifact bytes; not a guarantee of visual fidelity.')
     with ledger(memory) as db:
         row=db.execute('SELECT revision FROM agenda WHERE id=?',(agenda['id'],)).fetchone() if agenda.get('id') else None
+        if interactive and passed and agenda.get('id') and agenda.get('text'):
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT revision FROM agenda WHERE id=?', (agenda['id'],)).fetchone()
+            latest = db.execute('SELECT build FROM native_build WHERE agenda_id=? AND session=? AND project=?',
+                                (agenda['id'], session_id, project_path)).fetchone()
+            if latest and latest[0] != result['build_id']:
+                findings.append('The most recent launch has different assets or settings. Observe that build.')
+                result.update(passed=False, completion_verified=False)
+                passed = False
         if (row != start_row or memory.current_agenda().get('id') != agenda.get('id')):
             result['findings'].append('Agenda/workspace changed before verification could be committed.')
             result.update(passed=False,completion_verified=False)
             passed = False
+        if interactive and passed and not row and agenda.get('id') and agenda.get('text'):
+            row = ('native:'+result['build_id'],)
+            db.execute('INSERT INTO agenda(id,revision,verification) VALUES(?,?,NULL)', (agenda['id'], row[0]))
         if row:
             if passed:
                 result.update(agenda_id=agenda['id'],workspace_revision=row[0])

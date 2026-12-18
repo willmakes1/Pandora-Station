@@ -1,7 +1,7 @@
 {
   "format": "pandora-harness",
   "format_version": 1,
-  "host_version": "1.1.0",
+  "host_version": "1.2.1",
   "requirements": {
     "workflow_features": {
       "phase_guidance": 1,
@@ -13,9 +13,11 @@
       "document_inspect": "3af9f7b8c323a2c4c3eeec34d7fc303ff7384d88d061f02358271926ae55be1f",
       "inspect_artifact": "a656c6beeef0806b1d90d5e77570955daaf7320b643aa0a0574128b451c75d46",
       "library": "6d8581d09d5e364e5b002b8d62837433787b46c8454fdae4b88d4b341674fda5",
-      "market_research": "d8012647756c6d013655bb70a5519d5a3667a0860c7b5fcc0e6924429355b3b8",
-      "research": "0c3d4437fa25709bf3e48dd7cf346b3b03af6005e0c00fa46ed94cc935e8b761",
-      "run_python": "8efb772b3e764cc151469a29c608d66df1e98387153b6915c94ffc03a270e227"
+      "market_research": "0e399a4982f65bc7da21ed5aefacef5e41aa14b7b000ad61e1627022c6b9e04c",
+      "project": "b1e043229124c30db9fe77a66fb712a0745b7508206cfc54c4658eb2f75106ae",
+      "research": "a7bffd555d9712b2f2ae24c61b49bb6c5240c008d0144537a0727bc862609020",
+      "review_artifact": "bc1261c2fa026ba89968490c7f21a6d975bf8c229124f5c0655d402eedc577ff",
+      "run_python": "612cd9036c2a4c25570b2eac753cec3150aee88b7cb38d21b76782e10b085835"
     },
     "primitive_actions": {},
     "sandbox_javascript": false,
@@ -567,6 +569,98 @@
       }
     },
     {
+      "id": "workflow:work_visual",
+      "kind": "workflow",
+      "name": "Check a live app",
+      "source_revision": 3,
+      "content_sha256": "804bebbdc2aa11c9cec2979c12f29dbe0149a7a7c215ce49c6ab8c882c168f37",
+      "value": {
+        "id": "work_visual",
+        "title": "Check a live app",
+        "description": "Reusable recipe. Inspect input bindings and save/edit before use. Checkpoints return control without selecting new work.",
+        "graph": {
+          "phase": {
+            "id": "work_visual",
+            "title": "Check a live app",
+            "guidance": "For a native preview use project list to find the live run. Wait for display.ready. Supply request with mode observe and run_id, and a goal describing the visible check. For a follow-up use interact with a short actions array when the agent owns input. Compare the receipt with the prediction. Keep the frame Activity ID, resolve uncertain inputs by observing, and retest after changes.",
+            "completion_criteria": [
+              "The current build produced a visible frame.",
+              "The observed outcome and remaining uncertainty are recorded."
+            ]
+          },
+          "start": "capture",
+          "nodes": [
+            {
+              "id": "capture",
+              "kind": "operation",
+              "title": "Capture VM frame",
+              "position": [
+                0,
+                0
+              ],
+              "parameters": {
+                "operation": "project",
+                "payload": "{\"mode\":\"observe\",\"run_id\":\"00000000-0000-0000-0000-000000000000\"}"
+              },
+              "bindings": {
+                "payload": {
+                  "source": "inputs",
+                  "pointer": "/request",
+                  "encoding": "json"
+                }
+              }
+            },
+            {
+              "id": "look",
+              "kind": "operation",
+              "title": "Review pixels",
+              "position": [
+                300,
+                0
+              ],
+              "parameters": {
+                "operation": "review_artifact",
+                "path": "__input__",
+                "goal": "Review the visible result."
+              },
+              "bindings": {
+                "path": {
+                  "source": "receipt",
+                  "node": "capture",
+                  "pointer": "/result/frame/path"
+                },
+                "goal": {
+                  "source": "inputs",
+                  "pointer": "/goal"
+                }
+              }
+            },
+            {
+              "id": "review",
+              "kind": "checkpoint",
+              "title": "Review result",
+              "position": [
+                600,
+                0
+              ]
+            }
+          ],
+          "edges": [
+            {
+              "source": "capture",
+              "target": "look",
+              "port": "next"
+            },
+            {
+              "source": "look",
+              "target": "review",
+              "port": "next"
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "workflow:work_document",
       "kind": "workflow",
       "name": "Build and reopen a document",
@@ -722,5 +816,5 @@
   ],
   "runtime_tuning": {},
   "notice": "Reusable phase starters only. Review before import. No task data, settings, permissions, model weights or host implementations are included; nothing executes on import.",
-  "content_sha256": "0e6d37ebbe85deea479c3d3c701c807571a542c737afc877bdd5d5631fc351ea"
+  "content_sha256": "b56e249fb3eca2ddefe0e312bcd249fe5327d93fe6128291b1312f06871bc824"
 }

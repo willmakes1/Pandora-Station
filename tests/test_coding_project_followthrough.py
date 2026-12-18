@@ -36,10 +36,11 @@ def observation(mode, *, revision='a'*64, run_revision=None, state='running', ex
         result['file'] = {'path': 'main.gd', 'content': content, 'sha256': 'f'*64, 'offset': 0}
     if mode == 'launch':
         payload.update(runtime=runtime, expected_revision=run_revision or revision)
-    if mode in {'launch', 'status', 'logs', 'stop'}:
+    if mode in {'launch', 'status', 'logs', 'stop', 'observe'}:
         if mode != 'launch':
             payload['run_id'] = run_id
-        result['run'] = {'run_id': run_id, 'session_id': session, 'project_path': 'demo',
+        # The guest's _public_run strips session_id. The host binds it below.
+        result['run'] = {'run_id': run_id, 'project_path': 'demo',
             'revision': run_revision or revision, 'runtime': runtime, 'state': state}
         if exit_code is not None:
             result['run']['exit_code'] = exit_code

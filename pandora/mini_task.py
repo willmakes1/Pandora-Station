@@ -282,7 +282,7 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         if callable(authorize):
             authorize()
         request = {'op': 'project_control', 'session_id': session_id, 'payload': payload}
-        if payload['mode'] == 'launch':
+        if payload['mode'] in {'launch', 'interact', 'stop'}:
             request['request_id'] = request_id
         result = client.remote.request(request)
         if not isinstance(result, dict):
@@ -922,12 +922,44 @@ def task_outcome(call, observed):
         project, run = result.get('project') or {}, result.get('run') or {}
         outcome.update(scope='isolated_vm_project',
             project={key: project[key] for key in ('project_path', 'revision') if key in project},
-            run={key: run[key] for key in ('run_id', 'state', 'runtime', 'exit_code', 'revision') if key in run},
+            run={key: run[key] for key in ('run_id', 'state', 'runtime', 'exit_code', 'revision', 'build_id',
+                                          'input_owner', 'display', 'error', 'reused') if key in run},
             note='Run acceptance is not success. Inspect status, output and behavior for the captured source revision.')
-        if run.get('state') in {'starting', 'running'}:
-            outcome['status'] = 'execution_running'
-        elif run.get('state') in {'failed', 'lost', 'timeout'} or (type(run.get('exit_code')) is int and run['exit_code'] != 0):
+        if isinstance(result.get('active_runs'), list) and project.get('revision'):
+            outcome['active_runs'] = [
+                {**{key: item[key] for key in ('run_id', 'runtime', 'state', 'revision') if key in item},
+                 'native': (item.get('preview') or {}).get('kind') == 'native',
+                 'matches_observed_source': item.get('revision') == project['revision']}
+                for item in result['active_runs'] if isinstance(item, dict) and item.get('run_id')
+                and item.get('project_path') == project.get('project_path')]
+        for key in ('frame', 'executed', 'uncertain', 'message'):
+            if key in result:
+                outcome[key] = result[key]
+        if result.get('frame'):
+            outcome['note'] = 'Review the saved frame with review_artifact. Delivered input alone does not prove the result.'
+        if failed or result.get('ok') is False or result.get('uncertain'):
             outcome['status'] = 'execution_failed'
+        elif run.get('state') in {'starting', 'running'}:
+            outcome['status'] = 'execution_running'
+        elif run.get('state') in {'failed', 'lost', 'timeout'} or (
+                type(run.get('exit_code')) is int and run['exit_code'] != 0 and run.get('state') != 'stopped'):
+            outcome['status'] = 'execution_failed'
+        if outcome['status'] == 'execution_failed' and run.get('run_id'):
+            # A failed or partially delivered input sequence must never be replayed as recovery.
+            if result.get('uncertain'):
+                outcome['recovery'] = 'Input may have reached the window. Check status and observe before choosing another action.'
+            elif run.get('state') in {'failed', 'lost', 'timeout', 'exited'}:
+                outcome['recovery'] = 'Inspect this run’s logs and runtime error before editing source or launching again.'
+            else:
+                outcome['recovery'] = 'Check this run’s status, display readiness and input owner.'
+            check = ('logs' if run.get('state') in {'failed', 'lost', 'timeout', 'exited'} else
+                     'observe' if result.get('uncertain') and (run.get('display') or {}).get('ready') else 'status')
+            params = {'operation': 'project', 'payload': json.dumps(
+                {'mode': check, 'run_id': run['run_id']}, separators=(',', ':'))}
+            try:
+                outcome['recovery_read'] = {'action': 'mini_task', 'parameters': validate_mini_task(params)}
+            except (ValueError, TypeError):
+                pass
     if observed.get('operation') == 'action_sequence':
         result = observed.get('result') or {}
         outcome.update(scope='existing_workspace_operations', sequence={key: result[key] for key in
@@ -1205,7 +1237,7 @@ def task_outcome(call, observed):
         outcome['recovery'] = (
             'The exit status is consistent with SIGXCPU (CPU-time limit); it does not by itself prove that cause. '
             'Earlier runners also applied timeout_seconds to aggregate CPU time, which can expire before elapsed '
-            'time in a multithreaded render. Current runners use an elapsed-time deadline only. Check execution '
+            'time in a multithreaded render. Current runners have no CPU-time or elapsed-time cutoff. Check execution '
             'limits before rewriting working source or geometry; EGL warnings alone do not establish the cause. '
             'A successful rerun and actual output are still required.')
     if failed and blender_run and re.search(

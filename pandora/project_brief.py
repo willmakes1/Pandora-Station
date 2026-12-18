@@ -129,7 +129,7 @@ def evidence_observation(activity, task_id):
             return {'status': 'failed_or_mismatched', 'operation': operation, 'usable': False}
         mode, run = observed['mode'], observed.get('run') or {}
         inspected = (mode == 'inspect' and observed.get('source_inspected') is True
-            or mode in {'status', 'logs'} and run.get('status_observed') is True
+            or mode in {'status', 'logs', 'observe', 'interact'} and run.get('status_observed') is True
             and (run.get('state') == 'running' or run.get('state') == 'exited' and run.get('exit_code') == 0)
             and (mode != 'logs' or run.get('logs_observed') is True))
         return {'status': 'inspected_output' if inspected else 'action_receipt_only',
@@ -137,6 +137,8 @@ def evidence_observation(activity, task_id):
                 'project_path': observed['project_path'],
                 **({'source_revision': observed['source_revision']} if 'source_revision' in observed else {}),
                 **({'run_id': run['run_id'], 'run_revision': run['revision']} if run else {}),
+                **({'build_id': run['build_id']} if run.get('build_id') else {}),
+                **({'frame': run['frame']} if run.get('frame') else {}),
                 'meaning': 'Observed source or process output only; authored checklist assessment must cover the actual behavior.'}
     if operation in {'verify_project', 'geometry_check', 'browser_test'}:
         passed = result.get('passed') is True

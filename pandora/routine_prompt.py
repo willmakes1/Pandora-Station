@@ -96,6 +96,9 @@ def routine_arguments(data, action, operation=None):
     utility = action == 'read_self' or action == 'mini_task' and operation in {
         'research', 'market_research', 'read', 'read_lines', 'inspect_artifact',
         'tool_help', 'list', 'cad_api', 'blender_api', 'read_web', 'web_search'}
+    if action == 'mini_task' and operation == 'project':
+        utility = (data.get('self_chosen_step') or {}).get('payload_mode') in {
+            'list', 'inspect', 'status', 'logs', 'observe', 'capabilities', 'changes'}
     context = data.get('context') or {}
     goal = context.get('goal_reconsideration') or {}
     if not utility or goal.get('due') is not False or goal.get('continue_current_goal') is not True:

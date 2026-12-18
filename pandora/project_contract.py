@@ -10,7 +10,8 @@ except ImportError:
     from contract_validation import ArgumentValidationError
 
 PROFILES = ('web', 'python', 'pygame', 'node', 'godot', 'cpp', 'cmake', 'editor')
-MODES = ('capabilities', 'list', 'inspect', 'save', 'launch', 'status', 'logs', 'stop', 'changes', 'apply')
+MODES = ('capabilities', 'list', 'inspect', 'save', 'launch', 'status', 'logs', 'stop', 'changes', 'apply',
+         'observe', 'interact')
 MAX_SOURCE_BYTES = 16 * 1024**2
 MAX_LOG_PAGE = 65536
 
@@ -95,6 +96,7 @@ def _validate_project(payload):
         'launch': {'project_path', 'runtime', 'entry', 'args', 'expected_revision', 'native', 'max_seconds', 'assets'},
         'status': {'run_id'}, 'logs': {'run_id', 'offset', 'limit'}, 'stop': {'run_id'},
         'changes': {'run_id'}, 'apply': {'run_id', 'paths', 'expected_changes_revision'},
+        'observe': {'run_id'}, 'interact': {'run_id', 'actions'},
     }
     unknown = set(result) - common - fields[mode]
     if unknown:
@@ -122,8 +124,8 @@ def _validate_project(payload):
         if type(native) is not bool or (native and result['runtime'] in ('web', 'node', 'editor')):
             raise ValueError('This runtime does not support the requested native display.')
         seconds = result.setdefault('max_seconds', 0)
-        if type(seconds) is not int or not 0 <= seconds <= 86400:
-            raise ValueError('Run duration must be between 0 (until stopped) and 86400 seconds.')
+        if type(seconds) is not int or seconds < 0:
+            raise ValueError('Legacy max_seconds must be a nonnegative integer; runs continue until exit or Stop.')
         assets = result.setdefault('assets', [])
         if not isinstance(assets, list) or len(assets) > 64:
             raise ValueError('Select at most 64 inspected data assets.')
@@ -138,8 +140,16 @@ def _validate_project(payload):
             if asset['target'] in targets:
                 raise ValueError('Asset targets must be distinct.')
             targets.add(asset['target'])
-    if mode in ('status', 'logs', 'stop', 'changes', 'apply'):
+    if mode in ('status', 'logs', 'stop', 'changes', 'apply', 'observe', 'interact'):
         _field(identifier, result.get('run_id'), 'run_id')
+    if mode == 'interact':
+        if __package__:
+            from .project_display import validate_actions
+        else:
+            from project_display import validate_actions
+        if not result.get('actions'):
+            raise ValueError('Use observe for a frame without input.')
+        _field(validate_actions, result['actions'], 'actions')
     if mode == 'apply':
         paths = result.get('paths')
         if not isinstance(paths, list) or not 1 <= len(paths) <= 1000 or len(set(paths)) != len(paths):
@@ -180,7 +190,8 @@ def schema():
                 'runtime': {'enum': list(PROFILES)},
                 'entry': {**relative, 'description': 'Entry path relative to project_path. Omit to use the runtime default; an empty string is invalid.'},
                 'args': {'type': 'array', 'items': {'type': 'string', 'maxLength': 2048, 'pattern': '^[^\u0000]*$'}, 'maxItems': 32},
-                'native': {'type': 'boolean'}, 'max_seconds': {'type': 'integer', 'minimum': 0, 'maximum': 86400},
+                'native': {'type': 'boolean'}, 'max_seconds': {'type': 'integer', 'minimum': 0,
+                    'description': 'Legacy compatibility field, ignored. Omit: runs continue until exit or explicit Stop, with no duration cutoff.'},
                 'run_id': {'type': 'string', 'pattern': '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
                            'minLength': 36, 'maxLength': 36, 'description': 'Exact saved run ID returned by launch/status.'},
                 'offset': {'type': 'integer', 'minimum': 0},
@@ -194,11 +205,29 @@ def schema():
             'path': {**relative, 'description': 'Inspected asset path relative to /data; do not include the /data prefix.'},
             'target': {**relative, 'description': 'Destination relative to the isolated project root; never an absolute path.'},
             'expected_sha256': {**digest, 'description': 'Observed hash of the /data asset; new is invalid for an imported asset.'}}}}
+    point = {'x': {'type': 'integer', 'minimum': 0, 'maximum': 1279},
+             'y': {'type': 'integer', 'minimum': 0, 'maximum': 799}}
+    duration = {'type': 'integer', 'minimum': 0, 'maximum': 6000}
+    button = {'type': 'integer', 'minimum': 1, 'maximum': 3}
+    def action(kind, required, **fields):
+        return {'type': 'object', 'additionalProperties': False, 'required': ['type', *required],
+                'properties': {'type': {'const': kind}, **fields}}
+    properties['actions'] = {'type': 'array', 'minItems': 1, 'maxItems': 32,
+        'description': 'Native window only. Up to 6000 ms per batch. Returns the resulting PNG path. Observe before retrying uncertain input.',
+        'items': {'oneOf': [
+            action('key', ['key'], key={'type':'string','description':'Key or chord, e.g. ctrl+s'}, duration_ms=duration),
+            action('move', ['x','y'], **point),
+            action('click', ['x','y'], **point, button=button, duration_ms=duration),
+            action('drag', ['x','y','to_x','to_y'], **point, to_x=point['x'], to_y=point['y'],
+                   button=button, duration_ms=duration),
+            action('scroll', ['delta'], **point, delta={'type':'integer','minimum':-10,'maximum':10,'not':{'const':0}}),
+            action('wait', ['duration_ms'], duration_ms=duration)]}}
     modes = {'capabilities': ([], []), 'list': ([], ['project_path']),
         'inspect': (['path'], ['project_path', 'offset', 'limit']),
         'save': (['path', 'content', 'expected_sha256'], ['project_path']),
         'launch': (['runtime', 'expected_revision'], ['project_path', 'entry', 'args', 'native', 'max_seconds', 'assets']),
         'status': (['run_id'], []), 'logs': (['run_id'], ['offset', 'limit']),
+        'observe': (['run_id'], []), 'interact': (['run_id','actions'], []),
         'stop': (['run_id'], []), 'changes': (['run_id'], []),
         'apply': (['run_id', 'paths', 'expected_changes_revision'], [])}
     return {'oneOf': [{'type': 'object', 'additionalProperties': False, 'required': ['mode', *required],

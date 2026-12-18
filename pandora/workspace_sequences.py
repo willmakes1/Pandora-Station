@@ -32,9 +32,18 @@ def _json(value):
 
 
 def sequence_payload_schema():
+    reference = {'type': 'object', 'required': ['step', 'pointer'], 'additionalProperties': False,
+                 'properties': {'step': {'type': 'integer', 'minimum': 1},
+                                'pointer': {'type': 'string', 'pattern': r'^/(?:[^~]|~[01])*$'}}}
+    bindings = {'type': 'object', 'minProperties': 1, 'additionalProperties': False,
+                'description': 'Copy values from earlier successful step receipts by 1-based number and JSON Pointer. '
+                               'Omit the corresponding literal. Each destination is validated again before use.',
+                'properties': {key: reference for key in
+                               ('path', 'before_path', 'payload.run_id', 'payload.expected_revision')}}
     return {'oneOf': [
         {'type': 'object', 'properties': {'mode': {'const': 'start'},
-            'steps': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}},
+            'steps': {'type': 'array', 'minItems': 1, 'items': {'type': 'object', 'required': ['operation'],
+                      'properties': {'operation': {'type': 'string'}, 'bindings': bindings}}},
             'checkpoints': {'type': 'array', 'uniqueItems': True,
                             'items': {'type': 'integer', 'minimum': 1}},
             'label': {'type': 'string'}},
@@ -49,9 +58,72 @@ def sequence_payload_schema():
             'required': ['mode', 'id'], 'additionalProperties': False}]}
 
 
+_PATH_READERS = {'read', 'read_lines', 'inspect_artifact', 'review_artifact', 'geometry_check',
+                 'audit_project', 'document_inspect', 'document_render', 'document_calculate'}
+
+
+def _resolve_step(step, index, steps, read_receipt=None):
+    """Preflight with type witnesses, then bind only data, never an executable operation."""
+    from .harness_bindings import json_pointer
+    from .mini_task_contract import validate_mini_task
+    from .project_contract import project_path
+    fields = dict(step)
+    bindings = fields.pop('bindings', {})
+    operation = fields.get('operation')
+    if not bindings:
+        return validate_mini_task(fields)
+    for target, ref in bindings.items():
+        source_index = ref['step'] - 1
+        if type(ref['step']) is not int or not 0 <= source_index < index:
+            raise ValueError(f'Step {index+1} must reference an earlier step.')
+        source = steps[source_index]
+        pointer = ref['pointer']
+        destination, key = fields, target
+        if target in ('path', 'before_path'):
+            if operation not in _PATH_READERS or (target == 'before_path' and operation != 'review_artifact'):
+                raise ValueError('Path bindings require a local inspection or document operation.')
+            witness = ('preview-frames/' + '0' * 64 + '.png' if operation == 'review_artifact'
+                       else 'shape.stl' if operation == 'geometry_check' else 'input.txt')
+        elif operation == 'project' and source['operation'] == 'project':
+            if not isinstance(fields.get('payload'), str):
+                raise ValueError('Provide a project payload with an explicit mode.')
+            destination = json.loads(fields['payload'])
+            if not isinstance(destination, dict):
+                raise ValueError('A project payload must be an object.')
+            key = target.removeprefix('payload.')
+            mode = destination.get('mode')
+            origin = json.loads(source['payload'])
+            if (key == 'run_id' and mode in ('status', 'logs', 'observe')
+                    and pointer == '/result/run/run_id' and origin['mode'] in ('launch', 'status', 'logs', 'observe', 'interact')):
+                witness = str(uuid.UUID(int=0))
+            elif (key == 'expected_revision' and mode == 'launch' and pointer == '/result/project/revision'
+                  and origin['mode'] in ('save', 'inspect', 'list')
+                  and project_path(origin.get('project_path', '')) == project_path(destination.get('project_path', ''))):
+                witness = '0' * 64
+            else:
+                raise ValueError('Use a matching project revision for launch or a run ID for status, logs or observe.')
+        else:
+            raise ValueError('Unsupported binding destination.')
+        if key in destination:
+            raise ValueError(f'Omit the literal {target} when supplying a binding.')
+        if read_receipt is None:
+            value = witness
+        else:
+            receipt = read_receipt(source_index)
+            exists, value = json_pointer(receipt, pointer)
+            if not exists or not isinstance(value, str) or not value:
+                raise ValueError(f'Step {index+1}: missing or invalid {target} from step {source_index+1} at {pointer}.')
+        destination[key] = value
+        if destination is not fields:
+            fields['payload'] = json.dumps(destination, ensure_ascii=False, separators=(',', ':'))
+    validated = validate_mini_task(fields)
+    if validated['operation'] != operation:
+        raise ValueError('A binding may not change the operation.')
+    return validated
+
+
 def validate_sequence_payload(payload):
     """Validate every operation before any journal or workspace mutation."""
-    from .mini_task_contract import validate_mini_task
     from jsonschema import Draft202012Validator
     if isinstance(payload, str):
         try:
@@ -64,10 +136,12 @@ def validate_sequence_payload(payload):
         raise ValueError('Sequence payload needs start with steps/checkpoints, or status/continue with id.')
     if value['mode'] == 'start':
         steps = []
-        for step in value['steps']:
+        for index, step in enumerate(value['steps']):
             if step.get('operation') == 'action_sequence':
                 raise ValueError('Nested action sequences are not supported.')
-            steps.append(validate_mini_task(step))
+            checked = _resolve_step(step, index, steps)
+            # Type witnesses are never journaled or sent to a tool.
+            steps.append(step if 'bindings' in step else checked)
         points = value.get('checkpoints', [])
         if any(type(point) is not int or point > len(steps) for point in points):
             raise ValueError('Checkpoints are completed-step counts within this sequence.')
@@ -171,6 +245,11 @@ def _failure(receipt):
     pending = [receipt]
     while pending:
         row = pending.pop()
+        if row.get('uncertain') is True or row.get('status') == 'uncertain':
+            return 'The tool reported an uncertain outcome.'
+        run = row.get('run')
+        if isinstance(run, dict) and run.get('state') in ('failed', 'lost', 'timeout'):
+            return 'Run state: ' + run['state']
         for key in ('ok', 'success', 'passed'):
             if row.get(key) is False:
                 return f'The tool reported {key}=false.'
@@ -192,6 +271,8 @@ def _snapshot(folder, plan, state, *, offset=0, limit=20, receipts=False):
     for index in range(offset, min(total, offset+limit)):
         path = _safe(folder/'steps'/f'{index}.json')
         record = _read(path) if path.exists() else {'index': index, 'status': 'planned'}
+        if state.get('status') == 'blocked' and index == state['next_index']:
+            record.update(status='blocked', error=state.get('error'))
         if state.get('phase') == 'inflight' and index == state['next_index'] and not path.exists():
             record['status'] = 'inflight'
         item = {'index': index, 'step': index+1, 'operation': plan['steps'][index]['operation'],
@@ -202,7 +283,7 @@ def _snapshot(folder, plan, state, *, offset=0, limit=20, receipts=False):
             if (record.get('receipt') or {}).get('activity_id'):
                 item['activity_id'] = record['receipt']['activity_id']
         rows.append(item)
-    blocked = state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain'}
+    blocked = state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain', 'blocked'}
     continuation = {'mode': 'continue', 'id': folder.name}
     read = {'mode': 'status', 'id': folder.name, 'offset': offset, 'limit': limit}
     next_call = read if blocked or state['status'] == 'completed' else continuation
@@ -275,7 +356,7 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
             plan, state = _read(plan_path), _read(state_path)
             # Changes in the tool registry cannot bypass current authority.
             validate_sequence_payload({k: plan[k] for k in ('mode', 'steps', 'checkpoints', 'label') if k in plan})
-        if state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain'}:
+        if state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain', 'blocked'}:
             return dict(_snapshot(folder, plan, state), continuation_blocked=True,
                         recovery='Inspect saved receipts and actual workspace state; create a revised sequence. No step was replayed.')
         if state['status'] == 'completed':
@@ -289,10 +370,27 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
         boundary = min((p for p in plan['checkpoints'] if p > start), default=len(plan['steps']))
         failure = None
 
+        def read_receipt(index):
+            record = _read(folder/'steps'/f'{index}.json')
+            receipt = record.get('receipt')
+            child = str(uuid.uuid5(uuid.NAMESPACE_URL, f'pandora:sequence:{identifier}:{index}'))
+            if (record.get('status') != 'completed' or record.get('index') != index
+                    or record.get('activity_id') != child or _failure(receipt) or receipt.get('ok') is not True
+                    or receipt.get('operation') != plan['steps'][index]['operation']):
+                raise ValueError(f'Step {index+1} has no matching successful receipt.')
+            return receipt
+
         def execute(params, index):
             nonlocal state
             if cancel.is_set():
                 raise InterruptedError('Sequence interrupted before the next operation.')
+            if 'bindings' in params:
+                try:
+                    params = _resolve_step(params, index, plan['steps'], read_receipt)
+                except (ValueError, TypeError, KeyError, OSError) as exc:
+                    # No dispatched action or unknown effect at this index.
+                    state.update(status='blocked', phase='ready', error=str(exc), updated_at=time.time())
+                    raise
             child_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'pandora:sequence:{identifier}:{index}'))
             # Write-ahead marker commits BEFORE any potential side effect.
             state = {'status': 'running', 'phase': 'inflight', 'next_index': index,
@@ -321,7 +419,8 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
         outcome = run_action_sequence(plan['steps'], execute=execute, cancel=cancel,
             start_index=start, should_stop=checkpoint, on_result=record)
         if outcome['status'] in {'error', 'uncertain'}:
-            state.update(status='uncertain', error=outcome.get('error'), updated_at=time.time())
+            if state['status'] != 'blocked':
+                state.update(status='uncertain', error=outcome.get('error'), updated_at=time.time())
         elif failure:
             state['status'] = 'failed'
         elif outcome['status'] == 'completed':
@@ -336,4 +435,4 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
         return dict(_snapshot(folder, plan, state, offset=start),
                     executed_this_call=state['next_index']-start,
                     recovery=('Inspect receipts before creating a revised sequence.'
-                              if state['status'] in {'failed', 'uncertain'} else None))
+                              if state['status'] in {'failed', 'uncertain', 'blocked'} else None))

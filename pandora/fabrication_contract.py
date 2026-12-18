@@ -21,7 +21,8 @@ def schema(operation):
         required += ['path', 'machine_profile']
         if operation == 'slice_model':
             fields.update(process_profile=text(), nozzle_mm={'type': 'number', 'exclusiveMinimum': 0, 'maximum': 5},
-                          output_dir=text(), timeout_seconds={'type': 'integer', 'minimum': 1, 'maximum': 2**31-1})
+                          output_dir=text(), timeout_seconds={'type': 'integer', 'minimum': 0, 'maximum': 2**31-1,
+                              'description': 'Legacy field, ignored. Slicing continues until exit or explicit Stop.'})
             required += ['filament_profile', 'process_profile', 'nozzle_mm']
     else:
         raise ValueError('Unknown fabrication operation.')

@@ -79,6 +79,21 @@ def test_conflict_is_reported_without_retry():
     assert len(sandbox.calls) == 1
 
 
+def test_operator_takeover_is_outside_agent_contract_and_checks_confirmation():
+    sandbox = Sandbox()
+    client = ProjectClient(sandbox)
+    with pytest.raises(ValueError):
+        validate_project({'mode': 'takeover', 'run_id': RUN, 'owner': 'user'})
+    def transfer(request):
+        assert request == {'op': 'project_takeover', 'session_id': SESSION, 'run_id': RUN, 'owner': 'user'}
+        return {'ok': True, 'run': {'run_id': RUN, 'input_owner': 'user'}}
+    sandbox.remote.request = transfer
+    assert client.takeover(RUN, 'user')['run']['input_owner'] == 'user'
+    sandbox.remote.request = lambda request: {'ok': True, 'run': {'run_id': str(uuid.uuid4()), 'input_owner': 'user'}}
+    with pytest.raises(OSError, match='not confirmed'):
+        client.takeover(RUN, 'user')
+
+
 def test_read_rejects_changes_between_pages():
     sandbox = Sandbox()
     responses = iter([

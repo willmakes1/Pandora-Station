@@ -33,7 +33,7 @@ _BLOCKED_KEYS = frozenset({'agenda_id', 'project_id', 'session_id', 'speaker_id'
 _BLOCKED_KEYS |= frozenset({'task_id', 'from_run_id', 'active_run_id', 'credential_id',
                           'candidate_id', 'assessment_id', 'phase_state', 'run_inputs'})
 WORKFLOW_FEATURES = {'phase_guidance': 1, 'parameter_bindings': 1, 'workflow_lifecycle': 1, 'workspace_resources': 1}
-_PATH_KEYS = frozenset({'path', 'source_path', 'output_path', 'scene_input', 'reference_path',
+_PATH_KEYS = frozenset({'path', 'before_path', 'source_path', 'output_path', 'scene_input', 'reference_path',
     'scene_path', 'file', 'filename', 'required_files'})
 _PERSONAL_ACTIONS = frozenset({'update_agenda', 'update_knowledge', 'remove_knowledge', 'remove_artifact',
     'email_owner', 'adjust_self', 'recolor_outfit', 'change_outfit', 'export_draft'})
@@ -91,7 +91,7 @@ def _scan(value, path=''):
                 validator = Draft202012Validator(binding_schema())
                 for field, binding in item['bindings'].items():
                     if (field in _PATH_KEYS and isinstance(binding, dict) and not list(validator.iter_errors(binding))
-                            and binding.get('source') == 'inputs'):
+                            and binding.get('source') in ('inputs', 'receipt')):
                         escaped = field.replace('~', '~0').replace('/', '~1')
                         binding_metadata.add(pointer + '/bindings/' + escaped)
                         if isinstance(item['parameters'].get(field), str) and item['parameters'][field] in placeholders:

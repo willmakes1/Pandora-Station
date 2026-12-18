@@ -308,6 +308,50 @@ def _candidate_dependencies(value, state):
     return dependencies
 
 
+def _assessment_batch(state, records, now, check):
+    """Keep a single live decision per candidate. Never silently pick a winner."""
+    by_candidate = {}
+    for key, versions in state['records']['assessments'].items():
+        head = versions[-1]['payload']
+        if head['status'] != 'superseded':
+            by_candidate.setdefault(head['candidate_id'], set()).add(key)
+    seen = set()
+    revised = unchanged = consolidated = 0
+    for item in records:
+        check()
+        if not isinstance(item, dict):
+            raise ValueError('Invalid assessment record.')
+        incoming = dict(item)
+        others = incoming.pop('supersedes', [])
+        value, dependencies = _assessment(incoming, state)
+        candidate, key = value['candidate_id'], value['id']
+        if candidate in seen:
+            raise ValueError('Submit one assessment per candidate in each batch.')
+        seen.add(candidate)
+        current = by_candidate.get(candidate, set())
+        previous = _latest(state, 'assessments', key)
+        if previous and key not in current:
+            raise ValueError('Assessment ID is retired or belongs to another candidate. Check the saved assessment IDs.')
+        if current and key not in current:
+            raise ValueError('Revise the existing assessment ID for this candidate: ' + ', '.join(sorted(current)[:8]))
+        expected = current - {key}
+        if (not isinstance(others, list) or len(others) != len(expected)
+                or any(not isinstance(x, str) for x in others) or set(others) != expected):
+            raise ValueError('Review conflicting assessments before revising. supersedes must list exactly the '
+                             'other live IDs for this candidate: ' + json.dumps(sorted(expected)[:8]))
+        for old in sorted(expected):
+            _append(state, 'assessments', dict(id=old, candidate_id=candidate, status='superseded',
+                                               replaced_by=key), [], now)
+            consolidated += 1
+        saved = _append(state, 'assessments', value, dependencies, now)
+        if saved is previous:
+            unchanged += 1
+        elif previous:
+            revised += 1
+    return {'new_candidates_decided': len(seen) - revised - unchanged,
+            'revised_decisions': revised, 'unchanged_decisions': unchanged, 'retired_duplicates': consolidated}
+
+
 def _assessment(value, state):
     _fields(value, {'id', 'candidate_id'}, {'status', 'skip_reason', 'probability', 'probability_low', 'probability_high',
                                          'rationale', 'evidence_ids', 'assumptions', 'uncertainties', 'method', 'probability_convention'})
@@ -438,7 +482,8 @@ def _calculate(state, policy, now, memory, data_root, *, check_library=True):
     assessments, evidence_ids = {}, set()
     for identifier in sorted(state['records']['assessments']):
         row = _latest(state, 'assessments', identifier)
-        assessments.setdefault(row['payload']['candidate_id'], []).append(row)
+        if row['payload']['status'] != 'superseded':
+            assessments.setdefault(row['payload']['candidate_id'], []).append(row)
         dependencies.append(_pin(state, 'assessments', identifier))
         evidence_ids.update(row['payload'].get('evidence_ids', []))
     for identifier in sorted(state['records']['candidates']):
@@ -705,6 +750,10 @@ def research_request_schema():
                    probability_convention={'const': 'yes'})
     skipped = obj(('id', 'candidate_id', 'status', 'skip_reason'), id=ident, candidate_id=ident,
                   status={'const': 'skipped'}, skip_reason=text)
+    for shape in (assessed, skipped):
+        shape['properties']['id'] = dict(ident, description='Reuse the saved ID to revise a candidate assessment.')
+        shape['properties']['supersedes'] = dict(references, description=(
+            'Only for conflicts. Review the other live IDs of this candidate and name them all to retire them.'))
     policy = obj(('method', 'metric', 'max_price_age_seconds', 'max_evidence_age_seconds'), method={'enum': [METHOD, QUANTITY_METHOD]},
                  metric={'enum': ['expected_value', 'conservative_value', 'expected_profit', 'conservative_profit', 'return_on_cost', 'conservative_return_on_cost']},
                  max_price_age_seconds={'type': 'integer', 'minimum': 1, 'maximum': 315360000},
@@ -925,7 +974,11 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
             if not isinstance(records, list) or not 1 <= len(records) <= MAX_RECORDS:
                 raise ValueError('Provide 1–2000 research records.')
             seen, source_cache = set(), {}
-            for record in records:
+            if kind == 'assessments':
+                changes = _assessment_batch(state, records, current.isoformat(), checked)
+                if changes['unchanged_decisions'] == len(records) and not changes['retired_duplicates']:
+                    return dict(_receipt(state), **changes, reused=True, projection='unchanged')
+            for record in records if kind != 'assessments' else ():
                 checked()
                 if not isinstance(record, dict) or record.get('id') in seen:
                     raise ValueError('Duplicate or invalid research record.')
@@ -957,8 +1010,6 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                             retained.add(('analyses', old['cost_id']))
                         old_pins = [deepcopy(pin) for pin in previous['dependencies'] if (pin['kind'], pin['id']) in retained]
                         dependencies = [pin for pin in dependencies if (pin['kind'], pin['id']) not in retained] + old_pins
-                else:
-                    value, dependencies = _assessment(record, state)
                 _append(state, kind, value, dependencies, current.isoformat())
             if kind == 'evidence':
                 from .research_provenance import refresh_evidence_bindings
@@ -1025,6 +1076,8 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
         state['updated_at'] = current.isoformat()
         _save(path, state, budget=budget, check=checked)
         result = _receipt(state)
+        if mode == 'assess':
+            result.update(changes)
         if mode == 'upsert' and kind == 'evidence':
             result.update(source_refresh)
         if mode in BUILDERS:

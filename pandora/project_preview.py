@@ -240,7 +240,9 @@ class ProjectPreview:
                             started = True
                             if code == 101:
                                 deadline.cancel()
-                                self.connection.settimeout(300)
+                                # Watching a running app can be input-free indefinitely.
+                                # The run or bridge closing terminates this relay.
+                                self.connection.settimeout(None)
                                 def upstream():
                                     try:
                                         while not bridge._closed.is_set():

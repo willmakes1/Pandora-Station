@@ -380,18 +380,23 @@ class MiniHarleyWorker:
         if not isinstance(request, dict):
             raise ValueError("Expected a JSON object")
         operation = request.get("op")
-        if operation in {'project_control', 'project_stream'}:
+        if operation in {'project_control', 'project_stream', 'project_takeover'}:
             if not self.work_enabled or self.review_required:
                 raise PermissionError('Project access is disabled by installed owner policy')
             try:
                 from .project_contract import identifier, validate_project, ProjectSourceMissing
-                from .project_runtime import execute_project, connect_run_socket
+                from .project_runtime import execute_project, connect_run_socket, transfer_input
                 from .project_transport import relay_preview
             except ImportError:
                 from project_contract import identifier, validate_project, ProjectSourceMissing
-                from project_runtime import execute_project, connect_run_socket
+                from project_runtime import execute_project, connect_run_socket, transfer_input
                 from project_transport import relay_preview
             session = identifier(request.get('session_id'))
+            if operation == 'project_takeover':
+                if set(request) != {'op','session_id','run_id','owner'}:
+                    raise ValueError('Invalid project control transfer.')
+                self._require_work(session)
+                return transfer_input(self._executor(), session, identifier(request['run_id']), request['owner'])
             if operation == 'project_stream':
                 if set(request) != {'op', 'session_id', 'run_id'} or file_stream is None or import_stream is None:
                     raise ValueError('Project preview requires the fixed duplex transfer channel')
@@ -402,12 +407,12 @@ class MiniHarleyWorker:
             if set(request) not in ({'op', 'session_id', 'payload'}, {'op', 'session_id', 'payload', 'request_id'}):
                 raise ValueError('Invalid project request fields')
             payload = validate_project(request.get('payload'))
-            if payload['mode'] in {'save', 'launch', 'stop', 'apply'}:
+            if payload['mode'] in {'save', 'launch', 'stop', 'apply', 'observe', 'interact'}:
                 self._require_work(session)
             options = {}
             if 'request_id' in request:
-                if payload['mode'] != 'launch':
-                    raise ValueError('Only launch accepts a request identity')
+                if payload['mode'] not in {'launch','interact','stop'}:
+                    raise ValueError('Only launch, interact or stop accepts a request identity')
                 options['request_id'] = identifier(request['request_id'])
             try:
                 result = execute_project(self._executor(), session, payload, **options)

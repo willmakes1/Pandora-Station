@@ -266,7 +266,7 @@ class KanbanPanel(QWidget):
         self.more.setToolTip('Tools, trials, pending changes and refresh')
         menu = QMenu(self.more)
         for title, command, help_text in (
-            ('Phase starters…', 'phase_starters', 'Open a reusable research or decision phase in the node editor. Save when ready; no task is started.'),
+            ('Phase starters…', 'phase_starters', 'Edit a reusable workflow for research, code, live app checks or documents. Saving starts no tasks.'),
             ('Tools && skills', 'catalog', 'Inspect built-in tools and learned skills; edit learned definitions using their existing validation.'),
             ('Trials', 'trials', 'Open visual benchmarks and ARC controls. Runs retain their own settings and memory boundaries.'),
             ('Limits && context', 'limits', 'Open the shared text/page budgets in Agent Config. Required fields, references and model context remain protected.'),

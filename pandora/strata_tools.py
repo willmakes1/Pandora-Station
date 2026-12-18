@@ -7,6 +7,7 @@ is yielded; the dispatcher still owns permissions, live state and execution.
 """
 from copy import deepcopy
 import ast
+from functools import lru_cache
 import json
 import re
 
@@ -33,22 +34,48 @@ def _only_object_schema(schema):
     return isinstance(branches, list) and any(_only_object_schema(branch) for branch in branches)
 
 
-def _schema_copy(schema):
+def _check_schema_text(text):
     from jsonschema import Draft202012Validator
-    from jsonschema.exceptions import SchemaError
     from .local_schema_refs import validate_local_schema_refs
+    schema = json.loads(text)
+    if not isinstance(schema, dict):
+        raise ValueError('Expected an object schema.')
+    validate_local_schema_refs(schema)
+    Draft202012Validator.check_schema(schema)
+    if not _only_object_schema(schema):
+        raise ValueError('Response schemas must accept only JSON objects at their root.')
+
+
+# Bound retained schema text. Only successful definition checks are reused.
+# Never cache a response, an execution decision or a mutable schema reference.
+_checked_contract = lru_cache(maxsize=16)(_check_schema_text)
+
+
+def _schema_copy(schema):
+    from jsonschema.exceptions import SchemaError
     try:
-        schema = json.loads(json.dumps(schema, allow_nan=False))
-        if not isinstance(schema, dict):
-            raise ValueError('Expected an object schema.')
-        validate_local_schema_refs(schema)
-        Draft202012Validator.check_schema(schema)
-        if not _only_object_schema(schema):
-            raise ValueError('Response schemas must accept only JSON objects at their root.')
+        text = json.dumps(schema, allow_nan=False, separators=(',', ':'))
+        (_checked_contract if len(text) <= 131072 else _check_schema_text)(text)
+        schema = json.loads(text)
     except (TypeError, ValueError, RecursionError, SchemaError) as exc:
         raise LocalServiceError('Invalid self-contained Strata response schema.',
                                 failure_kind='configuration') from exc
     return schema
+
+
+def _single_contract(messages, parameters):
+    """Elide only an exact duplicate host-authored contract in an idle system message."""
+    if not messages or messages[0].get('role') != 'system':
+        return messages
+    content = messages[0].get('content')
+    if not isinstance(content, str) or not content.startswith('Plan one call for the step you just chose.'):
+        return messages
+    prefix = 'Arguments for mini_task: '
+    literal = prefix + json.dumps(parameters, ensure_ascii=False, separators=(',', ':')) + '. '
+    if content.count(literal) != 1:
+        return messages
+    compact = content.replace(literal, 'Use the parameters schema below. ', 1)
+    return [dict(messages[0], content=compact), *messages[1:]]
 
 
 def _schema_prompt_messages(messages, schema, *, metrics=None):
@@ -576,6 +603,8 @@ class StrataToolClient(QwenReasonedToolClient):
             parameters=(operation_schema(operation, payload_mode=payload_mode) if name == 'mini_task' and payload_mode
                 else _grounded_parameters(name, catalog, operation=operation, idle=True)), appraisal=appraisal,
             summary={'type': 'string', 'minLength': 1, **({'maxLength': 160} if pinned else {})}) for name in names]}
+        if payload_mode and names == ['mini_task']:
+            messages = _single_contract(messages, schema['anyOf'][0]['properties']['parameters'])
         value = self._structured_json(model, messages, cancel, schema)
         if value is not None and not cancel.is_set():
             value = validate_plan(value)

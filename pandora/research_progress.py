@@ -16,6 +16,8 @@ def _stored_findings(state, max_chars=2000):
         for revisions in state['records'].get(kind, {}).values():
             record = revisions[-1]
             payload = record['payload']
+            if kind == 'assessments' and payload.get('status') == 'superseded':
+                continue
             if kind == 'candidates' and payload.get('eligibility') not in {'eligible', 'ineligible'}:
                 continue
             values = {key: deepcopy(payload[key]) for key in fields if key in payload}
@@ -46,12 +48,18 @@ def _stored_findings(state, max_chars=2000):
     result = {'source': 'saved_authored_records', 'rows': [], 'omitted_records': len(selected),
               'meaning': 'Saved judgments and citations, not independently verified facts. '
                          'Omitted text remains in each exact research record; use operation=research to read it.'}
+    shown = set()
     for _, row in sorted(selected, key=lambda item: (item[0], item[1]['id']), reverse=True):
+        identity = (row['kind'], row['values'].get('candidate_id', row['id']))
+        if identity in shown:
+            continue
         result['rows'].append(row)
         result['omitted_records'] -= 1
         if len(json.dumps(result, ensure_ascii=False, separators=(',', ':'))) > max_chars:
             result['rows'].pop()
             result['omitted_records'] += 1
+        else:
+            shown.add(identity)
     return result
 
 
@@ -217,10 +225,18 @@ def stored_research_progress(state, *, now=None):
     now = _timestamp(now) if isinstance(now, str) else now or datetime.now(timezone.utc)
     records = state['records']
     candidates = {key: rows[-1]['payload'] for key, rows in records['candidates'].items()}
-    assessments = [rows[-1]['payload'] for rows in records['assessments'].values()]
+    assessments = [rows[-1]['payload'] for rows in records['assessments'].values()
+                   if rows[-1]['payload'].get('status') != 'superseded']
+    decisions = {}
+    for item in assessments:
+        decisions.setdefault(item['candidate_id'], []).append(item['id'])
+    conflicts = {key: sorted(ids) for key, ids in decisions.items() if len(ids) > 1}
     assessed = {row['candidate_id'] for row in assessments if row.get('status') == 'assessed'} & candidates.keys()
     skipped = {row['candidate_id'] for row in assessments if row.get('status') == 'skipped'} & candidates.keys()
     pending = candidates.keys() - assessed - skipped
+    conflicting_status = len(assessed & skipped)
+    assessed.difference_update(conflicts)
+    skipped.difference_update(conflicts)
     analyses = [rows[-1]['payload'] for rows in records.get('analyses', {}).values()]
     source_states = {}
     fields = _source_field_inventory(state, source_states=source_states)
@@ -254,7 +270,9 @@ def stored_research_progress(state, *, now=None):
                                  'marked_ineligible': eligibility['ineligible'],
                                  'unknown': len(candidates) - sum(eligibility.values())},
         'assessed_candidates': len(assessed), 'skipped_candidates': len(skipped),
-        'conflicting_dispositions': len(assessed & skipped), 'unassessed_candidates': len(pending),
+        'conflicting_dispositions': conflicting_status, 'unassessed_candidates': len(pending),
+        'assessment_coverage': {'live_records': len(assessments), 'distinct_candidates': len(decisions),
+                                'ambiguous_candidates': len(conflicts)},
         'unknown_eligibility': len(candidates) - sum(eligibility.values()),
         'saved_analyses': len(analyses), 'saved_rankings': len(records['rankings']),
         'review_states': review_states,
@@ -278,6 +296,15 @@ def stored_research_progress(state, *, now=None):
                            'screen': 'Apply chosen numeric criteria', 'assess': 'Save supported decisions or exclusions',
                            'rank': 'Compare saved assessments'},
     }
+    if conflicts:
+        key = min(conflicts)
+        result['assessment_conflict'] = dict(candidate_id=key, ids=conflicts[key][:8],
+                                              omitted=len(conflicts[key][8:]))
+        result['next_decision'] = ('Conflicting IDs block ranking for these candidates. Read their assessments. '
+            'To reconcile, revise one existing ID with supersedes listing all other live IDs for that candidate.')
+    elif assessments and not assessed:
+        result['next_decision'] = ('No assessed candidates yet. A skip records a gap once. Revisit it only with '
+            'changed evidence or criteria, using the same ID. Check remaining coverage or report a shortfall.')
     screen = _saved_screen_counts(analyses)
     if screen is not None:
         from .research_screen_validity import screen_time_validity

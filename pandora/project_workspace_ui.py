@@ -93,6 +93,10 @@ class ProjectWorkspaceDialog(QDialog):
         self.ide_bridge = None
         self.assets = []
         self._popouts = []
+        self._preview_window = None
+        self._live_runs = {}
+        self._launched_id = None
+        self._completed_log_id = None
         self.log_offset = 0
         self.bridge = None
         self.web_view = None
@@ -225,11 +229,34 @@ class ProjectWorkspaceDialog(QDialog):
         self.preview_page = QWidget()
         self.preview_page.setObjectName('projectPreview')
         self.preview_page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.preview_layout = QVBoxLayout(self.preview_page)
+        self.preview_dock = QVBoxLayout(self.preview_page)
+        self.preview_dock.setContentsMargins(0, 0, 0, 0)
+        self.preview_panel = QWidget()
+        self.preview_dock.addWidget(self.preview_panel)
+        self.detached = QLabel('Preview open in another window.')
+        self.detached.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_dock.addWidget(self.detached)
+        self.detached.hide()
+        self.preview_layout = QVBoxLayout(self.preview_panel)
+        self.preview_layout.setContentsMargins(6, 4, 6, 4)
+        self.preview_controls = QWidget()
+        controls = QHBoxLayout(self.preview_controls)
+        controls.setContentsMargins(0, 0, 0, 0)
+        self.display_label = QLabel()
+        self.display_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.display_label.setWordWrap(True)
+        controls.addWidget(self.display_label, 1)
+        self.takeover_button = self._button(controls, 'Take control', self._toggle_input,
+            'Take over the guest keyboard and mouse, or hand input back to the agent. Both can still watch.')
+        self.reconnect_button = self._button(controls, 'Reconnect', self._reconnect,
+            'Reconnect this viewer without restarting the app or losing its current state.')
+        controls.setContentsMargins(0, 0, 0, 0)
+        self.preview_layout.addWidget(self.preview_controls, 0, Qt.AlignmentFlag.AlignTop)
+        self.preview_controls.hide()
         self.preview_message = QLabel('Run a project to interact with it here.\nThe running version stays stable while shared source changes.')
         self.preview_message.setWordWrap(True)
         self.preview_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_layout.addWidget(self.preview_message)
+        self.preview_layout.addWidget(self.preview_message, 1)
         self.tabs.addTab(self.preview_page, 'Preview')
         self.changes = self._text_view('Unsaved changes to the selected file appear here.')
         self.tabs.addTab(self.changes, 'Changes')
@@ -255,12 +282,23 @@ class ProjectWorkspaceDialog(QDialog):
         self.run_label = QLabel('No running project')
         self.run_label.setTextFormat(Qt.TextFormat.PlainText)
         self.run_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.run_label)
+        self.run_label.setWordWrap(True)
+        footer = QHBoxLayout()
+        footer.addWidget(self.run_label, 1)
+        self.live_picker = QComboBox()
+        self.live_picker.setAccessibleName('Live runs')
+        self.live_picker.setMaximumWidth(340)
+        self.live_picker.setToolTip('Join a running project to watch or play. Shared source and unsaved edits stay open.')
+        self.live_picker.activated.connect(self._join_selected)
+        self.live_picker.hide()
+        footer.addWidget(self.live_picker)
+        layout.addLayout(footer)
         self.projects.activated.connect(self._choose_project)
         self.projects.lineEdit().returnPressed.connect(self._choose_project)
         self.files.currentItemChanged.connect(self._selected)
         self.editor.textChanged.connect(self._edited)
         self.runtime.currentIndexChanged.connect(self._runtime_changed)
+        self.native.toggled.connect(self._buttons)
         for widget in self.findChildren(QWidget):
             if widget.toolTip():
                 widget.setToolTipDuration(18000)
@@ -296,10 +334,17 @@ class ProjectWorkspaceDialog(QDialog):
         self.save_button.setEnabled(ready and self.file_path is not None and (self.dirty or self.file_sha == 'new'))
         self.reload_button.setEnabled(ready and self.file_path is not None)
         profile = self.capabilities.get('profiles', {}).get(self.runtime.currentData(), {})
-        self.run_button.setEnabled(ready and bool(self.revision) and profile.get('available', False))
+        existing = self._native_for_project()
+        self.run_button.setText('Show live' if existing else 'Run')
+        self.run_button.setToolTip('View the running snapshot. Stop it first to run an updated version.'
+                                   if existing else 'Run a verified snapshot. Later edits do not change the running version.')
+        self.run_button.setEnabled(ready and (bool(existing) or (bool(self.revision) and profile.get('available', False))))
         active = bool(self.run and self.run.get('state') in ACTIVE_STATES)
         self.stop_button.setEnabled(ready and active)
         self.popout_button.setEnabled(bool(self.bridge))
+        self.live_picker.setEnabled(ready)
+        self.takeover_button.setEnabled(ready and active)
+        self.reconnect_button.setEnabled(ready and active)
         editor_profile = self.capabilities.get('profiles', {}).get('editor', {})
         self.ide_button.setEnabled(ready and bool(self.revision) and editor_profile.get('available', False))
         self.review_ide_button.setEnabled(ready and bool(self.ide_run))
@@ -385,6 +430,7 @@ class ProjectWorkspaceDialog(QDialog):
             self._project_choices()
             self._runtime_changed()
             self.status.setText('Connected · shared source in /work' + ('/' + self.project_path if self.project_path else ''))
+            self._discover(listing)
         self._start('Connecting to coding workspace…', work, apply)
 
     def _manifest(self, project):
@@ -454,6 +500,7 @@ class ProjectWorkspaceDialog(QDialog):
                 self._manifest(value['project'])
                 self._project_choices()
                 self.status.setText('Shared source · ' + (path or '/work'))
+                self._discover(value, switched=True)
             self._start('Opening project…', lambda: self.client.files(path), apply, freeze_editor=True)
         self._with_clean_buffer(switch)
 
@@ -590,7 +637,103 @@ class ProjectWorkspaceDialog(QDialog):
         self.runtime.setToolTip(profiles.get(key, {}).get('reason', 'Choose how this project starts.'))
         self._buttons()
 
+    @staticmethod
+    def _bridge_for(client, run):
+        info = run.get('preview', {})
+        if run.get('state') not in ACTIVE_STATES or info.get('kind') not in {'native', 'web'}:
+            return None
+        if info.get('kind') == 'native' and (run.get('display') or {}).get('ready', not run.get('visual_controls')) is False:
+            return None  # Poll until the actual display is ready, then connect once.
+        return ProjectPreview(client, run['run_id'], info.get('url_path', '/'))
+
+    def _native_for_project(self, runtime=None):
+        runtime = runtime or self.runtime.currentData()
+        if runtime not in {'godot', 'pygame'} and not (runtime in {'python', 'cpp', 'cmake'} and self.native.isChecked()):
+            return None
+        for run in (self.run, *self._live_runs.values()):
+            if (run and run.get('runtime') == runtime and run.get('project_path') == self.project_path
+                    and run.get('state') in ACTIVE_STATES and run.get('preview', {}).get('kind') == 'native'):
+                return run
+        return None
+
+    def _discover(self, listing, *, switched=False):
+        """Surface agent-started sessions without starting code or requesting input."""
+        if 'active_runs' not in listing:
+            return
+        prior = self._live_runs
+        self._live_runs = {r['run_id']: r for r in sorted(listing['active_runs'],
+            key=lambda row: row.get('created', 0), reverse=True)
+            if r.get('state') in ACTIVE_STATES and r.get('runtime') != 'editor'}
+        current = self._live_runs.get((self.run or {}).get('run_id'))
+        if not current and self.run and self.run.get('state') in ACTIVE_STATES:
+            self.run = None
+            self._replace_bridge(None)
+            self._show_run(None)
+        target = current
+        if switched or not current:
+            target = next((r for r in self._live_runs.values() if r.get('preview', {}).get('kind') == 'native'
+                           and (switched or self.run is None or r['run_id'] not in prior)
+                           and (not self.project_path or r.get('project_path') == self.project_path)), current)
+        if target and (target is not current or not self.bridge):
+            self._join(target, focus=False)
+        self._update_picker()
+
+    def _update_picker(self):
+        self.live_picker.clear()
+        self.live_picker.setPlaceholderText(f'Live runs ({len(self._live_runs)})')
+        for run_id, run in self._live_runs.items():
+            folder = run.get('project_path') or '/work'
+            self.live_picker.addItem(f"{run['runtime']} · {folder} · {run_id[:6]}", run_id)
+        self.live_picker.setCurrentIndex(self.live_picker.findData((self.run or {}).get('run_id')))
+        self.live_picker.setVisible(bool(self._live_runs))
+
+    def _join_selected(self, index):
+        run = self._live_runs.get(self.live_picker.itemData(index))
+        if run:
+            self._join(run)
+
+    def _join(self, run, *, focus=True):
+        changed = run['run_id'] != (self.run or {}).get('run_id')
+        self.run = run
+        if changed:
+            self.log_offset = 0
+            self.output.clear()
+        if changed or not self.bridge:
+            self._replace_bridge(self._bridge_for(self.client, run))
+        self._show_run(run)
+        self._update_picker()
+        self._buttons()
+        if focus:
+            self.tabs.setCurrentIndex(0 if run.get('preview', {}).get('kind') in ('web', 'native') else 2)
+            if self._preview_window:
+                self.popout()
+            self._persist()
+
+    def _toggle_input(self):
+        run = self.run
+        if not run or not run.get('visual_controls') or run.get('state') not in ACTIVE_STATES:
+            return
+        owner = 'agent' if run.get('input_owner') == 'user' else 'user'
+        if self.web_view:
+            self.web_view.clearFocus()
+        def apply(value):
+            self.run = value['run']
+            self._show_run(self.run)
+            self.status.setText('Click the preview to play.' if owner == 'user' else 'Watching the agent.')
+            if owner == 'user' and self.web_view:
+                self.web_view.setFocus()
+        self._start('Switching input…', lambda: self.client.takeover(run['run_id'], owner), apply)
+
+    def _reconnect(self):
+        if self.run and self.run.get('preview', {}).get('kind') == 'native':
+            self._replace_bridge(self._bridge_for(self.client, self.run))
+            self._show_run(self.run)
+
     def launch(self, _checked=False, *, runtime=None):
+        existing = self._native_for_project(runtime)
+        if existing:
+            self._join(existing)
+            return
         def start():
             chosen = runtime or self.runtime.currentData()
             try:
@@ -609,25 +752,37 @@ class ProjectWorkspaceDialog(QDialog):
                     options['assets'] = list(self.assets)
                 result = self.client.launch(project, chosen, revision, **options)
                 run = result['run']
-                info = run.get('preview', {})
-                bridge = ProjectPreview(self.client, run['run_id'], info.get('url_path', '/')) if info.get('kind') in {'web', 'native'} else None
                 warning = ''
-                if self.run and self.run.get('state') in ACTIVE_STATES:
+                reused = run.get('reused') or run.get('replayed')
+                if run.get('visual_controls') and not reused and run.get('state') in ACTIVE_STATES:
+                    try:
+                        run = self.client.takeover(run['run_id'], 'user')['run']
+                    except Exception as exc:
+                        warning = 'Watching only. Use Take control when ready. ' + str(exc)
+                bridge = self._bridge_for(self.client, run)
+                # Only replace a run started by this window. A preview joined from
+                # another user or agent remains theirs, even when switching projects.
+                if (self.run and self._launched_id == self.run.get('run_id') != run['run_id']
+                        and self.run.get('project_path', project) == project
+                        and self.run.get('preview', {}).get('kind') != 'native'
+                        and self.run.get('state') in ACTIVE_STATES):
                     try:
                         self.client.stop(self.run['run_id'])
                     except Exception as exc:
                         warning = 'Previous run could not be stopped: ' + str(exc)
-                return run, bridge, warning
+                return run, bridge, warning, reused
             def apply(value):
-                self.run, bridge, warning = value
+                self.run, bridge, warning, reused = value
+                self._launched_id = None if reused else self.run['run_id']
                 self.log_offset = 0
                 self.output.clear()
                 self._replace_bridge(bridge)
                 self._show_run(self.run)
-                self.status.setText('Started a verified project snapshot. Shared files can continue changing.')
+                self._update_picker()
+                self.status.setText('Joined the existing run.' if reused else 'Started a verified project snapshot.')
                 if warning:
                     self.status.setText(warning)
-                self.tabs.setCurrentIndex(0 if bridge else 2)
+                self.tabs.setCurrentIndex(0 if bridge or self.run.get('preview', {}).get('kind') == 'native' else 2)
                 self.poll_timer.start()
                 self._persist()
             self._start('Starting project snapshot…', work, apply)
@@ -640,7 +795,8 @@ class ProjectWorkspaceDialog(QDialog):
                 self.run = value['run']
                 self._show_run(self.run)
                 self._replace_bridge(None)
-                self.status.setText('Project stopped.')
+                self._update_picker()
+                self.status.setText('Stopping project…' if self.run.get('state') in ACTIVE_STATES else 'Project stopped.')
                 self._persist()
             self._start('Stopping this project…', lambda: self.client.stop(run_id), apply)
 
@@ -652,25 +808,31 @@ class ProjectWorkspaceDialog(QDialog):
             self.poll_timer.stop()
             return
         self._poll_count += 1
-        run_id = self.run.get('run_id') if self.run else None
+        run_id = (self.run or {}).get('run_id')
+        if not active and run_id == self._completed_log_id:
+            run_id = None
         offset, project = self.log_offset, self.project_path
         read_files = self.isVisible() and self._poll_count % 2 == 0
         if not read_files and not run_id:
             return
         def work():
-            logs = self.client.logs(run_id, offset) if run_id else None
-            bridge = None
-            if logs and not self.bridge and logs['run'].get('state') in ACTIVE_STATES:
-                info = logs['run'].get('preview', {})
-                if info.get('kind') in {'web', 'native'}:
-                    bridge = ProjectPreview(self.client, run_id, info.get('url_path', '/'))
-            return logs, self.client.files(project) if read_files else None, bridge
+            listing = self.client.files(project) if read_files else None
+            try:
+                logs = self.client.logs(run_id, offset) if run_id else None
+            except (OSError, RuntimeError):
+                # A receipt may have expired while the Code workspace was closed.
+                if not listing or 'active_runs' not in listing or any(
+                        r.get('run_id') == run_id for r in listing['active_runs']):
+                    raise
+                logs = None
+            bridge = self._bridge_for(self.client, logs['run']) if logs and not self.bridge else None
+            return logs, listing, bridge
         def apply(value):
             logs, listing, bridge = value
-            if bridge:
-                self._replace_bridge(bridge)
             if logs:
                 self.run = logs['run']
+                if bridge:
+                    self._replace_bridge(bridge)
                 content = logs.get('logs', {})
                 if content.get('content'):
                     cursor = self.output.textCursor()
@@ -679,16 +841,56 @@ class ProjectWorkspaceDialog(QDialog):
                     self.output.setTextCursor(cursor)
                 self.log_offset = content.get('next_offset') or self.log_offset
                 self._show_run(self.run)
-                if self.run.get('state') not in ACTIVE_STATES and self.bridge:
-                    self._replace_bridge(None)
+                if self.run.get('state') not in ACTIVE_STATES:
+                    self._completed_log_id = run_id
+                    if self.bridge:
+                        self._replace_bridge(None)
+                    self._update_picker()
+                    if self.run.get('state') in ('lost', 'failed', 'timeout'):
+                        self.status.setText(self.run.get('error') or 'Project stopped unexpectedly. Check Output for details.')
             if listing:
+                if logs and 'active_runs' in listing:
+                    # The run may have ended between fetching the listing and logs.
+                    listing['active_runs'] = [self.run if r['run_id'] == run_id else r for r in listing['active_runs']]
                 self._manifest(listing['project'])
+                self._discover(listing)
         self._start('', work, apply)
 
     def _show_run(self, run):
         if not run:
             self.run_label.setText('No running project')
+            self.preview_controls.hide()
             return
+        active = run.get('state') in ACTIVE_STATES
+        if not active:
+            self._live_runs.pop(run.get('run_id'), None)
+        elif run.get('runtime') and run.get('preview'):
+            self._live_runs[run['run_id']] = run
+        native = active and run.get('preview', {}).get('kind') == 'native'
+        self.preview_controls.setVisible(native)
+        if native:
+            display = run.get('display') or {}
+            shared = bool(run.get('visual_controls'))
+            mine = run.get('input_owner') == 'user'
+            known = run.get('input_owner') in {'user', 'agent'}
+            self.takeover_button.setVisible(shared and known)
+            self.takeover_button.setText('Give agent control' if mine else 'Take control')
+            owner = 'You' if mine else 'Agent' if shared else 'Manual'
+            if display.get('transport') is False:
+                stage = 'Viewer unavailable · Check Output'
+            elif display.get('ready'):
+                stage = 'Live' if display.get('viewers') else 'Window ready'
+            elif shared:
+                stage = 'Waiting for a window' if display.get('stage') == 'window' else 'Connecting'
+            else:
+                stage = 'Live preview'
+            self.display_label.setText(stage if shared and not known else f'{stage}  ·  Input: {owner}')
+            self.display_label.setToolTip('Only the input owner can use this guest keyboard and mouse.'
+                if shared else 'Manual preview. Launch a new snapshot for shared controls.')
+            if not self.bridge and (shared or display.get('ready') is False):
+                self.preview_message.setText('Waiting for the guest display. Check Output for startup details.')
+            if self.web_view:
+                self.web_view.setEnabled(mine or not shared)
         revision = str(run.get('revision', ''))
         if run.get('project_path', self.project_path) != self.project_path:
             suffix = ' · /work/' + run['project_path']
@@ -698,10 +900,15 @@ class ProjectWorkspaceDialog(QDialog):
 
     def _replace_bridge(self, bridge):
         previous, self.bridge = self.bridge, bridge
+        if not bridge and self._preview_window:
+            self._preview_window.close()
         if self.web_view:
             self.web_view.stop()
             self.web_view.setUrl(QUrl('about:blank'))
             self.web_view.hide()
+            self.preview_layout.removeWidget(self.web_view)
+            self.web_view.deleteLater()
+            self.web_view = None
         if previous:
             threading.Thread(target=previous.close, daemon=True).start()
         self.preview_message.setVisible(True)
@@ -715,15 +922,12 @@ class ProjectWorkspaceDialog(QDialog):
     def _embed(self, bridge):
         if not self.embed_preview:
             return
-        view = self._web_view_for(bridge, self.preview_page)
+        view = self._web_view_for(bridge, self.preview_panel)
         if view is None:
             self.preview_message.setText('Preview requires the PyQt WebEngine component from Pandora desktop setup.')
             return
-        if self.web_view:
-            self.preview_layout.removeWidget(self.web_view)
-            self.web_view.deleteLater()
         self.web_view = view
-        self.preview_layout.addWidget(view)
+        self.preview_layout.addWidget(view, 1)
         self.preview_message.hide()
         view.show()
 
@@ -780,8 +984,38 @@ class ProjectWorkspaceDialog(QDialog):
         dialog.show()
 
     def popout(self):
-        if self.bridge:
+        if self._preview_window:
+            self._preview_window.showNormal()
+            self._preview_window.raise_()
+            self._preview_window.activateWindow()
+            return
+        if not self.bridge:
+            return
+        if self.web_view is None:
             self._popout(self.bridge, 'Project preview')
+            return
+        # Move the same page and input switch. A second web view would start a
+        # separate JS session or connect a second keyboard to the native display.
+        self._preview_window = window = QDialog(self)
+        window.setWindowTitle('Project preview')
+        window.resize(1200, 800)
+        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.preview_dock.removeWidget(self.preview_panel)
+        self.detached.show()
+        layout = QVBoxLayout(window)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.preview_panel)
+        self.popout_button.setText('Show window')
+        def dock():
+            self.detached.hide()
+            layout.removeWidget(self.preview_panel)
+            self.preview_dock.addWidget(self.preview_panel)
+            self.preview_panel.show()
+            self.popout_button.setText('Pop out')
+            self._preview_window = None
+        window.finished.connect(dock)
+        window.show()
+        self.preview_panel.show()
 
     def open_ide(self):
         if self.ide_bridge:

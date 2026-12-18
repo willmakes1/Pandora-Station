@@ -129,7 +129,6 @@ def slice_model(params, library=None, root=Path('/data')):
             with (destination/'slicer.log').open('wb') as log, (destination/'progress.jsonl').open('w', encoding='utf8') as progress_log:
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                            env=env, preexec_fn=cpu_limit)
-                deadline = time.monotonic() + params.get('timeout_seconds', 900)
                 pending, count = b'', 0
                 try:
                     while True:
@@ -151,8 +150,6 @@ def slice_model(params, library=None, root=Path('/data')):
                                     print('PANDORA_SLICER_PROGRESS '+json.dumps(event), flush=True)
                         if process.poll() is not None:
                             break
-                        if time.monotonic() > deadline:
-                            raise TimeoutError('Slicer CPU job exceeded timeout_seconds')
                 finally:
                     if process.poll() is None:
                         process.kill()

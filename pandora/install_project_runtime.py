@@ -42,7 +42,7 @@ PACKAGES = {
     'godot': ('libasound2t64', 'libpulse0', 'libx11-6', 'libxcursor1', 'libxi6',
               'libxinerama1', 'libxrandr2', 'libxrender1', 'libgl1', 'libegl1',
               'libgl1-mesa-dri', 'libvulkan1', 'libfontconfig1', 'fonts-dejavu-core'),
-    'display': ('xvfb', 'xauth', 'x11vnc', 'websockify', 'novnc', 'x11-utils',
+    'display': ('xvfb', 'xauth', 'x11vnc', 'websockify', 'novnc', 'x11-utils', 'x11-xkb-utils', 'xkb-data',
                 'libgl1-mesa-dri', 'pulseaudio', 'pulseaudio-utils', 'ffmpeg'),
     'editor': ('ca-certificates', 'libatomic1'),
 }

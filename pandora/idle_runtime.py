@@ -469,7 +469,7 @@ class IdleCoordinator(QObject):
         from .idle_design_context import idle_source_message
         for row in recent:
             message = idle_source_message(row)
-            message.update({key: row[key] for key in ('speaker_id', 'speaker_label', 'speaker_source') if key in row})
+            message.update({key: row[key] for key in ('created_at', 'speaker_id', 'speaker_label', 'speaker_source') if key in row})
             identity = speaker(row.get('speaker_id'))
             if identity:
                 message.setdefault('speaker_label', identity['label'])

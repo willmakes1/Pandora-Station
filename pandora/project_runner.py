@@ -25,6 +25,48 @@ MAX_SOURCE_BYTES = 16 * 1024**2
 MAX_FILES = 10000
 APP_STATE = {'state': 'starting', 'exit_code': None}
 ASSET_TARGETS = set()
+DISPLAY = {'stage': 'starting', 'ready': False, 'viewers': 0}
+CONTROL = threading.Lock()
+TESTING = threading.Lock()
+INPUT_OWNER = 'agent'
+INPUT_EPOCH = 0
+DISPLAY_TOOLS = None
+PREVIEW_CHILDREN = []
+
+
+def _display_status():
+    with CONTROL:
+        state = dict(DISPLAY)
+        owner = INPUT_OWNER
+    if DISPLAY_TOOLS and state['stage'] in ('window', 'ready'):
+        state['ready'] = DISPLAY_TOOLS.display_window_ready()
+        state['stage'] = 'ready' if state['ready'] else 'window'
+        state['transport'] = all(p.poll() is None for p in PREVIEW_CHILDREN)
+    return {'display': state, 'input_owner': owner}
+
+
+def _display_command(command):
+    global INPUT_OWNER, INPUT_EPOCH
+    if DISPLAY_TOOLS is None:
+        raise ValueError('No native display for this run.')
+    if command.get('command') == 'takeover':
+        if command.get('owner') not in ('user', 'agent'):
+            raise ValueError('Unknown input owner.')
+        with CONTROL:
+            INPUT_OWNER = command['owner']
+            INPUT_EPOCH += 1
+        return _display_status()
+    actions = command.get('actions', [])
+    with CONTROL:
+        if DISPLAY.get('retiring'):
+            raise ValueError('A newer native window has replaced this run.')
+        if actions and INPUT_OWNER != 'agent':
+            raise ValueError('User has control. Observe only until control is returned.')
+        epoch = INPUT_EPOCH
+    state = _display_status()
+    if not state['display']['ready']:
+        raise ValueError('Application window is not visible yet. Check status and logs before testing.')
+    return DISPLAY_TOOLS.display_request({'actions': actions}, cancelled=lambda: epoch != INPUT_EPOCH)
 
 
 def restrict_syscalls():
@@ -131,7 +173,7 @@ def _control_client(connection):
     with connection:
         connection.settimeout(10)
         request = bytearray()
-        while b'\n' not in request and len(request) <= 4096:
+        while b'\n' not in request and len(request) <= 16384:
             chunk = connection.recv(4096)
             if not chunk:
                 return
@@ -141,7 +183,22 @@ def _control_client(connection):
             if command == {'command': 'snapshot'}:
                 response = checkout_snapshot()
             elif command == {'command': 'status'}:
-                response = {'app': dict(APP_STATE)}
+                response = {'app': dict(APP_STATE), **_display_status()}
+            elif command == {'command': 'retire'}:
+                with CONTROL:
+                    allowed = (INPUT_OWNER == 'agent' and not TESTING.locked() and not DISPLAY['viewers'])
+                    if allowed:
+                        DISPLAY['retiring'] = True
+                response = {'accepted': allowed}
+            elif command.get('command') == 'display':
+                if not TESTING.acquire(blocking=False):
+                    raise ValueError('A visual test is already running.')
+                try:
+                    response = _display_command(command)
+                finally:
+                    TESTING.release()
+            elif command.get('command') == 'takeover':
+                response = _display_command(command)
             else:
                 raise ValueError('Unknown project control command.')
             _send_json(connection, response)
@@ -159,6 +216,11 @@ def serve_control(listener):
 
 def _proxy_connection(connection, port):
     upstream = None
+    with CONTROL:
+        if DISPLAY.get('retiring'):
+            connection.close()
+            return
+        DISPLAY['viewers'] += 1
     try:
         deadline = time.monotonic() + 15
         while upstream is None:
@@ -184,6 +246,8 @@ def _proxy_connection(connection, port):
     except (OSError, ValueError):
         pass
     finally:
+        with CONTROL:
+            DISPLAY['viewers'] -= 1
         connection.close()
         if upstream is not None:
             upstream.close()
@@ -222,6 +286,43 @@ def runtime_commands(config):
     raise ValueError('Unknown runtime profile.')
 
 
+def _start_native(native, children):
+    global DISPLAY_TOOLS
+    # Import only the read-only helper next to this runner, never /work.
+    sys.path.insert(0, '/')
+    import project_display
+    DISPLAY_TOOLS = project_display
+    os.environ.update(DISPLAY=':99', SDL_AUDIODRIVER='dummy', XDG_RUNTIME_DIR='/runtime')
+    Path('/tmp/.X11-unix').mkdir(mode=0o700, exist_ok=True)
+    for stage, command, port in (
+        ('display', [native['xvfb'], ':99', '-screen', '0', '1280x800x24', '-nolisten', 'tcp', '-noreset'], None),
+        ('vnc', [native['x11vnc'], '-display', ':99', '-localhost', '-rfbport', '5900',
+                 '-nopw', '-forever', '-shared', '-quiet'], 5900),
+        ('preview', [native['websockify'], '--web', native['novnc'], '127.0.0.1:6080', '127.0.0.1:5900'], 6080)):
+        DISPLAY.update(stage=stage)
+        try:
+            child = subprocess.Popen(command, close_fds=True)
+        except BlockingIOError as exc:
+            raise RuntimeError(f'{stage} could not start. Guest process capacity reached. Check open previews.') from exc
+        children.append(child)
+        PREVIEW_CHILDREN.append(child)
+        deadline = time.monotonic() + 10
+        while True:
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f'Private {stage} startup failed. Check the VM runtime and process capacity.')
+            if port is None:
+                if project_display.display_ready():
+                    break
+            else:
+                try:
+                    with socket.create_connection(('127.0.0.1', port), timeout=.25):
+                        break
+                except OSError:
+                    pass
+            time.sleep(.06)
+    DISPLAY.update(stage='building')
+
+
 def run(config):
     restrict_syscalls()
     ASSET_TARGETS.update(item['target'] for item in config.get('assets', []))
@@ -241,19 +342,7 @@ def run(config):
     children = []
     try:
         if config['native']:
-            native = config['native_tools']
-            os.environ.update(DISPLAY=':99', SDL_AUDIODRIVER='dummy', XDG_RUNTIME_DIR='/runtime')
-            children.append(subprocess.Popen([native['xvfb'], ':99', '-screen', '0', '1280x800x24',
-                '-nolisten', 'tcp', '-noreset'], close_fds=True))
-            deadline = time.monotonic() + 5
-            while not Path('/tmp/.X11-unix/X99').exists():
-                if children[-1].poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError('Private display did not start.')
-                time.sleep(.05)
-            children.append(subprocess.Popen([native['x11vnc'], '-display', ':99', '-localhost', '-rfbport', '5900',
-                '-nopw', '-forever', '-shared', '-quiet'], close_fds=True))
-            children.append(subprocess.Popen([native['websockify'], '--web', native['novnc'],
-                '127.0.0.1:6080', '127.0.0.1:5900'], close_fds=True))
+            _start_native(config['native_tools'], children)
         commands, application = runtime_commands(config)
         for command in commands:
             print('Building project...', flush=True)
@@ -271,6 +360,7 @@ def run(config):
         print('Starting ' + config['runtime'] + ' project.', flush=True)
         child = subprocess.Popen(application, cwd='/work', close_fds=True)
         children.append(child)
+        DISPLAY.update(stage='window')
         code = child.wait()
         APP_STATE.update(state='exited' if code == 0 else 'failed', exit_code=code)
         return code

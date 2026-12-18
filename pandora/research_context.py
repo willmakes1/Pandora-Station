@@ -127,6 +127,8 @@ def _display_title(state, key, row):
     if value.get('title'):
         return value['title']
     if key[0] == 'assessments':
+        if value.get('status') == 'superseded':
+            return 'Historical assessment replaced by ' + value['replaced_by']
         identifier = value.get('candidate_id', key[1])
         versions = state['records']['candidates'].get(identifier, [])
         pin = next((pin for pin in row['dependencies'] if pin['kind'] == 'candidates' and pin['id'] == identifier), None)

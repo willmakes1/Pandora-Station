@@ -826,7 +826,7 @@ class MiniTaskExecutor:
             raise RuntimeError("The guest Blender runtime or its persistent data volume is unavailable")
         if operation in {'cad_help', 'cad_api'} and not self._cad_available():
             raise RuntimeError('The isolated CAD runtime is unavailable')
-        timeout = request.get("timeout_seconds")
+        timeout = None  # Legacy timeout_seconds never limits execution duration.
         request_digest = digest({"actor":actor,"request":request})
         with closing(self._db()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -1641,9 +1641,8 @@ class MiniTaskExecutor:
         def limits():
             address_space = 4 * 1024**3
             resource.setrlimit(resource.RLIMIT_AS,(address_space,address_space))
-            # timeout_seconds is elapsed time, enforced by the monotonic
-            # deadline below. RLIMIT_CPU aggregates all worker threads and
-            # would kill parallel Blender/CAD work before that deadline.
+            # No elapsed-time or CPU-time cutoff. Explicit cancellation and
+            # non-time resource limits still apply to every child process.
             resource.setrlimit(resource.RLIMIT_FSIZE,(MAX_DATA_FILE_BYTES,) * 2)
             resource.setrlimit(resource.RLIMIT_NOFILE,(256,256))
             resource.setrlimit(resource.RLIMIT_NPROC,(64,64))
@@ -1709,11 +1708,10 @@ class MiniTaskExecutor:
             for name,stream in streams.items():
                 descriptor=stream if isinstance(stream,int) else stream.fileno()
                 os.set_blocking(descriptor,False);selector.register(descriptor,selectors.EVENT_READ,name)
-            deadline = None if timeout is None else time.monotonic() + timeout
+            # Keep the legacy timeout argument for callers; it is not enforced.
             failure="cancelled" if cancelled else None
             try:
                 while selector.get_map():
-                    if deadline is not None and time.monotonic() >= deadline and process.poll() is None: failure="timeout"
                     if failure and process.poll() is None:
                         try:os.killpg(process.pid,signal.SIGKILL)
                         except ProcessLookupError:pass

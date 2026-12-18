@@ -74,7 +74,7 @@ def _office_diagnostic(process, log):
     return detail + (' Startup output: ' + tail if tail else ' No startup output was captured.')
 
 
-def office_convert(source: Path, output: Path, *, recalculate=False, timeout=180) -> dict:
+def office_convert(source: Path, output: Path, *, recalculate=False, timeout=None) -> dict:
     """Convert to a new PDF/XLSX using a private local pipe and user profile.
 
     ``calculation_verified`` describes observed recalculation and complete,
@@ -90,8 +90,8 @@ def office_convert(source: Path, output: Path, *, recalculate=False, timeout=180
         raise OfficeConversionError('Office conversion requires the dedicated networkless document sandbox.')
     if not isinstance(recalculate, bool):
         raise ValueError('recalculate must be true or false.')
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 900:
-        raise ValueError('Office timeout must be between 1 and 900 seconds.')
+    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout <= 900):
+        raise ValueError('Legacy Office timeout must be None or between 0 and 900; conversion has no duration cutoff.')
     if not source.is_file() or source.is_symlink():
         raise ValueError('Office source must be a regular file, not a symlink.')
     supported = {'.xlsx', '.ods', '.docx', '.odt', '.pptx', '.odp'}
@@ -118,13 +118,10 @@ def office_convert(source: Path, output: Path, *, recalculate=False, timeout=180
         process = None
         startup_log = tempfile.TemporaryFile(mode='w+b', dir=directory)
         try:
-            deadline = time.monotonic() + timeout
             for attempt in range(3):
                 # The real binary may request exit 81 to finish initializing a
                 # fresh user profile. Reproduce the launcher's bounded restart
                 # while retaining direct ownership of every Office process.
-                if time.monotonic() >= deadline:
-                    raise subprocess.TimeoutExpired(command, timeout)
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=startup_log,
                                            stderr=subprocess.STDOUT, shell=False)
                 request['office_pid'] = process.pid
@@ -135,7 +132,7 @@ def office_convert(source: Path, output: Path, *, recalculate=False, timeout=180
                     raise OfficeConversionError('LibreOffice exited during startup. ' + _office_diagnostic(process, startup_log))
                 completed = subprocess.run([python, '-I', '-B', str(Path(__file__).resolve()), '--uno-worker'],
                     input=json.dumps(request), text=True, capture_output=True,
-                    timeout=max(0.01, deadline - time.monotonic()), shell=False)
+                    timeout=None, shell=False)
                 if completed.returncode:
                     if process.poll() == 81 and attempt < 2:
                         continue

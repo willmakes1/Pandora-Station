@@ -50,6 +50,7 @@ def _stamp(activity):
 def _invalidate(projects, activity):
     for row in projects.values():
         row.pop('source_revision', None)
+        row.pop('observed_active_runs', None)
         row.pop('file', None)
         row['files'] = {}
         row['inventory_complete'] = False
@@ -174,11 +175,15 @@ def execution_context(history, task_id, *, eligibility=None, project_limit=4, fi
         from .mini_task import task_outcome
         receipt = {'type': 'completed_tool_observation', 'ok': result['ok'], 'call': activity['plan'],
                    'outcome': task_outcome(activity['plan'], result)}
-        observation = coding_project_observation(receipt, {'result': result})
+        observation = coding_project_observation(receipt, {'result': result, 'activity_id': activity['id']})
         if observation is not None:
             path = observation['project_path']
             prior = projects.get(path) or {}
             row = merge_coding_project(prior, observation)
+            if payload['mode'] == 'list' and 'active_runs' in receipt['outcome']:
+                row['observed_active_runs'] = dict(runs=receipt['outcome']['active_runs'], **stamp)
+            elif observation.get('run') or observation.get('source_revision') != prior.get('source_revision'):
+                row.pop('observed_active_runs', None)
             if observation.get('source_revision'):
                 if prior.get('source_revision') != observation['source_revision']:
                     row['files'] = {}
@@ -199,6 +204,9 @@ def execution_context(history, task_id, *, eligibility=None, project_limit=4, fi
                            and row['run']['state'] != 'stopped'):
                     row['last_failure'] = dict(mode=payload['mode'], run_id=row['run']['run_id'],
                         state=row['run']['state'], source_revision=row['run']['revision'], **stamp)
+                    diagnostic = (data.get('run') or {}).get('error')
+                    if isinstance(diagnostic, str) and diagnostic:
+                        row['last_failure']['message'] = diagnostic[:400]
             if row.get('run'):
                 row['run']['matches_observed_source'] = row['run']['revision'] == row.get('source_revision')
             projects.pop(path, None)
@@ -239,7 +247,8 @@ def execution_context(history, task_id, *, eligibility=None, project_limit=4, fi
     rows = []
     for row in reversed(list(projects.values())):
         item = {key: deepcopy(row[key]) for key in ('project_path', 'source_revision', 'source_state',
-            'source_observation', 'invalidated_by', 'run', 'last_failure', 'activity_id', 'observed_at') if key in row}
+            'source_observation', 'invalidated_by', 'run', 'observed_active_runs', 'last_failure',
+            'activity_id', 'observed_at') if key in row}
         files = list(row.get('files', {}).values())
         item['files'] = files[:file_limit]
         item['files_omitted'] = max(0, len(files)-file_limit)
@@ -255,6 +264,11 @@ def execution_context(history, task_id, *, eligibility=None, project_limit=4, fi
                    'source/logs; refresh when source or runtime changes, not just to rediscover known paths.'}
     if capabilities is not None:
         context['runtime_capabilities'] = capabilities
+    if any((item.get('run') or {}).get('native') or any(run.get('native') for run in
+           item.get('observed_active_runs', {}).get('runs', ())) for item in rows):
+        context['visual_check'] = ('Check status for a matching live revision and display.ready. project observe saves frame.path. '
+            'Predict a visible effect, interact when agent owns input, review_artifact with optional before_path. '
+            'Record the finding and frame Activity ID. Check logs for startup failures before revising code.')
     # Only retain the IDs supporting delivered facts, rather than every turn
     # used while reconstructing them. Each links to the complete saved receipt.
     identifiers = []

@@ -1,3 +1,3 @@
 """Pandora Station: a local AI agent workbench."""
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"

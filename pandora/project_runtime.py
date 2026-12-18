@@ -37,8 +37,10 @@ MAX_RETAINED_SESSIONS = 64
 MAX_EXPORT_BYTES = MAX_SOURCE_BYTES * 7
 MAX_ASSET_BYTES = 128 * 1024**2
 TERMINAL = {'exited', 'failed', 'stopped', 'timeout', 'lost'}
+# Linux counts *threads across this real UID*, including the worker, import
+# tools, X servers and preview transports. Leave headroom for more than one run.
 RUNTIME_LIMITS = {'address_space_bytes': 8 * 1024**3, 'file_bytes': 128 * 1024**2,
-                  'processes': 64, 'open_files': 256, 'tmpfs_bytes': 256 * 1024**2,
+                  'processes': 256, 'open_files': 256, 'tmpfs_bytes': 256 * 1024**2,
                   'log_bytes': MAX_LOG_BYTES, 'concurrent_runs': MAX_SESSIONS}
 
 
@@ -128,7 +130,9 @@ def capabilities():
         ('xvfb', '/usr/bin/Xvfb'), ('x11vnc', '/usr/bin/x11vnc'), ('websockify', '/usr/bin/websockify'))}
     novnc = next((path for path in ('/usr/share/novnc', '/opt/pandora-project/novnc')
                   if Path(path, 'vnc.html').is_file()), None)
-    native_ok = sandbox and bool(novnc) and all(native_tools.values())
+    native_ok = (sandbox and bool(novnc) and all(native_tools.values())
+                 and Path(__file__).with_name('project_display.py').is_file()
+                 and Path('/usr/bin/xkbcomp').is_file() and Path('/usr/share/X11/xkb').is_dir())
     pygame = Path('/usr/lib/python3/dist-packages/pygame').is_dir()
     candidates = {'web': python, 'python': python, 'pygame': python if pygame else None,
                   'node': _find('/usr/bin/node'), 'godot': _find('/opt/pandora-projects/godot/godot', '/usr/bin/godot4', '/usr/local/bin/godot4'),
@@ -146,7 +150,7 @@ def capabilities():
         profiles[name] = {'available': bool(available), 'executable': executable, 'reason': reason}
     return {'ok': True, 'profiles': profiles, 'sandbox_available': bool(sandbox),
             'native': {'available': bool(native_ok), **native_tools, 'novnc': novnc,
-                       'reason': None if native_ok else 'Install Xvfb, x11vnc, websockify and noVNC in the guest.'},
+                       'reason': None if native_ok else 'Repair the VM display tools, XKB keyboard data and noVNC in Code.'},
             'limits': RUNTIME_LIMITS, 'network': 'isolated; no internet or guest/host network',
             'graphics': 'Private Xvfb display with software rendering; no GPU passthrough.',
             'storage': 'Immutable launch snapshot; run-local changes are discarded.'}
@@ -230,7 +234,47 @@ def _read_run(executor, session, run_id):
 def _public_run(record):
     return {key: value for key, value in record.items() if key not in
             {'supervisor_pid', 'supervisor_start_tick', 'child_pid', 'child_start_tick', 'session_id',
-             'snapshot_files', 'request_hash'}}
+             'snapshot_files', 'request_hash', 'supersedes'}}
+
+
+def _transport(record):
+    return Path('/tmp') / ('pandora-project-' + str(os.getuid())) / uuid.UUID(record['run_id']).hex
+
+
+def _live_run(record):
+    result = _public_run(record)
+    if record.get('visual_controls') and record['state'] not in TERMINAL:
+        try:
+            status = _control_request(_transport(record), 'status', timeout=1)
+            result.update(display=status['display'], input_owner=status['input_owner'])
+        except (OSError, ValueError, KeyError, RuntimeError):
+            result['display'] = {'stage': 'connecting', 'ready': False, 'viewers': 0}
+    return result
+
+
+def _active_runs(executor, session):
+    runs = []
+    for child in _run_directory(executor, session).iterdir():
+        try:
+            _, record = _read_run(executor, session, child.name)
+        except (OSError, ValueError):
+            continue
+        if record['state'] not in TERMINAL and record['runtime'] != 'editor':
+            runs.append(_public_run(record))
+    return sorted(runs, key=lambda r: r['created'], reverse=True)
+
+
+def _build_id(payload, entry, executable):
+    # Source alone cannot identify an executable build. Include /data placements,
+    # launch options and the installed binary identity without hashing a whole engine.
+    try:
+        info = Path(executable).stat()
+        engine = [executable, info.st_size, info.st_mtime_ns]
+    except OSError:
+        engine = [executable]
+    identity = [payload['expected_revision'], payload['runtime'], entry, payload['args'],
+                payload['native'], sorted(payload['assets'], key=lambda a: a['target']), engine]
+    return _sha(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode())
 
 
 def build_sandbox_command(directory, transport, config):
@@ -245,6 +289,8 @@ def build_sandbox_command(directory, transport, config):
         '--ro-bind', str(directory / 'source'), '/input',
         '--ro-bind', str(directory / 'launch.json'), '/launch.json', '--ro-bind', str(runner), '/project_runner.py']
     novnc = config['native_tools'].get('novnc')
+    if config.get('native'):
+        command += ['--ro-bind', str(runner.with_name('project_display.py')), '/project_display.py']
     if novnc and not novnc.startswith('/usr/'):
         command += ['--ro-bind', novnc, novnc]
     for root in ('/opt/pandora-projects/python', '/opt/pandora-projects/godot', '/opt/pandora-projects/editor'):
@@ -259,6 +305,7 @@ def build_sandbox_command(directory, transport, config):
         '--setenv', 'PYTHONDONTWRITEBYTECODE', '1', '--setenv', 'PYTHONUNBUFFERED', '1',
         '--setenv', 'LIBGL_ALWAYS_SOFTWARE', '1', '--setenv', 'GALLIUM_DRIVER', 'llvmpipe',
         '--setenv', 'OMP_NUM_THREADS', '2', '--setenv', 'OPENBLAS_NUM_THREADS', '1',
+        '--setenv', 'LP_NUM_THREADS', '2',
         # The pinned code-server Node24 supports this documented fallback:
         # WASM checks stay enabled without reserving an 8-10GiB virtual cage.
         *(['--setenv', 'NODE_OPTIONS', '--disable-wasm-trap-handler --max-old-space-size=512']
@@ -294,7 +341,8 @@ def _launch(executor, session, payload, files, project, request_id=None):
         raise FileNotFoundError('Project entry is not saved: ' + entry)
     if runtime == 'cmake' and 'CMakeLists.txt' not in files:
         raise FileNotFoundError('CMake project needs CMakeLists.txt at its root.')
-    retained, active = [], 0
+    build_id = _build_id(payload, entry, profile['executable'])
+    retained, active, supersedes = [], 0, []
     for child in parent.iterdir():
         if not child.is_dir() or child.is_symlink():
             continue
@@ -304,6 +352,17 @@ def _launch(executor, session, payload, files, project, request_id=None):
             continue
         retained.append((record['created'], child, record))
         active += record.get('state') not in TERMINAL
+        if (payload['native'] and record['state'] not in TERMINAL and record.get('visual_controls')
+                and record['project_path'] == payload['project_path'] and record['runtime'] == runtime):
+            if record.get('build_id') == build_id:
+                # Revalidate mutable /data even when attaching to a fixed snapshot.
+                if payload['assets']:
+                    import tempfile
+                    with tempfile.TemporaryDirectory(dir=parent) as temp:
+                        _copy_assets(executor, session, payload['assets'], Path(temp), files)
+                return dict(_live_run(record), reused=True)
+            if request_id and record.get('agent_launch') and record.get('entry') == entry:
+                supersedes.append(record['run_id'])
     if active >= MAX_SESSIONS:
         raise RuntimeError('Stop an existing project run before starting another.')
     # Keep completed receipts bounded. Source trees contain only fixed text files.
@@ -344,13 +403,14 @@ def _launch(executor, session, payload, files, project, request_id=None):
     kind = 'native' if payload['native'] else 'web' if runtime in ('web', 'node', 'python', 'editor') else 'none'
     record = {'run_id': run_id, 'session_id': session, 'state': 'starting', 'runtime': runtime,
         'entry': entry, 'project_path': payload['project_path'], 'revision': project['revision'],
-        'created': time.time(), 'max_seconds': payload['max_seconds'], 'snapshot_files': project['files'],
+        'created': time.time(), 'max_seconds': 0, 'snapshot_files': project['files'],
         'request_hash': request_hash,
-        'assets': asset_evidence,
+        'assets': asset_evidence, 'build_id': build_id, 'visual_controls': bool(payload['native']),
+        'agent_launch': bool(request_id), 'supersedes': supersedes,
         'preview': {'kind': kind, 'socket_path': socket_path if kind != 'none' else None,
                     'url_path': '/vnc.html?autoconnect=1&resize=scale' if kind == 'native'
                         else '/' + entry if runtime == 'web' else '/'}}
-    config = {**payload, 'entry': entry, 'executable': profile['executable'],
+    config = {**payload, 'max_seconds': 0, 'entry': entry, 'executable': profile['executable'],
               'native_tools': available['native'], 'preview_kind': kind}
     _atomic_json(directory / 'launch.json', config)
     _atomic_json(directory / 'status.json', record)
@@ -383,8 +443,13 @@ def execute_project(executor, session, payload, *, request_id=None):
             raise FileNotFoundError('Unknown shared workspace.')
     if mode in ('changes', 'apply'):
         return _checkout_changes(executor, session, payload)
+    if mode in ('observe', 'interact'):
+        return _visual_request(executor, session, payload, request_id)
     if mode in ('status', 'logs', 'stop'):
         directory, record = _read_run(executor, session, payload['run_id'])
+        if mode == 'stop' and record.get('visual_controls') and record['state'] not in TERMINAL and request_id:
+            if _live_run(record).get('input_owner') != 'agent':
+                raise PermissionError('The operator has control. Wait for release before stopping this run.')
         if mode == 'stop' and record['state'] not in TERMINAL:
             if not _same_process(record):
                 raise RuntimeError('Run supervisor is not yet ready or is no longer present.')
@@ -395,7 +460,7 @@ def execute_project(executor, session, payload, *, request_id=None):
                 if record['state'] in TERMINAL:
                     break
                 time.sleep(.025)
-        result = {'ok': True, 'run': _public_run(record)}
+        result = {'ok': True, 'run': _live_run(record)}
         if mode == 'logs':
             try:
                 # One atomic object makes cursor and rolling bytes consistent.
@@ -448,6 +513,8 @@ def execute_project(executor, session, payload, *, request_id=None):
                             'content_sha256': _sha(payload['content'].encode('utf8'))}, 'code_executed': False}
     files, project = project_view(executor._files(session), payload['project_path'])
     result = {'ok': True, 'project': project}
+    if mode == 'list':
+        result['active_runs'] = _active_runs(executor, session)
     if mode == 'inspect':
         if payload['path'] not in files:
             raise ProjectSourceMissing(payload['project_path'], payload['path'], project['revision'])
@@ -489,7 +556,7 @@ def connect_run_socket(executor, session, run_id):
     return connection
 
 
-def _control_request(transport, command='snapshot'):
+def _control_request(transport, command='snapshot', *, timeout=15):
     target = Path(transport) / 'control.sock'
     info = target.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
@@ -503,16 +570,80 @@ def _control_request(transport, command='snapshot'):
             data.extend(chunk)
         return bytes(data)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(15)
+        connection.settimeout(timeout)
         connection.connect(str(target))
-        connection.sendall(json.dumps({'command': command}).encode() + b'\n')
+        request = command if isinstance(command, dict) else {'command': command}
+        connection.sendall(json.dumps(request).encode() + b'\n')
         length = struct.unpack('!I', receive(connection, 4))[0]
         if length > MAX_EXPORT_BYTES:
             raise ValueError('Project checkout export exceeds its limit.')
         result = json.loads(receive(connection, length))
-    if isinstance(result, dict) and 'error' in result:
+    if isinstance(result, dict) and 'error' in result and 'executed' not in result:
         raise ValueError(result['error'])
     return result
+
+
+def _native_run(executor, session, run_id):
+    directory, record = _read_run(executor, session, run_id)
+    if not record.get('visual_controls') or record['state'] in TERMINAL or not _same_process(record):
+        raise ValueError('Select a live native run with visual controls. Check status before retrying.')
+    return directory, record
+
+
+def transfer_input(executor, session, run_id, owner):
+    """Invoked only by the operator RPC. Never expose ownership changes as a model action."""
+    if owner not in ('user', 'agent'):
+        raise ValueError('Unknown input owner.')
+    _, record = _native_run(executor, session, run_id)
+    state = _control_request(_transport(record), {'command': 'takeover', 'owner': owner})
+    return {'ok': True, 'run': dict(_public_run(record), input_owner=state['input_owner'], display=state['display'])}
+
+
+def _save_frame(data, result):
+    """Content-addressed VM evidence. Do not follow workspace-created links or overwrite files."""
+    raw = base64.b64decode(result['png_base64'], validate=True)
+    digest = _sha(raw)
+    if (len(raw) > 5 * 1024**2 or digest != result['sha256'] or not raw.startswith(b'\x89PNG\r\n\x1a\n')
+            or struct.unpack('!II', raw[16:24]) != (1280, 800)):
+        raise ValueError('Invalid native frame.')
+    folder = _private_directory(Path(data) / 'preview-frames')
+    path = folder / (digest + '.png')
+    try:
+        with path.open('xb') as stream:
+            stream.write(raw)
+    except FileExistsError:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size != len(raw) or stream.read(len(raw)) != raw:
+                raise ValueError('A different artifact already uses this frame path.')
+    return {'path': 'preview-frames/' + path.name, 'sha256': digest, 'width': 1280, 'height': 800,
+            'bytes': len(raw)}
+
+
+def _visual_request(executor, session, payload, request_id):
+    directory, record = _native_run(executor, session, payload['run_id'])
+    data = executor._data_directory(session)
+    if data is None:
+        raise RuntimeError('The VM artifact volume is unavailable.')
+    actions = payload.get('actions', [])
+    receipt = {'ok': False, 'run': _live_run(record), 'executed': 0}
+    if actions and request_id:
+        # Reserve before delivery. A dropped transport can never replay input.
+        marker = _private_directory(directory / 'input') / identifier(request_id)
+        try:
+            marker.touch(exist_ok=False)
+        except FileExistsError:
+            return dict(receipt, uncertain=True, message='Input was already requested. Observe before continuing.')
+    try:
+        result = _control_request(_transport(record), {'command': 'display', 'actions': actions})
+        receipt['executed'] = result['executed']
+        if not result.get('ok'):
+            return dict(receipt, uncertain=bool(result.get('uncertain')), message=result['error'])
+        receipt['frame'] = _save_frame(data, result)
+    except (OSError, ValueError, RuntimeError, KeyError, struct.error) as exc:
+        return dict(receipt, uncertain=bool(actions), message=str(exc)[:250] +
+                    (' Observe before further input.' if actions else ''))
+    return dict(receipt, ok=True)
 
 
 def _validate_checkout(value):
@@ -641,6 +772,37 @@ def _limits():
         os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
 
 
+def _retire_replaced(directory, record):
+    """Only replace unattended agent launches of this exact project and entry.
+
+    Do this after the replacement has a real window. Never evict an IDE,
+    operator run, attached viewer, active action or edited checkout.
+    """
+    for run_id in record.get('supersedes', []):
+        try:
+            prior = _read_json(directory.parent / identifier(run_id) / 'status.json')
+            if (prior.get('run_id') != run_id or not prior.get('agent_launch') or not _same_process(prior)
+                    or prior['state'] != 'running' or not prior.get('visual_controls')
+                    or any(prior[k] != record[k] for k in ('session_id','project_path','entry','runtime'))):
+                continue
+            transport = _transport(prior)
+            snapshot = _validate_checkout(_control_request(transport, timeout=2))
+            before = {f['path']: f['sha256'] for f in prior['snapshot_files']}
+            current = {p: _sha(v.encode()) for p, v in snapshot['files'].items()}
+            # Godot creates sidecar UID metadata when importing a script.
+            if any(current.get(k) != v for k, v in before.items()) or any(
+                    not (prior['runtime'] == 'godot' and p.endswith('.gd.uid') and p[:-4] in before)
+                    for p in current.keys() - before.keys()):
+                continue
+            if set(snapshot['unsupported_files']) - {'.godot', '__pycache__'} - {a['target'] for a in prior['assets']}:
+                continue
+            if _same_process(prior) and _control_request(transport, 'retire', timeout=2).get('accepted'):
+                if _same_process(prior):
+                    os.kill(prior['supervisor_pid'], signal.SIGTERM)
+        except (ValueError, RuntimeError, OSError, KeyError):
+            continue
+
+
 def supervise(directory, transport):
     """Detached service; dies independently of the short worker request."""
     directory, transport = Path(directory), Path(transport)
@@ -671,7 +833,6 @@ def supervise(directory, transport):
     selector = selectors.DefaultSelector()
     buffer, discarded, exported = bytearray(), 0, bytearray()
     last_flush, logs_dirty = 0.0, False
-    started = time.monotonic()
     try:
         process = subprocess.Popen(build_sandbox_command(directory, transport, config), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, close_fds=True, pass_fds=(3, 4, 5),
@@ -685,9 +846,10 @@ def supervise(directory, transport):
         selector.register(process.stdout, selectors.EVENT_READ, 'logs')
         os.set_blocking(saved_read, False)
         selector.register(saved_read, selectors.EVENT_READ, 'export')
+        check_replacement = bool(record.get('supersedes'))
+        next_probe = time.monotonic() + 1
         while True:
-            if config['max_seconds'] and time.monotonic() - started >= config['max_seconds']:
-                stop.append('timeout')
+            # Legacy max_seconds in saved configs never expires a project run.
             if stop:
                 try:
                     _atomic_json(directory / 'checkout.json', _validate_checkout(_control_request(transport)))
@@ -713,6 +875,11 @@ def supervise(directory, transport):
                 else:
                     selector.unregister(key.fileobj)
             now = time.monotonic()
+            if check_replacement and now >= next_probe:
+                next_probe = now + 2
+                if _live_run(record).get('display', {}).get('ready'):
+                    check_replacement = False
+                    _retire_replaced(directory, record)
             if logs_dirty and now - last_flush >= 1.0:
                 _atomic_json(directory / 'logs.json', {'offset': discarded, 'data_base64': base64.b64encode(buffer).decode()})
                 last_flush = now
@@ -728,6 +895,13 @@ def supervise(directory, transport):
                     os.killpg(process.pid, signal.SIGKILL)
         record.update(state=stop[0] if stop else 'exited' if process.wait(timeout=2) == 0 else 'failed',
                       exit_code=process.returncode, ended=time.time())
+        if record['state'] == 'failed' and config.get('native'):
+            if b'Resource temporarily unavailable' in buffer or b'process capacity reached' in buffer:
+                record['error'] = 'VM process capacity reached. Close unused live previews in Code before retrying.'
+            elif b'Keyboard initialization failed' in buffer or b'Failed to compile keymap' in buffer:
+                record['error'] = 'VM display keyboard setup failed. Check XKB and VM resources in Code.'
+            elif b'startup failed. Check the VM runtime' in buffer:
+                record['error'] = 'VM preview startup failed. Check display and transport logs before editing source.'
     except BaseException as exc:
         record.update(state='failed', error=str(exc)[:1000], ended=time.time())
     finally:

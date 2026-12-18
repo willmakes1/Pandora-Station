@@ -11,6 +11,10 @@ def _identity(call):
 def _attempt_identity(call):
     params = dict(call.get('parameters') or {})
     params.pop('limit', None)
+    if params.get('operation') == 'project' and isinstance(params.get('payload'), str):
+        payload = json.loads(params['payload'])
+        if payload.get('mode') in ('logs', 'status', 'observe'):
+            params['payload'] = {key: payload[key] for key in ('mode', 'run_id')}
     return _identity({'action': call.get('action'), 'parameters': params})
 
 
@@ -23,6 +27,21 @@ def fresh_recovery_choices(receipts, actions):
         if receipt.get('type') != 'completed_tool_observation':
             continue
         outcome = receipt.get('outcome') or {}
+        if outcome.get('scope') == 'isolated_vm_project' and outcome.get('status') == 'execution_failed':
+            # Derive only readback from a recorded run. Never retry edits, input or launches.
+            candidate = outcome.get('recovery_read') or {}
+            try:
+                params = validate_mini_task(candidate.get('parameters'))
+                payload = json.loads(params['payload'])
+                if (params['operation'] == 'project' and payload['mode'] in ('logs', 'status', 'observe')
+                        and payload['run_id'] == outcome['run']['run_id']):
+                    canonical = {'action': 'mini_task', 'parameters': params}
+                    key = _attempt_identity(canonical)
+                    if key not in attempted and key not in seen:
+                        choices.append({'reason': 'inspect_project_run', 'call': canonical})
+                        seen.add(key)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                pass
         if receipt.get('ok') is True and outcome.get('scope') == 'mini_vm_workspace':
             read = outcome.get('read_recovery') or {}
             source = outcome.get('source_recovery') or {}

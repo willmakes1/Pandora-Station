@@ -517,7 +517,7 @@ class ToolCallBudget:
                     key = (key, self._vm_read_generation)
             elif operation == 'project':
                 request = json.loads(call['parameters']['payload'])
-                if request.get('mode') in {'status', 'logs', 'changes'}:
+                if request.get('mode') in {'status', 'logs', 'changes', 'observe', 'interact'}:
                     # Managed programs progress independently of tool calls.
                     # Polling their current state is not replaying execution.
                     key = (key, self.used)
@@ -552,7 +552,7 @@ class ToolCallBudget:
             project_mode = json.loads(call['parameters']['payload']).get('mode')
             if project_mode in {'save', 'apply'}:
                 self._vm_generation += 1
-            if project_mode in {'save', 'apply', 'launch', 'stop'}:
+            if project_mode in {'save', 'apply', 'launch', 'stop', 'interact', 'observe'}:
                 self._vm_read_generation += 1
         if operation in {'write', 'append', 'edit', 'replace_lines', 'delete', 'import_asset', 'improvement_decide'} | COMBINED_RUN_OPERATIONS:
             self._vm_generation += 1

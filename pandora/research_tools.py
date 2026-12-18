@@ -158,6 +158,7 @@ def research_outcome(call, observed):
                 'next_content_offset', 'next_offset', 'saved', 'projection', 'forecast_verified',
                 'arithmetic_reproducible', 'inputs_current', 'record_kind', 'analysis_type', 'full_fill', 'status',
                 'reused', 'requested_task_id', 'continuity', 'continuity_warning',
+                'new_candidates_decided', 'revised_decisions', 'unchanged_decisions', 'retired_duplicates',
                 'kind', 'view', 'offset', 'limit', 'returned_count', 'total', 'projection_complete'):
         if key in result and (result[key] is None or type(result[key]) in (str, int, bool)):
             progress[key] = result[key]

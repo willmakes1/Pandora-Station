@@ -99,6 +99,8 @@ def coding_project_observation(receipt, result):
         mode = payload['mode']
         if mode == 'capabilities' or not isinstance(project, dict) and not isinstance(run, dict):
             return None
+        if mode in {'launch', 'status', 'logs', 'stop', 'observe', 'interact'} and not isinstance(run, dict):
+            return None
         paths = [relative_path(item['project_path'], root=True) for item in (project, run) if isinstance(item, dict)]
         if not paths or len(set(paths)) != 1 or payload.get('project_path', paths[0]) != paths[0]:
             return None
@@ -112,17 +114,46 @@ def coding_project_observation(receipt, result):
             if (not _digest(run.get('revision')) or run.get('runtime') not in PROFILES
                     or run.get('state') not in {'starting', 'running', 'exited', 'failed', 'lost', 'timeout', 'stopped'}
                     or payload.get('run_id', run_id) != run_id
-                    or run.get('session_id') != session
-                    or mode == 'launch' and run['revision'] != payload['expected_revision']):
+                    # The guest's public run omits its private session. The
+                    # host binds that identity on the outer RPC receipt.
+                    or run.get('session_id', session) != session
+                    or mode == 'launch' and (run['revision'] != payload['expected_revision']
+                        or run['revision'] != row.get('source_revision') or run['runtime'] != payload['runtime'])):
                 return None
             row['run'] = {key: run[key] for key in ('run_id', 'revision', 'runtime', 'state')}
+            if 'build_id' in run:
+                if not _digest(run['build_id']):
+                    return None
+                row['run']['build_id'] = run['build_id']
+            if isinstance(run.get('preview'), dict) and run['preview'].get('kind') == 'native':
+                row['run']['native'] = True
+                if run.get('input_owner') in ('user', 'agent'):
+                    row['run']['input_owner'] = run['input_owner']
+                if isinstance(run.get('display'), dict):
+                    row['run']['window_ready'] = run['display'].get('ready') is True
+            if mode in {'observe', 'interact'}:
+                frame = data.get('frame')
+                if (not row['run'].get('native') or not row['run'].get('build_id')
+                        or data.get('uncertain') or data.get('error')
+                        or mode == 'interact' and (type(data.get('executed')) is not int
+                                                  or data['executed'] != len(payload['actions']))
+                        or not isinstance(frame, dict) or not _digest(frame.get('sha256'))
+                        or any(type(frame.get(k)) is not int or frame[k] <= 0 for k in ('width', 'height'))):
+                    return None
+                row['run']['frame'] = {'path': relative_path(frame['path']),
+                    **{key: frame[key] for key in ('sha256', 'width', 'height')}}
+                activity = result.get('activity_id')
+                if isinstance(activity, str) and re.fullmatch('[a-f0-9]{32}', activity):
+                    row['run']['frame']['activity_id'] = activity
+                if type(data.get('executed')) is int:
+                    row['run']['frame']['executed'] = data['executed']
             if type(run.get('exit_code')) is int:
                 row['run']['exit_code'] = run['exit_code']
             if isinstance(run.get('error'), str):
                 row['run']['diagnostic'] = run['error'][:500]
             # A launch receipt, including an immediately exited process, is
             # not an independently observed output/behavior check.
-            row['run']['status_observed'] = mode in {'status', 'logs'}
+            row['run']['status_observed'] = mode in {'status', 'logs', 'observe', 'interact'}
             logs = data.get('logs')
             if mode == 'logs' and isinstance(logs, dict) and isinstance(logs.get('content'), str):
                 row['run']['logs_observed'] = True
@@ -159,9 +190,9 @@ def merge_coding_project(previous, observed):
     run, prior = observed.get('run'), row.get('run') or {}
     if run and (not prior or run['run_id'] == prior.get('run_id') or observed['mode'] == 'launch'
                 or run['revision'] == row.get('source_revision') and prior.get('revision') != row.get('source_revision')):
-        same = run['run_id'] == prior.get('run_id')
-        saved_checks = {key: prior[key] for key in ('logs_observed', 'log_page', 'observed_before_stop')
-                        if same and not prior.get('historical_observation') and key in prior}
+        same = all(run.get(k) == prior.get(k) for k in ('run_id', 'revision', 'runtime', 'build_id'))
+        saved_checks = {key: prior[key] for key in ('logs_observed', 'log_page', 'observed_before_stop', 'frame')
+                        if same and not prior.get('historical_observation') and key in prior and key not in run}
         row['run'] = dict(run, **saved_checks)
         if run.get('logs_observed'):
             row['run'].update(logs_observed=True, log_page=deepcopy(run['log_page']))
@@ -197,6 +228,10 @@ def coding_project_missing(row):
         return 'inspect_project_exit_status'
     if not run.get('logs_observed'):
         return 'inspect_project_run_output'
+    if run.get('native') and run.get('build_id') and not run.get('frame'):
+        if run.get('state') in {'exited', 'stopped'}:
+            return 'relaunch_and_observe_native_frame'
+        return 'observe_native_project_frame'
     return None
 
 

@@ -330,7 +330,10 @@ def _validate_mini_task(params, *, recorded=False):
                 path = path[:-1]
         if path is not None:
             params['path'] = path
-    if isinstance(path, str) and (path.startswith('/work/') or path.startswith('/data/')):
+    interactive = operation == 'verify_project' and params.get('kind') == 'interactive'
+    if interactive and path in ('/work', '/work/'):
+        params['path'] = '/work'
+    elif isinstance(path, str) and (path.startswith('/work/') or path.startswith('/data/')):
         # These are virtual roots shown in the GUI and documentation, never host
         # paths. Normalize only explicit roots; a relative "work/foo" remains
         # an actual folder named work, rather than guessing a different target.
@@ -349,7 +352,7 @@ def _validate_mini_task(params, *, recorded=False):
                     hint = ' Use read for /work text/source. Start at offset 0; its cursor counts characters.'
                 raise ValueError('This operation uses /' + expected + ', not /' + area + '.' + hint)
         params['path'] = relative_path(relative)
-    if 'path' in params:
+    if 'path' in params and not (interactive and params['path'] == '/work'):
         relative_path(params['path'])
         if operation in RUN_OPERATIONS and not params['path'].endswith('.py'):
             raise ValueError('Python and Blender require a saved workspace .py file.')
@@ -372,8 +375,8 @@ def _validate_mini_task(params, *, recorded=False):
             raise ValueError('Browser testing requires a saved HTML entry file.')
         if operation == 'geometry_check' and not params['path'].lower().endswith(('.step','.stp','.stl')):
             raise ValueError('Geometry checks support actual STEP/STL artifacts in /data.')
-        if operation == 'verify_project' and params['kind'] not in {'web','portfolio','cad','python','document'}:
-            raise ValueError('Choose web, portfolio, cad or python verification.')
+        if interactive and params.get('area', 'work') != 'work':
+            raise ValueError('Interactive verification takes a /work source folder. Linked /data assets are checked automatically.')
         for name in params.get('required_files', []): relative_path(name)
     for field in ('content', 'old', 'new', 'replacement'):
         if field in params:
@@ -400,6 +403,13 @@ def _validate_mini_task(params, *, recorded=False):
                 or re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*', symbol) is None):
             raise ValueError('API inspection requires a public dotted symbol name of at most 160 characters.')
     if operation == 'review_artifact':
+        if 'before_path' in params:
+            before = params['before_path']
+            if not isinstance(before, str):
+                raise ValueError('Expected a saved VM frame path.')
+            params['before_path'] = relative_path(before.removeprefix('/data/'))
+            if not all(re.fullmatch(r'preview-frames/[a-f0-9]{64}[.]png', params[k]) for k in ('path','before_path')):
+                raise ValueError('Use two observed native frame paths for before/after review.')
         goal = params['goal']
         if not isinstance(goal, str) or not goal.strip() or len(goal) > 16000 or '\x00' in goal:
             raise ValueError('Visual review needs a nonempty goal within the 16000-character vision context.')
@@ -505,6 +515,6 @@ def _validate_mini_task(params, *, recorded=False):
         if params.get('scene_output') == params['scene_input']:
             raise ValueError('Save refinement to a new scene_output; preserve the input scene.')
     if 'timeout_seconds' in params and (type(params['timeout_seconds']) is not int
-            or not 1 <= params['timeout_seconds'] <= 2**31 - 1):
-        raise ValueError('Mini run timeout must be a positive 32-bit integer in seconds.')
+            or not 0 <= params['timeout_seconds'] <= 2**31 - 1):
+        raise ValueError('Legacy timeout_seconds must be a nonnegative 32-bit integer; execution has no duration cutoff.')
     return dict(params)

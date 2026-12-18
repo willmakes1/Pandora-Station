@@ -98,6 +98,19 @@ def general_starters(identifier=''):
           {'id': 'inspect', 'kind': 'operation', 'title': 'Inspect saved output', 'position': [600, 0],
            'parameters': {'operation': 'inspect_artifact', 'path': '__input__.json'},
            'bindings': {'path': {'source': 'inputs', 'pointer': '/output'}}}]),
+        ('work_visual', 'Check a live app',
+         'For a native preview use project list to find the live run. Wait for display.ready. Supply request '
+         'with mode observe and run_id, and a goal describing the visible check. For a follow-up use interact '
+         'with a short actions array when the agent owns input. Compare the receipt with the prediction. '
+         'Keep the frame Activity ID, resolve uncertain inputs by observing, and retest after changes.',
+         ['The current build produced a visible frame.', 'The observed outcome and remaining uncertainty are recorded.'],
+         [{'id': 'capture', 'kind': 'operation', 'title': 'Capture VM frame', 'position': [0, 0],
+           'parameters': {'operation': 'project', 'payload': '{"mode":"observe","run_id":"00000000-0000-0000-0000-000000000000"}'},
+           'bindings': {'payload': {'source': 'inputs', 'pointer': '/request', 'encoding': 'json'}}},
+          {'id': 'look', 'kind': 'operation', 'title': 'Review pixels', 'position': [300, 0],
+           'parameters': {'operation': 'review_artifact', 'path': '__input__', 'goal': 'Review the visible result.'},
+           'bindings': {'path': {'source': 'receipt', 'node': 'capture', 'pointer': '/result/frame/path'},
+                        'goal': {'source': 'inputs', 'pointer': '/goal'}}}]),
         ('work_document', 'Build and reopen a document',
          'Build from the selected saved document specification. Review the receipt before reopening '
          'the output. Calculate spreadsheets and render visual layouts using document tools when '

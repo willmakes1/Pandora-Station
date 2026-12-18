@@ -32,7 +32,7 @@ WORKSPACE_REGISTRY = {'list': {'required': (),
  'lesson': {'required': ('payload',), 'optional': (), 'host_only': True,
             'purpose': 'search/read scoped reusable methods; save or retire revisions with actual activity evidence and dependencies'},
  'project': {'required': ('payload',), 'optional': (), 'host_only': True,
-             'purpose': 'shared coding workspace: inspect/save source, run Godot, Python, web or C++ projects, read logs and stop isolated live previews'},
+             'purpose': 'shared VM coding workspace: inspect/save, launch, status/logs, observe screenshots, interact with native apps, stop'},
  'market_research': {'required': ('payload',), 'optional': (), 'host_only': True,
                      'purpose': 'read public Polymarket US listings, rules and books; capture sourced observations into task research without trading'},
  'research': {'required': ('payload',), 'optional': (), 'host_only': True,
@@ -121,8 +121,8 @@ WORKSPACE_REGISTRY = {'list': {'required': (),
                       'purpose': 'read a saved /data file: text/JSON preview, bytes, size, hash and supported metadata',
                       'host_only': False},
  'review_artifact': {'required': ('path', 'goal'),
-                     'optional': (),
-                     'purpose': 'ask local vision for fallible visual critique of an actual saved /data image',
+                     'optional': ('before_path',),
+                     'purpose': 'review a saved /data image with local vision. For VM preview frames optionally compare before_path with path',
                      'host_only': True},
  'import_asset': {'required': ('source', 'id'),
                   'optional': ('project',),
@@ -159,7 +159,9 @@ WORKSPACE_REGISTRY = {'list': {'required': (),
                     'optional': ('area',),
                     'purpose': 'VERIFY current saved project files against supplied actual check receipts and '
                                'required outputs; reject failed, stale or mismatched evidence before reporting '
-                               'completion',
+                               'completion. For native apps use kind=interactive, path=source folder (/work for root), '
+                               'required_files=relative source paths and evidence_ids=project observe/interact '
+                               'activity IDs from one run. Imported assets and captured frames are checked automatically.',
                     'host_only': True}}
 
 
@@ -286,7 +288,7 @@ def operation_schema(operation):
         return {'type': 'object', 'properties': {
             'operation': {'enum': ['action_sequence']},
             'payload': {'type': 'string', 'minLength': 2,
-                        'description': 'JSON object: start with steps and optional checkpoints/label, or status/continue with id. See tool_help for the payload contract.'}},
+                        'description': 'JSON object: start with steps, optional per-step receipt bindings and checkpoints/label, or status/continue with id. See tool_help for the payload contract.'}},
             'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation == 'visual_interact':
         return {'type':'object', 'properties':{
@@ -325,6 +327,8 @@ def operation_schema(operation):
         'operation': {'type': 'string', 'enum': [operation]},
         'path': {'type': 'string', 'minLength': 1, 'maxLength': 4096,
                  'description': 'Observed or intended relative sandbox path; execution requires a saved .py file.'},
+        'before_path': {'type': 'string', 'pattern': '^(/data/)?preview-frames/[a-f0-9]{64}[.]png$',
+                        'description': 'Earlier native preview frame. Use path for the later frame.'},
         'content': {'type': 'string', 'maxLength': MAX_TEXT_CHARS},
         'old': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
         'new': {'type': 'string', 'maxLength': MAX_TEXT_CHARS},
@@ -348,7 +352,7 @@ def operation_schema(operation):
         'evidence_ids': {'type':'array','minItems':1,'maxItems':16,'items':{'type':'string','pattern':'^[a-f0-9]{32}$'}},
         'required_files': {'type':'array','minItems':1,'maxItems':32,'items':{'type':'string','minLength':1,'maxLength':4096}},
         'area': {'type': 'string', 'enum': ['work', 'data']},
-        'kind': {'type': 'string', 'enum': ['web', 'portfolio', 'python', 'cad', 'document'] if operation=='verify_project' else ['auto', 'web', 'portfolio', 'python', 'cad']},
+        'kind': {'type': 'string', 'enum': ['web', 'portfolio', 'python', 'cad', 'document', 'interactive'] if operation=='verify_project' else ['auto', 'web', 'portfolio', 'python', 'cad']},
         'id': {'type': 'string'},
         'query': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
         'url': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
@@ -380,7 +384,8 @@ def operation_schema(operation):
         'scene_input': {'type': 'string', 'minLength': 1, 'maxLength': 4096,
                         'description': 'Top-level JSON field, never an args string. Existing /data-relative .blend to open BEFORE this script; requires expected_scene_sha256. No extra bpy open is needed. Each execution starts fresh. Inside Python, use absolute /data paths for artifact reads; relative paths resolve under /work.'},
         'expected_scene_sha256': {'type': 'string', 'pattern': '^[0-9a-f]{64}$'},
-        'timeout_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 2**31-1},
+        'timeout_seconds': {'type': 'integer', 'minimum': 0, 'maximum': 2**31-1,
+                            'description': 'Legacy field, ignored. Omit: execution continues until exit or explicit Stop.'},
     }
     required = ['operation', *WORKSPACE_REGISTRY[operation]['required']]
     if operation not in {'read_lines', 'list', 'list_artifacts', 'web_search', 'audit_project'}:

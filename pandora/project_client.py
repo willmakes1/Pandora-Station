@@ -110,6 +110,21 @@ class ProjectClient:
     def stop(self, run_id):
         return self.control('stop', run_id=run_id)
 
+    def takeover(self, run_id, owner):
+        """Operator input switch, deliberately outside the agent's project tool."""
+        if owner not in ('user', 'agent'):
+            raise ValueError('Choose user or agent input.')
+        result = self.remote.request({'op': 'project_takeover', 'session_id': self.session_id,
+                                      'run_id': run_id, 'owner': owner})
+        if not isinstance(result, dict):
+            raise OSError('The workspace returned an invalid preview response.')
+        if result.get('ok') is not True:
+            raise ProjectError(result)
+        run = result.get('run')
+        if not isinstance(run, dict) or run.get('run_id') != run_id or run.get('input_owner') != owner:
+            raise OSError('Input control was not confirmed. Check the live run before retrying.')
+        return result
+
     @contextmanager
     def stream(self, run_id):
         """Open only the guest-approved socket belonging to this run.

@@ -10,7 +10,7 @@ Choose a model. Give it tools. See what it does.
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-3574b9)](docs/guide/Installation.md)
 [![Original code license](https://img.shields.io/badge/original%20code-0BSD-66717e)](LICENSE)
 
-[Download v1.2.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.2.0) · [Get started](docs/guide/Getting-Started.md) · [Documentation](docs/guide/Home.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki)
+[v1.2.1 source patch](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.2.1) · [v1.2.0 installers](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.2.0) · [Get started](docs/guide/Getting-Started.md) · [Documentation](docs/guide/Home.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki)
 
 </div>
 
@@ -20,7 +20,7 @@ Pandora Station combines local models, persistent memory and sandboxed tools in 
 
 **Harley is the starter agent.** Change the name, personality and model, or create separate agents for different work. Pandora Station provides the workspace; your profiles hold their identities, knowledge and projects.
 
-> **New in v1.2.0:** shared coding projects and live previews, clearer limits, improved workflow sharing, and more reliable tool recovery. [What's new →](docs/guide/Release-v1.2.0.md) Screenshots are real Windows application views with clean profiles or labeled sample data—not completed agent projects or benchmark scores.
+> **v1.2.1** improves live previews, adds tool-to-tool handoffs and flags conflicting research records. Use the source download for these fixes. The packaged installers remain at v1.2.0. [What's new →](docs/guide/Release-v1.2.0.md) Screenshots are real Windows application views with clean profiles or labeled sample data—not completed agent projects or benchmark scores.
 
 ## What you can do
 
@@ -39,11 +39,11 @@ Tools and models are separate components: install the capabilities you need. Out
 
 ### Downloads
 
-| Platform | v1.2.0 package | Launcher and guide |
+| Platform | Download | Launcher and guide |
 | --- | --- | --- |
 | Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-Windows-v1.2.0.zip) | Extract and run `Pandora.cmd`. [Windows installation](docs/guide/Installation.md) |
 | macOS · Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-macOS-v1.2.0.zip) | Native Python 3.12; `bash Pandora.command setup`. [Mac installation and compatibility](docs/guide/macOS.md) |
-| Developers | [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-Source-v1.2.0.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
+| Developers | [v1.2.1 source](https://github.com/willmakes1/Pandora-Station/archive/refs/tags/v1.2.1.zip) | [Run from source](docs/guide/Agent-Guide.md). The automatic GitHub source ZIP is not the Windows installer. |
 
 Follow [Getting Started](docs/guide/Getting-Started.md). Previous [v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) and [release notes](docs/guide/Release-v1.0.0.md) remain available. On Mac, Apple-silicon avatar rendering is verified; hosted Intel graphics could not run WebGL2. See the [platform checks and limits](docs/guide/macOS.md#supported-paths-and-current-limits).
 

@@ -97,6 +97,44 @@ def eligible_planning_context(memory, context):
     return projected
 
 
+def scoped_resume_context(context, agenda):
+    """Page prior chat and redundant inventories only in the planner's presentation."""
+    from datetime import datetime
+    result = dict(context)
+    owner = context.get('owner_request') or {}
+    if (agenda.get('source') == 'user' and agenda.get('id') and owner.get('id') == agenda['id']
+            and agenda.get('text') and agenda.get('created_at') and owner.get('text_in') == 'current_goal'
+            and not (context.get('question_state') or {}).get('parked_agenda_id')):
+        messages = []
+        for message in context.get('source_messages', ()):
+            try:
+                earlier = (datetime.fromisoformat(message['created_at'].replace('Z', '+00:00')) <
+                           datetime.fromisoformat(agenda['created_at'].replace('Z', '+00:00')))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                earlier = False
+            if earlier and message.get('read_full') and message.get('id'):
+                message = {k: v for k, v in message.items() if k not in ('content', 'truncated')}
+                message.update(historical=True, content_paged=True)
+            messages.append(message)
+        if messages:
+            result['source_messages'] = messages
+    latest = (context.get('inspection_result') or {}).get('activity_id')
+    receipts = []
+    for row in context.get('workspace_receipts', ()):
+        if row.get('ok') is True and row.get('activity_id') and row['activity_id'] != latest:
+            row = dict(row)
+            for key in ('saved_result', 'saved_request'):
+                ref = row.get(key)
+                if (isinstance(ref, dict) and ref.get('content_paged') is True and ref.get('read')
+                        and ref.get('activity_id') == row['activity_id'] and not ref.get('content_included')):
+                    row[key] = {k: v for k, v in ref.items()
+                                if k not in ('fields', 'fields_complete', 'metadata', 'collections', 'meaning')}
+        receipts.append(row)
+    if receipts:
+        result['workspace_receipts'] = receipts
+    return result
+
+
 def planning_evidence(context, *, compact=False):
     """Page older design inspections, retaining current facts and full read links."""
     from .working_record import compact_working_record
