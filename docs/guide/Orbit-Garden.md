@@ -4,7 +4,7 @@ Import a small creative project, ask your agent to customize it, then open the r
 
 ![Orbit Garden with a perspective canvas and controls for color, motion and camera](../../assets/docs/orbit-garden.png)
 
-*Actual browser rendering of the supplied starter. The artwork and code are authored example content, not evidence of an agent creating them. The clean-profile agent demonstration is a separate release check.*
+*This is the supplied starter before customization. To see a game built by HarleyQwen, open [Mothlight in Visual Monitor](Code-Workspace.md#visual-monitor).*
 
 ## What you need
 

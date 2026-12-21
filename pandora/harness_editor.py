@@ -875,10 +875,17 @@ class HarnessEditor(QDialog):
         self.details_layout.addWidget(self.form)
         if data['kind'] == 'operation':
             from .phase_workflow_ui import BindingEditor
+            from .harness_bindings import payload_binding_names
+            names = [key for key in schema.get('properties', {}) if key != 'operation']
+            nested = payload_binding_names(values)
             self.bindings_form = BindingEditor(data.get('bindings', {}),
-                [key for key in schema.get('properties', {}) if key != 'operation'],
+                names + nested,
                 [row['id'] for row in self.graph['nodes'] if row['kind'] == 'operation' and row['id'] != data['id']],
                 readonly=self.readonly)
+            if nested:
+                self.bindings_form.table.setToolTip(
+                    'Use Value for individual payload fields. Keep the mode fixed. '
+                    'A whole payload or ranking policy can only come from a run input.')
             self.details_layout.addWidget(self.bindings_form)
         if data['id'] == 'visual' and 'visual_trial_workflow' in self.form.fields:
             self.form.fields['visual_trial_workflow'][0].currentIndexChanged.connect(self._update_workflow_scope)

@@ -9,11 +9,24 @@ from .avatar_commands import DEFAULT_AVATAR_INSTRUCTION
 from .persona import PERSONA_DEFAULTS, PROTECTIVE_GUIDE, normalize_decision_guidance
 from .creator_mission import DEFAULT_CREATOR_MISSION
 from .vision_defaults import OBSERVER_CONTEXT
+from .limits_policy import WORKING_MEMORY_DEFAULTS, validate_working_memory
 
 ROOT = Path(__file__).resolve().parents[1]
 from .agent_profiles import startup_paths, station_home
 DATA, SHARED_DATA, PROFILE_ID = startup_paths(ROOT)
 PROFILE_HOME = station_home()
+STRATA_VISION_TOKEN_BOUNDS = (8, 16384)
+STRATA_VISION_TOKEN_DEFAULT = 1024
+
+
+def validate_strata_vision_tokens(minimum, maximum):
+    """Validate the per-image Qwen4 reader bounds as a single worker setting."""
+    low, high = STRATA_VISION_TOKEN_BOUNDS
+    if any(type(n) is not int or not low <= n <= high for n in (minimum, maximum)):
+        raise ValueError(f'Strata vision tokens must be whole numbers from {low} to {high}.')
+    if minimum > maximum:
+        raise ValueError('The minimum Strata vision tokens cannot exceed the maximum.')
+    return minimum, maximum
 
 
 def profile_environment(environment=None):
@@ -103,6 +116,8 @@ DEFAULTS = {
     "agent_qwen4_engine": "llama_cpp_qwen4" if sys.platform == 'darwin' else "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
     "agent_strata_vision_gpu_device": "cpu",
     "agent_strata_vision_devices": {},
+    "agent_strata_vision_min_tokens": STRATA_VISION_TOKEN_DEFAULT,
+    "agent_strata_vision_max_tokens": STRATA_VISION_TOKEN_DEFAULT,
     "agent_strata_helper_gpu_device": "cpu",
     "agent_strata_helper_cache_mib": 3072,
     # Missing per-model entries follow the locally available vision recommendation.
@@ -120,6 +135,7 @@ DEFAULTS = {
     "conversation_max_tool_calls": 0,
     "workspace_read_chars": 32000,
     "character_limits": {},
+    **WORKING_MEMORY_DEFAULTS,
     "memory_ram_enabled": True, "memory_ram_checkpoint_seconds": 60,
     "memory_buffer_pool_mib": 1024,
     "agent_steering_profile": "qwen35-4b-neurons-v1",
@@ -144,6 +160,7 @@ DEFAULTS = {
     "owner_email_enabled": False,
     "website_theme": "blueprint",
     "website_auto_update": True,
+    "visual_monitor_auto": True,
     "reflection_enabled": False, "reflection_allow_images": True,
     "reflection_allow_knowledge": False, "reflection_idle_seconds": 0,
     "reflection_allow_learning": True, "reflection_allow_research": True, "reflection_allow_skills": True,
@@ -216,6 +233,17 @@ def load_settings(*, startup=False) -> dict:
             atomic_json(path, migrated, durable=True)
             saved = migrated
     result = DEFAULTS | saved
+    for key, default in WORKING_MEMORY_DEFAULTS.items():
+        try:
+            validate_working_memory(key, result[key])
+        except ValueError:
+            result[key] = default
+    try:
+        validate_strata_vision_tokens(result['agent_strata_vision_min_tokens'], result['agent_strata_vision_max_tokens'])
+    except ValueError:
+        # A malformed hand edit must not prevent opening the settings editor.
+        result.update(agent_strata_vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT,
+                      agent_strata_vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT)
     # Upgrade the former native-Qwen default once. A later explicit choice of
     # 4096 remains valid after save_settings persists this revision marker.
     if (saved.get('context_budget_revision', 0) < 1
@@ -237,6 +265,10 @@ def load_settings(*, startup=False) -> dict:
 
 def save_settings(settings: dict) -> None:
     from .limits_policy import validate_limit_overrides
+    for key in WORKING_MEMORY_DEFAULTS.keys() & settings.keys():
+        validate_working_memory(key, settings[key])
+    validate_strata_vision_tokens(settings.get('agent_strata_vision_min_tokens', STRATA_VISION_TOKEN_DEFAULT),
+                                  settings.get('agent_strata_vision_max_tokens', STRATA_VISION_TOKEN_DEFAULT))
     if 'character_limits' in settings:
         settings = settings | {'character_limits': validate_limit_overrides(settings['character_limits'])}
     atomic_json(DATA / "settings.json", normalize_decision_guidance(DEFAULTS | settings))

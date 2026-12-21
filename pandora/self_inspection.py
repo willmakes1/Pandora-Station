@@ -408,8 +408,10 @@ def _activity_workspace_outcome(record):
         return None
     summary = {'activity_id': record['id'], 'source': 'host_saved_tool_receipt',
                'scope': 'untrusted_historical_operation_diagnostic',
-               'status': outcome['status'], 'ok': outcome['status'] == 'execution_completed',
+               'status': outcome['status'], 'ok': outcome['status'] in {'execution_completed', 'inspection_completed'},
                'correctness_verified': False}
+    if outcome.get('run_failed') is True:
+        summary['run_failed'] = True
     if isinstance(observed.get('operation'), str):
         summary['operation'] = observed['operation'][:120]
     if type(observed.get('exit_code')) is int:
@@ -595,6 +597,14 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
             'note':'A missing learned-skill entry does not mean a built-in tool is unavailable. Inspect tools for permissions and exact arguments.'}
     if section == 'workflows':
         from .creative_workflows import workflow_catalog, workflow_record
+        if params['id'].startswith('pattern_'):
+            from .workflow_suggestions import active_draft
+            draft = active_draft(memory, settings=settings, policy=policy)
+            if not draft or params['id'] != draft['definition']['id']:
+                raise ValueError('This draft is unavailable or no longer matches recent checked runs.')
+            base['provenance'] = 'pandora.checked_sequence_suggestion'
+            return _source_page(base, _json(draft), {'id': params['id'],
+                'name': draft['definition']['title'], 'format': 'json'}, params)
         base['provenance'] = 'pandora.authored_creative_workflows'
         if params['id']:
             record = workflow_record(params['id'])

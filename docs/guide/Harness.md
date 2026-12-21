@@ -251,7 +251,7 @@ tool-selection, argument and draft-review stages. Active inference finishes norm
 update prevents another outdated stage from starting and returns to the normal scheduler to rebuild
 context. This check works with prompt previews disabled and does not create a failure or cancel work.
 
-The inbox records queued, included, waiting, completed and dismissed states. Included/completed describe delivery and turn lifecycle, not successful fulfillment. Interrupted or unrelated-task updates remain available in **Updates** for explicit recovery. An update arriving after a terminal handoff may remain waiting for review. ARC benchmark prompts and state do not consume this inbox. Empty checks stay in RAM; no additional inference or per-turn inbox disk write is required when no updates exist.
+The inbox records queued, included, waiting, completed and dismissed states. Included means the agent received the text. Check the result separately. Find interrupted requests in **Memory → Queued updates…**. A late update may wait for review. ARC benchmark prompts and state do not consume this inbox. Checks of an empty inbox stay in RAM and require no inference.
 
 ## Share phase components
 

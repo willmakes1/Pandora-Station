@@ -12,16 +12,30 @@ import struct
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Iterator
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from .generation_diagnostics import tracked_generation
 from .harness_templates import compile_provider_request
+from .limits_policy import estimated_input_chars
 
 
 MODEL_TIMEOUT = 48 * 60 * 60
 MAX_CONTEXT = 262144
+
+_ROUTE_REPAIR_NOTICE = ContextVar('route_repair_notice', default=None)
+
+
+@contextmanager
+def route_repair_notice(callback):
+    """Scope a UI progress hook to the current request, including delegated clients."""
+    token = _ROUTE_REPAIR_NOTICE.set(callback)
+    try:
+        yield
+    finally:
+        _ROUTE_REPAIR_NOTICE.reset(token)
 
 
 class LocalServiceError(RuntimeError):
@@ -386,11 +400,33 @@ class OllamaClient:
         from .operation_routes import enabled_route_choices
         names = sorted(enabled_route_choices(ROUTE_ACTIONS - {'reply'} if actions is None else actions) | {'reply'})
         schema = _object_schema(action={'type': 'string', 'enum': names})
-        value = self._structured_json(model, messages, cancel, schema)
-        if value is not None:
-            if not isinstance(value, dict) or set(value) != {'action'} or value['action'] not in names:
-                raise LocalServiceError('The local model selected an unavailable action.')
-            yield value['action']
+        try:
+            value = self._structured_json(model, messages, cancel, schema)
+        except LocalServiceError as exc:
+            # A completed selector can reject a plain label before JSON parsing.
+            # Keep incomplete streams, transport errors and cancellations out.
+            if (exc.failure_kind != 'response_format' or cancel.is_set()
+                    or not isinstance(getattr(exc, 'public_response', None), str)):
+                raise
+            value = None
+            rejected = exc
+        else:
+            if cancel.is_set():
+                return
+            if isinstance(value, dict) and set(value) == {'action'} and value['action'] in names:
+                yield value['action']
+                return
+            from .schema_correction import route_rejection
+            from .structured_response import schema_diagnostics
+            rejected = route_rejection(self, schema_diagnostics(value, schema), schema)
+        from .schema_correction import recover_route
+        selected = recover_route(self, model, value, schema, cancel, original=messages, rejection=rejected,
+                                 notice=_ROUTE_REPAIR_NOTICE.get())
+        if cancel.is_set():
+            return
+        if selected is None:
+            raise rejected
+        yield selected
 
     def stream_tool(self, model, messages, cancel, action, *, catalog=None, operation=None, payload_mode=None, allow_reconsider=False):
         from .conversation_tools import CONVERSATION_ACTIONS, TOOL_SCHEMAS, validate_tool_call
@@ -514,6 +550,10 @@ class OllamaClient:
         if value is not None:
             yield json.dumps(value, ensure_ascii=False)
 
+    def stream_agenda_decision(self, model, messages, cancel, schema):
+        """Text-only schema transport. No visual aliases or model-supplied permissions."""
+        yield from self._structured_evidence(model, messages, cancel, schema)
+
     def stream_goal_assessment(self, model, messages, cancel, choices, evidence_ids):
         from .goal_review import assessment_schema
         schema = assessment_schema(choices, evidence_ids)
@@ -631,6 +671,13 @@ class OllamaClient:
                     raise LocalServiceError(f"Local chat stream failed: {exc}") from exc
             finally:
                 self.last_metrics["agent_total_seconds"] = time.perf_counter() - started
+
+
+def _request_image_urls(messages):
+    """Compare validated inputs in memory. No copies of pixels or URLs in diagnostics."""
+    return tuple(part['image_url']['url'] for message in messages
+                 if isinstance(message.get('content'), list)
+                 for part in message['content'] if part.get('type') == 'image_url')
 
 
 class LlamaCppClient(OllamaClient):
@@ -971,11 +1018,21 @@ class LlamaCppClient(OllamaClient):
             len(m['content']) if isinstance(m.get('content'), str) else
             sum(len(p.get('text', '')) for p in m.get('content', []) if isinstance(p, dict) and p.get('type') == 'text')
             for m in payload['messages'])
+        expected_images = _request_image_urls(payload['messages']) if self.supports_images else ()
         template_started = time.perf_counter()
         path, payload = self._completion_request(payload, cancel)
         self.last_metrics['agent_template_seconds'] = time.perf_counter() - template_started
         if cancel.is_set():
             return
+        if expected_images:
+            # A provider may rewrite the system prompt for its output schema.
+            # Never send a decision with silently changed or reordered frames.
+            intact = expected_images == _request_image_urls(payload.get('messages', ()))
+            self.last_metrics.update(agent_request_image_count=len(expected_images),
+                                     agent_request_images_intact=intact)
+            if not intact:
+                raise LocalServiceError('The provider template changed the visual inputs before submission.',
+                                        failure_kind='configuration')
         with self._open(path, payload, cancel=cancel) as response:
             if response is None:
                 return
@@ -1104,16 +1161,12 @@ def conversation_budget(settings: dict) -> dict:
     if type(output) is not int or output < 0:
         raise LocalServiceError('The generated-token budget must be nonnegative; zero uses available context.',
                                 failure_kind='configuration')
-    if output == 0:
-        # This reserves room BEFORE paging input, not a generation limit.
-        # A full input window must still leave space for thinking and a useful
-        # code/tool result. Actual generation can use all remaining context.
-        output = min(8192, max(512, context // 4))
-    remaining = context - output - 256
-    if remaining < 128:
+    # Reserve room before paging input. This does not cap generation.
+    max_chars = estimated_input_chars(context, output)
+    if max_chars < 128 * 3:
         raise LocalServiceError('Increase the context window or reduce maximum generated tokens to leave room for the request.',
                                 failure_kind='context')
-    return {'max_chars': remaining * 3,
+    return {'max_chars': max_chars,
             'max_turns': max(12, min(384, (context // 4096) * 12))}
 
 

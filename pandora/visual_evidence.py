@@ -10,7 +10,7 @@ import base64
 from copy import deepcopy
 import hashlib
 import heapq
-from itertools import islice
+from itertools import islice, zip_longest
 import json
 import math
 import re
@@ -18,6 +18,8 @@ from typing import TypedDict
 
 from .visual_prediction_ledger import VisualPredictionLedgerMixin
 from .visual_repetition import VisualRepetitionLedgerMixin
+from .visual_experience_adapter import VisualExperience
+from .limits_policy import LIMIT_SPECS, WORKING_MEMORY_DEFAULTS
 
 
 class PublicObservation(TypedDict):
@@ -41,6 +43,8 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                                           'beliefs', 'belief_revisions', 'observations')}
         self._pixels = {}
         self._prepared = {}
+        self._similarities = {}
+        self.experience = VisualExperience()
         self._frame_keys = {}
         self._action_keys = {}
         self._decision_transitions = {}
@@ -75,7 +79,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         key = (observation['width'], observation['height'], hashlib.sha256(observation['frame_png']).hexdigest())
         if key not in self._prepared:
             from .visual_decision import _frame
-            block, identity = _frame(observation)
+            block, identity = _frame(observation, similarity_index=self._similarities)
             png = base64.b64decode(block['image_url']['url'].split(',', 1)[1])
             self._prepared[key] = (identity, png)
         return self._prepared[key]
@@ -83,6 +87,10 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
     @staticmethod
     def _pixel_key(identity):
         return (identity['width'], identity['height'], identity['rgba_sha256'])
+
+    @property
+    def current_frame_id(self):
+        return self._current_id
 
     def _ensure_frame(self, prepared):
         identity, png = prepared
@@ -108,6 +116,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         self._rows['frames'][frame_id]['seen_count'] += 1
         self._current_id = frame_id
         self._rows['starts'][self._start_id]['observation_id'] = self._observe(frame_id)
+        self.experience = VisualExperience()
         self._reset_repetition()
         return frame_id
 
@@ -208,16 +217,34 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
             clean.append(row)
         graph = {key: row.get('depends_on', []) for key, row in self._rows['beliefs'].items()}
         graph.update({row.get('id', allocated.get(index)): row['depends_on'] for index, row in enumerate(clean)})
-        visiting, visited = set(), set()
+        visiting, visited = {}, set()
         def visit(key):
             if key in visiting:
-                raise ValueError('Belief dependencies must not contain a cycle.')
+                # Only point at edges introduced explicitly in this proposal.
+                # Inherited links and saved edges cannot be silently discarded.
+                cycle = list(visiting)[visiting[key]:] + [key]
+                successors = dict(zip(cycle, cycle[1:]))
+                names = {value: '@' + alias for alias, value in aliases.items()}
+                proposed = []
+                for i, row in enumerate(clean):
+                    source = row.get('id', allocated.get(i))
+                    target = successors.get(source)
+                    if (target is None or target in self._rows['beliefs'].get(source, {}).get('depends_on', ())
+                            or len(updates[i].get('depends_on', ())) != len(row['depends_on'])):
+                        continue
+                    proposed.append(['belief_updates', i, 'depends_on', row['depends_on'].index(target)])
+                detail = {'category': 'dependency_cycle', 'cycle': [names.get(k, k) for k in cycle],
+                          'proposed_edges': proposed}
+                error = ValueError('Belief dependencies must not contain a cycle. '
+                                   + json.dumps(detail, separators=(',', ':')))
+                error.diagnostic = detail
+                raise error
             if key in visited:
                 return
-            visiting.add(key)
+            visiting[key] = len(visiting)
             for ref in graph[key]:
                 visit(ref)
-            visiting.remove(key)
+            del visiting[key]
             visited.add(key)
         for key in graph:
             visit(key)
@@ -316,12 +343,25 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         self._decision_pixel_counts[decision_id] = {'changed': 0, 'different_from_start': 0}
         return decision_id
 
+    def record_preview(self, decision_id, actions):
+        """Keep the proposal recoverable and disjoint from accepted history."""
+        decision = self._rows['decisions'].get(decision_id)
+        if (not decision or decision['start_id'] != self._start_id or decision['accepted_actions']
+                or decision['observation_id'] != self._observation_id or 'hypothetical_actions' in decision
+                or 'prediction' in decision or not actions):
+            raise ValueError('Preview requires an unused decision at the current observation.')
+        preview = self.experience.preview(actions, self._current_id, decision_id)
+        decision['hypothetical_actions'] = deepcopy(actions)
+        return preview
+
     def record_transition(self, before: PublicObservation, action: dict, after: PublicObservation,
                           *, decision_id: str) -> str:
         """Record an already accepted operation, never execute or interpret it."""
         decision = self._rows['decisions'].get(decision_id)
         if decision is None or decision['start_id'] != self._start_id:
             raise ValueError('The decision must belong to the current session start.')
+        if 'hypothetical_actions' in decision:
+            raise ValueError('A preview cannot receive executed actions.')
         if 'prediction_execution' in decision:
             raise ValueError('A finalized prediction execution cannot accept further transitions.')
         if not isinstance(action, dict) or not action:
@@ -362,6 +402,9 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         self._rows['frames'][after_id]['last_transition_id'] = transition_id
         self._current_id = after_id
         self._record_repetition(transition_id, action_id)
+        self.experience.observe(self._rows['transitions'][transition_id],
+            self._similarities.get(self._pixel_key(prepared_after[0]), ''))
+        self.experience.spatial.observe(decision_id, before_id, after_id, self._pixels)
         self._mark_prediction_executed(decision_id)
         return transition_id
 
@@ -369,6 +412,41 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
     def _nonnegative(value, name):
         if type(value) is not int or value < 0:
             raise ValueError(f'{name} must be a nonnegative integer.')
+
+    def _premise_changed(self, key, pinned, *, _memo=None):
+        """A new citation for the identical claim is not a new premise.
+
+        Inspect the entire intervening chain, so changing a claim and reverting
+        it never hides a conflict. Revision IDs and prediction receipts stay
+        exact. New counters, scope changes, withdrawn sources and changes in
+        upstream bindings all require review.
+        """
+        row = self._rows['beliefs'][key]
+        if pinned == row['revision']:
+            return False
+        if (type(pinned) is not int or not 0 < pinned < row['revision']
+                or row['status'] != 'supported' or row.get('counter')
+                or self._prediction_review_beliefs.get(key)
+                or row.get('lifetime') == 'observation'):
+            return True
+        memo_key = (key, pinned)
+        if _memo is not None and memo_key in _memo:
+            return _memo[memo_key]
+        fields = ('claim', 'status', 'scope', 'kind', 'confidence', 'lifetime',
+                  'start_id', 'depends_on', 'dependency_revisions')
+        changed = False
+        newer = row
+        for number in range(row['revision'] - 1, pinned - 1, -1):
+            older = self._rows['belief_revisions'].get(f'{key}:r{number}')
+            if (not older or older.get('counter') or not older.get('support')
+                    or any(older.get(field) != row.get(field) for field in fields)
+                    or not set(older['support']).issubset(newer['support'])):
+                changed = True
+                break
+            newer = older
+        if _memo is not None:
+            _memo[memo_key] = changed
+        return changed
 
     def dependency_review(self, belief_id, *, _memo=None):
         """Mechanical provenance checks, never adjudication of the model's claims."""
@@ -382,7 +460,8 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
             saved = row.get('dependency_revisions', {}).get(ref)
             if not self.applicability(premise)['current']:
                 reasons.append({'id': ref, 'premise_scope_expired': True})
-            elif premise['status'] in ('contradicted', 'retired') or saved != premise['revision']:
+            elif (premise['status'] in ('contradicted', 'retired')
+                  or self._premise_changed(ref, saved, _memo=memo)):
                 reasons.append({'id': ref, 'recorded_revision': saved, 'current_revision': premise['revision'],
                                 'current_status': premise['status']})
             elif self.dependency_review(ref, _memo=memo)['needed']:
@@ -437,7 +516,9 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                     if next_offset is not None else None,
                 'source': 'automatic_review_provenance; not current focus or verified truth'}
 
-    def working_memory(self, goal, notes='', *, limit=8, referenced_ids=(), review_ids=()):
+    def working_memory(self, goal, notes='', *, limit=WORKING_MEMORY_DEFAULTS['working_memory_details'],
+                       conclusion_limit=WORKING_MEMORY_DEFAULTS['working_memory_conclusions'],
+                       referenced_ids=(), review_ids=()):
         """Select a small working set from this archive only, retaining full recall.
 
         Model-authored current focus precedes lexical matches, not truth scoring.
@@ -446,6 +527,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         Never synthesize conclusions or consult evaluator state or other runs.
         """
         self._nonnegative(limit, 'limit')
+        self._nonnegative(conclusion_limit, 'conclusion_limit')
         rows, memo = self._rows['beliefs'], {}
         ignored = {'the', 'a', 'an', 'and', 'or', 'is', 'are', 'to', 'of', 'in', 'on', 'it',
                    'this', 'that', 'with', 'for', 'from', 'my', 'your', 'i', 'we', 'as'}
@@ -462,7 +544,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                   and self.applicability(rows[key])['current']]
         selected, reasons = [], {}
         def add(key, reason):
-            if key not in selected and len(selected) < limit:
+            if key not in reasons and len(selected) < limit:
                 selected.append(key)
                 reasons[key] = reason
         # References deliberately selected by the model retain first priority,
@@ -506,8 +588,21 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         # because it exists. Relevance comes from the current goal/notes.
         for key in [key for key in active if reviews[key]['needed'] and
                     self._search_terms['beliefs'][key] & (goal_terms | focus_terms)][:2]:
-            add(key, 'relevant_dependency_changed')
+            # A keyword appearing in working notes should surface a warning,
+            # but cannot by itself establish a live dependency. Deliberate ID
+            # references and links from active plans still take priority.
+            goal_match = self._search_terms['beliefs'][key] & goal_terms
+            add(key, 'relevant_dependency_changed' if goal_match else 'related_note_review')
+        # Spare capacity should not promote a different topic's pending review
+        # into the active task. Explicit references, focus and linked premises
+        # have already been included, even when they use different vocabulary.
+        topic = goal_terms | focus_terms
+        relevant = {key for key in active if self._search_terms['beliefs'][key] & topic}
         for key in active:
+            if len(selected) >= limit:
+                break
+            if relevant and key not in relevant and reviews[key]['needed']:
+                continue
             add(key, 'goal_notes_overlap_or_recency')
         closure = set(selected)
         pending = list(selected)
@@ -538,9 +633,57 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                 'background_review_lookup': {'kind': 'beliefs', 'limit': 20},
                 'selection': 'explicit references, current authored focus, linked premises, dependency changes, goal then notes relevance; not truth',
                 'source': 'current_public_archive_only'}
+        # Reserve no full working slots for background knowledge. A small,
+        # detachable index keeps supported conclusions accessible even as
+        # newer plans/observations occupy all the detailed slots.
+        if limit and conclusion_limit and len(rows) > len(selected):
+            index = self._supported_index(rows, active, set(selected), reviews, goal_terms, focus_terms,
+                                          conclusion_limit)
+            if index:
+                result['supported_context'] = index
         if review_ids:
             result['review_references'] = self.review_reference_context(review_ids, selected_ids=selected)
         return result
+
+    def _supported_index(self, rows, active, selected, reviews, goal_terms, focus_terms, limit):
+        """Surface verbatim, cited model claims. Never make them verified facts."""
+        use_count = {}
+        for key in active:
+            if reviews[key]['needed']:
+                continue
+            for ref in rows[key]['depends_on']:
+                use_count[ref] = use_count.get(ref, 0) + 1
+        terms = self._search_terms['beliefs']
+        def priority(key):
+            return (len(terms[key] & goal_terms), use_count.get(key, 0),
+                    len(terms[key] & focus_terms), int(rows[key]['authored_in_decision'][1:]))
+        candidates = [key for key in active if key not in selected
+                      and rows[key]['status'] == 'supported' and not reviews[key]['needed']
+                      and rows[key]['kind'] in ('observation', 'interpretation')
+                      and rows[key]['start_id'] == self._start_id
+                      and rows[key]['lifetime'] != 'observation'
+                      and rows[key].get('support') and not rows[key].get('counter')
+                      and (use_count.get(key) or terms[key] & (goal_terms | focus_terms))]
+        seen = {(rows[key]['claim'], rows[key]['scope']) for key in selected}
+        items, remaining = [], 400 * limit
+        for key in sorted(candidates, key=priority, reverse=True):
+            row = rows[key]
+            if (row['claim'], row['scope']) in seen:
+                continue
+            item = {field: row[field] for field in ('id', 'revision_id', 'claim', 'scope', 'kind',
+                    'lifetime', 'confidence') if field in row and row[field] != ''}
+            cost = len(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
+            if cost > remaining:
+                continue  # optional background only, never truncate a claim
+            items.append(item)
+            seen.add((row['claim'], row['scope']))
+            remaining -= cost
+            if len(items) == limit:
+                break
+        if items:
+            return {'items': items, 'source': 'model', 'status': 'supported', 'verified': False,
+                    'read_full': {'kind': 'belief_revisions', 'ids': [i['revision_id'] for i in items],
+                                  'limit': min(100, len(items))}}
 
     def summary(self, *, latest_transitions=0, latest_decisions=0, action_usage_limit=20, latest_beliefs=8):
         self._nonnegative(latest_transitions, 'latest_transitions')
@@ -646,18 +789,26 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
             **({'query': query, 'ranking': 'word_matches,current_active_revision,recency'} if query is not None else {}),
             'next_offset': end if end < total else None, 'items': items}
 
-    def linked_text(self, beliefs, *, visible_ids=(), max_chars=6000, compact=False):
+    def linked_text(self, beliefs, *, visible_ids=(), max_chars=LIMIT_SPECS['automatic_result_chars'].default, compact=False):
         """Dereference model-selected belief citations without another model turn.
 
         Only original public records are supplied. Whole records fit a prompt
         allowance; omitted IDs remain explicitly retrievable. This never reads
         pixels, evaluates a claim or chooses a task-specific interpretation.
         """
-        self._nonnegative(max_chars, 'max_chars')
+        if max_chars is not None:
+            self._nonnegative(max_chars, 'max_chars')
         if type(compact) is not bool:
             raise ValueError('compact must be boolean.')
-        requested = list(dict.fromkeys(ref for belief in beliefs
-            for field in ('support', 'counter') for ref in belief.get(field, [])))
+        if compact:
+            # Model-selected focus comes first. Give each claim a chance to
+            # show both sides before spending the page on any long source list.
+            streams = [belief.get(field, ()) for belief in beliefs for field in ('counter', 'support')
+                       if belief.get(field)]
+            requested = dict.fromkeys(ref for group in zip_longest(*streams) for ref in group if ref is not None)
+        else:
+            requested = dict.fromkeys(ref for belief in beliefs
+                for field in ('support', 'counter') for ref in belief.get(field, []))
         visible = set(visible_ids)
         records, omitted, present, used = [], [], [], 0
         for ref in requested:
@@ -682,7 +833,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                         separators=(',', ':')).encode('utf8')).hexdigest(),
                     'read_full': {'kind': kind, 'ids': [ref], 'limit': 1}}
             size = len(json.dumps(item, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
-            if used + size > max_chars:
+            if max_chars is not None and used + size > max_chars:
                 omitted.append(ref)
                 continue
             records.append(deepcopy(item))
@@ -771,6 +922,10 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                 'candidate_ids': image_candidates, 'explicit_selection': image_ids is not None,
                 'selection_order': 'caller-selected order' if image_ids is not None else
                     'page first-before, page last-after, then other associated frames; duplicate IDs removed'}}
+
+    def spatial_feedback(self):
+        """Latest accepted batch's pixel changes, isolated by the current observation scope."""
+        return self.experience.spatial.feedback(self._pixels)
 
     def last_batch_feedback(self, decision_id=None, *, transition_limit=20):
         """Literal pixel comparisons; equal endpoints do not imply unchanged steps."""

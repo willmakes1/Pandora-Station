@@ -12,7 +12,7 @@ import queue
 import subprocess
 import threading
 
-from .arc_environment import _decode, _with_observation_epoch
+from .arc_environment import _decode, _finish_worker, _with_observation_epoch
 
 COMMAND = None  # Optional operator/test override; the normal transport is fixed below.
 
@@ -66,12 +66,9 @@ class _Transport:
             try:
                 self.process.stdin.close()
                 self.process.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                self.process.kill()
-                self.process.wait(timeout=5)
-        for pipe in (self.process.stdin, self.process.stdout):
-            if pipe and not pipe.closed:
-                pipe.close()
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+        _finish_worker(self.process)
 
 
 class CompetitionArena:

@@ -1,7 +1,7 @@
 {
   "format": "pandora-harness",
   "format_version": 1,
-  "host_version": "1.2.1",
+  "host_version": "1.2.0",
   "requirements": {
     "workflow_features": {
       "phase_guidance": 1,
@@ -15,7 +15,7 @@
       "library": "6d8581d09d5e364e5b002b8d62837433787b46c8454fdae4b88d4b341674fda5",
       "market_research": "0e399a4982f65bc7da21ed5aefacef5e41aa14b7b000ad61e1627022c6b9e04c",
       "project": "b1e043229124c30db9fe77a66fb712a0745b7508206cfc54c4658eb2f75106ae",
-      "research": "a7bffd555d9712b2f2ae24c61b49bb6c5240c008d0144537a0727bc862609020",
+      "research": "dd63c7d11768544f5a11351ea970e588fab014956e7c3f77bb349a5c4e69af84",
       "review_artifact": "bc1261c2fa026ba89968490c7f21a6d975bf8c229124f5c0655d402eedc577ff",
       "run_python": "612cd9036c2a4c25570b2eac753cec3150aee88b7cb38d21b76782e10b085835"
     },
@@ -816,5 +816,5 @@
   ],
   "runtime_tuning": {},
   "notice": "Reusable phase starters only. Review before import. No task data, settings, permissions, model weights or host implementations are included; nothing executes on import.",
-  "content_sha256": "b56e249fb3eca2ddefe0e312bcd249fe5327d93fe6128291b1312f06871bc824"
+  "content_sha256": "a077e8bc4f8dfd36d8e2363b8c18ee44638c5c2f1a8a80136c2a1b607daac2e7"
 }

@@ -64,6 +64,8 @@ class KanbanController(QObject):
         super().__init__(controller.window)
         self.controller = controller; self.panel = controller.window.kanban_panel
         self.callbacks = {}; self.ticket = 0; self.loading = False; self.dialogs = []
+        self._refresh_pending = False
+        self._view_task = None
         self._pending_busy = False; self._reviewing_pending = False; self._pending_lock = RLock(); self.task_offset = 0
         self.pending_path = DATA / 'harness_pending.json'
         self._profile_loading = False
@@ -103,35 +105,70 @@ class KanbanController(QObject):
             self.loading = False; self._pending_busy = False
             self.panel.status.setText('Harness view: ' + str(exc))
 
-    def refresh(self):
-        if self.loading or not self.panel.isVisible() or getattr(self.controller, '_closed', False):
+    def refresh(self, *, after_change=False):
+        if self.loading:
+            # One follow-up read suffices even if several changes land together.
+            self._refresh_pending |= after_change
+            return
+        if not self.panel.isVisible() or getattr(self.controller, '_closed', False):
             return
         self.loading = True; memory = self.controller.memory; offset = self.task_offset
         agent_name = self.controller.current().get('persona_name') or 'Agent'
+        strip = getattr(self.controller.window, 'work_status_strip', None)
+        task_id = self._view_task or getattr(strip, 'snapshot', {}).get('task_id')
         def read():
             tasks = memory.harness_records(offset=offset, limit=101)
-            return {'tasks': tasks[:100], 'task_offset': offset, 'task_has_next': len(tasks) > 100, 'agent_name': agent_name,
-                'workflows': memory.harness_records('workflows', limit=100),
-                'runs': [receipt_card(row, 'run') for row in memory.harness_records('runs', limit=50)],
-                'skills': memory.list_skills(include_disabled=True, limit=200),
-                'activities': [receipt_card(row, 'activity') for row in memory.list_activities(limit=30)],
-                'trials': trial_overview(DATA / 'visual_trials' / 'runs'), 'agenda': memory.current_agenda(),
-                'message': 'Saved work · workflow runs pin their revision · current work is not interrupted by editing'}
+            snapshot = {'tasks': tasks[:100], 'task_offset': offset, 'task_has_next': len(tasks) > 100,
+                        'agent_name': agent_name, 'agenda': memory.current_agenda()}
+            # Storage pages are ID-ordered. A newly saved card can be on any page.
+            if task_id and not offset and len(tasks) > 100 and not any(t['id'] == task_id for t in tasks[:100]):
+                extra = memory.harness_records(ident=task_id)
+                if extra:
+                    snapshot['tasks'].append(extra[0])
+                    snapshot['pinned_task'] = task_id
+            # A damaged run journal or unavailable auxiliary source must not
+            # blank an otherwise healthy task board or offer stale controls.
+            unavailable = []
+            for key, load in (
+                ('workflows', lambda: memory.harness_records('workflows', limit=100)),
+                ('runs', lambda: [receipt_card(row, 'run') for row in memory.harness_records('runs', limit=50)]),
+                ('skills', lambda: memory.list_skills(include_disabled=True, limit=200)),
+                ('activities', lambda: [receipt_card(row, 'activity') for row in memory.list_activities(limit=30)]),
+                ('trials', lambda: trial_overview(DATA / 'visual_trials' / 'runs'))):
+                try:
+                    snapshot[key] = load()
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                    unavailable.append(f'{key} ({type(exc).__name__})')
+            snapshot['message'] = ('Unavailable: ' + ', '.join(unavailable) if unavailable else
+                                   'Saved work · workflow runs pin their revision · current work is not interrupted by editing')
+            return snapshot
         def done(value, error):
             self.loading = False
-            if error:
-                self.panel.status.setText('Records unavailable: ' + error)
-            elif offset != self.task_offset:
+            if self._refresh_pending or offset != self.task_offset:
+                self._refresh_pending = False
                 self.refresh()
+            elif error:
+                self.panel.status.setText('Records unavailable: ' + error)
             elif self.panel.isVisible():
-                self.panel.set_snapshot(value)
+                if self.panel.snapshot != value:
+                    self.panel.set_snapshot(value)
+                if self._view_task is not None:
+                    self.panel.reveal_task(self._view_task)
+                    self._view_task = None
         self._background(read, done)
 
     def command(self, command, row):
         try:
             if command == 'refresh':
                 return self.refresh()
+            if command == 'task_changed':
+                return self.refresh(after_change=True)
+            if command == 'view_task':
+                self.task_offset = 0
+                self._view_task = row['id']
+                return self.refresh(after_change=True)
             if command == 'task_page':
+                self._view_task = None
                 self.task_offset = max(0, int(row['offset'])); return self.refresh()
             if command == 'record':
                 request = row['_view_request']; content = {k: v for k, v in row.items() if k != '_view_request'}
@@ -141,6 +178,21 @@ class KanbanController(QObject):
                 return self._review_pending()
             if command in {'templates', 'workspace_templates'}:
                 return self._templates()
+            if command == 'learn_workflow':
+                if row.get('record_type') != 'task' or not row.get('id'):
+                    self.panel.status.setText('Select a task first, then choose Draft from runs.')
+                    return
+                from .workflow_suggestions import recent_draft
+                memory, task_id = self.controller.memory, row['id']
+                def show_draft(value, error):
+                    if not value or error:
+                        self.panel.status.setText(error or 'No match yet. Two similar sequences need a passing final check in recent history.')
+                        return
+                    draft = deepcopy(value['definition'])
+                    draft.pop('id', None)
+                    self._workflow(draft)
+                    self.panel.status.setText(f"Draft from {value['repeats']} checked runs. Review the inputs before saving.")
+                return self._background(lambda: recent_draft(memory, task_id), show_draft)
             if command == 'phase_starters':
                 from PyQt6.QtWidgets import QInputDialog
                 from .research_workflows import phase_starters

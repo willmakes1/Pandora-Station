@@ -35,7 +35,7 @@ EDITOR_HASHES = {
 }
 BASE_COMPONENTS = ('python', 'web', 'cpp', 'godot', 'display')
 PACKAGES = {
-    'python': ('python3-venv', 'python3-dev', 'python3-pygame'),
+    'python': ('python3-venv', 'python3-dev', 'python3-pygame', 'python3-opencv'),
     'web': ('nodejs', 'npm'),
     'cpp': ('build-essential', 'cmake', 'ninja-build', 'pkg-config',
             'libsdl2-dev', 'libsdl2-image-dev', 'libsdl2-mixer-dev', 'libsdl2-ttf-dev'),
@@ -96,7 +96,7 @@ def install_plan(selected=None, arch=None):
                 ['/usr/bin/apt-get', 'install', '-y', '--no-install-recommends', '--no-upgrade', *packages]],
             'downloads': [archive_spec(name, arch) for name in selected if name in ('godot', 'editor')],
             'root': str(ROOT), 'models_included': False, 'services_started': False,
-            'notes': ['all includes Python/Pygame, Ubuntu Node/npm, C++/CMake, Godot and private display tools.',
+            'notes': ['all includes Python/Pygame with OpenCV, Ubuntu Node/npm, C++/CMake, Godot and private display tools.',
                       'editor is a separate opt-in code-server download with its own bundled Node.',
                       'Unity and Unreal are user-installed optional engines; no license acceptance is automated.']}
 
@@ -260,7 +260,7 @@ def install(selected=None, instance=''):
                 if not (runtime / 'bin/python').is_file():
                     run(['/usr/bin/python3', '-m', 'venv', '--system-site-packages', runtime])
                 verified[name] = run([runtime / 'bin/python', '-I', '-c',
-                    'import pygame; print(pygame.version.ver)'], capture=True)
+                    'import pygame, cv2; print(pygame.version.ver, "OpenCV", cv2.__version__)'], capture=True)
             elif name in ('godot', 'editor'):
                 verified[name] = install_archive(name, plan['architecture'])
             elif name == 'web':

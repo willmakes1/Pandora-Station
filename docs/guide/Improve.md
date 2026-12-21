@@ -1,14 +1,8 @@
 # Review improvements
 
-Open **Improve** in the main header. It reads saved work without running experiments or interrupting your agent.
+**The Improve panel is hidden in v2.0.0.** To check an active project, open **Kanban**, select its task and inspect **Checklist**. For coding projects, [Code](Code-Workspace.md) shows tests, the console and the running build.
 
-The controls below are in the current development build. Restart Pandora when convenient to load updated host code; existing work and model settings are retained.
-
-- **Changes:** review a proposed helper change, its checks, measured time and adoption history. Select a row for details; **Raw details** exposes hashes and full measurement fields.
-- **Lessons:** search reusable methods with their scope, exceptions and retained evidence. **Retire** removes a lesson from normal search while preserving its history.
-- **Timing:** inspect recorded generation and tool durations. Missing measurements remain unknown.
-
-Counts marked **here** describe the current page. A passing check demonstrates its test case, not general competence. Timing differences are observations from the recorded runs, not controlled performance benchmarks.
+The sections on adoption and agent tools describe the underlying mechanisms for readers of the original panel's documentation. Check [workflow sharing](Sharing.md) to reuse a project or method.
 
 ## Control adoption
 

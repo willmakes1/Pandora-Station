@@ -268,6 +268,7 @@ class VisualTrialsView(QDialog):
         self._pending_environment_catalog = None
         self._engine_selection = None
         self._running = False
+        self._trial_hold = False
         self._practice_options = None
         self.setObjectName('visualTrials')
         self.setStyleSheet('''
@@ -973,7 +974,7 @@ class VisualTrialsView(QDialog):
         self._refresh_control_modes()
         self.pause_button.setEnabled(running and not draining)
         self.stop_button.setEnabled(running)
-        self.resume_button.setEnabled(not running)
+        self.resume_button.setEnabled(self._trial_hold and not running)
         self.manage_button.setEnabled(not running)
         self.load_button.setEnabled(not running)
         self.files_button.setEnabled(bool(self.output_dir))
@@ -983,8 +984,11 @@ class VisualTrialsView(QDialog):
             self.pause_button.blockSignals(False)
             self.pause_button.setText('Pause')
 
-    def set_hold(self, held):
-        self.hold.setText('Project work paused · agenda preserved' if held else 'Project work follows your existing settings')
+    def set_hold(self, held, *, other_hold=''):
+        self._trial_hold = bool(held and not other_hold)
+        self.resume_button.setEnabled(self._trial_hold and not self._running)
+        self.hold.setText(other_hold or ('Project work paused · agenda preserved' if held else
+                                         'Project work follows your existing settings'))
 
     def clear_results(self):
         self.results = []

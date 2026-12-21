@@ -118,6 +118,22 @@ def validate_review(raw, criteria=()):
     return result
 
 
+def _native_pixel_changes(before, after):
+    """Compare the two validated captures at native resolution, before JPEG loss."""
+    from .visual_changes import compare_frames
+
+    # Match project_runtime._save_frame. The comparator checks both PNG headers,
+    # sizes and byte limits independently before decoding their pixels.
+    def frame(data):
+        return {'frame_png': data, 'width': 1280, 'height': 800}
+
+    try:
+        return compare_frames(frame(before), frame(after), native_preview=True)
+    except (ValueError, OSError):
+        # Older captures outside the native bounds still get their usual review.
+        return None
+
+
 def review_artifact(params, *, controller, files, session_id, cancel, check, comparison=None, criteria=(), view_context=None,
                     review_stage='artifact', candidate_label=None):
     """Inspect scoped images with the selected cached vision model or Kimi fallback."""
@@ -202,6 +218,7 @@ def review_artifact(params, *, controller, files, session_id, cancel, check, com
             {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,'
                                               + base64.b64encode(prepared).decode('ascii')}}]},
     ]
+    preview_before = None
     if params['path'].startswith('preview-frames/') and review_stage == 'artifact':
         if params['path'] != 'preview-frames/' + digest + '.png':
             raise ValueError('The saved preview changed. Observe the current run again.')
@@ -215,6 +232,7 @@ def review_artifact(params, *, controller, files, session_id, cancel, check, com
             if old_size != len(old) or params['before_path'] != 'preview-frames/' + hashlib.sha256(old).hexdigest() + '.png':
                 raise ValueError('Earlier frame is incomplete or changed. Capture a new baseline.')
             comparison = {'data': old, 'label': 'Earlier VM frame'}
+            preview_before = old
     if review_stage != 'artifact':
         messages[0]['content'] += (
             ' REVIEW STAGE: ' + review_stage + '. The candidate is design/reference imagery, not a saved Blender '
@@ -299,8 +317,21 @@ def review_artifact(params, *, controller, files, session_id, cancel, check, com
             'to the target or recommend changing B to match A. A different target may be proposed as an option, '
             'but changing it requires a separate explicit design selection.')
         comparison_receipt = {'label':comparison['label'], 'sha256':hashlib.sha256(comparison['data']).hexdigest()}
-    if bounded_messages(messages, **conversation_budget(client.sampling), allow_images=True) != messages:
-        raise LocalServiceError('The visual brief and image do not fit the selected context; no review ran.')
+    spatial = None
+    brief = messages[1]['content']
+    if preview_before is not None:
+        check()
+        spatial = _native_pixel_changes(preview_before, data)
+        if spatial:
+            messages[1]['content'] += (
+                '\nHost pixel comparison B to A (1280x800 original, origin top left, boxes cover changes): '
+                + json.dumps(spatial, separators=(',', ':')))
+    budget = conversation_budget(client.sampling)
+    if bounded_messages(messages, **budget, allow_images=True) != messages:
+        # A compact observation must never displace the user's brief or either image.
+        messages[1]['content'] = brief
+        if not spatial or bounded_messages(messages, **budget, allow_images=True) != messages:
+            raise LocalServiceError('The visual brief and image do not fit the selected context; no review ran.')
     check()
     output = ''
     model = settings['agent_model'] if use_omni or use_selected else REVIEW_MODEL
@@ -334,6 +365,7 @@ def review_artifact(params, *, controller, files, session_id, cancel, check, com
                               'sha256':digest,'encoded_sha256':hashlib.sha256(prepared).hexdigest()},
                              *([dict(role='reference',**comparison_receipt)] if comparison_receipt else [])],
             **({'comparison':comparison_receipt} if comparison_receipt else {}),
+            **({'spatial_summary': spatial} if spatial else {}),
             **({'scene_identity': view_context['scene_identity']} if (view_context or {}).get('scene_identity') else {}),
             'correctness_verified': False, 'execution_scope': 'read_only_visual_review',
             'note': 'Model critique of the observed image only. No file changed and no functional test ran. '

@@ -17,11 +17,11 @@ RAW_MAX = 4 * DETAIL_MAX
 class SelectionReconsideration(Exception):
     def __init__(self, reason, detail):
         self.reason, self.detail = reason, detail
-        self.action, self.operation = None, None
+        self.action, self.operation, self.payload_mode = None, None, None
         super().__init__(detail)
 
-    def bind(self, action, operation):
-        self.action, self.operation = action, operation
+    def bind(self, action, operation, *, payload_mode=None):
+        self.action, self.operation, self.payload_mode = action, operation, payload_mode
         return self
 
 
@@ -71,7 +71,8 @@ class ReconsiderationTracker:
             self.evidence_revision=hashlib.sha256(((self.evidence_revision or '')+digest).encode()).hexdigest()
 
     def accept(self, choice, evidence_revision):
-        key = (choice.action, choice.operation, choice.reason, evidence_revision, self.evidence_revision)
+        key = (choice.action, choice.operation, choice.payload_mode, choice.reason,
+               evidence_revision, self.evidence_revision)
         if key in self.seen:
             return False
         self.seen.add(key)
@@ -84,6 +85,7 @@ def observation(choice):
     return {'role':'assistant','content':json.dumps({
         'type':'model_reconsidered_tool_selection', 'action':choice.action,
         'operation':choice.operation, 'reason':choice.reason, 'detail':choice.detail,
+        **({'payload_mode': choice.payload_mode} if choice.payload_mode is not None else {}),
         'execution_started':False,
         'scope':'Public model explanation only; no tool was called and no prerequisite was independently verified.'},
         ensure_ascii=False)}

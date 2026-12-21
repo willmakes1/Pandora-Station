@@ -577,6 +577,11 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
                "now": activity["updated_at"]})
         from .asset_catalog import index_activity
         index_activity(conn, activity)
+        if (activity.get('harness_work_item_id') and activity['status'] == 'completed'
+                and isinstance(activity.get('plan'), dict) and activity['plan'].get('action') == 'mini_task'
+                and isinstance(activity.get('result'), dict) and activity['result'].get('ok') is True):
+            from .output_plan import record_change
+            record_change(conn, activity)
 
     def create_activity(self, context, *, now, manual=False):
         """Reserve one active task. Callers supply data, never executable operations."""
@@ -1139,8 +1144,38 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
             self._graph = None
 
 
+def working_claims(store, query, budget, *, max_chars, **scope):
+    """One scoped search, preserving the complete assertion and its attribution."""
+    # The semantic reader excludes superseded claims and accepts at most 30 rows.
+    # Ask it for a little extra room before dropping redundant display fields.
+    rows = store.search_knowledge(query, limit=min(30, budget.details + budget.conclusions),
+                                  max_chars=min(100_000, max_chars * 2), **scope)
+    result = []
+    room = max_chars - 2
+    compact_left = budget.conclusions
+    for row in rows:
+        cost = len(json.dumps(row, ensure_ascii=False)) + (2 if result else 0)
+        if len(result) >= budget.details or cost > room:
+            if not compact_left or not row.get("content"):
+                continue
+            # Content is the complete subject, relation and object. Never
+            # summarize the evidence, change certainty, or omit speaker scope.
+            row = {key: row[key] for key in (
+                "id", "content", "source", "source_message_id", "speaker_id", "speaker_source",
+                "provenance", "extraction_generated", "status", "supersedes", "verified",
+                "evidence", "created_at") if key in row}
+            cost = len(json.dumps(row, ensure_ascii=False)) + (2 if result else 0)
+            if cost > room:
+                continue
+            compact_left -= 1
+        result.append(row)
+        room -= cost
+    return result
+
+
 def build_dynamic_context(store=None, state=None, query="", session_id=None, max_chars=6000,
-                          instruction=DEFAULT_MEMORY_INSTRUCTION, profile=None, speaker_id=None):
+                          instruction=DEFAULT_MEMORY_INSTRUCTION, profile=None, speaker_id=None,
+                          *, working_memory=None, include_recent=True):
     """Compose the caller's editable instruction and bounded JSON context data."""
     _limit(max_chars, 100_000)
     _text(instruction, "memory instruction", 50_000, empty=True)
@@ -1159,10 +1194,16 @@ def build_dynamic_context(store=None, state=None, query="", session_id=None, max
                 "description": profile.get("description", "")[:400],
                 "traits": {name: trait["value"] for name, trait in profile.get("traits", {}).items()}})
     if store is not None:
+        from .limits_policy import working_memory_budget
+        budget = working_memory or working_memory_budget()
         scope_session = session_id if speaker_id == "" else None
-        data["memories"] = store.search(query, limit=5, max_chars=max(100, remaining // 3), speaker_id=speaker_id, session_id=scope_session)
-        data["knowledge_claims"] = store.search_knowledge(query, limit=4, max_chars=max(100, remaining // 3), speaker_id=speaker_id, session_id=scope_session)
-        if session_id:
+        scope = {"speaker_id": speaker_id, "session_id": scope_session}
+        allowance = max(100, remaining // 3)
+        # Expand relevant claims without also expanding raw conversation excerpts.
+        data["memories"] = store.search(query, limit=min(30, budget.details),
+                                        max_chars=allowance if include_recent else min(1000, allowance), **scope)
+        data["knowledge_claims"] = working_claims(store, query, budget, max_chars=allowance, **scope)
+        if session_id and include_recent:
             data["recent_conversation"] = store.recent_messages(session_id, limit=6, max_chars=max(100, remaining // 3), speaker_id=speaker_id)
         if query.strip() and isinstance(store, ExpertLibraryMixin):
             # Bounded inside the existing context allowance, never a catalog dump.

@@ -10,7 +10,8 @@ import uuid
 ORIGIN = 'action_sequence_step'
 
 
-def record_sequence_step(memory, child_activity_id, params, receipt, *, parent_request_activity_id):
+def record_sequence_step(memory, child_activity_id, params, receipt, *, parent_request_activity_id,
+                         parent_activity_id=None):
     """Bind a normal executor receipt to a stable Activity evidence identifier.
 
     The host calls this after its authorized dispatcher returns. No pending
@@ -56,20 +57,30 @@ def record_sequence_step(memory, child_activity_id, params, receipt, *, parent_r
                                      'parent_request_activity_id': parent_request_activity_id})
     plan = {'intent': 'Record an executed sequence operation', 'action': 'mini_task',
             'parameters': params, 'appraisal': {}, 'summary': 'Saved tool execution evidence.'}
+    context = {'origin': ORIGIN, 'parent_request_activity_id': parent_request_activity_id}
     with COMMIT_LOCK, memory._operation(write=True) as conn:
         rows = _rows(conn, 'MATCH(a:Activity {id:$id}) RETURN a.payload AS payload', {'id': identifier})
         if rows:
             previous = json.loads(rows[0]['payload'])
             if (previous.get('plan') != plan or previous.get('result') != output
-                    or previous.get('context') != {'origin': ORIGIN,
-                        'parent_request_activity_id': parent_request_activity_id}
+                    or previous.get('context') not in (context, dict(context, delivered_to_model=False))
                     or previous.get('status') != ('failed' if failure else 'completed')):
                 raise ValueError('An existing sequence evidence identity has different content; it was not overwritten.')
             return deepcopy(previous['result'])
+        # The parent may show a checkpoint to the model. An intermediate
+        # execution by itself is not evidence that the model saw its data.
+        context['delivered_to_model'] = False
+        parents = _rows(conn, 'MATCH(a:Activity {id:$id}) RETURN a.payload AS payload',
+                        {'id': parent_activity_id or parent_request_activity_id})
+        parent = json.loads(parents[0]['payload']) if parents else {}
+        scope = {key: parent[key] for key in ('harness_agenda_id', 'harness_work_item_id') if parent.get(key)}
+        agenda_id = (parent.get('context') or {}).get('working_agenda_id')
+        if agenda_id:
+            scope.setdefault('harness_agenda_id', agenda_id)
         now, stamp = time.time(), _now()
         child = {'id': identifier, 'status': 'failed' if failure else 'completed', 'step': 1,
             'result': output, 'plan': plan,
-            'context': {'origin': ORIGIN, 'parent_request_activity_id': parent_request_activity_id},
+            'context': context, **scope,
             'run_token': '', 'created_at': stamp, 'updated_at': stamp,
             'created_epoch': now, 'updated_epoch': now, 'started_epoch': now,
             'attempts': [], 'manual': False, 'reason': failure or '',

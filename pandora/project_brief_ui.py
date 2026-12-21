@@ -111,6 +111,12 @@ def task_progress_html(row, activities=()):
     focus = usable_brief.get('milestone') or phase.get('goal') or usable_brief.get('summary')
     if focus:
         rows.append(('Milestone' if usable_brief.get('milestone') else 'Current focus', focus))
+    if row.get('output_plan'):
+        from .output_plan import describe
+        plan = describe(row)
+        step = plan.get('next') or {}
+        if step:
+            rows.append(('Recheck' if step.get('review') else 'Ready', step['output']))
     next_step = usable_brief.get('next_step') or phase.get('next_step')
     rows.append(('Next step', next_step or ('Brief needs review after the goal changed.' if brief_stale else 'Not recorded yet.')))
     if phase:
@@ -170,6 +176,22 @@ def brief_html(row):
                 text = '\n'.join(value) if isinstance(value, list) else value
                 sections.append('<p><b>' + escape(key.replace('_', ' ').title()) + '</b><br>' +
                                 escape(text[:2000]).replace('\n', '<br>') + ('…' if len(text) > 2000 else '') + '</p>')
+    if row.get('output_plan'):
+        from .output_plan import describe
+        plan = describe(row, compact=False)
+        sections.append('<h4>Output plan</h4>')
+        if plan.get('scope_changed'):
+            sections.append('<p>Goal changed. Revisit the plan.</p>')
+        for key, item in plan.get('steps', {}).items():
+            state = 'Recheck' if item.get('review') else item['state'].title()
+            color = {'Recheck': '#edc678', 'Linked': '#67d9b3', 'Ready': '#82caff'}.get(state, '#9bb2c8')
+            details = [item.get('method'), item.get('artifact')]
+            if item.get('needs'):
+                details.append('Needs ' + ', '.join(item['needs']))
+            if item.get('alternatives'):
+                details.append('Alternatives · ' + ' / '.join(item['alternatives']))
+            sections.append(f'<p><span style="color:{color}">{state}</span> · <b>{escape(key)}</b> · '
+                            + escape(item['output']) + ''.join('<br>' + escape(v) for v in details if v) + '</p>')
     checks = row.get('checks') or []
     if checks:
         sections.append('<h4>Completion checklist</h4>')

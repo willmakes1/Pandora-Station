@@ -687,7 +687,8 @@ class ImageRuntime:
         if isinstance(queue_receipt, dict) and re.fullmatch('image-[0-9a-f]{12}', str(queue_receipt.get('id', ''))):
             metadata['image_queue_receipt'] = {key: value for key, value in queue_receipt.items()
                 if key in {'id', 'request_sha256', 'design_project', 'design_key'} and isinstance(value, str) and len(value) <= 1024}
-            metadata['image_sha256'] = hashlib.sha256(data).hexdigest()
+        # Direct and queued renders both identify the exact saved image.
+        metadata['image_sha256'] = hashlib.sha256(data).hexdigest()
         # Match atomic_json's UTF-8 bytes exactly. Include
         # all runtime fields before reserving; no later sidecar rewrite escapes
         # accounting. The temporary sidecar is renamed, not duplicated.

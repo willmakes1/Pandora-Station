@@ -10,17 +10,20 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from .limits_policy import WORKING_MEMORY_DEFAULTS
 
 FORMAT = 'pandora-harness'
 VERSION = 1
 MAX_PACKAGE_BYTES = 32 * 1024**2
 PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_enabled',
+    *WORKING_MEMORY_DEFAULTS,
     'agent_reusable_lessons_enabled', 'agent_improvement_mode',
     'autonomous_decisions', 'reflection_allow_skills', 'reflection_allow_learning',
     'reflection_allow_images', 'reflection_allow_knowledge', 'reflection_allow_research', 'enable_thinking',
     'agent_context', 'agent_reasoning_budget', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget',
     'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature',
     'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_qwen4_engine', 'agent_strata_prompt_cache', 'agent_strata_helper_cache_mib',
+    'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens',
     'agent_qwen4_mtp', 'agent_reasoning_effort', 'visual_trial_workflow', 'character_limits', 'workspace_read_chars'})
 TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_workflow', 'visual_evidence', 'structured_response', 'schema_correction',
     'blender_scene_contract', 'design_contract', 'document_contract', 'fabrication_contract',
@@ -303,10 +306,12 @@ def _validate_entry(item, settings, templates, *, scan_content=True):
             raise ValueError('Workflow title/description must be text.')
         validate_workflow(value.get('graph'))
     elif kind == 'setting':
-        from .harness_profiles import validate_profile_changes
+        from .harness_profiles import validate_profile_fields
         if ident not in PORTABLE_SETTINGS:
             raise ValueError('This setting is personal, machine-specific, or unsupported.')
-        validate_profile_changes(settings, {ident: value})
+        # The combined minimum and maximum are checked by _context_check
+        # after the package (and later the selected subset) is assembled.
+        validate_profile_fields(settings, {ident: value})
     elif kind == 'template':
         from .harness_templates import _validate
         if not isinstance(value, dict) or set(value) != {'id', 'value', 'source_hash'} or value['id'] != ident:

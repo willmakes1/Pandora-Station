@@ -1,11 +1,46 @@
 """Compact checkpoints derived from saved research, never new agent judgments."""
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import re
 
 
-def _stored_findings(state, max_chars=2000):
+def saved_result_ids(state, kind, limit=3):
+    """IDs belong to one record collection in the currently bound workspace."""
+    from heapq import nlargest
+    records = state['records'].get(kind, {})
+    return nlargest(limit, records, key=lambda key: (records[key][-1].get('created_at', ''), key))
+
+
+def result_directory(state):
+    return {kind: saved_result_ids(state, kind) for kind in ('rankings', 'analyses')
+            if state['records'].get(kind)}
+
+
+def ranking_gaps(payload):
+    """Count each exclusion code once per row. Never inline individual source IDs."""
+    counts = Counter()
+    for row in payload.get('skipped', []):
+        codes = {reason.partition(':')[0] for reason in row.get('reasons', []) if isinstance(reason, str)}
+        counts.update(sorted(code for code in codes if re.fullmatch('[a-z][a-z0-9_]{0,63}', code)))
+    return dict(counts.most_common(8))
+
+
+def _ranking_stale(state, row, now):
+    if _record_stale_reasons(state, row, now):
+        return True
+    # A new record cannot invalidate an existing dependency pin. Both ranking
+    # methods also depend on the full candidate and assessment populations.
+    for kind in ('candidates', 'assessments'):
+        pinned = {pin['id'] for pin in row.get('dependencies', ()) if pin['kind'] == kind}
+        if pinned != state['records'][kind].keys():
+            return True
+    return False
+
+
+def _stored_findings(state, max_chars=None, *, stale_ids=(), conflicts=()):
     """Retain authored conclusions with exact record reads, never infer them."""
     selected = []
     for kind, fields in (
@@ -24,6 +59,10 @@ def _stored_findings(state, max_chars=2000):
             if not values:
                 continue
             row = dict(kind=kind, id=payload['id'], revision=record.get('revision'), values={})
+            if (kind, payload['id']) in stale_ids:
+                row['stale'] = True
+            if kind == 'assessments' and payload.get('candidate_id') in conflicts:
+                row['conflicting_assessments'] = True
             row['read'] = {'mode': 'read', 'task_id': state.get('task', {}).get('id'),
                            'kind': kind, 'id': payload['id']}
             if record.get('revision'):
@@ -45,22 +84,63 @@ def _stored_findings(state, max_chars=2000):
             selected.append((record.get('created_at', ''), row))
     if not selected:
         return None
+    from .limits_policy import limit_value, working_memory_budget
+    if max_chars is None:
+        max_chars = limit_value('research_context_chars')
+    budget = working_memory_budget()
     result = {'source': 'saved_authored_records', 'rows': [], 'omitted_records': len(selected),
               'meaning': 'Saved judgments and citations, not independently verified facts. '
                          'Omitted text remains in each exact research record; use operation=research to read it.'}
-    shown = set()
-    for _, row in sorted(selected, key=lambda item: (item[0], item[1]['id']), reverse=True):
+    # Count each serialized row once. The initial omission count reserves at
+    # least as many digits as the final one, even when a record doesn't fit.
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
+    used = size(result)
+    seen = set()
+    for _, row in sorted(selected, key=lambda item: (
+            not item[1].get('stale'), item[0], item[1]['id']), reverse=True):
         identity = (row['kind'], row['values'].get('candidate_id', row['id']))
-        if identity in shown:
+        if identity in seen:
             continue
-        result['rows'].append(row)
+        seen.add(identity)  # Never substitute an older sibling to fit.
+        key = 'rows'
+        if len(result['rows']) >= budget.details:
+            if len(result.get('compact', ())) >= budget.conclusions:
+                break
+            # Include only current authored labels or whole summaries with
+            # their caveats. The work binding plus kind/id/revision pins a read.
+            if row.get('stale') or row.get('conflicting_assessments'):
+                continue
+            if row['kind'] == 'evidence' and row.get('omitted_fields'):
+                continue
+            values = {name: value for name, value in row['values'].items()
+                      if name in ('candidate_id', 'status', 'eligibility', 'summary', 'caveats')}
+            if not values:
+                continue
+            row = dict(kind=row['kind'], id=row['id'], revision=row['revision'], values=values)
+            key = 'compact'
+        added = size(row) + (int(bool(result[key])) if key in result else len(',"compact":[]'))
+        if max_chars is not None and used + added > max_chars:
+            continue
+        used += added
+        result.setdefault(key, []).append(row)
         result['omitted_records'] -= 1
-        if len(json.dumps(result, ensure_ascii=False, separators=(',', ':'))) > max_chars:
-            result['rows'].pop()
-            result['omitted_records'] += 1
-        else:
-            shown.add(identity)
     return result
+
+
+def reduce_research_recall(context):
+    """Drop optional findings on prompt overflow without changing cached records."""
+    active = context.get('active_research') or {}
+    progress = active.get('progress') or {}
+    findings = progress.get('saved_findings') or {}
+    rows = findings.get('rows') or ()
+    keep = [row for i, row in enumerate(rows) if not i or row.get('stale') or row.get('conflicting_assessments')]
+    omitted = len(rows) - len(keep) + len(findings.get('compact', ()))
+    if not omitted:
+        return context
+    reduced = dict(findings, rows=keep, omitted_records=findings.get('omitted_records', 0) + omitted)
+    reduced.pop('compact', None)
+    return dict(context, active_research=dict(active, progress=dict(progress, saved_findings=reduced)))
 
 
 def _source_field_inventory(state, max_chars=2000, *, source_states=None):
@@ -227,6 +307,11 @@ def stored_research_progress(state, *, now=None):
     candidates = {key: rows[-1]['payload'] for key, rows in records['candidates'].items()}
     assessments = [rows[-1]['payload'] for rows in records['assessments'].values()
                    if rows[-1]['payload'].get('status') != 'superseded']
+    stale_ids = {('assessments', row['payload']['id']) for versions in records['assessments'].values()
+                 for row in versions[-1:] if row['payload'].get('status') != 'superseded'
+                 and _record_stale_reasons(state, row, now)}
+    stale_assessments = {item['candidate_id'] for item in assessments
+                         if ('assessments', item['id']) in stale_ids}
     decisions = {}
     for item in assessments:
         decisions.setdefault(item['candidate_id'], []).append(item['id'])
@@ -248,17 +333,27 @@ def stored_research_progress(state, *, now=None):
             versions = records.get('evidence', {}).get(source_id)
             source_freshness[source_id] = _record_stale_reasons(state, versions[-1], now) if versions else []
         stale_reasons = _record_stale_reasons(state, record, now) + source_freshness.get(source_id, [])
+        if stale_reasons:
+            stale_ids.add(('candidates', identifier))
         label = candidate_review_state(candidate, source_status=source_states.get(identifier),
             stale_reasons=stale_reasons, assessed=identifier in assessed)
         review_states[label] = review_states.get(label, 0) + 1
     screening, deadline = _screen_coverage(state, now)
     ranked = {row.get('candidate_id') for versions in records['rankings'].values()
-              for row in versions[-1]['payload'].get('rows', [])} & candidates.keys()
-    stale_assessments = sum(bool(_record_stale_reasons(state, rows[-1], now))
-                            for rows in records['assessments'].values())
-    stale_rankings = sum(bool(_record_stale_reasons(state, rows[-1], now))
-                        for rows in records['rankings'].values())
-    stage = ('rankings_saved' if records['rankings'] else 'assessments_saved' if assessments
+              for version in versions for row in version['payload'].get('rows', [])} & candidates.keys()
+    targets = result_directory(state)
+    stale = {key for key, rows in records['rankings'].items() if _ranking_stale(state, rows[-1], now)}
+    latest = None
+    if 'rankings' in targets:
+        key = targets['rankings'][0]
+        row = records['rankings'][key][-1]
+        payload = row['payload']
+        latest = {'id': key, 'revision': row.get('revision'), 'stale': key in stale,
+                  'ranked': len(payload.get('rows', [])), 'skipped': len(payload.get('skipped', [])),
+                  'saved_exclusion_counts': ranking_gaps(payload)}
+    stage = ('ranking_empty' if latest and not latest['ranked'] else
+             'ranking_stale' if latest and latest['stale'] else
+             'rankings_saved' if latest else 'assessments_saved' if assessments
              else 'analysis_saved' if analyses else 'candidates_collected' if candidates
              else 'sources_collected' if records['evidence'] else 'empty')
     eligibility = {label: sum(row.get('eligibility') == label for row in candidates.values())
@@ -278,15 +373,20 @@ def stored_research_progress(state, *, now=None):
         'review_states': review_states,
         'coverage': {'discovered': len(candidates), 'source_linked': (fields or {}).get('linked_candidates', 0),
                      'source_available': (fields or {}).get('available_source_objects', 0),
-                     'explicitly_eligible': eligibility['eligible'], 'assessed': len(assessed),
-                     'ranked': len(ranked), 'stale_assessments': stale_assessments,
-                     'stale_rankings': stale_rankings},
+                     'explicitly_eligible': eligibility['eligible'], 'assessed': len(assessed - stale_assessments),
+                     'ranked': latest['ranked'] if latest and not latest['stale'] else 0,
+                     'historical_ranked': len(ranked), 'stale_assessments': len(stale_assessments),
+                     'stale_rankings': len(stale)},
         'screening': screening,
         'meaning': 'Saved labels, not verified truth or freshness. Inventory size is not discovery coverage; '
                    'a discovery-pool target counts candidates meeting requested discovery criteria, not the first raw page. '
                    'Keep unknowns separate. Reads do not advance these counts.',
         'next_decision': (
-            'Review saved ranking inputs and verification before reporting completion.' if records['rankings'] else
+            'No ranked rows. Check saved exclusion counts against current evidence. Source fields and assessments '
+            'do not fill candidate fields. Save supported changes with upsert kind=candidates update_mode=merge '
+            'or report a shortfall. Verification cannot fill gaps.' if stage == 'ranking_empty' else
+            'Ranking inputs changed or expired. Review current evidence before recomputing.' if stage == 'ranking_stale' else
+            'Check saved ranking coverage and verify the exact ranking ID before reporting.' if latest else
             'Saved checks need rechecking against current inputs or clock; reuse recorded criteria, not expired outcomes.'
             if screening['stale'] else
             'Reuse saved screening; choose missing evidence or another source page if discovery coverage is short. '
@@ -296,6 +396,10 @@ def stored_research_progress(state, *, now=None):
                            'screen': 'Apply chosen numeric criteria', 'assess': 'Save supported decisions or exclusions',
                            'rank': 'Compare saved assessments'},
     }
+    if targets:
+        result['recent_result_ids'] = targets
+    if latest:
+        result['latest_ranking'] = latest
     if conflicts:
         key = min(conflicts)
         result['assessment_conflict'] = dict(candidate_id=key, ids=conflicts[key][:8],
@@ -316,7 +420,14 @@ def stored_research_progress(state, *, now=None):
         result['latest_screen'] = screen
     if deadline is not None:
         result['recheck_at'] = deadline.isoformat()
-    findings = _stored_findings(state)
+    # Also check authored summaries not linked from any candidate. Reuse the
+    # source checks above rather than walking the same dependencies twice.
+    for key, versions in records['evidence'].items():
+        if (key not in source_freshness and versions
+                and any(versions[-1]['payload'].get(field) for field in ('summary', 'caveats'))):
+            source_freshness[key] = _record_stale_reasons(state, versions[-1], now)
+    stale_ids.update(('evidence', key) for key, reasons in source_freshness.items() if reasons)
+    findings = _stored_findings(state, stale_ids=stale_ids, conflicts=conflicts)
     if findings is not None:
         result['saved_findings'] = findings
     if fields is not None:
@@ -330,6 +441,10 @@ def _selection_group(observation):
     request = {key: value for key, value in observation['request'].items()
                if key not in {'offset', 'content_offset', 'limit', 'content_limit', 'budget_chars', 'expected_revision'}}
     coverage = observation['coverage']
+    if coverage.get('unit') == 'records':
+        request.setdefault('view', 'source' if request.get('kind') == 'candidates' else 'index')
+    if coverage.get('unit') == 'characters':
+        request.setdefault('revision', coverage['record_revision'])
     return json.dumps([request, coverage.get('unit'), coverage.get('total')], sort_keys=True, separators=(',', ':'))
 
 
@@ -376,33 +491,60 @@ def _compact_selection(request):
     if columns is not None:
         selected['column_names'] = [column['name'] for column in columns]
     # Full predicates and long columns stay in the exact Activity receipt.
-    if any(key in request for key in ('columns', 'focus', 'query', 'known_revisions')):
+    if any(key in request for key in ('columns', 'focus', 'query', 'known')):
         selected['selection_key'] = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()[:16]
     return selected
 
 
-def research_inspection_checkpoint(history, *, task_id, revision, max_chars=4000, state=None):
+def _visible_inspections(history, current):
+    """Check host presentation receipts, not the contents of retrieved pages."""
+    from itertools import chain
+    visible = {}
+    prior = ((row.get('context') or {}).get('inspection_result') for row in history)
+    for receipt in chain((current,), prior):
+        if not isinstance(receipt, dict) or not isinstance(receipt.get('activity_id'), str):
+            continue
+        outcome = receipt.get('outcome') or {}
+        research = outcome.get('research') if isinstance(outcome, dict) else None
+        if isinstance(research, dict) and outcome.get('operation') == 'research' and research.get('mode') in {'read', 'context'}:
+            visible.setdefault(receipt['activity_id'], not receipt.get('truncated') and
+                               research.get('visible_complete') is True)
+        elif receipt.get('truncated'):
+            visible.setdefault(receipt['activity_id'], False)
+    return visible
+
+
+def research_inspection_checkpoint(history, *, task_id, revision, max_chars=4000, state=None, inspection_result=None):
     """Summarize actual saved page coverage without replaying source documents.
 
     The durable Activity ledger is bounded here. Historical pages can survive an
     unrelated workspace write only after record/source hashes are checked.
     """
     from .research_observations import research_read_observation, current_read_observation
+    from .read_progress import page_delivery_eligible
+    visible = _visible_inspections(history, inspection_result)
     pages, seen, candidate_ids, checked_reads = [], {}, set(), []
     observations = 0
     empty_selections = 0
-    stale_reads = retained_reads = 0
+    stale_reads = retained_reads = fetched_only = 0
     for activity in history:
         if activity.get('status') != 'completed':
             continue
         observation = research_read_observation(activity.get('plan') or {}, activity.get('result') or {})
         if not observation or observation['task_id'] != task_id:
             continue
-        if observation['workspace_revision'] != revision:
-            observation = current_read_observation(observation, state) if state is not None else None
-            if observation is None:
-                stale_reads += 1
-                continue
+        delivered = (activity.get('context') or {}).get('delivered_to_model', activity.get('delivered_to_model'))
+        if (not page_delivery_eligible(activity)
+                or not visible.get(activity['id'], delivered is True or state is None)
+                or observation['result'].get('projection_complete') is False):
+            fetched_only += 1
+            continue
+        if state is not None:
+            observation = current_read_observation(observation, state)
+        if observation is None or observation['workspace_revision'] != revision:
+            stale_reads += 1
+            continue
+        if 'observed_workspace_revision' in observation:
             retained_reads += 1
         request, result = observation['request'], observation['result']
         checked_reads.append(dict({key: observation[key] for key in ('request', 'coverage', 'workspace_revision')},
@@ -439,6 +581,7 @@ def research_inspection_checkpoint(history, *, task_id, revision, max_chars=4000
         'source': 'saved_activity_receipts', 'workspace_revision': revision,
         'history_scope': 'recent_activities_with_checked_record_versions', 'history_complete': False,
         'read_operations': observations, 'distinct_pages': len(pages),
+        'fetched_without_complete_visibility': fetched_only,
         'retained_unchanged_reads': retained_reads, 'outdated_or_unverifiable_reads': stale_reads,
         'repeat_reads': observations - len(pages), 'candidate_ids_returned': len(candidate_ids),
         'empty_context_selections': empty_selections, 'pages': [], 'omitted_pages': len(pages),
@@ -448,16 +591,25 @@ def research_inspection_checkpoint(history, *, task_id, revision, max_chars=4000
                    'If more of this selection is needed, choose a next page below; paging is optional.',
         'read_saved': {'action': 'read_self', 'parameters': {'section': 'activities', 'id': '<activity_id>'}},
     }
-    # Coverage takes priority over optional next-call envelopes. Previously three
-    # large projected calls consumed the budget and hid every inspected page.
-    for page in pages:
+    # Keep the latest selection's optional forward cursor even when a long
+    # request cannot fit. Never derive it from a source-supplied next_call.
+    proposals = list(_unseen_page_requests(checked_reads))
+    if proposals and proposals[0]['after_activity_id'] == checked_reads[0]['activity_id']:
+        proposal = proposals[0]
+        request = proposal['request']
+        checkpoint['cursor'] = {'after_activity_id': proposal['after_activity_id'],
+                                'offset': request.get('content_offset', request.get('offset'))}
+    # Limit displayed examples only. Counts, version checks and continuation
+    # cursors above still cover every delivered page in the scoped history.
+    from .limits_policy import working_memory_budget
+    for page in pages[:working_memory_budget().details]:
         checkpoint['pages'].append(page)
         checkpoint['omitted_pages'] = len(pages) - len(checkpoint['pages'])
         if len(json.dumps(checkpoint, ensure_ascii=False, separators=(',', ':'))) > max_chars:
             checkpoint['pages'].pop()
             break
     checkpoint['omitted_pages'] = len(pages) - len(checkpoint['pages'])
-    for proposal in _unseen_page_requests(checked_reads):
+    for proposal in proposals:
         checkpoint['next_pages'].append(proposal)
         if len(json.dumps(checkpoint, ensure_ascii=False, separators=(',', ':'))) > max_chars:
             checkpoint['next_pages'].pop()
@@ -467,30 +619,47 @@ def research_inspection_checkpoint(history, *, task_id, revision, max_chars=4000
     return checkpoint
 
 
-def research_activity_progress(history, *, updated_at, revision, work_item_ids=(), agenda_id=''):
+def research_activity_progress(history, *, updated_at, revision, work_item_ids=(), agenda_id='', task_id=None):
     """Neutral recent activity since the last durable research save."""
-    from .read_progress import history_read_observation, activity_in_scope
+    from .read_progress import history_read_observation, activity_in_scope, page_delivery_eligible
     try:
         boundary = datetime.fromisoformat(updated_at.replace('Z', '+00:00')).timestamp()
     except (ValueError, TypeError, AttributeError):
         return None
     work_ids, completed, reads, latest = set(work_item_ids), 0, 0, boundary
+    checks = Counter()
     for row in history:
-        if (row.get('status') != 'completed' or row.get('updated_epoch', 0) <= boundary
+        if (row.get('status') not in ('completed', 'failed') or row.get('updated_epoch', 0) <= boundary
                 or not activity_in_scope(row, work_ids, agenda_id)):
+            continue
+        call, observed = row.get('plan') or {}, row.get('result') or {}
+        params = call.get('parameters') or {}
+        if task_id and call.get('action') == 'mini_task' and params.get('operation') == 'research':
+            try:
+                request = json.loads(params.get('payload'))
+            except (TypeError, ValueError, RecursionError):
+                request = None
+            if not isinstance(request, dict) or request.get('task_id') not in (None, task_id):
+                continue
+            if request.get('task_id') == task_id and request.get('mode') == 'verify':
+                checks[row['status']] += 1
+                latest = max(latest, row['updated_epoch'])
+        if row['status'] != 'completed' or not page_delivery_eligible(row):
             continue
         completed += 1
         latest = max(latest, row['updated_epoch'])
-        call, observed = row.get('plan') or {}, row.get('result') or {}
         if history_read_observation(call, observed) is not None:
             reads += 1
         else:
             from .research_observations import research_read_observation
             if research_read_observation(call, observed) is not None:
                 reads += 1
-    if not completed:
+    if not completed and not checks:
         return None
     return {'workspace_revision': revision, 'last_saved_at': updated_at,
+            **({'verification_calls_since_save_in_window': dict(checks),
+                'verification_note': 'Checks do not change records. Use exact recent_result_ids or read the kind index. '
+                                     'A completed check alone does not establish current inputs.'} if checks else {}),
             'completed_activities_since_save_in_window': completed,
             'read_activities_since_save_in_window': reads,
             'observed_seconds_without_research_save': round(latest - boundary),

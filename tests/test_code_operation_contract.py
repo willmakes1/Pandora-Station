@@ -188,7 +188,8 @@ def test_fake_strata_generates_small_project_mode_and_rejects_bad_hash():
         catalog={'skills': [], 'tasks': []}, actions=selected))
     assert json.loads(output) == raw
     sent = request_schema(client.requests[-1][1])
-    content = sent['anyOf'][0]['properties']['parameters']['properties']['payload']['contentSchema']
+    content = sent['anyOf'][0]['properties']['parameters']['properties']['payload']
+    assert content['type'] == 'object'
     assert content['properties']['mode']['const'] == 'save'
     assert len(json.dumps(content)) < len(json.dumps(schema())) / 2
     bad = json.loads(raw['parameters']['payload'])

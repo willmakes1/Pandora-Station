@@ -9,13 +9,23 @@ from .config import ROOT, DATA
 from .modification_log import COMMIT_LOCK
 
 
+def _current_prompt_id(controller):
+    """Use the durable turn ID for chat, preserving older non-chat capture IDs."""
+    epoch = getattr(controller, 'chat_epoch', 0)
+    turn = getattr(controller, '_active_turn', None)
+    if (isinstance(turn, dict) and turn.get('epoch') == epoch and turn.get('prompt_id')
+            and turn.get('session_id') == (getattr(controller, 'memory_session_id', None) or '')):
+        return turn['prompt_id']
+    return str(epoch)
+
+
 def capture_provenance(owner, actor, source, *, activity_id=None):
     """Freeze identifiers on the dispatching thread, before work can be delayed."""
     controller = getattr(owner, 'controller', owner)
     activity = getattr(owner, 'activity', None) or {}
     return {'actor': actor, 'source': source,
             'session_id': getattr(controller, 'memory_session_id', None) or '',
-            'prompt_id': str(getattr(controller, 'chat_epoch', 0)),
+            'prompt_id': _current_prompt_id(controller),
             'activity_id': activity_id or activity.get('id')}
 
 
@@ -98,7 +108,7 @@ class CaptureControllerMixin:
             self.sync_configuration_capture()
             with COMMIT_LOCK:
                 if enabled:
-                    capture.start(session_id=self.memory_session_id or '', prompt_id=str(self.chat_epoch))
+                    capture.start(session_id=self.memory_session_id or '', prompt_id=_current_prompt_id(self))
                     self.record_turn_context('capture_start')
                 else:
                     self.record_turn_context('capture_stop')

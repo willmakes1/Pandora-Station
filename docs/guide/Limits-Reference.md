@@ -23,6 +23,16 @@ This guide covers ordinary chat, autonomous work and research. ARC trial contrac
 
 Save agent settings after editing. Settings and graph changes use the normal persistence/revision checks. Active inference keeps its captured request; it is not interrupted. Newly added controls require an app restart to load the updated code. Model-context changes may require the runtime to reload; request-level effort or phase budgets do not themselves require model weights to reload.
 
+## Working memory
+
+In **Limits & Context → Working memory**, set **Detailed beliefs** (`working_memory_details`, default 16, range 1–1,024) and **Compact conclusions** (`working_memory_conclusions`, default 12, range 0–1,024). Zero switches off extra summaries. Harness exports carry both settings.
+
+Pandora estimates the space left after reserving room for generation. It uses roughly one fifth of the available input as a guide for automatic recall. Each workflow can use fewer records based on relevance, access, page size and the final prompt budget. Explicit reads and saved history keep their own limits. Visual decision receipts record the configured counts, the adjusted limits and what reached the model.
+
+## Vision
+
+**Limits & Context → Vision** controls the minimum and maximum token budget per image for Qwen4 on Strata. Both default to 1,024. The supported range is 8–16,384. A changed budget takes effect on the next worker load.
+
 ## Thinking and generation
 
 | Control | Meaning | Default introduced by this update |
@@ -41,14 +51,15 @@ Routine thinking offers **Low**, **High**, **Extra high**, **Off** and **Use mai
 
 To return these routine stages to thinking off, choose **Agent Config → Advanced → Generation tuning → Routine thinking → Off**, then save; the same setting is available on **Kanban → core Harness → Reasoning**.
 
-**Routine thinking is not an override for every model request.** These existing paths retain separate thinking-off policies; none has its own GUI effort selector:
+Visual sessions use **Routine thinking** for eligible memory-only continuations and verified replays. On a new path, the agent can request a lighter follow-up after reviewing the previous result and predicting a visible change. The harness checks the execution, images and outstanding conflicts first. A new path still requires thinking when the main switch is on. A request for deep review restores the main setting.
+
+The following operations have separate policies.
 
 | Separate path | Current policy |
 |---|---|
 | Browser screenshot review | `browser_tools.review_browser_image` explicitly disables thinking for the structured visual review. |
 | Private file analysis / Think About File | `private_analysis.answer_private` explicitly disables thinking for this separate private session. |
 | Saved-draft goal review | `draft_goal_review.review_saved_draft` creates a thinking-off client. It keeps output uncapped when the main output setting is 0; otherwise this review uses a 3,250-token output allowance. |
-| Visual/ARC unchanged-world memory follow-up | `visual_decision` disables thinking only for an eligible follow-up after a committed memory-only turn. Actions, state changes, relevant conflicts or errors prevent that shortcut. The model can request `next_reasoning: deep`; the general Routine thinking control does not govern this trial mechanism. |
 | JSON separator repair and restricted schema correction | `structured_response` and `schema_correction` explicitly disable thinking for isolated repairs and revalidate the result. |
 
 These policies are unchanged by the routing/routine-budget update. They are code-level request choices, not hidden changes to the saved main reasoning preference.
@@ -89,10 +100,10 @@ These are the complete registered controls in **Limits & context**. Defaults bel
 | Reads | Library search results | 16,000 | Subject-library search excerpts |
 | Reads | Knowledge bridge | 16,000 | Returned text from a configured external knowledge bridge |
 | Context | Research context | 16,000 | Compact selected research evidence in the working view |
-| Context | Automatic tool preview | 12,000 | Saved result previews included in autonomous work |
+| Context | Automatic tool preview | 12,000 | Saved results and evidence linked to active beliefs |
 | Context | Tool result preview | 16,000 | Tool receipts included in conversation planning |
 | Context | Workspace result envelope | 120,000 | Optional text envelope for workspace responses |
-| Context | Conversation feedback | 2,200 | Tool feedback kept in conversation continuation |
+| Context | Conversation feedback | 2,200 | Short acknowledgments and errors in conversation |
 | Tool fields | Decision summary | 32,000 | Public next-step/route explanation, not private thinking |
 | Tool fields | Agenda text | 65,536 | Agenda detail and progress prose |
 | Tool fields | Goal review explanation | 8,000 | Public explanation accompanying a goal review |

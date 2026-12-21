@@ -15,6 +15,8 @@ def _attempt_identity(call):
         payload = json.loads(params['payload'])
         if payload.get('mode') in ('logs', 'status', 'observe'):
             params['payload'] = {key: payload[key] for key in ('mode', 'run_id')}
+            if payload['mode'] == 'logs':
+                params['payload']['offset'] = payload.get('offset', 0)
     return _identity({'action': call.get('action'), 'parameters': params})
 
 
@@ -22,19 +24,31 @@ def fresh_recovery_choices(receipts, actions):
     """Expose untried corrections without interpreting result prose as commands."""
     if 'mini_task' not in actions:
         return []
+    # A later status check on the same terminal run cannot invalidate the
+    # diagnostic page already received. Keep only its newest cursor hint.
+    reviewed = {}
+    for receipt in receipts:
+        outcome = receipt.get('outcome') or {}
+        if (receipt.get('type') == 'completed_tool_observation' and receipt.get('ok') is True
+                and outcome.get('scope') == 'isolated_vm_project' and outcome.get('status') == 'inspection_completed'
+                and (outcome.get('inspection') or {}).get('mode') == 'logs'):
+            reviewed[(outcome.get('run') or {}).get('run_id')] = receipt
     attempted, choices, seen, changed_paths = set(), [], set(), set()
     for receipt in reversed(receipts):
         if receipt.get('type') != 'completed_tool_observation':
             continue
         outcome = receipt.get('outcome') or {}
-        if outcome.get('scope') == 'isolated_vm_project' and outcome.get('status') == 'execution_failed':
+        if (outcome.get('scope') == 'isolated_vm_project'
+                and outcome.get('status') in {'execution_failed', 'inspection_completed'}
+                and outcome.get('recovery_read')):
             # Derive only readback from a recorded run. Never retry edits, input or launches.
             candidate = outcome.get('recovery_read') or {}
             try:
                 params = validate_mini_task(candidate.get('parameters'))
                 payload = json.loads(params['payload'])
                 if (params['operation'] == 'project' and payload['mode'] in ('logs', 'status', 'observe')
-                        and payload['run_id'] == outcome['run']['run_id']):
+                        and payload['run_id'] == outcome['run']['run_id']
+                        and (payload['mode'] != 'logs' or reviewed.get(payload['run_id'], receipt) is receipt)):
                     canonical = {'action': 'mini_task', 'parameters': params}
                     key = _attempt_identity(canonical)
                     if key not in attempted and key not in seen:

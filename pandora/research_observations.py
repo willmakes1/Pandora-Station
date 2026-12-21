@@ -154,6 +154,19 @@ def next_research_read(observation):
         return None
 
 
+def assessment_pins(state, visible=None):
+    """Project the revision of the live decisions that contribute to each candidate row."""
+    from .research_workspace import _hash
+    decisions = {}
+    for identifier, versions in state['records'].get('assessments', {}).items():
+        record = versions[-1]
+        payload = record['payload']
+        candidate = payload.get('candidate_id')
+        if payload.get('status') != 'superseded' and (visible is None or candidate in visible):
+            decisions.setdefault(candidate, []).append((identifier, record['revision'], record['sha256']))
+    return {candidate: _hash(sorted(pins)) for candidate, pins in decisions.items()}
+
+
 def current_read_observation(observation, state):
     """Rebase coverage only when every delivered record/source is unchanged.
 
@@ -163,11 +176,15 @@ def current_read_observation(observation, state):
     """
     if observation['task_id'] != state.get('task', {}).get('id'):
         return None
-    if observation['workspace_revision'] > state['revision']:
+    if (observation['workspace_revision'] > state['revision']
+            or not _sha(observation.get('workspace_sha256')) or not _sha(state.get('sha256'))):
         return None
-    if observation['workspace_revision'] == state['revision']:
-        return deepcopy(observation)
+    same_revision = observation['workspace_revision'] == state['revision']
+    if same_revision and observation['workspace_sha256'] != state['sha256']:
+        return None
     request, result, coverage = (observation[key] for key in ('request', 'result', 'coverage'))
+    if same_revision and coverage.get('unit') != 'records':
+        return observation
     kind = request.get('kind')
     records = state['records'].get(kind, {})
     if coverage.get('unit') != 'records' or not kind or request.get('id'):
@@ -194,12 +211,19 @@ def current_read_observation(observation, state):
     if kind == 'candidates' and result.get('view') == 'source':
         # Every projected source must have a checked source record, even if its
         # request omitted the default view=source selector.
+        pins = state.get('assessment_pins')
+        if pins is None:
+            pins = assessment_pins(state, {row['id'] for row in rows})
         for row in rows:
-            if row.get('source_status') != 'available':
+            if row.get('assessment_pin') != pins.get(row['id']):
+                return None
+            if not same_revision and row.get('source_status') != 'available':
                 return None  # A formerly missing source may now exist.
             ref = (row.get('source') or {}).get('ref')
-            if ref and ref not in sources:
+            if (ref or row.get('source_status') == 'available') and ref not in sources:
                 return None
+    if same_revision:
+        return observation
     rebased = deepcopy(observation)
     rebased['observed_workspace_revision'] = observation['workspace_revision']
     rebased['workspace_revision'] = state['revision']

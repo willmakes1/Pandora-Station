@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="542" viewBox="0 0 1280 542" role="img" aria-labelledby="title desc">
+<title id="title">How Pandora Station runs a task</title>
+<desc id="desc">The local model proposes a step using the request and relevant context. The harness checks tool calls before execution. Observations inform the next step. Work can pause, continue or finish.</desc>
+<defs>
+<pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#213149"/></pattern>
+<marker id="end" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path fill="#8299ba" d="M0 0L6 3L0 6Z"/></marker>
+</defs>
+<rect width="1280" height="542" fill="#0e1420" rx="22"/><rect width="1280" height="542" rx="22" fill="url(#dots)"/>
+<g font-family="Segoe UI, Helvetica, Arial, sans-serif" fill="#eef4ff">
+<path d="M44 52L54 37L64 52L54 67Z" fill="#ff4b69"/>
+<text x="82" y="65" font-size="36" font-weight="650">How a task moves through Pandora Station</text>
+<text x="1238" y="61" font-size="16" text-anchor="end" letter-spacing="2" fill="#a7bdd9">AGENT LOOP</text>
+<g transform="translate(40 110)">
+<rect width="216" height="228" rx="15" fill="#182334" stroke="#394b66"/>
+<g transform="translate(18 18)" fill="none" stroke="#9ba8ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6H14L18 10H33V29H3Z M4 15H32"/></g>
+<text x="196" y="44" text-anchor="end" font-family="monospace" font-size="16" fill="#9ba8ff">01</text>
+<text x="19" y="95" font-weight="bold" font-size="25" fill="#9ba8ff">Context</text>
+<text x="19" y="136" font-size="20" font-weight="600">Your request</text>
+<g font-size="19" fill="#b6c6dc"><text x="19" y="170">Relevant files,</text><text x="19" y="197">notes and goals</text></g>
+<path stroke="#8299ba" stroke-width="2" marker-end="url(#end)" d="M218 114H243"/></g>
+<g transform="translate(286 110)">
+<rect width="216" height="228" rx="15" fill="#182334" stroke="#394b66"/>
+<g transform="translate(18 18)" fill="none" stroke="#ae9aff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 2L22 13L34 18L22 22L18 34L14 22L2 18L14 13Z"/></g>
+<text x="196" y="44" text-anchor="end" font-family="monospace" font-size="16" fill="#ae9aff">02</text>
+<text x="19" y="95" font-weight="bold" font-size="25" fill="#ae9aff">Local model</text>
+<text x="19" y="136" font-size="20" font-weight="600">Propose a step</text>
+<g font-size="19" fill="#b6c6dc"><text x="19" y="170">Select a tool or</text><text x="19" y="197">answer directly</text></g>
+<path stroke="#8299ba" stroke-width="2" marker-end="url(#end)" d="M218 114H243"/></g>
+<g transform="translate(532 110)">
+<rect width="216" height="228" rx="15" fill="#182334" stroke="#394b66"/>
+<g transform="translate(18 18)" fill="none" stroke="#f4c674" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 2L32 8V17Q31 27 18 34Q5 27 4 17V8Z M11 17L16 22L25 12"/></g>
+<text x="196" y="44" text-anchor="end" font-family="monospace" font-size="16" fill="#f4c674">03</text>
+<text x="19" y="95" font-weight="bold" font-size="25" fill="#f4c674">Tool checks</text>
+<text x="19" y="136" font-size="20" font-weight="600">Validate inputs</text>
+<g font-size="19" fill="#b6c6dc"><text x="19" y="170">Permissions, IDs</text><text x="19" y="197">and revisions</text></g>
+<path stroke="#8299ba" stroke-width="2" marker-end="url(#end)" d="M218 114H243"/></g>
+<g transform="translate(778 110)">
+<rect width="216" height="228" rx="15" fill="#182334" stroke="#394b66"/>
+<g transform="translate(18 18)" fill="none" stroke="#65d6e8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="32" height="25" rx="4"/><path d="M9 12L15 17L9 22M19 22H26"/></g>
+<text x="196" y="44" text-anchor="end" font-family="monospace" font-size="16" fill="#65d6e8">04</text>
+<text x="19" y="95" font-weight="bold" font-size="25" fill="#65d6e8">Workspace</text>
+<text x="19" y="136" font-size="20" font-weight="600">Run the tool</text>
+<g font-size="19" fill="#b6c6dc"><text x="19" y="170">Edit a file, run</text><text x="19" y="197">a build or capture</text></g>
+<path stroke="#8299ba" stroke-width="2" marker-end="url(#end)" d="M218 114H243"/></g>
+<g transform="translate(1024 110)">
+<rect width="216" height="228" rx="15" fill="#182334" stroke="#394b66"/>
+<g transform="translate(18 18)" fill="none" stroke="#6edfb1" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="15" cy="15" r="12"/><path d="M24 24L33 33M9 15L14 20L21 11"/></g>
+<text x="196" y="44" text-anchor="end" font-family="monospace" font-size="16" fill="#6edfb1">05</text>
+<text x="19" y="95" font-weight="bold" font-size="25" fill="#6edfb1">Evidence</text>
+<text x="19" y="136" font-size="20" font-weight="600">Review the result</text>
+<g font-size="19" fill="#b6c6dc"><text x="19" y="170">Check output,</text><text x="19" y="197">errors or frames</text></g>
+</g>
+<g fill="none" stroke="#8299ba" stroke-width="2" marker-end="url(#end)">
+<path d="M1132 338V382Q1132 394 1120 394H160Q148 394 148 382V339"/>
+<path d="M1132 394V453"/></g>
+<rect x="435" y="371" width="410" height="46" rx="23" fill="#24354b" stroke="#425b79"/>
+<text x="640" y="401" font-size="20" text-anchor="middle">Continue with the relevant findings</text>
+<rect x="40" y="456" width="1200" height="56" rx="12" fill="#192639"/>
+<text x="62" y="492" fill="#bbcae0" font-size="20">Follow the work in Kanban, Code and Visual Monitor</text>
+<text x="1215" y="492" fill="#8ae6c0" font-size="20" font-weight="600" text-anchor="end">Pause for input or report the result</text>
+</g></svg>

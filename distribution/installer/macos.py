@@ -138,9 +138,15 @@ def workspace(args):
         raise RuntimeError('Workspace installer is missing. Extract the complete Mac/source package.')
     print(f'Create/repair a Lima Linux sandbox: {args.work_disk_gib} GiB artifact disk '
           'plus VM OS/software space. Existing disks are not resized; no models are downloaded.')
-    confirm('Install the sandbox and its Python/Blender/document software?', args.yes)
+    components = []
+    if args.project_editor or args.project_runtimes:
+        components.append('--project-editor' if args.project_editor else '--project-runtimes')
+        print('Includes optional Godot, Python, web, C++ and graphical preview tools.')
+        if args.project_editor:
+            print('Also installs the optional code-server editor inside the VM.')
+    confirm('Install the sandbox with Python, Blender, OpenCV, document tools and any selected extras?', args.yes)
     with workspace_setup_scope(ROOT) as environment:
-        run([python, entry, '--app-root', ROOT, '--work-disk-gib', args.work_disk_gib, '--yes'],
+        run([python, entry, '--app-root', ROOT, '--work-disk-gib', args.work_disk_gib, '--yes', *components],
             env=environment)
 
 
@@ -198,7 +204,14 @@ def parse_args(argv=None):
     parser.add_argument('--yes', action='store_true', help='Approve only the selected software installation.')
     parser.add_argument('--work-disk-gib', type=int, default=32,
                         help='Fresh VM artifact disk capacity; does not resize existing disks (default:32).')
+    extras = parser.add_mutually_exclusive_group()
+    extras.add_argument('--project-runtimes', action='store_true',
+                        help='With workspace, include Godot, Python, web, C++ and preview tools.')
+    extras.add_argument('--project-editor', action='store_true',
+                        help='With workspace, include coding runtimes and the optional code-server editor.')
     args = parser.parse_args(argv)
+    if args.action != 'workspace' and (args.project_runtimes or args.project_editor):
+        parser.error('Choose workspace to install optional coding tools.')
     if not 1 <= args.work_disk_gib <= 372:
         parser.error('--work-disk-gib must be between 1 and 372 (separate 400GB app storage cap).')
     return args

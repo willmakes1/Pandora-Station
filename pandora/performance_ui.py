@@ -1,9 +1,70 @@
-"""On-demand timing views, with no prompts or generated content."""
+"""On-demand harness performance from content-free receipts and local task labels."""
 from datetime import datetime
-from PyQt6.QtCore import Qt
+from threading import Thread
+
+from PyQt6.QtCore import Qt, pyqtSignal, QSignalBlocker
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                             QComboBox, QTableWidget, QTableWidgetItem, QHeaderView, QStyledItemDelegate)
+    QComboBox, QTableWidget, QTableWidgetItem, QHeaderView, QStyledItemDelegate, QFrame)
+
+
+_PHASES = {
+    'idle_agenda_decision': 'Choose tool + inputs',
+    'idle_agenda_step': 'Choose tool',
+    'idle_agenda_arguments': 'Prepare inputs',
+    'idle_agenda_resume': 'Resume task',
+    'idle_read_continuation': 'Continue reading',
+    'idle_goal_assessment': 'Review goal',
+    'idle_agenda_effect_review': 'Review result',
+    'idle_planning': 'Plan work',
+}
+
+
+def _duration(seconds):
+    if seconds is None:
+        return '—'
+    if seconds < 60:
+        return f'{seconds:.2f}s'
+    minutes, seconds = divmod(round(seconds), 60)
+    return f'{minutes}m {seconds:02d}s' if minutes < 60 else f'{minutes // 60}h {minutes % 60:02d}m'
+
+
+def _task_details(memory, task_id, data):
+    """Use an already open profile. Keep titles and saved counts out of SQLite."""
+    if memory is None or getattr(memory, '_graph', None) is None or getattr(memory, '_closed', False):
+        return
+    try:
+        records = memory.harness_records('tasks', limit=500, include_phase=False)
+        data['titles'] = {row['id']: ' '.join(row['title'].split())[:75] for row in records}
+    except Exception:
+        pass
+    if not task_id:
+        return
+    facts = []
+    try:
+        brief = memory.work_brief(task_id, compact=True)
+        checks = brief.get('checklist', {})
+        if checks.get('total'):
+            facts.append(f"{checks['supported']}/{checks['total']} criteria with evidence")
+    except Exception:
+        pass
+    try:
+        from .research_continuity import _bound
+        from .research_workspace import _path, _load, research_root
+        from .research_progress import stored_research_progress
+        bound = _bound(memory, ['work:' + task_id])
+        if bound:
+            progress = stored_research_progress(_load(_path(research_root(memory), bound)))
+            coverage = progress['coverage']
+            facts.extend([f"{coverage['discovered']} candidates", f"{coverage['source_available']} with sources",
+                          f"{coverage['assessed']} assessed"])
+            if coverage.get('stale_assessments'):
+                facts.append(f"{coverage['stale_assessments']} stale assessments")
+            latest = progress.get('latest_ranking')
+            facts.append(f"{latest['ranked']} ranked" + (' (stale)' if latest['stale'] else '') if latest else 'No ranking')
+    except Exception:
+        facts.append('Research coverage unavailable')
+    data['progress'] = facts
 
 
 class _DurationBar(QStyledItemDelegate):
@@ -21,99 +82,247 @@ class _DurationBar(QStyledItemDelegate):
 
 
 class PerformancePanel(QWidget):
-    def __init__(self, parent=None, *, directory=None):
+    loaded = pyqtSignal(str, object, str)
+
+    def __init__(self, parent=None, *, directory=None, memory=None):
         super().__init__(parent)
-        self.directory = directory
+        self.directory, self.memory = directory, memory
+        self._busy, self._data = False, None
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
         self.tasks = QComboBox()
-        self.tasks.setToolTip('Filter measured work by its saved agenda ID. Older unlinked generations remain under All work.')
+        self.tasks.setMinimumContentsLength(10)
+        self.tasks.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.tasks.setToolTip('Filter by saved task. Unlinked events are included in All work.')
         self.tasks.addItem('All work', '')
         self.tasks.currentIndexChanged.connect(self.refresh)
         top.addWidget(self.tasks, 1)
-        refresh = QPushButton('Refresh')
-        refresh.setToolTip('Read saved timing receipts. No model call or work interruption.')
-        refresh.clicked.connect(self.refresh)
-        top.addWidget(refresh)
+        self.view = QComboBox()
+        for label, key in [('Generation phases', 'phases'), ('Tool calls', 'tools'),
+                           ('Recent events', 'events'), ('All-time totals', 'totals')]:
+            self.view.addItem(label, key)
+        self.view.setToolTip('View recent timings or cumulative counts for this task.')
+        self.view.currentIndexChanged.connect(self._render)
+        top.addWidget(self.view)
+        self.reload = QPushButton('Refresh')
+        self.reload.setToolTip('Read local measurements and saved progress without interrupting work.')
+        self.reload.clicked.connect(self.refresh)
+        top.addWidget(self.reload)
         layout.addLayout(top)
+        self.cards = {}
+        line = QHBoxLayout()
+        for key, label, color, hint in (
+            ('elapsed', 'Generation time', '#78c8ef', 'Sum of measured model call durations. Parallel calls may overlap.'),
+            ('errors', 'Tool failures', '#eca48b', 'Failed executions / tool calls. Sequence and workflow wrappers are separate.'),
+            ('steps', 'In sequences', '#baa8f2', 'Sequence steps / calls with known sequence membership. Replays are excluded.'),
+            ('checks', 'Checks passed', '#8ed9c4', 'Passed / reported checks for projects, geometry, browser tests and nonempty ranking calculations. These checks do not certify project completion or forecast accuracy.')):
+            card = QFrame()
+            card.setObjectName('timingCard')
+            card.setStyleSheet('QFrame#timingCard {background:#17212f; border:1px solid #33465a; border-radius:7px;}')
+            card.setToolTip(hint)
+            inside = QVBoxLayout(card)
+            inside.setContentsMargins(10, 7, 10, 7)
+            inside.setSpacing(2)
+            value = QLabel('—')
+            value.setStyleSheet(f'color:{color}; font-weight:600; font-size:18px;')
+            title = QLabel(label)
+            title.setObjectName('muted')
+            inside.addWidget(value)
+            inside.addWidget(title)
+            self.cards[key] = value
+            line.addWidget(card, 1)
+        layout.addLayout(line)
         self.summary = QLabel()
-        self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
-        self.metrics = QTableWidget(0, 3)
-        self.metrics.setHorizontalHeaderLabels(['Measurement', 'Seconds / count', 'Samples'])
-        self.metrics.verticalHeader().hide()
-        self.metrics.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.metrics.setColumnWidth(1, 150)
-        self.metrics.setColumnWidth(2, 80)
-        self.metrics.setMaximumHeight(220)
-        self.metrics.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.metrics)
-        self.events = QTableWidget(0, 6)
-        self.events.setHorizontalHeaderLabels(['Time', 'Stage / operation', 'Outcome', 'Seconds', 'Model', 'Task'])
-        self.events.verticalHeader().hide()
-        self.events.setColumnWidth(0, 145)
-        self.events.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.events.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.events.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.events.setAlternatingRowColors(True)
-        self.events.setItemDelegateForColumn(3, _DurationBar(self.events))
-        self.events.setColumnWidth(3, 130)
-        self.events.setToolTip('Bars compare observed durations within this page. Container calls are shown but excluded from totals to avoid counting their children twice.')
-        layout.addWidget(self.events, 1)
-        note = QLabel('Measured components may overlap. Missing measurements stay unknown. Recent inspection repeats are review signals, not proof of wasted work.')
-        note.setWordWrap(True)
-        note.setObjectName('muted')
-        layout.addWidget(note)
+        self.progress = QLabel()
+        self.progress.setToolTip('Current saved records for this task. Reading existing data does not increase these counts.')
+        for text in (self.summary, self.progress):
+            text.setTextFormat(Qt.TextFormat.PlainText)
+            text.setWordWrap(True)
+            layout.addWidget(text)
+        self.progress.hide()
+        self.table = QTableWidget(0, 0)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.setItemDelegate(_DurationBar(self.table))
+        layout.addWidget(self.table, 1)
+        self.note = QLabel()
+        self.note.setObjectName('muted')
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        self.loaded.connect(self._loaded)
+
+    def showEvent(self, event):
+        super().showEvent(event)
         self.refresh()
 
     def refresh(self, *_):
-        from .performance_timeline import snapshot
         task = self.tasks.currentData()
-        try:
-            data = snapshot(directory=self.directory, task_id=task)
-        except Exception as exc:
-            self.summary.setText('Timing records unavailable: ' + type(exc).__name__)
+        self._data = None
+        self.table.setRowCount(0)
+        self.progress.hide()
+        self.note.clear()
+        self.summary.setText('Reading saved timings…')
+        for value in self.cards.values():
+            value.setText('—')
+        if self._busy:
             return
-        known = {self.tasks.itemData(i) for i in range(self.tasks.count())}
-        self.tasks.blockSignals(True)
-        for identifier in data['tasks']:
-            if identifier not in known:
-                self.tasks.addItem(identifier, identifier)
-        self.tasks.blockSignals(False)
-        totals = data['totals']
-        generations = [r for r in totals if r['kind'] == 'generation']
+        self._busy = True
+        self.reload.setEnabled(False)
+        directory, memory, signal = self.directory, self.memory, self.loaded
+
+        def work():
+            from .performance_timeline import snapshot
+            try:
+                data = snapshot(directory=directory, task_id=task, analyze=True)
+                _task_details(memory, task, data)
+                error = ''
+            except Exception as exc:
+                data, error = None, type(exc).__name__
+            try:
+                signal.emit(task, data, error)
+            except RuntimeError:
+                pass  # The dialog was closed while loading.
+
+        Thread(target=work, name='Pandora timing view', daemon=True).start()
+
+    def _loaded(self, task, data, error):
+        self._busy = False
+        self.reload.setEnabled(True)
+        if self.tasks.currentData() != task:
+            self.refresh()
+            return
+        if error:
+            self.summary.setText('Timings unavailable (' + error + '). Try Refresh.')
+            return
+        self._data = data
+        with QSignalBlocker(self.tasks):
+            self.tasks.clear()
+            self.tasks.addItem('All work', '')
+            titles = data.get('titles', {})
+            for key in sorted(data['tasks'], key=lambda k: (k not in titles, titles.get(k, k).casefold())):
+                title = f'{titles[key]} · {key[:8]}' if titles.get(key) else key
+                self.tasks.addItem(title, key)
+                self.tasks.setItemData(self.tasks.count() - 1, key, Qt.ItemDataRole.ToolTipRole)
+            index = self.tasks.findData(task)
+            self.tasks.setCurrentIndex(max(0, index))
+        if index < 0:
+            self.refresh()
+            return
+        info = data['analysis']
+        if any(row['samples'] for row in info['phases']):
+            self.cards['elapsed'].setText(_duration(sum(row['seconds'] for row in info['phases'])))
+        for key, num, den in [('errors', 'failures', 'calls'), ('steps', 'sequence_steps', 'linked_calls'),
+                              ('checks', 'passed', 'checks')]:
+            self.cards[key].setText(f'{info[num]} / {info[den]}' if info[den] else '—')
+        saved = '  ·  '.join(data.get('progress', []))
+        self.progress.setText('Saved now   ' + saved)
+        self.progress.setVisible(bool(saved))
+        self._render()
+
+    def _render(self, *_):
+        if self._data is None:
+            return
+        key = self.view.currentData()
+        info = self._data['analysis']
+        for value in self.cards.values():
+            value.parentWidget().setVisible(key != 'totals')
+        repeats = f"{info['repeats']} repeat reads" if info['inspections'] else 'No tracked reads'
+        self.summary.setText(f"{info['retained']:,} retained events   ·   {info['generations']:,} generations   ·   "
+                             f"{info['rejected']} schema rejections   ·   {repeats}")
+        if not info['retained']:
+            self.summary.setText('No recent timings for this selection. See All-time totals for older work.')
+        if key == 'totals':
+            self._totals()
+        elif key == 'events':
+            self._recent()
+        else:
+            phases = key == 'phases'
+            headers = [('Phase' if phases else 'Tool'), 'Calls', 'Time', 'Median', 'Failed']
+            headers.extend(['Rejected'] if phases else ['Re-reads', 'Passed'])
+            rows = []
+            for group in info[key]:
+                row = [(_PHASES.get(group['key'], group['key'].replace('_', ' ')) if phases else group['key']),
+                       group['count'], group['seconds'] if group['samples'] else None, _duration(group['median']), group['failed']]
+                row.extend([group['rejected']] if phases else [
+                    group['repeats'] if group['inspections'] else '—',
+                    f"{group['passed']}/{group['checks']}" if group['checks'] else '—'])
+                rows.append(row)
+            self._rows(headers, rows, 2, 0, groups=info[key])
+            if phases:
+                self.note.setText('Sorted by total measured time. Rejected responses may also count as failures. A dash indicates missing measurements.')
+            else:
+                prefix = (f"{info['starts']} sequence starts · {info['sequence_failures']} failed requests of {info['sequence_requests']}. "
+                          if info['sequence_requests'] else '')
+                self.note.setText(prefix + 'Repeated reads match prior signatures and may be intentional. Wrappers appear in Recent events.')
+
+    def _totals(self):
+        totals = self._data['totals']
+        gens = [r for r in totals if r['kind'] == 'generation']
         tools = [r for r in totals if r['kind'] == 'tool']
-        count = sum(r['count'] for r in generations)
-        rejected = sum(r['validation_failed'] for r in generations)
-        self.summary.setText(f'{count} generations · {rejected} rejected structured responses · {sum(r["count"] for r in tools)} tool calls · {data.get("repeated_inspections", 0)} recent repeated inspections')
+        self.summary.setText(f"{sum(r['count'] for r in gens):,} generations   ·   "
+                             f"{sum(r['validation_failed'] for r in gens):,} schema rejections   ·   "
+                             f"{sum(r['count'] for r in tools):,} tools   ·   {sum(r['failed'] for r in tools):,} failed tools")
         rows = []
-        for title, key, group in [('Generation wall time', 'seconds', generations),
-             ('Worker load', 'load_seconds', generations), ('Prompt processing', 'prefill_seconds', generations),
-             ('Token generation', 'generation_seconds', generations), ('Worker wait', 'wait_seconds', generations),
-             ('Tool wall time', 'seconds', tools), ('Prompt tokens', 'prompt_tokens', generations),
-             ('Output tokens', 'output_tokens', generations), ('Reused tokens', 'reused_tokens', generations)]:
-            samples = sum(r.get(key + '_samples', 0) for r in group)
-            total = sum(r.get(key, 0) for r in group)
-            rows.append((title, f'{total:,.1f}' if samples else 'Unknown', str(samples)))
-        self.metrics.setRowCount(len(rows))
+        for title, metric, group in [('Generation wall time', 'seconds', gens), ('Worker load', 'load_seconds', gens),
+                ('Prompt processing', 'prefill_seconds', gens), ('Token generation', 'generation_seconds', gens),
+                ('Worker wait', 'wait_seconds', gens), ('Tool wall time', 'seconds', tools),
+                ('Prompt tokens', 'prompt_tokens', gens), ('Output tokens', 'output_tokens', gens),
+                ('Reused tokens', 'reused_tokens', gens)]:
+            samples = sum(r.get(metric + '_samples', 0) for r in group)
+            total = sum(r.get(metric, 0) for r in group)
+            rows.append([title, f'{total:,.1f}' if samples else '—', samples])
+        self._rows(['Measurement', 'Seconds / count', 'Samples'], rows, None, 0)
+        self.note.setText('Includes older work beyond retained events. Timings can overlap. Missing samples stay unknown.')
+
+    def _recent(self):
+        rows = []
+        for event in self._data['events']:
+            key = event.get('phase') or event.get('operation') or event['kind']
+            title = _PHASES.get(key, key)
+            if event.get('mode'):
+                title += '.' + event['mode']
+            state = event.get('state') or '—'
+            if event.get('validation_failed'):
+                state = 'rejected'
+            elif 'passed' in event:
+                state = 'passed' if event['passed'] else 'check failed'
+            elif event.get('replayed'):
+                state += ' · replay'
+            if event.get('sequence_step'):
+                title = '↳ ' + title
+            rows.append([datetime.fromtimestamp(event['at']).strftime('%m-%d %H:%M:%S'),
+                         title, state, event.get('seconds'), event.get('model', ''), event.get('task_id', '')])
+        self._rows(['Time', 'Phase / tool', 'Outcome', 'Duration', 'Model', 'Task'], rows, 3, 1)
+        self.note.setText(f'Newest {len(rows)} records. ↳ marks a sequence step. A completed call alone does not confirm success.')
+
+    def _rows(self, headers, rows, duration, stretch, *, groups=None):
+        self.table.setColumnCount(len(headers))
+        self.table.setHorizontalHeaderLabels(headers)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
+        for j, name in enumerate(headers):
+            if j != stretch:
+                self.table.setColumnWidth(j, max(76, self.fontMetrics().horizontalAdvance(name) + 24,
+                    138 if stretch and j in (0, 2, 4, 5) else 0))
+        self.table.setRowCount(len(rows))
+        longest = max((row[duration] or 0 for row in rows), default=0) if duration is not None else 0
         for i, row in enumerate(rows):
             for j, value in enumerate(row):
-                self.metrics.setItem(i, j, QTableWidgetItem(value))
-        self.events.setRowCount(len(data['events']))
-        longest = max([e.get('seconds', 0) for e in data['events']] or [1]) or 1
-        for i, event in enumerate(data['events']):
-            row = [datetime.fromtimestamp(event['at']).strftime('%m-%d %H:%M:%S'),
-                   event.get('operation') or event.get('phase') or event['kind'],
-                   event.get('state', '') + (' (container)' if event.get('container') else ''),
-                   f'{event["seconds"]:.2f}' if 'seconds' in event else 'Unknown',
-                   event.get('model', ''), event.get('task_id', '')]
-            for j, value in enumerate(row):
-                item = QTableWidgetItem(value)
-                item.setToolTip(value)
-                if j == 3 and 'seconds' in event:
-                    item.setData(Qt.ItemDataRole.UserRole, event['seconds'] / longest)
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                if j == 2:
-                    item.setForeground(QColor('#ec929b' if event.get('state') == 'failed' else '#8ed9c4'))
-                self.events.setItem(i, j, item)
+                text = _duration(value) if j == duration else str(value)
+                item = QTableWidgetItem(text)
+                tip = text
+                if groups and j in (0, 2, 3):
+                    tip = f"{groups[i]['key']} · {groups[i]['samples']} timed calls"
+                if j == duration and value is not None:
+                    if longest:
+                        item.setData(Qt.ItemDataRole.UserRole, value / longest)
+                    tip += f' · {value:,.3f}s'
+                if (headers[j] in ('Failed', 'Rejected') and value) or text in {'failed', 'rejected', 'check failed'}:
+                    item.setForeground(QColor('#ec929b'))
+                if text == 'passed':
+                    item.setForeground(QColor('#8ed9c4'))
+                item.setToolTip(tip)
+                self.table.setItem(i, j, item)

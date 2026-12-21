@@ -70,7 +70,14 @@ def request_schema(body):
     return json.loads(body['messages'][0]['content'].split('JSON Schema:\n', 1)[1])
 
 
-def test_route_uses_nested_schema_and_one_native_request_with_private_reasoning():
+def request_route_labels(body):
+    assert 'response_format' not in body and 'grammar' not in body
+    system = body['messages'][0]['content']
+    assert 'JSON Schema:' not in system
+    return system.split('Valid names for this step:\n', 1)[1].split('\n', 1)[0].split()
+
+
+def test_route_uses_one_finite_menu_and_one_native_request_with_private_reasoning():
     client = FakeClient(events=[delta(reasoning='private reasoning'), delta('{"action":"vm_read"}', finish='stop'), '[DONE]'])
     assert ''.join(client.stream_route(MODEL, MESSAGES, Event(), ['vm_read'])) == 'vm_read'
     body = client.requests[0][1]
@@ -78,10 +85,238 @@ def test_route_uses_nested_schema_and_one_native_request_with_private_reasoning(
     assert 'grammar' not in body and 'thinking_budget_tokens' not in body
     assert body['reasoning_effort'] == 'xhigh'
     assert body['reasoning_budget_tokens'] == 8192
-    assert request_schema(body)['properties']['action']['enum'] == ['reply', 'vm_read']
+    assert request_route_labels(body) == ['reply', 'vm_read']
+    assert client.last_metrics['agent_route_choice_count'] == 2
+    assert client.last_metrics['agent_route_menu_source'] == 'inline'
     assert body['messages'][1:] == MESSAGES
     assert client.last_generation_text == '{"action":"vm_read"}'
     assert client.last_metrics['agent_reasoning_characters'] == len('private reasoning')
+
+
+@pytest.mark.parametrize('raw, protocol', [('  vm_read\n', 'exact_label'), ('"vm_read"', 'quoted_label')])
+def test_exact_route_label_uses_the_same_enabled_enum_without_extra_inference(raw, protocol):
+    from pandora.conversation_router import routing_messages
+    client = FakeClient(raw)
+    rows = routing_messages(MESSAGES, ['mini_task'], operation_choices=True, tool_argument_format='json')
+    assert list(client.stream_route(MODEL, rows, Event(), ['vm_read'])) == ['vm_read']
+    assert len(client.requests) == 1
+    system = client.requests[0][1]['messages'][0]['content']
+    assert 'Return one enabled action name alone' in system
+    assert 'Return exactly {"action":' not in system
+    assert client.last_metrics['agent_structured_validation'] == 'accepted'
+    assert client.last_metrics['agent_route_protocol'] == protocol
+
+
+@pytest.mark.parametrize('raw', ['{"action":"vm_read","reason":"PRIVATE_REASON"}',
+                                 '{"route":"vm_read"}', '{"tool":"vm_read","parameters":{}}'])
+def test_rejected_route_gets_one_isolated_confirmation(raw):
+    from pandora.conversation import route_repair_notice
+    client = FakeClient(raw)
+    initial = dict(client.sampling)
+    progress = []
+    client.generation_progress_callback = progress.append
+    client.generation_progress_context = {'phase': 'route'}
+    notices = []
+    def correct():
+        notices.append(True)
+        client.events[:] = [delta('{"action":"vm_read"}', finish='stop'), '[DONE]']
+    messages = [{'role': 'user', 'content': 'PRIVATE_TASK'}]
+    with route_repair_notice(correct):
+        assert list(client.stream_route(MODEL, messages, Event(), ['vm_read'])) == ['vm_read']
+    assert len(client.requests) == 2 and notices == [True]
+    payload = client.requests[1][1]
+    assert 'PRIVATE' not in json.dumps(payload)
+    assert payload['messages'][1]['content'] == 'vm_read'
+    assert request_schema(payload)['properties']['action']['enum'] == ['vm_read']
+    assert payload['reasoning_effort'] == 'none' and payload['max_tokens'] == 128
+    assert client.last_metrics['agent_route_correction']['accepted']
+    assert client.last_metrics['agent_structured_validation'] == 'accepted'
+    assert progress[-1]['phase'] == 'route_correction'
+    assert client.sampling == initial and client.enable_thinking
+    assert client.generation_progress_context == {'phase': 'route'}
+
+
+@pytest.mark.parametrize('raw', ['read_self reply', 'vm_delete', '{"action":"vm_delete","reason":"bad"}',
+    '{"action":"read_self","route":"reply"}', '{"action":"read_self","parameters":{"section":"skills"}}',
+    '{"action":"reply","action":"read_self"}', '{"action":"read_self","reason":"oops"',
+    '{"action":"read_self"} {"action":"reply"}'])
+def test_route_correction_abstains_on_ambiguous_incomplete_or_unavailable_choices(raw):
+    client = FakeClient(raw)
+    with pytest.raises(LocalServiceError):
+        list(client.stream_route(MODEL, MESSAGES, Event(), ['read_self']))
+    assert len(client.requests) == 1
+
+
+@pytest.mark.parametrize('replacement', ['{"action":"reply"}', '{"action":"read_self","reason":"loop"}'])
+def test_route_confirmation_cannot_change_the_choice_or_recurse(replacement):
+    from pandora.conversation import route_repair_notice
+    client = FakeClient('{"action":"read_self","reason":"extra"}')
+    def correct():
+        client.events[:] = [delta(replacement, finish='stop'), '[DONE]']
+    emitted = []
+    with route_repair_notice(correct), pytest.raises(LocalServiceError) as caught:
+        emitted.extend(client.stream_route(MODEL, MESSAGES, Event(), ['read_self']))
+    assert caught.value.failure_kind == 'response_format'
+    assert len(client.requests) == 2 and not emitted
+    assert not client.last_metrics['agent_route_correction']['accepted']
+
+
+def test_route_correction_honors_cancellation_at_the_boundary():
+    from pandora.conversation import route_repair_notice
+    client = FakeClient('{"action":"read_self","reason":"extra"}')
+    cancel = Event()
+    with route_repair_notice(cancel.set):
+        assert list(client.stream_route(MODEL, MESSAGES, cancel, ['read_self'])) == []
+    assert len(client.requests) == 1
+
+
+def test_missing_action_reselects_once_from_original_evidence_without_rejected_text():
+    from pandora.conversation import route_repair_notice
+    client = FakeClient('{"error":"PRIVATE_FAKE_QUOTA_MESSAGE"}')
+    original = [{'role': 'system', 'content': 'Choose a step.'}, *MESSAGES]
+    before = deepcopy(original)
+    initial = dict(client.sampling)
+    notices, progress = [], []
+    client.generation_progress_callback = progress.append
+    client.generation_progress_context = {'phase': 'route'}
+    def retry():
+        notices.append(True)
+        client.events[:] = [delta('vm_read', finish='stop'), '[DONE]']
+    with route_repair_notice(retry):
+        assert list(client.stream_route(MODEL, original, Event(), ['vm_read'])) == ['vm_read']
+    assert notices == [True] and len(client.requests) == 2
+    first, second = (body for _, body in client.requests)
+    assert first['model'] == second['model'] == MODEL
+    assert request_route_labels(first) == request_route_labels(second) == ['reply', 'vm_read']
+    assert second['messages'][1:] == MESSAGES and original == before
+    assert 'PRIVATE_FAKE' not in json.dumps(second)
+    assert 'Choose a step.' in second['messages'][0]['content']
+    assert second['reasoning_effort'] == 'none' and second['max_tokens'] == 128
+    assert client.last_metrics['agent_route_correction']['mode'] == 'reselect'
+    assert client.last_metrics['agent_route_correction']['accepted']
+    assert any(row['phase'] == 'route' and row['state'] == 'failed' for row in progress)
+    assert progress[-1]['phase'] == 'route_correction' and progress[-1]['state'] == 'complete'
+    assert client.sampling == initial and client.enable_thinking
+
+
+def test_completed_reasoning_only_route_reselects_without_using_reasoning(monkeypatch):
+    from pandora import generation_stream
+    from pandora.conversation import route_repair_notice
+    bus = generation_stream.GenerationStream()
+    bus.watch('test', True)
+    monkeypatch.setattr(generation_stream, 'live_stream', bus)
+    client = FakeClient(events=[delta(reasoning='PRIVATE vm_read', finish='stop'), '[DONE]'])
+    client.generation_progress_context = {'phase': 'route'}
+    def retry():
+        client.events[:] = [delta('reply', finish='stop'), '[DONE]']
+    with route_repair_notice(retry):
+        assert list(client.stream_route(MODEL, MESSAGES, Event(), ['vm_read'])) == ['reply']
+    assert len(client.requests) == 2
+    assert request_route_labels(client.requests[1][1]) == ['reply', 'vm_read']
+    assert 'PRIVATE' not in json.dumps(client.requests[1])
+    assert client.requests[0][1]['reasoning_effort'] == 'xhigh'
+    assert client.last_metrics['agent_route_correction']['mode'] == 'reselect'
+    assert [msg for _, channel, msg in bus.take()[0] if channel == 'system'] == ['No action returned']
+
+
+@pytest.mark.parametrize('finish', [None, 'length'])
+def test_incomplete_reasoning_only_route_does_not_reselect(finish):
+    client = FakeClient(events=[delta(reasoning='PRIVATE', finish=finish), '[DONE]'])
+    with pytest.raises(LocalServiceError):
+        list(client.stream_route(MODEL, MESSAGES, Event(), ['vm_read']))
+    assert len(client.requests) == 1
+
+
+@pytest.mark.parametrize('raw', ['', '  ', '{}', '{"action":null}', '{"action":""}', '{"message":"No selection"}'])
+def test_missing_action_never_recurses_or_dispatches_invalid_retry(raw):
+    client = FakeClient(raw)
+    with pytest.raises(LocalServiceError) as caught:
+        list(client.stream_route(MODEL, MESSAGES, Event(), ['read_self']))
+    assert len(client.requests) == 2 and caught.value.failure_kind == 'response_format'
+    assert not client.last_metrics['agent_route_correction']['accepted']
+
+
+def test_real_service_error_and_cancelled_selection_are_not_retried():
+    from pandora.conversation import route_repair_notice
+    client = FakeClient(events=[{'error': 'local service unavailable'}])
+    with pytest.raises(LocalServiceError):
+        list(client.stream_route(MODEL, MESSAGES, Event(), ['read_self']))
+    assert len(client.requests) == 1
+    client = FakeClient('{}')
+    cancel = Event()
+    with route_repair_notice(cancel.set):
+        assert list(client.stream_route(MODEL, MESSAGES, cancel, ['read_self'])) == []
+    assert len(client.requests) == 1
+
+
+def test_missing_action_retry_obeys_operator_menu_and_never_confirms_again(monkeypatch):
+    from pandora import harness_templates
+    from pandora.conversation import route_repair_notice
+    def narrow(schema, snapshot=None):
+        rule = deepcopy(schema)
+        if rule and 'action' in rule.get('properties', {}):
+            rule['properties']['action']['enum'] = ['reply']
+        return rule
+    monkeypatch.setattr(harness_templates, 'compile_schema', narrow)
+    client = FakeClient('{}')
+    def retry():
+        client.events[:] = [delta('{"action":"read_self"}', finish='stop'), '[DONE]']
+    with route_repair_notice(retry), pytest.raises(LocalServiceError):
+        list(client.stream_route(MODEL, MESSAGES, Event(), ['read_self']))
+    assert len(client.requests) == 2
+    assert request_route_labels(client.requests[1][1]) == ['reply']
+
+
+def test_route_correction_cannot_restore_a_choice_removed_by_an_operator(monkeypatch):
+    from pandora import harness_templates
+    def narrow(schema, snapshot=None):
+        rule = deepcopy(schema)
+        rule['properties']['action']['enum'] = ['reply']
+        return rule
+    monkeypatch.setattr(harness_templates, 'compile_schema', narrow)
+    client = FakeClient('{"route":"read_self"}')
+    with pytest.raises(LocalServiceError):
+        list(client.stream_route(MODEL, MESSAGES, Event(), ['read_self']))
+    assert len(client.requests) == 1
+
+
+def test_ollama_route_confirmation_uses_same_gate_without_altering_normal_thinking():
+    from pandora.conversation import OllamaClient
+    requests = []
+    class Offline(OllamaClient):
+        def _structured_json(self, model, messages, cancel, schema):
+            requests.append((self.enable_thinking, messages, schema))
+            return {'action': 'read_self', 'reason': 'PRIVATE'} if len(requests) == 1 else {'action': 'read_self'}
+    client = Offline(enable_thinking=True)
+    assert list(client.stream_route(MODEL, MESSAGES, Event(), ['read_self'])) == ['read_self']
+    assert len(requests) == 2
+    assert requests[0][0] and not requests[1][0] and client.enable_thinking
+    assert 'PRIVATE' not in json.dumps(requests[1])
+
+
+def test_local_ollama_missing_choice_retries_once_and_reports_host_rejection(monkeypatch):
+    from pandora import generation_stream
+    from pandora.conversation import OllamaClient
+    stream = generation_stream.GenerationStream()
+    stream.watch('test', True)
+    monkeypatch.setattr(generation_stream, 'live_stream', stream)
+    requests = []
+    class Offline(OllamaClient):
+        def _validate_model(self, model):
+            assert model == 'local'
+        @contextmanager
+        def _open(self, path, payload=None, *, cancel=None):
+            assert path == '/api/chat' and payload['model'] == 'local'
+            requests.append(payload)
+            raw = '{"error":"unverified model message"}' if len(requests) == 1 else '{"action":"reply"}'
+            yield io.BytesIO(json.dumps({'message': {'content': raw}, 'done': True}).encode())
+    client = Offline(enable_thinking=True)
+    client.generation_progress_context = {'phase': 'route'}
+    assert list(client.stream_route('local', MESSAGES, Event(), ['read_self'])) == ['reply']
+    assert len(requests) == 2 and 'unverified' not in json.dumps(requests[-1])
+    chunks, status = stream.take()
+    assert [channel for _, channel, _ in chunks] == ['output', 'system', 'output']
+    assert 'unverified' not in chunks[1][2] and status['state'] == 'complete'
 
 
 def test_tool_emits_only_complete_validated_public_envelope_and_binds_operation():
@@ -104,7 +339,9 @@ def test_routed_strata_tool_asks_for_json_then_host_adds_marker():
     instruction = client.requests[0][1]['messages'][0]['content']
     assert 'OUTPUT FORMAT REQUIREMENT' in instruction
     assert '[tool]' not in instruction and '[reconsider]' not in instruction
-    assert 'Return exactly {"action":"update_agenda"' in instruction
+    assert 'one JSON object with action="update_agenda" and parameters' in instruction
+    assert '"parameters":{...}' not in instruction
+    assert request_schema(client.requests[0][1])['anyOf'][0]['properties']['action']['enum'] == ['update_agenda']
     assert validate_tool_call(output[6:], ['update_agenda'])['parameters']['text'] == 'A new synthetic research task.'
 
 
@@ -123,6 +360,37 @@ def test_selected_lookup_uses_one_json_call_contract_and_retains_routine_policy(
     assert 'Use double quotes for property names and string values' in instruction
     assert '[tool]' not in instruction and '[reconsider]' not in instruction
     assert json.loads(output[6:]) == {'action': 'mini_task', 'parameters': {'operation': 'tool_help', 'id': 'mini_task'}}
+
+
+@pytest.mark.parametrize('invalid', ['', '{"action":"mini_task" "parameters":{}}'])
+def test_pinned_call_rejection_uses_only_one_cheaper_correction(invalid):
+    from pandora.conversation_controller import ConversationControllerMixin
+    from pandora.generation_diagnostics import private_generation_scope
+    valid = tool('mini_task', operation='execute_code', path='sample.py',
+                 content='print(1)', expected_sha256='new')
+    responses = iter(['vm_execute_code', invalid, valid])
+    class Scripted(FakeClient):
+        def _open(self, *args, **kwargs):
+            self.events = [delta(reasoning='private sample'), delta(next(responses), finish='stop'), '[DONE]']
+            return super()._open(*args, **kwargs)
+    client = Scripted(reasoning_budget_tokens=40000, lookup_reasoning_budget_tokens=2048)
+    host = ConversationControllerMixin()
+    host.chat_epoch = 1
+    with private_generation_scope(), pytest.raises(StopIteration) as done:
+        next(host._stream_conversation_choice(client, {'agent_model': MODEL}, MESSAGES,
+             Event(), 1, ('mini_task',)))
+    assert done.value.value == json.loads(valid)
+    route, original, correction = [body for _, body in client.requests]
+    assert [b['reasoning_effort'] for b in (route, original, correction)] == ['xhigh','xhigh','low']
+    assert correction['reasoning_budget_tokens'] == 2048
+    assert original['reasoning_budget_tokens'] == 40000
+    assert request_schema(original) == request_schema(correction)
+    assert 'private sample' not in json.dumps(correction)
+    for body in (original, correction):
+        system = body['messages'][0]['content']
+        assert system.count('"expected_sha256":{') == 1
+        assert 'Use the parameters schema below' in system
+    assert not getattr(client, 'generation_progress_context', None)
 
 
 def test_malformed_lookup_records_syntax_shape_without_public_values(tmp_path, monkeypatch):
@@ -193,6 +461,8 @@ def test_private_route_validation_does_not_persist_output_or_metrics(tmp_path, m
     (lambda raw: raw[:-1] + ',}', ['trailing_commas']),
     (lambda raw: 'A brief "quoted" explanation.\n```json\n' + raw + '\n```', ['prose_json_fence']),
     (lambda raw: raw + '\n}', ['surplus_closing_brace']),
+    (lambda raw: raw + ']', ['surplus_closing_bracket']),
+    (lambda raw: raw + '\n]\n}', ['surplus_closing_delimiters']),
 ])
 def test_exact_syntax_repairs_emit_validated_tool_without_another_request(wrap, kinds):
     public = wrap(tool('mini_task', operation='read', path='fixture.txt'))
@@ -207,6 +477,7 @@ def test_exact_syntax_repairs_emit_validated_tool_without_another_request(wrap, 
 
 
 @pytest.mark.parametrize('wrap', [lambda raw: '{' + raw + '}',
+    lambda raw: raw + '\n]\n}',
     lambda raw: 'A brief "quoted" explanation.\n```json\n' + raw + '\n```', lambda raw: raw + '\n}'])
 @pytest.mark.parametrize('public', [
     '{"action":"read_self","parameters":{"limit":"three"}}',
@@ -228,6 +499,7 @@ def test_repaired_json_still_obeys_every_schema_constraint(public, wrap):
 
 
 @pytest.mark.parametrize('wrap', [lambda raw: '{' + raw + '}',
+    lambda raw: raw + '\n]\n}',
     lambda raw: 'A brief "quoted" explanation.\n```json\n' + raw + '\n```', lambda raw: raw + '\n}'])
 @pytest.mark.parametrize('finish', ['length', 'content_filter', None])
 def test_repair_never_runs_on_incomplete_or_abnormal_public_response(finish, wrap):
@@ -290,6 +562,7 @@ def test_reconsideration_is_validated_and_not_dispatched_as_a_tool():
 
 
 @pytest.mark.parametrize('wrap', [lambda raw: raw,
+    lambda raw: raw + '\n]\n}',
     lambda raw: 'A brief explanation.\n```json\n' + raw + '\n```', lambda raw: raw + '\n}'])
 def test_grounded_catalog_and_pinned_draft_cannot_invent_references(wrap):
     catalog = {'skills': [], 'tasks': [], 'drafts': []}
@@ -377,6 +650,30 @@ def test_visual_schema_keeps_images_and_validates_before_emission():
     client = FakeClient('{"answer":23}')
     with pytest.raises(LocalServiceError):
         list(client.stream_structured_chat(MODEL, messages, Event(), response_schema=schema))
+
+
+def test_shared_visual_rules_stay_ahead_of_growing_reference_lists():
+    from os.path import commonprefix
+    from pandora.strata_tools import _schema_prompt_messages
+    from pandora.visual_response_schema import build_response_schema
+    from tests.test_visual_response_schema import base_schema
+
+    messages = [{'role': 'system', 'content': 'Inspect.'}, {'role': 'user', 'content': [
+        {'type': 'text', 'text': 'Current image'},
+        {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + PNG}}]}]
+    original = deepcopy(messages)
+    prompts = []
+    for ids in (['b1'], ['b1', 'b2']):
+        schema = build_response_schema(base_schema(), {'belief_ids': ids,
+            'reviewable_decision_ids': ['d1']}, allow_preview=True)
+        before = json.dumps(schema)
+        sent = _schema_prompt_messages(messages, schema)
+        assert request_schema({'messages': sent}) == schema and json.dumps(schema) == before
+        assert sent[1:] == original[1:] and messages == original
+        prompts.append(sent[0]['content'])
+    shared = commonprefix(prompts)
+    assert '"recall_value":{' in shared and '"preview":{' in shared
+    assert '"b2"' not in prompts[0] and '"b2"' in prompts[1]
 
 
 def test_visual_enum_survives_nested_transport_and_is_validated_before_emission():

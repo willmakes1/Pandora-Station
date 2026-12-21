@@ -17,16 +17,18 @@ import sys
 import threading
 
 FILES = ('limits_policy.py', 'mini_harley_worker.py', 'workspace_registry.py', 'contract_validation.py',
-         'project_contract.py', 'project_runtime.py', 'project_runner.py', 'project_display.py', 'project_transport.py',
+         'project_contract.py', 'project_preflight.py', 'project_runtime.py', 'project_runner.py', 'project_display.py', 'project_transport.py',
          'lesson_contract.py', 'fabrication_contract.py', 'slicer_backend.py',
-         'mini_task_contract.py', 'mini_task_executor.py', 'workspace_edits.py',
+         'mini_task_contract.py', 'mini_task_executor.py', 'mini_task_runner.py', 'harley_cv.py', 'workspace_edits.py',
          'blender_api_probe.py', 'cad_api_probe.py',
          'workspace_source.py', 'peer_work_protocol.py',
          'document_contract.py', 'document_guides.py', 'document_templates.py',
          'harley_documents.py', 'document_edits.py', 'document_publications.py',
          'document_spreadsheets.py', 'document_office.py', 'document_runner.py', 'connector_contract.py')
 _LOCK = threading.Lock()
-_READY = set()
+# One verified guest runtime per installation and controller process. Editing
+# helpers on disk must not hot-swap the guest under already-loaded host code.
+_READY = {}
 
 
 class WorkspaceRuntimeBusy(RuntimeError):
@@ -35,7 +37,7 @@ class WorkspaceRuntimeBusy(RuntimeError):
 # This fixed operator program accepts only the named runtime modules and
 # the existing fixed entry script. Nothing beneath /work, /data or /srv changes.
 _GUEST_SYNC = r'''
-import base64, fcntl, hashlib, json, os, pathlib, sys, tempfile
+import base64, fcntl, hashlib, json, os, pathlib, sys, tempfile, time
 payload = json.load(sys.stdin)
 instance = sys.argv[1] if len(sys.argv) > 1 else ''
 if instance:
@@ -44,9 +46,9 @@ if instance:
   raise RuntimeError('Workspace installation identity does not match the runtime update.')
 base = pathlib.Path('/opt/mini-harley')
 allowed = {'limits_policy.py','mini_harley_worker.py','workspace_registry.py','contract_validation.py',
- 'project_contract.py','project_runtime.py','project_runner.py','project_display.py','project_transport.py',
+ 'project_contract.py','project_preflight.py','project_runtime.py','project_runner.py','project_display.py','project_transport.py',
  'lesson_contract.py','fabrication_contract.py','slicer_backend.py',
- 'mini_task_contract.py','mini_task_executor.py','workspace_edits.py',
+ 'mini_task_contract.py','mini_task_executor.py','mini_task_runner.py','harley_cv.py','workspace_edits.py',
  'blender_api_probe.py','cad_api_probe.py',
  'workspace_source.py','peer_work_protocol.py','local_workspace_entry.sh',
  'document_contract.py','document_guides.py','document_templates.py',
@@ -67,13 +69,20 @@ for name, item in payload.items():
 # A live streaming preview holds a shared lock. An identical bundle needs
 # no exclusive upgrade and can safely join it without disturbing the viewer.
 lock = open('/run/pandora-workspace-runtime.lock', 'a+b')
-try:
- fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
- if all((base/name).is_file() and (base/name).read_bytes()==content for name,content in decoded.items()):
-  print(json.dumps({'ok':True,'updated':False,'files':len(decoded)})); sys.exit(0)
- fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
- print(json.dumps({'ok':False,'reason':'busy'})); sys.exit(0)
+# Let a brief status poll finish. Never sleep with a lock held or retry a
+# submitted operation. Long-lived readers still block an incompatible update.
+for delay in (0, .1, .25, .5):
+ if delay: time.sleep(delay)
+ try:
+  fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+  if all((base/name).is_file() and (base/name).read_bytes()==content for name,content in decoded.items()):
+   print(json.dumps({'ok':True,'updated':False,'files':len(decoded)})); sys.exit(0)
+  fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+  break
+ except BlockingIOError:
+  fcntl.flock(lock, fcntl.LOCK_UN)
+else:
+ print(json.dumps({'ok':False,'reason':'busy','stage':'lock'})); sys.exit(0)
 def install(name, content):
  descriptor, temporary = tempfile.mkstemp(prefix='.pandora-runtime-', dir=base)
  try:
@@ -99,7 +108,7 @@ if changed:
   if args[:5] == [b'/usr/bin/python3',b'-I',b'-B',b'/opt/mini-harley/project_runtime.py',b'--supervise']: continue
   if args[:2] == [b'/usr/bin/bwrap', b'--unshare-all'] and b'/opt/mini-harley/project_runner.py' in args: continue
   if any(arg.startswith(b'/opt/mini-harley/') and arg.endswith((b'.py', b'.sh')) for arg in args):
-   print(json.dumps({'ok':False,'reason':'busy'})); sys.exit(0)
+   print(json.dumps({'ok':False,'reason':'busy','stage':'worker'})); sys.exit(0)
  previous = {name: (base/name).read_bytes() if (base/name).exists() else None
              for name in changed if name != 'local_workspace_entry.sh'}
  try:
@@ -159,12 +168,12 @@ def ensure_local_runtime(config_path=None):
     if not executable_matches or argv[1:] != expected[1:]:
         raise RuntimeError('Workspace runtime update requires the installed local entry transport; no task dispatched.')
     instance = config.get('_cleanup_install_instance', '')
-    command = local_operator_argv(config, ['/usr/bin/python3', '-I', '-c', _GUEST_SYNC, instance])
-    bundle, digest = runtime_bundle()
-    identity = (str(path.resolve()), backend, config['distro'], instance, digest)
+    identity = (os.getpid(), str(path.resolve()), backend, config['distro'], instance)
     with _LOCK:
         if identity in _READY:
-            return {'status': 'current', 'files': len(bundle)}
+            return {'status': 'current', 'files': _READY[identity]}
+        command = local_operator_argv(config, ['/usr/bin/python3', '-I', '-c', _GUEST_SYNC, instance])
+        bundle, _ = runtime_bundle()
         result = subprocess.run(command, input=json.dumps(bundle).encode('utf8'),
             capture_output=True, timeout=120, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if result.returncode:
@@ -176,7 +185,9 @@ def ensure_local_runtime(config_path=None):
             raise RuntimeError('Workspace runtime update did not return a valid receipt; no task dispatched.') from None
         if receipt.get('ok') is not True:
             if receipt.get('reason') == 'busy':
-                raise WorkspaceRuntimeBusy('Workspace runtime update is waiting for an existing sandbox operation to finish. Retry after it completes; no task was dispatched.')
+                detail = {'lock': 'runtime lock', 'worker': 'active worker'}.get(receipt.get('stage'), 'busy')
+                raise WorkspaceRuntimeBusy(
+                    f'Local VM tools are waiting for an existing sandbox operation ({detail}). No task was dispatched.')
             raise RuntimeError('Workspace runtime update was not verified; no task dispatched.')
-        _READY.add(identity)
+        _READY[identity] = len(bundle)
         return {'status': 'updated' if receipt.get('updated') else 'current', 'files': receipt.get('files')}

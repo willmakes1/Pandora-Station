@@ -68,6 +68,11 @@ def test_building_and_playing_have_distinct_focus_without_hiding_tools():
 
 @pytest.mark.parametrize('prompt,kind', [(REQUEST, 'software'),
     ('Build a Python app and run its tests.', 'software'),
+    ('Start a fresh coding project named Glide in /work/glide.\n\nDesign and build a 3D Godot game. Inspect the controls.', 'software'),
+    ('Start a new project: Create a Blender mesh and verify the export.', 'geometry'),
+    ('Start a new project. Explain how you would build and test an app.', None),
+    ('Start a new project. Create a plan to build and test a Python app.', None),
+    ('Start a fresh coding project. Do not build or run the app yet.', None),
     ('Build a 3D Godot game with imported .glb assets and test it.', 'software'),
     ('Create a Blender mesh with Python and verify its saved output.', 'geometry'),
     ('Build and verify a printable game token in Blender.', 'geometry'),

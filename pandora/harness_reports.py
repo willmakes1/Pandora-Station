@@ -11,6 +11,8 @@ PROFILE_FIELDS = ('agent_model', 'agent_provider', 'runtime_engine', 'agent_qwen
     'agent_lookup_reasoning_budget', 'agent_routine_reasoning_effort', 'agent_max_tokens',
     'agent_temperature', 'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_native_threads',
     'agent_native_batch_threads', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device',
+    'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens', 'visual_citation_chars',
+    'working_memory_details', 'working_memory_conclusions',
     'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_gpu_layers', 'agent_reasoning_effort', 'agent_cpu',
     'agent_qwen4_mtp', 'agent_model_variant', 'sampling_revision', 'context_budget_revision')
 PROTOCOL_FIELDS = ('model_ids', 'environment_ids', 'repetitions', 'carry_notes', 'competition_mode',
@@ -114,7 +116,8 @@ def _configuration(saved):
             continue
         row = _selected(profile, PROFILE_FIELDS)
         row['cached_runtime_options'] = _selected(profile.get('cached_runtime_options'),
-            ('runtime_engine', 'threads_batch', 'gpu_reserve_mib', 'mtp_enabled', 'vision_gpu_device', 'prompt_cache', 'reasoning_effort'))
+            ('runtime_engine', 'threads_batch', 'gpu_reserve_mib', 'mtp_enabled', 'vision_gpu_device',
+             'vision_min_tokens', 'vision_max_tokens', 'prompt_cache', 'reasoning_effort'))
         row['model_system'] = _selected(profile.get('model_system'),
             ('mode', 'reasoner', 'observer', 'observer_device', 'observer_context', 'observer_placement_policy', 'observer_cache_policy'))
         # Customized prompt contents remain private, but comparisons detect changes.

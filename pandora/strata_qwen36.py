@@ -15,6 +15,8 @@ from . import strata_runtime
 
 MODEL_ID = 'qwen36-35b-a3b-q4'
 PROJECTOR_ID = 'qwen36-35b-projector-f16'
+VISION_MIN_TOKENS = 256
+VISION_MAX_TOKENS = 300
 TOKENIZER_CACHE = SHARED_DATA / 'models' / 'strata-qwen36-tokenizer'
 RECEIPT = 'tokenizer-receipt.json'
 TOKENIZER_FILES = frozenset('tokenizer/' + name for name in (
@@ -168,12 +170,13 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     from .strata_vision import build_vision_config
     vision = build_vision_config(executable, model_path, expected_projector,
         threads_batch=threads_batch, vision_gpu_device=vision_gpu_device,
-        reasoning_gpu_device=selected_gpu)
+        reasoning_gpu_device=selected_gpu, vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS)
     config = {'exe': str(executable), 'cwd': str(executable.parent), 'args': args,
         'tokenizer': str(tokenizer), 'model_name': alias, 'arch': 'qwen35moe',
         'backend': 'cuda', 'threads': threads_batch, 'parallel': 1,
         'log': str(run_directory / 'engine.log'), 'lib_dirs': [str(executable.parent)],
         'mcp_servers': {}, 'fit_max_tokens': False,
+        'reasoning_close_retry': True,
         'env': {'CUDA_VISIBLE_DEVICES': selected_gpu, 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'},
         'vision': vision}
     config_path = run_directory / 'strata-config.json'

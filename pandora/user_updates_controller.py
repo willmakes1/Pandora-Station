@@ -136,7 +136,7 @@ class UserUpdatesControllerMixin:
             return True
         # Do not interrupt idle work, change the chat epoch or touch cancellation.
         self.window.append_message('You · queued update', text, preserve_stream=True)
-        self.window.set_user_update_status('Queued for next step' if row['status'] == 'queued' else 'Update waiting · open Updates')
+        self.window.set_user_update_status('Queued for next step' if row['status'] == 'queued' else 'Update waiting · Memory → Queued updates')
         return True
 
     def refresh_user_update_ui(self):
@@ -152,7 +152,7 @@ class UserUpdatesControllerMixin:
         pending = [r for r in records if r['status'] in {'queued', 'waiting', 'included'}
                    and (r['status'] != 'included' or r['target'] != active)]
         if pending:
-            self.window.set_user_update_status(f'{len(pending)} pending update(s) · open Updates')
+            self.window.set_user_update_status(f'{len(pending)} pending update(s) · Memory → Queued updates')
         elif not active:
             self.window.set_user_update_status('')
 
@@ -171,32 +171,53 @@ class UserUpdatesControllerMixin:
         from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QListWidget,
                                     QPlainTextEdit, QPushButton, QLabel)
         dialog = QDialog(self.window)
-        dialog.setWindowTitle('User updates')
+        dialog.setWindowTitle('Queued updates')
         dialog.resize(640, 440)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel('Updates stay with their original task. Copy to Prompt to send one elsewhere.'))
+        caption = QLabel()
+        layout.addWidget(caption)
         listing, detail = QListWidget(), QPlainTextEdit()
         detail.setReadOnly(True)
         layout.addWidget(listing, 1); layout.addWidget(detail, 2)
         actions = QHBoxLayout(); layout.addLayout(actions)
-        copy_button, dismiss_button, close = QPushButton('Copy to Prompt'), QPushButton('Dismiss'), QPushButton('Close')
+        draft = self.window.prompt.toPlainText()
+        copy_button = QPushButton('Append to Prompt' if draft.strip() else 'Copy to Prompt')
+        copy_button.setToolTip('Return to Prompt without sending. The original update stays with its task.')
+        dismiss_button, close = QPushButton('Dismiss'), QPushButton('Close')
         for button in (copy_button, dismiss_button, close): actions.addWidget(button)
         rows = []
         def populate():
-            rows[:] = list(reversed(self._updates().records()))
-            listing.clear(); detail.clear()
+            latest = reversed(self._updates().records())
+            rows[:] = sorted(latest, key=lambda row: row['status'] not in {'queued', 'waiting'})
+            pending = sum(row['status'] in {'queued', 'waiting'} for row in rows)
+            caption.setText(f'{pending} pending' if pending else 'No pending updates')
+            listing.clear()
             for row in rows:
                 listing.addItem(f"{row['status']} · {row['text'][:90].replace(chr(10), ' ')}")
+            if rows:
+                listing.setCurrentRow(0)
+            else:
+                show()
         def selected():
             index = listing.currentRow()
             return rows[index] if 0 <= index < len(rows) else None
         def show():
             row = selected()
+            copy_button.setEnabled(bool(row))
+            dismiss_button.setEnabled(bool(row) and row['status'] not in {'completed', 'dismissed'})
             detail.setPlainText((row['target'] + '\n\n' + row['text']) if row else '')
         def copy():
             row = selected()
             if row:
-                self.window.prompt.setPlainText(row['text']); dialog.accept()
+                prompt = self.window.prompt
+                if prompt.toPlainText().strip():
+                    from PyQt6.QtGui import QTextCursor
+                    prompt.moveCursor(QTextCursor.MoveOperation.End)
+                    prompt.insertPlainText('\n\n' + row['text'])
+                else:
+                    prompt.setPlainText(row['text'])
+                dialog.accept()
+                self.window._work_status_action('prompt')
         def dismiss():
             row = selected()
             if row:

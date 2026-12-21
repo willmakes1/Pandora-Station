@@ -244,7 +244,7 @@ class KanbanPanel(QWidget):
         for title, command, help_text in (
             ('New task', 'new_task', 'Save a work item with dependencies and priority. This does not interrupt current work.'),
             ('New workflow', 'new_workflow', 'Build a reusable executable graph from existing sandbox operations.'),
-            ('Core map', 'profile', 'Explore core Harness stages and tune their controls. Use New workflow to create executable connections.')):
+            ('Core map', 'profile', 'See how projects and visual trials share a decision loop. Tune stage controls here or use New workflow to create executable connections.')):
             button = QPushButton(title); button.setToolTip(help_text)
             button.setObjectName('KanbanPrimary' if command == 'new_task' else 'KanbanAction')
             button.clicked.connect(lambda _, c=command: self.requested.emit(c, {}))
@@ -267,12 +267,14 @@ class KanbanPanel(QWidget):
         menu = QMenu(self.more)
         for title, command, help_text in (
             ('Phase starters…', 'phase_starters', 'Edit a reusable workflow for research, code, live app checks or documents. Saving starts no tasks.'),
+            ('Draft from runs…', 'learn_workflow', 'Select a task to turn repeated sequences with a passing check into an editable workflow. Nothing runs automatically.'),
             ('Tools && skills', 'catalog', 'Inspect built-in tools and learned skills; edit learned definitions using their existing validation.'),
             ('Trials', 'trials', 'Open visual benchmarks and ARC controls. Runs retain their own settings and memory boundaries.'),
             ('Limits && context', 'limits', 'Open the shared text/page budgets in Agent Config. Required fields, references and model context remain protected.'),
             ('Pending changes', 'pending', 'Review saved changes, their timing and any conflicts; discard a pending request without interrupting work.'),
             ('Refresh', 'refresh', 'Refresh this view without changing model context or performing inference.')):
-            action = menu.addAction(title, lambda checked=False, c=command: self.requested.emit(c, {}))
+            action = menu.addAction(title, lambda checked=False, c=command:
+                self.requested.emit(c, (self.selected or {}) if c == 'learn_workflow' else {}))
             action.setToolTip(help_text)
         menu.setToolTipsVisible(True); self.more.setMenu(menu); self.toolbar.addWidget(self.more)
         layout.addLayout(self.toolbar)
@@ -488,6 +490,36 @@ class KanbanPanel(QWidget):
         self.detail_tabs.setCurrentIndex(0)
         self.tabs.setCurrentIndex(index)
 
+    def open_task(self, task_id=''):
+        """Only explicit Task navigation leaves an editor or clears filters."""
+        self.open_records()
+        self.search.clear()
+        self.origin_filter.setCurrentIndex(0)
+        self.manager_filter.setCurrentIndex(0)
+        self.requested.emit('view_task', {'id': task_id})
+
+    def reveal_task(self, task_id):
+        agenda = (self.snapshot.get('agenda') or {}).get('id')
+        for widget in [*self.columns.values(), self.archived]:
+            for index in range(widget.count()):
+                item = widget.item(index)
+                row = item.data(ROLE)
+                if task_id:
+                    match = row['record_type'] == 'task' and row['id'] == task_id
+                else:
+                    match = agenda and ((row['record_type'] == 'agenda' and row['id'] == agenda) or
+                        (row.get('agenda_id') == agenda and row.get('status') == 'in_progress'))
+                if match:
+                    if widget is self.archived:
+                        self.tabs.setCurrentWidget(widget)
+                    widget.setCurrentItem(item)
+                    item.setSelected(True)
+                    widget.scrollToItem(item)
+                    return
+        if task_id:
+            self._clear_selection()
+            self.status.setText('This saved task is no longer available.')
+
     def _toggle_board(self, visible):
         self._board_initialized = True
         if not visible and self.detail_tabs.currentIndex() == 1 and not self.board_section.isHidden():
@@ -688,16 +720,20 @@ class KanbanPanel(QWidget):
         for widget in widgets:
             widget.blockSignals(True)
             widget.clear()
-        for row in snapshot.get('tasks', []):
+        agenda = snapshot.get('agenda') or {}
+        def task_order(row):
+            if row.get('status') != 'in_progress':
+                return 2
+            return 0 if agenda.get('id') and row.get('agenda_id') == agenda['id'] else 1
+        for row in sorted(snapshot.get('tasks', []), key=task_order):
             lane = 'completed' if row['status'] == 'completed' else 'queued' if row['status'] == 'queued' else 'in_progress'
             badge = row['status'].replace('_', ' ')
-            if row.get('phase_state', {}).get('phase_id'):
+            if (row.get('phase_state') or {}).get('phase_id'):
                 badge += ' · ' + row['phase_state']['phase_id']
             item = QListWidgetItem(f"{row['title']}\n{badge.capitalize()} · priority {row['priority']} · {origin_label(row, self.agent_name)}")
             item.setToolTip(provenance_text(row, self.agent_name) + '\n' + (row.get('goal') or row['title']))
             item.setData(ROLE, row | {'record_type': 'task'})
             (self.archived if row['status'] == 'archived' else self.columns[lane]).addItem(item)
-        agenda = snapshot.get('agenda') or {}
         if agenda.get('text', '').strip() and not any(row.get('agenda_id') == agenda.get('id') for row in snapshot.get('tasks', [])):
             # Existing installations may have a prose agenda predating work cards.
             # Display the real record without splitting it into invented tasks.
@@ -728,12 +764,16 @@ class KanbanPanel(QWidget):
         elif old_selection and not selected_item:
             self._clear_selection()
         offset = snapshot.get('task_offset', 0); count = len(snapshot.get('tasks', []))
-        self.task_page.setText((f'Tasks {offset + 1}–{offset + count}' if count else 'No tasks') + f' · page {offset // 100 + 1}')
+        page_label = f'Tasks {offset + 1}–{offset + min(100, count)}' if count else 'No tasks'
+        self.task_page.setText(page_label + f' · page {offset // 100 + 1}' +
+                               (' + linked task' if snapshot.get('pinned_task') else ''))
         self.task_previous.setEnabled(offset > 0); self.task_next.setEnabled(bool(snapshot.get('task_has_next', False)))
         self.status.setText(snapshot.get('message', 'Saved records · edits apply at the next safe boundary'))
         counts = {key: sum(row.get('status') == key for row in snapshot.get('tasks', []))
                   for key in ('queued', 'in_progress', 'paused', 'blocked', 'completed')}
-        self.board_count.setText(f"Queued {counts['queued']} · Active {counts['in_progress'] + counts['paused'] + counts['blocked']} · Done {counts['completed']}")
+        held = counts['paused'] + counts['blocked']
+        self.board_count.setText(f"Queued {counts['queued']} · Active {counts['in_progress']}" +
+                                 (f" · On hold {held}" if held else '') + f" · Done {counts['completed']}")
         self._filter(self.search.text())
         self._update_actions()
 

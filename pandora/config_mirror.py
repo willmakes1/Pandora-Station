@@ -62,6 +62,8 @@ SOURCE_FILES=('expert_library.py','expert_library_ui.py','fabrication_contract.p
               'agent_runtime.py','route_labels.py','native_tool_route.py','native_conversation.py','conversation.py','conversation_tools.py','conversation_actions.py','conversation_controller.py','chat_display.py','conversation_grammar.py')
 SOURCE_FILES += ('website_themes.py','website_sources.py','website_renderer.py','website_publisher.py','website_lifecycle.py')
 SOURCE_FILES += ('project_brief.py', 'project_brief_ui.py', 'performance_timeline.py', 'performance_ui.py', 'asset_catalog.py', 'asset_catalog_ui.py')
+SOURCE_FILES += ('output_plan.py', 'output_capabilities.py', 'deliverable_observations.py')
+SOURCE_FILES += ('cv_guides.py', 'harley_cv.py')
 
 SOURCE_FILES += ('limits_policy.py', 'limits_ui.py', 'sandbox_runtime_sync.py')
 SOURCE_FILES += ('lesson_contract.py','reusable_lessons.py','improvement_dashboard.py','improvement_ui.py',

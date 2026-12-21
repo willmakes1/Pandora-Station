@@ -332,6 +332,39 @@ def text_page(content, request, *, read_chars=None, legacy_read_defaults=False):
             'next_call': {'action': 'mini_task', 'parameters': parameters} if next_offset is not None else None}
 
 
+def _process_limit():
+    """Linux accounts NPROC by real UID, including threads in other previews.
+
+    Keep 64 slots per new sandbox and the project runtime's aggregate ceiling.
+    Sample before fork. Never change limits for the controller or other jobs.
+    """
+    if not sys.platform.startswith('linux'):
+        return 64
+    existing = 0
+    try:
+        uid = os.getuid()
+        for proc in Path('/proc').iterdir():
+            if not proc.name.isdecimal() or int(proc.name) == os.getpid():
+                continue
+            try:
+                if proc.stat().st_uid == uid:
+                    existing += sum(1 for _ in (proc / 'task').iterdir())
+            except OSError:
+                continue
+            if existing >= 192:
+                return 256
+    except OSError:
+        return 64
+    return 64 + existing
+
+
+def _math_libraries():
+    # /etc/alternatives targets are outside the namespace. Only expose system
+    # search directories already present on the read-only /usr mount.
+    arch = sysconfig.get_config_var('MULTIARCH') or 'x86_64-linux-gnu'
+    return ':'.join('/usr/lib/' + arch + '/' + d for d in ('openblas-pthread', 'blas', 'lapack'))
+
+
 class MiniTaskExecutor:
     def __init__(self, state_root, *, enabled=False, data_mount=None, read_chars=None, legacy_read_defaults=False):
         try:
@@ -1550,6 +1583,8 @@ class MiniTaskExecutor:
         result['execution_attempted'] = True
         run = self._run(files, path, timeout, request_id, data_directory,
                         blender=is_blender, args=request.get('args', []),
+                        **({'system_python': True} if preflight.get('selected_runtime') == 'python'
+                           and {'harley_cv','cv2'}.intersection(preflight.get('runtime_imports', ())) else {}),
                         **({'scene_input': scene_input, 'scene_input_sha256': request['expected_scene_sha256']} if scene_input else {}),
                         **({'scene_output': scene_output} if scene_output else {}))
         result['execution_started'] = True
@@ -1634,10 +1669,12 @@ class MiniTaskExecutor:
                 except FileNotFoundError: pass
         return {"session_id":session_id,"cancelled_requests":[row["id"] for row in rows],"killed_requests":killed}
 
-    def _run(self, files, path, timeout, request_id, data_directory=None, *, blender=False, slicer=False, documents=False, args=(), data_read_only=False, scene_output=None, scene_input=None, scene_input_sha256=None, receipt_prefix=None):
+    def _run(self, files, path, timeout, request_id, data_directory=None, *, blender=False, slicer=False, documents=False, args=(), data_read_only=False, scene_output=None, scene_input=None, scene_input_sha256=None, receipt_prefix=None, system_python=False):
         import resource
-        cad = not blender and not slicer and not documents and self._cad_available()
+        cad = not system_python and not blender and not slicer and not documents and self._cad_available()
         document_helpers = documents or (not blender and not slicer and self._documents_available())
+        processes = _process_limit()
+        vision_helper = self.runner.with_name('harley_cv.py')
         def limits():
             address_space = 4 * 1024**3
             resource.setrlimit(resource.RLIMIT_AS,(address_space,address_space))
@@ -1645,7 +1682,7 @@ class MiniTaskExecutor:
             # non-time resource limits still apply to every child process.
             resource.setrlimit(resource.RLIMIT_FSIZE,(MAX_DATA_FILE_BYTES,) * 2)
             resource.setrlimit(resource.RLIMIT_NOFILE,(256,256))
-            resource.setrlimit(resource.RLIMIT_NPROC,(64,64))
+            resource.setrlimit(resource.RLIMIT_NPROC,(processes,processes))
         with tempfile.TemporaryDirectory(prefix="input-",dir=self.root) as folder:
             for name,content in files.items():
                 target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_text(content,"utf8")
@@ -1657,6 +1694,8 @@ class MiniTaskExecutor:
                 *(["--ro-bind" if data_read_only else "--bind",str(data_directory),"/data"] if data_directory is not None else []),
                 *(['--ro-bind', str(self._artifact_target(data_directory, scene_input)), '/data/' + scene_input] if scene_input else []),
                 "--ro-bind",folder,"/input",
+                *(['--ro-bind',str(vision_helper),'/skills/harley_cv.py']
+                  if not (blender or slicer or documents) and vision_helper.is_file() else []),
                 *(["--ro-bind",str(self.blender_skills),"/skills/harley_blender.py"] if blender else []),
                 *([part for helper in (self.blender_scene_tools, self.blender_preview, self.blender_geometry,
                                       self.runner.with_name('source_geometry_check.py')) if helper.is_file()
@@ -1681,9 +1720,9 @@ class MiniTaskExecutor:
                 *(['--setenv', 'PANDORA_DOCUMENT_OFFICE_SANDBOX', '1'] if documents else []),
                 *(['--setenv', 'PANDORA_SCENE_OUTPUT', scene_output] if scene_output else []),
                 *(['--setenv', 'PANDORA_SCENE_INPUT', scene_input, '--setenv', 'PANDORA_SCENE_INPUT_SHA256', scene_input_sha256] if scene_input else []),
-                *(["--setenv", "LD_LIBRARY_PATH", '/usr/lib/' +
-                   (sysconfig.get_config_var('MULTIARCH') or 'x86_64-linux-gnu') +
-                   '/openblas-pthread'] if blender else []),
+                *(['--setenv', 'LD_LIBRARY_PATH', _math_libraries()]
+                  if blender or not (slicer or documents or cad) else []),
+                '--setenv','OPENCV_FOR_THREADS_NUM','1',
                 "--setenv","OPENBLAS_NUM_THREADS","1","--setenv","OMP_NUM_THREADS","1",
                 '--setenv', 'NUMBA_NUM_THREADS', '1', "--",
                 *(["/usr/bin/blender","--background","--factory-startup","--disable-autoexec","-t","2",

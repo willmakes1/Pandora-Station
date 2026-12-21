@@ -411,8 +411,8 @@ class MiniHarleyWorker:
                 self._require_work(session)
             options = {}
             if 'request_id' in request:
-                if payload['mode'] not in {'launch','interact','stop'}:
-                    raise ValueError('Only launch, interact or stop accepts a request identity')
+                if payload['mode'] != 'launch' and 'run_id' not in payload:
+                    raise ValueError('This project operation does not accept a request identity')
                 options['request_id'] = identifier(request['request_id'])
             try:
                 result = execute_project(self._executor(), session, payload, **options)

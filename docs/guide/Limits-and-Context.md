@@ -25,7 +25,24 @@ These numbers are ceilings, not requested answer lengths. Larger pages may reduc
 
 Pages also need room for JSON formatting, source IDs and diagnostics. Self-knowledge pages fit within both the reader and tool-result ceilings; Off on one does not disable the other. A background preview can be smaller than the saved page.
 
+## Working memory
+
+Open **Limits & Context → Working memory** to choose how much saved evidence the agent sees automatically.
+
+- **Detailed beliefs** defaults to **16**. These records include supporting detail.
+- **Compact conclusions** defaults to **12** additional summaries. Set it to **Off** to skip them.
+
+The agent uses fewer items when space is tight or only a few findings are relevant. These settings also guide recall in chat, research, coding and visual tasks. A fresh trial still uses only its own evidence. **Reset counts** restores the defaults and leaves your saved work intact.
+
+## Vision
+
+For Qwen4 on Strata, open **Limits & Context → Vision**. Both image token settings default to 1,024 per image. Higher values can preserve small details but require more memory and processing time. Save your changes. The next request will reload the worker if either setting changed.
+
+Pandora checks text lengths locally. If a field fails a length check, the diagnostic includes the field, its limit and its measured length.
+
 ## Tokens and thinking
+
+Code Run/Play, sandbox scripts, slicing and document conversion have no automatic run-duration cutoff. They finish normally or stop through the existing Stop/cancel controls. Legacy `max_seconds` and `timeout_seconds` fields are accepted but ignored. Connection/readiness checks and cleanup waits are separate from execution duration.
 
 Characters measure returned text. Tokens measure the model's input and generation capacity. Increasing one does not increase the other.
 
@@ -45,13 +62,19 @@ The effective thinking allowance is the smallest applicable main, phase and requ
 
 ## Detailed overrides
 
+**Routine thinking** also applies to eligible follow-ups after confirmed lookups, partial reads, visual memory checks and verified replays. A routine tool selection still uses the action selection token budget. New work and decisions flagged for review keep the main reasoning setting.
+
+On Strata, chat and background work start with up to 24 relevant tools. The agent can select **more_tools** to see the full enabled list. Opening it runs nothing. If an action name is rejected, **Prompt → Chat → Rejection details…** shows the reason and whether a retry worked. These summaries stay in memory for up to 30 minutes. They exclude prompt and response text.
+
+If Strata wraps one available action name in formatting, Pandora can ask it once to confirm that same name. Incomplete or ambiguous selections run nothing. The usual argument and permission checks still apply.
+
 The Reads tab exposes each member of the Common groups. Context and Tool fields also retain these independent controls:
 
 | Setting | Default characters | Purpose |
 |---|---:|---|
-| Automatic tool preview | 12,000 | Saved results included in autonomous work |
+| Automatic tool preview | 12,000 | Saved results and evidence linked to active beliefs |
 | Workspace result envelope | 120,000 | Returned workspace tool envelope |
-| Conversation feedback | 2,200 | Tool feedback in conversation continuations |
+| Conversation feedback | 2,200 | Short acknowledgments and errors in conversation |
 | Decision summary | 32,000 | Public next-step explanation |
 | Agenda text | 65,536 | Agenda details and progress |
 | Goal review explanation | 8,000 | Public explanation accompanying a review |

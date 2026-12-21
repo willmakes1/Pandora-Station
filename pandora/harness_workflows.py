@@ -28,6 +28,12 @@ def harness_request_schema():
     mode('list', kind={'enum': ['tasks', 'workflows', 'runs', 'templates']}, id=ident,
          offset={'type': 'integer', 'minimum': 0}, limit={'type': 'integer', 'minimum': 1, 'maximum': 500})
     mode('brief', ('id',), id=ident, compact={'type': 'boolean'})
+    from .output_plan import step_schema
+    step = step_schema()
+    mode('discover', ('output',), output={'type': 'string', 'minLength': 1})
+    mode('plan', ('id', 'expected_revision', 'steps'), id=ident,
+         expected_revision={'type': 'integer', 'minimum': 1}, root=step['properties']['id'],
+         steps={'type': 'array', 'minItems': 1, 'items': step})
     mode('history', ('kind', 'id'), kind={'enum': ['tasks', 'workflows']}, id=ident,
          offset={'type': 'integer', 'minimum': 0}, limit={'type': 'integer', 'minimum': 1, 'maximum': 500})
     mode('fork_workflow', ('id', 'revision'), id=ident, revision={'type': 'integer', 'minimum': 1},
@@ -66,6 +72,8 @@ def validate_request(request):
         raise ValueError('Harness payload must be a JSON object.')
     fields = {
         'brief': ({'mode', 'id'}, {'compact'}),
+        'discover': ({'mode', 'output'}, set()),
+        'plan': ({'mode', 'id', 'expected_revision', 'steps'}, {'root'}),
         'list': ({'mode'}, {'kind', 'id', 'offset', 'limit'}),
         'history': ({'mode', 'kind', 'id'}, {'offset', 'limit'}),
         'fork_workflow': ({'mode', 'id', 'revision'}, {'title'}),
@@ -258,20 +266,23 @@ def _run_workflow(memory, request, *, dispatch, cancel, invocation_id, journal, 
                        history=state['history'] + [{'node': node['id'], 'branch': port, 'step': state['step']}])
                 continue
             from .harness_bindings import bound_parameters
-            parameters = bound_parameters(node, state.get('inputs', {}), state['receipts'])
-            commit(status='running', phase='inflight')
+            parameters = bound_parameters(node, state.get('inputs', {}), state['receipts'], index=index)
+            commit(status='running', phase='inflight', checkpoint_reason=None)
             child = uuid.uuid5(uuid.NAMESPACE_URL, f"pandora:harness:{state['id']}:{state['step']}:{node['id']}").hex
             receipt = dispatch(parameters, child)
             receipt = json.loads(json.dumps(receipt, ensure_ascii=False, allow_nan=False))
-            from .workspace_sequences import _failure
+            from .workspace_sequences import _failure, review_checkpoint
             failed = bool(_failure(receipt))
             if state.get('task_id') and isinstance(receipt, dict) and receipt.get('activity_id'):
                 memory.harness_bind_activity(state['task_id'], receipt['activity_id'])
-            commit(cursor=next_node, step=state['step'] + 1, phase='ready',
-                   status='failed' if failed else 'running',
+            # Explicit branches and checkpoints own their own routing.
+            reason = (review_checkpoint(receipt) if not failed and next_node
+                      and index[next_node]['kind'] == 'operation' else None)
+            commit(cursor=next_node, step=state['step'] + 1, phase='ready', checkpoint_reason=reason,
+                   status='failed' if failed else 'checkpoint' if reason else 'running',
                    receipts=state['receipts'] | {node['id']: receipt},
                    history=state['history'] + [{'node': node['id'], 'step': state['step'], 'activity_id': child, 'ok': not failed}])
-            if failed:
+            if failed or reason:
                 return state
         except Exception as exc:
             commit(status='uncertain' if state['phase'] == 'inflight' else 'failed', error=str(exc))
@@ -285,6 +296,12 @@ def execute_harness(memory, request, *, dispatch=None, cancel=None, invocation_i
     mode = request['mode']
     if mode == 'brief':
         return memory.work_brief(request['id'], compact=request.get('compact', False))
+    if mode == 'discover':
+        from .output_capabilities import find_capabilities
+        return {'options': find_capabilities(request['output'], memory=memory),
+                'usage': 'Choose the simplest adequate route. Guides: read_self workflows. Check availability before use.'}
+    if mode == 'plan':
+        return memory.save_output_plan(request, source=source)
     if mode == 'list':
         if request.get('kind') == 'templates':
             from .research_workflows import phase_starters
@@ -296,7 +313,11 @@ def execute_harness(memory, request, *, dispatch=None, cancel=None, invocation_i
             offset=request.get('offset', 0), limit=request.get('limit', 20)),
             'meaning': 'Saved task/workflow/run data. Saving never executes. Run requires a pinned workflow revision.'}
     if mode == 'save_task':
-        return memory.save_work_item(request['fields'], expected_revision=request['expected_revision'], source=source)
+        saved = memory.save_work_item(request['fields'], expected_revision=request['expected_revision'], source=source)
+        if saved.get('output_plan'):
+            from .output_plan import describe
+            saved = dict(saved, output_plan=describe(saved))
+        return saved
     if mode == 'save_workflow':
         return memory.save_harness_workflow(request['fields'], expected_revision=request['expected_revision'], source=source)
     if mode == 'history':

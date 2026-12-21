@@ -81,6 +81,26 @@ def _branch_shape(schema, root, *, properties=True):
     return result
 
 
+def _closed_form_for_keys(branches, root, value):
+    """Use a required distinguishing key even when its *value* is invalid.
+
+    For example, report an invalid update ID rather than suggesting the
+    caller delete it to satisfy a create form. This only selects diagnostics.
+    """
+    if not isinstance(value, dict) or len(branches) < 2:
+        return None
+    forms = [_resolve_schema_node(branch, root) for branch in branches]
+    if not all(isinstance(form, dict) and form.get('type') == 'object'
+               and form.get('additionalProperties') is False and not form.get('patternProperties')
+               and isinstance(form.get('properties'), dict) for form in forms):
+        return None
+    matches = [i for i, form in enumerate(forms)
+               if value.keys() <= form['properties'].keys() and set(form.get('required', ())) <= value.keys()]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def schema_diagnostics(value, schema, *, max_errors=8):
     """Return actionable locations without arbitrary rejected response content.
 
@@ -104,8 +124,12 @@ def schema_diagnostics(value, schema, *, max_errors=8):
                 # E.g. nonempty actions select the action branch, so memory-only
                 # alternatives must not advise deleting actions or a prediction.
                 # This filters explanations only; the full schema already failed.
-                matches = [i for i, branch in enumerate(branches)
-                           if Draft202012Validator(_branch_shape(branch, schema)).is_valid(item.instance)]
+                # A single available form is unambiguous even if the error
+                # itself (e.g. an invalid enum) fails the shape comparison.
+                form = 0 if len(branches) == 1 else _closed_form_for_keys(branches, schema, item.instance)
+                matches = [form] if form is not None else [
+                    i for i, branch in enumerate(branches)
+                    if Draft202012Validator(_branch_shape(branch, schema)).is_valid(item.instance)]
                 if len(matches) == 1:
                     relevant = [child for child in item.context
                                 if child.schema_path and child.schema_path[0] == matches[0]]
@@ -150,6 +174,9 @@ def schema_diagnostics(value, schema, *, max_errors=8):
             elif item.validator in {'minLength', 'maxLength', 'minItems', 'maxItems', 'minimum',
                                     'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'pattern'}:
                 row['constraint'] = deepcopy(item.validator_value)
+                if item.validator in ('minLength', 'maxLength') and isinstance(item.instance, str):
+                    # Report the host's measurement only after a real rejection.
+                    row['received_characters'] = len(item.instance)
             found.append(row)
             pending.extend(item.context)
         if truncated:
@@ -210,8 +237,11 @@ def public_response_diagnostic(raw, schema):
         detail = dict(exc.diagnostic)
         detail.update(_syntax_shape(raw, detail))
         detail['repairable'] = can_repair_format(raw)
-        if isinstance(raw, str) and ('<tool_call' in raw or '<function=' in raw):
-            detail['protocol_mismatch'] = 'tool_markup_in_json_response'
+        if isinstance(raw, str):
+            if not raw.strip():
+                detail['protocol_mismatch'] = 'empty_public_output'
+            elif '<tool_call' in raw or '<function=' in raw:
+                detail['protocol_mismatch'] = 'tool_markup_in_json_response'
         return detail
     return schema_diagnostics(parsed.value, schema)
 

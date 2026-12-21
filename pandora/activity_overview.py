@@ -74,6 +74,10 @@ def _result_summary(activity):
         if receipt:
             operation = _display_text(receipt.get('operation'), 60)
             path = _display_text(receipt.get('path'), 100)
+            if receipt['status'] == 'sequence_preview':
+                return 'Previewed the proposed sequence. No steps ran.'
+            if receipt.get('run_failed') is True:
+                return 'Read project ' + receipt['inspection']['mode'] + '. The program run failed.'
             if not receipt['ok'] or receipt['status'] == 'execution_failed':
                 recovery = receipt.get('read_recovery') or {}
                 if recovery.get('status') == 'not_found_in_requested_area':

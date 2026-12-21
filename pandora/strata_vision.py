@@ -10,11 +10,29 @@ import json
 import re
 
 from .gpu_devices import GPUSelectionError, memory_snapshot, resolve_gpu, validate_selector
+from .config import STRATA_VISION_TOKEN_DEFAULT, validate_strata_vision_tokens
 
 
 # The upstream reader budgets 1,536 MiB at <= 1,024 tokens. Leave another
 # 512 MiB for the driver/display and concurrent allocation changes.
 VISION_GPU_REQUIRED_MIB = 2048
+
+
+def qwen4_vision_tokens(settings, options=None):
+    """A frozen client selection takes precedence over current GUI preferences."""
+    options = options or {}
+    return validate_strata_vision_tokens(*(
+        options.get('vision_' + side + '_tokens',
+                    settings.get('agent_strata_vision_' + side + '_tokens', STRATA_VISION_TOKEN_DEFAULT))
+        for side in ('min', 'max')))
+
+
+def vision_reserve_mib(max_tokens):
+    """Pinned Strata reader_room estimate plus Pandora's 512 MiB margin."""
+    # Interpolate the reader's 1536..3674 MiB planning range, rounding up.
+    extra = max(0, max_tokens - 1024)
+    span = 16384 - 1024
+    return VISION_GPU_REQUIRED_MIB + (extra * (3674 - 1536) + span - 1) // span
 
 
 def _reader_architectures(folder):
@@ -38,7 +56,8 @@ def _reader_architectures(folder):
 
 
 def build_vision_config(executable, model_path, projector, threads_batch,
-                        vision_gpu_device='cpu', reasoning_gpu_device=None, allow_shared=False):
+                        vision_gpu_device='cpu', reasoning_gpu_device=None, allow_shared=False,
+                        vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT):
     """Return an isolated reader config; sharing requires a reserved profile.
 
     ``cuda_device`` tells upstream that this is a separate card, avoiding its
@@ -46,7 +65,7 @@ def build_vision_config(executable, model_path, projector, threads_batch,
     UUID, overriding the ordinal without changing the reasoner's environment.
     """
     from .alternative_runtime import _local_file
-    from .strata_runtime import VISION_MIN_TOKENS, VISION_MAX_TOKENS
+    minimum, maximum = validate_strata_vision_tokens(vision_min_tokens, vision_max_tokens)
 
     if type(threads_batch) is not int or not 1 <= threads_batch <= 256:
         raise ValueError('Vision CPU threads must be an integer between 1 and 256.')
@@ -55,7 +74,7 @@ def build_vision_config(executable, model_path, projector, threads_batch,
     reader = _local_file(executable.parent / 'strata-vision.exe', 'Vision executable')
     config = {'exe': str(reader), 'model': str(_local_file(model_path, 'Model')),
               'mmproj': str(_local_file(projector, 'Projector')), 'gpu': False,
-              'min_tokens': VISION_MIN_TOKENS, 'max_tokens': VISION_MAX_TOKENS,
+              'min_tokens': minimum, 'max_tokens': maximum,
               'threads': threads_batch}
     if vision_gpu_device == 'cpu':
         config['env'] = {'CUDA_VISIBLE_DEVICES': ''}
@@ -73,8 +92,9 @@ def build_vision_config(executable, model_path, projector, threads_batch,
     if architecture not in _reader_architectures(executable.parent):
         raise GPUSelectionError(f'The cached Strata vision reader does not support the selected GPU compute capability ({capability}). Choose CPU.')
     snapshot = memory_snapshot(device['uuid'])
-    if snapshot.get('free', 0) < VISION_GPU_REQUIRED_MIB * 1024**2:
-        raise GPUSelectionError(f'The selected vision GPU needs at least {VISION_GPU_REQUIRED_MIB} MiB free. Free its memory or choose CPU; no other GPU was substituted.')
+    required = vision_reserve_mib(maximum)
+    if snapshot.get('free', 0) < required * 1024**2:
+        raise GPUSelectionError(f'The selected vision GPU needs at least {required} MiB free. Free its memory or choose CPU; no other GPU was substituted.')
     config.update(gpu=True, cuda_device=device['index'], elastic=False,
                   env={'CUDA_VISIBLE_DEVICES': device['uuid'], 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID',
                        'PANDORA_GPU_UUID': device['uuid']})

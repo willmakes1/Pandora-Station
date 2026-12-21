@@ -4,7 +4,8 @@ Lexical relevance is a retrieval aid, not a truth/confidence score. All source
 and authored text remains untrusted. Incomplete cards require their expansion
 reference before treating the omitted claims or qualifications as understood.
 """
-from collections import deque
+from collections import OrderedDict, deque
+from hashlib import sha256
 from copy import deepcopy
 from datetime import datetime, timezone
 import re
@@ -37,42 +38,16 @@ def _refs(values, name):
     return result
 
 
-def _selection(state, request, latest, kinds, dumps, check):
-    """Order roots, authored neighbors, then explicit dependencies; dedupe IDs."""
-    diagnostics, roots, known = [], [], {}
-    for name in ('focus', 'known'):
-        for value in _refs(request.get(name, []), name):
-            key = (value['kind'], value['id'])
-            code = 'unknown_kind' if key[0] not in kinds else 'missing_record' if key not in latest else None
-            if name == 'known' and code is None and value['revision'] > latest[key]['revision']:
-                code = 'unknown_revision'
-            if code:
-                diagnostics.append({'code': code, 'input': name, 'ref': value})
-            elif name == 'focus':
-                roots.append(key)
-            else:
-                if key in known and known[key] != value['revision']:
-                    raise ValueError('Known references must not give conflicting revisions for the same record.')
-                known[key] = value['revision']
-    query = request.get('query', '')
-    if not isinstance(query, str):
-        raise ValueError('Context query must be text.')
-    terms = _terms(query)
-    if terms:
-        matches = []
-        for key, row in latest.items():
-            check()
-            payload = row['payload']
-            title = _terms(str(payload.get('title', '')) + ' ' + key[1])
-            body = _terms(dumps(payload))
-            score = 5 * len(terms & title) + len(terms & body)
-            if score:
-                matches.append((-score, key))
-        roots.extend(key for _, key in sorted(matches))
-        if not matches:
-            diagnostics.append({'code': 'no_lexical_matches'})
-    if not roots and not diagnostics:
-        diagnostics.append({'code': 'selection_required', 'message': 'Provide a query or focus references; no archive content selected.'})
+# The caller supplies an index key only after _load validates the entire workspace.
+# Access is serialized by the existing workspace lock. Keep identifiers, edges and
+# a few hashed search results only. Never retain source text, cards or freshness.
+_INDEXES = OrderedDict()
+
+
+def _index(latest, check, index_key):
+    if index_key is not None and index_key in _INDEXES:
+        _INDEXES.move_to_end(index_key)
+        return _INDEXES[index_key]
     # Only explicit structured relationships count. Text does not create edges.
     links = {key: set() for key in latest}
     missing = set()
@@ -101,20 +76,74 @@ def _selection(state, request, latest, kinds, dumps, check):
             link(key, ('evidence', identifier))
     # Evidence roots also expose directly citing authors, without expanding from
     # every shared source into an unrelated population of candidate records.
+    authors = {}
+    for key, targets in links.items():
+        for target in targets:
+            if target[0] == 'evidence' and key[0] in {'candidates', 'assessments'}:
+                authors.setdefault(target, set()).add(key)
+    index = links, authors, missing, OrderedDict()
+    if index_key is not None and len(latest) <= 20000:
+        _INDEXES[index_key] = index
+        while len(_INDEXES) > 4:
+            _INDEXES.popitem(last=False)
+    return index
+
+
+def _selection(state, request, latest, kinds, dumps, check, index_key=None):
+    """Order roots, authored neighbors, then explicit dependencies; dedupe IDs."""
+    diagnostics, roots, known = [], [], {}
+    for name in ('focus', 'known'):
+        for value in _refs(request.get(name, []), name):
+            key = (value['kind'], value['id'])
+            code = 'unknown_kind' if key[0] not in kinds else 'missing_record' if key not in latest else None
+            if name == 'known' and code is None and value['revision'] > latest[key]['revision']:
+                code = 'unknown_revision'
+            if code:
+                diagnostics.append({'code': code, 'input': name, 'ref': value})
+            elif name == 'focus':
+                roots.append(key)
+            else:
+                if key in known and known[key] != value['revision']:
+                    raise ValueError('Known references must not give conflicting revisions for the same record.')
+                known[key] = value['revision']
+    query = request.get('query', '')
+    if not isinstance(query, str):
+        raise ValueError('Context query must be text.')
+    terms = _terms(query)
+    links, authors, missing, searches = _index(latest, check, index_key)
+    if terms:
+        digest = sha256(dumps(sorted(terms)).encode('utf8')).digest()
+        if digest not in searches:
+            matches = []
+            for key, row in latest.items():
+                check()
+                payload = row['payload']
+                title = _terms(str(payload.get('title', '')) + ' ' + key[1])
+                body = _terms(dumps(payload))
+                score = 5 * len(terms & title) + len(terms & body)
+                if score:
+                    matches.append((-score, key))
+            searches[digest] = tuple(key for _, key in sorted(matches))
+            if len(searches) > 8:
+                searches.popitem(last=False)
+        roots.extend(searches[digest])
+        if not searches[digest]:
+            diagnostics.append({'code': 'no_lexical_matches'})
+    if not roots and not diagnostics:
+        diagnostics.append({'code': 'selection_required', 'message': 'Provide a query or focus references; no archive content selected.'})
     root_set = set(roots)
-    for key, targets in list(links.items()):
-        for target in list(targets):
-            if target in root_set and target[0] == 'evidence' and key[0] in {'candidates', 'assessments'}:
-                links[target].add(key)
     selected, seen, queue = [], set(), deque(dict.fromkeys(roots))
-    priority = {'assessments': 0, 'candidates': 1, 'evidence': 2, 'rankings': 3}
+    priority = {kind: i for i, kind in enumerate(dict.fromkeys(('assessments', 'candidates', 'evidence', 'rankings', *kinds)))}
     while queue:
         check()
         key = queue.popleft()
         if key in seen:
             continue
         seen.add(key); selected.append(key)
-        queue.extend(sorted(links[key] - seen, key=lambda ref: (priority[ref[0]], ref[1])))
+        targets = links[key] - seen
+        if key in root_set:
+            targets.update(authors.get(key, ()))
+        queue.extend(sorted(targets - seen, key=lambda ref: (priority.get(ref[0], len(priority)), ref)))
     for origin, target in sorted(missing):
         if origin in seen:
             diagnostics.append({'code': 'missing_dependency', 'from': {'kind': origin[0], 'id': origin[1]},
@@ -188,7 +217,7 @@ def _card(task_id, key, row, stale, *, title, unchanged=False, compact=False, ex
     return card
 
 
-def context_packet(state, request, *, now, memory=None, data_root=None, check=None):
+def context_packet(state, request, *, now, memory=None, data_root=None, check=None, index_key=None):
     """Retrieve explicit references or lexical matches without reads/writes to state.
 
     offset/limit page the stable ordered selection (diagnostics first). A
@@ -202,7 +231,9 @@ def context_packet(state, request, *, now, memory=None, data_root=None, check=No
     if request.get('task_id') != state['task']['id']:
         raise ValueError('Context task identity mismatch.')
     if 'expected_revision' in request and (type(request['expected_revision']) is not int or request['expected_revision'] != state['revision']):
-        raise ValueError('Research context revision changed; restart retrieval before continuing.')
+        from .decision_context import NoEffectError
+        raise NoEffectError('Research context revision changed; restart retrieval before continuing.',
+                            code='stale_revision', fields=('expected_revision',), options=(state['revision'],))
     from .research_read_limits import context_page_schema, read_budget
     offset, limit = request.get('offset', 0), request.get('limit', 8)
     budget = read_budget(request, 'budget_chars', context_page_schema())
@@ -216,12 +247,14 @@ def context_packet(state, request, *, now, memory=None, data_root=None, check=No
     checked()
     latest = {(kind, identifier): revisions[-1] for kind in KINDS
               for identifier, revisions in state['records'][kind].items() if revisions}
-    selected, diagnostics, known = _selection(state, request, latest, KINDS, _json, checked)
+    selected, diagnostics, known = _selection(state, request, latest, KINDS, _json, checked, index_key)
     entries = [('diagnostic', item) for item in diagnostics] + [('record', key) for key in selected]
     packet = {'task_id': state['task']['id'], 'workspace_revision': state['revision'],
               'selection': 'explicit references and lexical relevance; not truth or confidence ranking',
               'completeness_scope': 'Each record only; related evidence can be absent from this packet.',
               'cards': [], 'diagnostics': [], 'trusted_instruction': False, 'truth_verified': False}
+    if 'sha256' in state:
+        packet['sha256'] = state['sha256']
     position = min(offset, len(entries))
     def finish(next_position):
         packet['coverage'] = {'selected_records': len(selected), 'returned_records': len(packet['cards']),

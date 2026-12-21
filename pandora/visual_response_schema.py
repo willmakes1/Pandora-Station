@@ -89,7 +89,7 @@ def _nonnull(schema):
     return kept[0] if len(kept) == 1 else {'anyOf': kept}
 
 
-def build_response_schema(base_schema, reference_catalog):
+def build_response_schema(base_schema, reference_catalog, *, allow_preview=False):
     """Constrain structure and known public references without choosing an action.
 
     Empty action sequences remain available for recall, belief updates, outcome
@@ -184,4 +184,9 @@ def build_response_schema(base_schema, reference_catalog):
         branches.append(branch(dict(memory_fields, outcome_review=_ref('outcome_review_value')), ('outcome_review',)))
     if 'next_reasoning' in fields:
         branches.append(branch(dict(memory_fields, next_reasoning={'const': 'deep'}), ('next_reasoning',)))
+    if allow_preview:
+        hypothetical = {'actions': _ref('no_actions'), 'preview': _ref('actions'),
+                        'notes': _ref('notes'), 'reason': _ref('reason')}
+        branches.append({'type': 'object', 'properties': hypothetical,
+                         'required': list(hypothetical), 'additionalProperties': False})
     return {'$defs': definitions, 'anyOf': branches}

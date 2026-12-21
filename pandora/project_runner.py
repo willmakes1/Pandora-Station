@@ -278,8 +278,10 @@ def runtime_commands(config):
         return [[executable, '-S', '/work', '-B', '/runtime/build', '-DCMAKE_BUILD_TYPE=Debug'],
                 [executable, '--build', '/runtime/build', '--parallel', '2']], ['/runtime/build/' + config['entry'], *args]
     if runtime == 'editor':
+        # Keep workspace trust prompts for project-authored tasks. Neither the
+        # host home nor an existing user extension installation is inherited.
         return [], [executable, '--bind-addr', '127.0.0.1:8765', '--auth', 'none', '--disable-telemetry',
-                    '--disable-update-check', '--disable-workspace-trust', '--extensions-dir', '/runtime/extensions',
+                    '--disable-update-check', '--extensions-dir', '/runtime/extensions',
                     '--user-data-dir', '/runtime/editor', '/work']
     if runtime == 'web':
         return [], None

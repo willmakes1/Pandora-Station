@@ -74,6 +74,15 @@ def candidate_page(state, request, *, now, memory=None, data_root=None, check=No
     budget = read_budget(request, 'budget_chars', record_page_schema())
     offset, limit = request.get('offset', 0), request.get('limit', 20)
     selected = _page(sorted(state['records']['candidates']), offset, limit)
+    decisions = {}
+    visible = set(selected['rows'])
+    from .research_observations import assessment_pins
+    pins = assessment_pins(state, visible)
+    for key, versions in state['records'].get('assessments', {}).items():
+        decision = versions[-1]['payload']
+        candidate = decision.get('candidate_id')
+        if candidate in visible and decision.get('status') != 'superseded':
+            decisions.setdefault(candidate, {})[key] = decision.get('status')
     result = dict(_receipt(state), workspace_revision=state['revision'], kind='candidates',
                   view='source', projection='source_linked_columns', offset=offset, limit=limit,
                   total=selected['total'], rows=[], sources={}, columns=columns,
@@ -121,8 +130,15 @@ def candidate_page(state, request, *, now, memory=None, data_root=None, check=No
                'stale_reasons': _freshness(state, record, now, memory=memory, data_root=data_root),
                'values': {}, 'projection_missing': [], 'source_status': source_status}
         source_stale = _freshness(state, source, now, memory=memory, data_root=data_root) if source else []
+        current = decisions.get(identifier, {})
+        if current:
+            row['assessment_ids'] = sorted(current)[:8]
+            row['assessment_pin'] = pins[identifier]
+            if len(current) > 8:
+                row['other_assessments'] = len(current) - 8
         row['review_state'] = candidate_review_state(value, source_status=source_status,
-                                                     stale_reasons=row['stale_reasons'] + source_stale)
+                                                     stale_reasons=row['stale_reasons'] + source_stale,
+                                                     assessed=len(current) == 1 and 'assessed' in current.values())
         field_states = {}
         if source_key:
             row['source'] = {'ref': source_key, 'pointer': locator}

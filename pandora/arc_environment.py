@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 from collections import deque
+from contextlib import suppress
 from copy import deepcopy
 import json
 import os
@@ -46,6 +47,19 @@ def _with_observation_epoch(state):
     return state
 
 
+def _finish_worker(process):
+    """An exited worker can leave a buffered Windows pipe that fails on close."""
+    if process.poll() is None:
+        with suppress(OSError):
+            process.kill()
+        with suppress(OSError, subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+    for pipe in (process.stdin, process.stdout, process.stderr):
+        if pipe:
+            with suppress(OSError, ValueError):
+                pipe.close()
+
+
 class _Transport:
     def __init__(self):
         from .workspace_backend import configured_local_operator_argv
@@ -63,7 +77,8 @@ class _Transport:
             for line in self.process.stderr:
                 self.stderr.append(line[-500:])
         threading.Thread(target=reader,daemon=True).start()
-        threading.Thread(target=errors,daemon=True).start()
+        self._errors = threading.Thread(target=errors,daemon=True)
+        self._errors.start()
 
     def call(self,request):
         with self.lock:
@@ -71,7 +86,8 @@ class _Transport:
                 self.process.stdin.write(json.dumps(request,separators=(',',':'))+'\n');self.process.stdin.flush()
                 line = self.replies.get(timeout=60)
                 if line is None:
-                    raise RuntimeError('ARC worker ended: '+''.join(self.stderr)[-1200:])
+                    self._errors.join(timeout=1)
+                    raise RuntimeError('ARC worker ended: '+''.join(self.stderr.copy())[-1200:])
                 result = json.loads(line)
             except (OSError,queue.Empty,ValueError) as exc:
                 self.process.kill()
@@ -89,18 +105,33 @@ class _Transport:
             try:
                 self.call({'op':'close'});self.process.wait(timeout=5)
             except Exception:
-                self.process.kill()
-        for pipe in (self.process.stdin,self.process.stdout,self.process.stderr):
-            if pipe:
-                pipe.close()
+                pass
+        _finish_worker(self.process)
 
 
 def catalog():
-    transport = _Transport()
     try:
-        return transport.call({'op':'catalog'})
-    finally:
-        transport.close()
+        transport = _Transport()
+        try:
+            games = transport.call({'op':'catalog'})
+            if not games:
+                raise RuntimeError('Empty game catalog.')
+            return games
+        finally:
+            transport.close()
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise RuntimeError('Offline ARC unavailable in this workspace. Check the VM and run '
+                           'python scripts/setup_arc_environment.py to repair ARC. ' + str(exc)) from exc
+
+
+def checked_catalog(environment_ids=()):
+    """Check the actual profile VM before starting a scored attempt or loading a model."""
+    games = catalog()
+    available = {game['game_id'] for game in games}
+    available.update(game['base_id'] for game in games if game.get('base_id'))
+    if set(environment_ids) - available:
+        raise ValueError('Selected ARC game is unavailable in this workspace. Refresh the game list and select again.')
+    return games
 
 
 class ArcEnvironment:

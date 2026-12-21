@@ -59,7 +59,7 @@ class MemoryPanel(QWidget):
     settings_requested = pyqtSignal(str, bool)
     imported_memory_requested = pyqtSignal(dict)
 
-    def __init__(self, defaults, parent=None, *, external_settings=False):
+    def __init__(self, defaults, parent=None, *, external_settings=False, updates_button=None):
         super().__init__(parent)
         self._external_settings = external_settings
         self._records = []
@@ -171,6 +171,8 @@ class MemoryPanel(QWidget):
         self.new_session = self._button("New conversation", "new_session")
         for button in (self.view_session, self.resume_session, self.new_session):
             sessions.addWidget(button)
+        if updates_button is not None:
+            sessions.addWidget(updates_button)
         content.addLayout(sessions)
         search = QHBoxLayout()
         self.search = QLineEdit()

@@ -116,11 +116,19 @@ class ImprovementDialog(QDialog):
         self.retire.setToolTip('Retain history but remove this method from ordinary lesson search. No files or project memory are deleted.')
         ll.addWidget(self.retire); self.tabs.addTab(lessons, 'Lessons')
         from .performance_ui import PerformancePanel
-        self.tabs.addTab(PerformancePanel(self), 'Timing')
+        self.timing = PerformancePanel(self, memory=memory, directory=getattr(memory, '_owned_data_root', None))
+        index = self.tabs.addTab(self.timing, 'Timing')
+        self.tabs.setTabToolTip(index, 'Harness performance by task, generation phase, tool and check.')
         self.status = QLabel(); self.status.setWordWrap(True); self.status.setTextFormat(Qt.TextFormat.PlainText); layout.addWidget(self.status)
         close = QPushButton('Close'); close.clicked.connect(self.close); layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
         self.loaded.connect(self._loaded); self.lesson_loaded.connect(self._lesson_loaded)
+        self.tabs.currentChanged.connect(self._show_controls)
         self._buttons(); self.refresh()
+
+    def _show_controls(self, *_):
+        show = self.tabs.currentWidget() is not self.timing
+        for widget in (self.learn, self.mode, self.raw, self.refresh_button, self.summary, self.status):
+            widget.setVisible(show)
 
     def _settings(self):
         return dict(self.settings_source() if callable(self.settings_source) else self.settings_source)

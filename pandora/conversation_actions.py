@@ -105,7 +105,7 @@ class ConversationActions:
             return callback()
         return self.ui_call(guarded, cancel)
 
-    def record_protocol_failure(self, reason, cancel):
+    def record_protocol_failure(self, reason, cancel, *, rejected_selection=None):
         """Persist bounded failure evidence; never a tool or executable plan."""
         if not isinstance(reason, str): raise ValueError('Protocol failure must be text.')
         self.deadline = None
@@ -122,7 +122,8 @@ class ConversationActions:
                     run_token=activity['run_token'], status='failed', reason=reason,
                     result={'conversation_rejection': {'reason': reason, 'output_excerpt': '',
                         'truncated': False, 'provenance': 'assistant_generated_untrusted_diagnostic',
-                        'executed': False}})
+                        'executed': False, **({'rejected_selection': dict(rejected_selection)}
+                                             if rejected_selection else {})}})
         finally:
             try: growth = max(0, self.controller.idle._memory_size() - before_size)
             except (ValueError, RuntimeError, OSError):

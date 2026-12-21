@@ -80,6 +80,7 @@ scalar/array/object schema; nested or conflicting bindings stay JSON. No field
 is inferred from the task prompt, previous runs or project data.
 """
     from .workspace_registry import operation_schema
+    from .harness_bindings import payload_input_schema
     grouped, whole_object, schemas = {}, False, {}
     for node in (graph or {}).get('nodes', []):
         if node.get('kind') != 'operation':
@@ -100,7 +101,7 @@ is inferred from the task prompt, previous runs or project data.
                 whole_object = True
                 continue
             parts = [part.replace('~1', '/').replace('~0', '~') for part in pointer[1:].split('/')]
-            rule = deepcopy(properties.get(field, {}))
+            rule = deepcopy(properties.get(field, payload_input_schema(field)))
             encoding = binding.get('encoding', 'value')
             default = _default(rule, parameters, field, encoding)
             if encoding == 'json':

@@ -7,11 +7,12 @@ import threading
 import time
 import re
 import uuid
+from contextlib import nullcontext
 from itertools import count
 
 from .conversation_actions import ConversationActions, ConversationActionCancelled
 from .conversation_tools import (ConversationToolStream, ConversationToolError, ConversationContextError, DuplicateToolCallError, ToolCallBudget,
-                                 tool_instruction, tool_result_message, conversation_policy, conversation_action_names)
+                                 tool_instruction, tool_result_message, chat_result_limit, conversation_policy, conversation_action_names)
 from .generation_recovery import (IncompleteToolGeneration, GenerationRecovery, SOURCE_OPERATIONS,
                                   persist_generation_draft, recovery_message, partial_fields)
 from .user_updates_controller import UserUpdatePending, append_user_updates
@@ -50,14 +51,46 @@ class ConversationControllerMixin:
                 and callable(getattr(client, name + '_fast', None)))
         return getattr(client, name + '_fast' if fast else name), bool(fast)
 
-    def _conversation_generation_stream(self, client, stream, epoch, phase, *, action=None, operation=None):
+    def _conversation_generation_stream(self, client, stream, epoch, phase, *, action=None, operation=None,
+                                        decision_review=False, routine_route=False, payload_mode=None,
+                                        argument_recovery=False):
+        from .conversation import LocalServiceError, route_repair_notice
         from .generation_diagnostics import bind_progress
-        def progress(snapshot):
+        def publish(kind, **values):
             emit = getattr(self, 'emit', None)
             if callable(emit) and epoch == self.chat_epoch and not getattr(self, '_closed', False):
-                emit('generation_progress', epoch=epoch, progress=snapshot)
-        with bind_progress(client, progress, phase=phase, action=action, operation=operation):
-            yield from stream
+                emit(kind, epoch=epoch, **values)
+        def progress(snapshot):
+            publish('generation_progress', progress=snapshot)
+        correcting = False
+        def correction_notice():
+            nonlocal correcting
+            correcting = True
+            publish('work_status', status={'state': 'retrying', 'summary': 'Model selection rejected. Retrying once.',
+                                            'next_step': 'Waiting for a valid action before running this step.'})
+        notice = route_repair_notice(correction_notice) if phase == 'route' else nullcontext()
+        try:
+            with notice, bind_progress(client, progress, phase=phase, action=action, operation=operation):
+                if decision_review:
+                    client.generation_progress_context['decision_review'] = True
+                if phase == 'arguments' and argument_recovery:
+                    client.generation_progress_context['argument_recovery'] = True
+                if phase == 'route' and routine_route and not decision_review:
+                    client.generation_progress_context['routine_route'] = True
+                if payload_mode:
+                    client.generation_progress_context['payload_mode'] = payload_mode
+                if phase == 'route':
+                    for chunk in stream:
+                        if correcting and chunk:
+                            publish('work_status', status={'state': 'working', 'summary': 'Action selected. Continuing.'})
+                        yield chunk
+                else:
+                    yield from stream
+        except LocalServiceError as exc:
+            if phase == 'route' and exc.failure_kind == 'response_format':
+                exc.route_selection_failed = True
+                exc.route_correction_attempted = correcting
+            raise
         if phase in {'route', 'arguments'}:
             boundary = getattr(self, 'conversation_user_update_boundary', None)
             if boundary is not None:
@@ -136,12 +169,14 @@ class ConversationControllerMixin:
         except GeneratorExit:
             raise
         except Exception:
-            status.stop('The request stopped because of an error. See Activity and the chat error for details.')
+            if not status.terminal:
+                status.stop('The request stopped because of an error. See Activity and the chat error for details.')
             raise
         finally:
             status.finish(cancelled=not ended or cancel.is_set())
 
     def _stream_conversation_with_limits(self, client, settings, messages, cancel, epoch, controls, *, turn_context=None, work_status=None):
+        from .conversation import LocalServiceError
         if work_status is None:
             from .conversation_status import ConversationWorkStatus
             work_status = ConversationWorkStatus(lambda payload: None)
@@ -207,6 +242,8 @@ class ConversationControllerMixin:
         from .plan_comparison import PlanProgressTracker, attach_plan_progress
         plan_progress = PlanProgressTracker(dispatcher.memory)
         plan_progress.seed_messages(messages, cancel=cancel)
+        from .project_decision import TurnExperience
+        turn_experience = TurnExperience()
         observations = []
         duplicate_recoveries = set()
         from .tool_recovery import RecoveryChoiceTracker
@@ -270,15 +307,23 @@ class ConversationControllerMixin:
                         next_step='Check memory and the saved task status in Kanban before continuing.', action='kanban')
                     yield 'I could not open this project for reliable continuation: ' + str(exc)[:300]
                     return
+        # Capture only the identity of saved, focused work before the selector
+        # starts. A failed turn can never adopt a task focused during inference.
+        recovery_focus = None
+        if not resumed and settings.get('reflection_enabled') and not settings.get('operator_activity_hold'):
+            from .conversation_status import SelectionRecovery
+            recovery_focus = SelectionRecovery.capture(dispatcher.memory, epoch, request, work_status.task_id)
         inspection_failure = None
         context_checkpoint = None
         def absorb_updates():
+            nonlocal turn_experience
             nonlocal messages, working, request, actions, project_image_binding, force_reply, terminal_report
             nonlocal guide, guide_call, proposal_call, design
             target = getattr(self, '_chat_user_update_target', None)
             updates = self.take_user_updates(target) if target else []
             if not updates:
                 return False
+            turn_experience = TurnExperience()
             messages = append_user_updates(messages, updates)
             working = append_user_updates(working, updates)
             request = current_request(messages)
@@ -310,19 +355,35 @@ class ConversationControllerMixin:
                     call, guide_call = guide_call, None
                 else:
                     available = ['mini_task'] if design and budget.max_calls is not None and turn >= 3 else actions
+                    turn_review = turn_experience.packet()
                     choice = self._stream_conversation_choice(client, settings, working, cancel,
                         epoch, available if budget.remaining and not force_reply else [],
                         terminal_report=workspace_progress.unresolved_report() or terminal_report or inspection_failure,
                         project_image_binding=project_image_binding,
+                        **({'turn_review': turn_review} if turn_review else {}),
                         **({'completion': completion} if completion is not None else {}))
                     call = yield from with_verified_prefix(choice, reply_prefix)
             except UserUpdatePending:
                 continue
+            except LocalServiceError as exc:
+                if getattr(exc, 'route_selection_failed', False) and not cancel.is_set():
+                    # Retry eligibility is established by the dispatcher, never
+                    # inferred from the model's prose or from an empty log.
+                    exc.retry_before_dispatch = turn == 0 and not resumed
+                    exc.retry_task_id = work_status.task_id
+                    if exc.retry_before_dispatch:
+                        exc.recovery_focus = recovery_focus
+                    diagnostic = getattr(exc, 'response_validation', None)
+                    work_status.route_failed(first=turn == 0,
+                                             validator=diagnostic.get('validator') if isinstance(diagnostic, dict) else '',
+                                             corrected=getattr(exc, 'route_correction_attempted', False))
+                raise
             except SelectionReconsideration as exc:
                 if cancel.is_set() or epoch != self.chat_epoch or getattr(self, '_closed', False): return
                 metrics = getattr(client, 'last_metrics', None)
                 if isinstance(metrics, dict):
-                    metrics['agent_selection_reconsidered'] = {'action':exc.action,'operation':exc.operation,'reason':exc.reason}
+                    metrics['agent_selection_reconsidered'] = {'action':exc.action,'operation':exc.operation,'reason':exc.reason,
+                        **({'payload_mode': exc.payload_mode} if exc.payload_mode is not None else {})}
                 if not reconsiderations.accept(exc, handoff.evidence_revision):
                     work_status.stop('Tool selection repeated without new progress; the task is unfinished.')
                     yield ('I reconsidered the same step without new evidence. No tool ran for those selections; '
@@ -385,7 +446,10 @@ class ConversationControllerMixin:
                 metrics = getattr(client, 'last_metrics', None)
                 if not isinstance(metrics, dict): metrics = {}
                 metrics['agent_tool_error'] = str(exc)[:500]
-                try: dispatcher.record_protocol_failure(str(exc), cancel)
+                target = getattr(exc, 'rejected_selection', None)
+                try:
+                    dispatcher.record_protocol_failure(str(exc), cancel,
+                        **({'rejected_selection': target} if target else {}))
                 except (ValueError, RuntimeError, OSError) as record_error:
                     # Reporting the original rejection must survive unavailable
                     # storage; a failed recording is never claimed as durable.
@@ -473,7 +537,14 @@ class ConversationControllerMixin:
                 if not cancel.is_set() and epoch == self.chat_epoch:
                     yield 'Here it is.' if opened else "I couldn't open that saved image."
                 return
-            plan = dict(call, intent='Fulfill the current conversation request.', appraisal={},
+            # Foreground calls carry no model-authored intent. Label the selected
+            # operation without copying private arguments or inventing a plan.
+            label = call['action']
+            if label == 'mini_task' and call['parameters'].get('operation'):
+                from .operation_routes import PAYLOAD_MODE_ROUTES
+                from .route_pages import workspace_label
+                label = workspace_label(call['parameters'], PAYLOAD_MODE_ROUTES)
+            plan = dict(call, intent='Selected action: ' + label, appraisal={},
                         summary='User-requested local action; outcome pending execution.')
             use_references = False
             if call['action'] == 'generate_image':
@@ -499,17 +570,7 @@ class ConversationControllerMixin:
                     or type(inner.get('exit_code')) is int and inner['exit_code'] != 0)
                 report_execution('failed' if failed else 'complete',
                                  'tool returned failure' if failed else 'tool returned; verification is separate')
-                # Own inspection already pages to 5500 characters. A second
-                # 2200-character cut discarded source without a usable next page.
-                vm_read = (call['action'] == 'mini_task' and call['parameters'].get('operation') in
-                           {'audit_project', 'browser_test', 'geometry_check', 'verify_project', 'list', 'read', 'read_lines', 'blender_help', 'blender_api', 'cad_help', 'cad_api', 'inspect_artifact', 'list_artifacts',
-                            'review_artifact', 'web_search', 'read_web', 'execute_code', 'replace_lines_and_run',
-                            'run_python', 'run_blender', 'research', 'market_research'})
-                vm_read |= call['action']=='mini_task' and str(call['parameters'].get('operation','')).startswith('design_')
-                from .limits_policy import limit_value
-                result_key = ('workspace_result_chars' if vm_read else 'tool_result_chars' if reading is not None or call['action'] == 'read_skill'
-                    or call['action']=='compare_plan' or call['action']=='code_assist' and call['parameters'].get('operation')=='compare' else 'chat_feedback_chars')
-                evidence = tool_result_message(call, result, max_chars=limit_value(result_key) or 0,
+                evidence = tool_result_message(call, result, max_chars=chat_result_limit(call),
                                                previous_messages=working)
                 if (failed and call['action'] == 'mini_task' and inner.get('execution_started') is True
                         and dispatcher.engine.policy.allow_learning):
@@ -535,7 +596,8 @@ class ConversationControllerMixin:
                 from .skill_sandbox import SkillCompileError
                 failure_kind = ('skill_compile_failed' if isinstance(exc, SkillCompileError)
                                 and call['action'] in {'update_skill', 'adopt_skill'} else None)
-                evidence = tool_result_message(call, error=str(exc), failure_kind=failure_kind, max_chars=2200)
+                evidence = tool_result_message(call, error=str(exc), failure_kind=failure_kind,
+                                               max_chars=chat_result_limit(call, error=True))
                 if call['action'] == 'export_draft':
                     # Match idle/workflow fail-fast behavior. A filesystem error
                     # does not authorize creating a substitute draft or file.
@@ -563,6 +625,7 @@ class ConversationControllerMixin:
                        else question['text'])
                 return
             reconsiderations.observe(evidence.get('_tool_receipt'), result)
+            turn_experience.observe(call, result)
             work_status.observed(call, result)
             evidence = attach_plan_progress(evidence, plan_progress.observe(call, result, cancel=cancel))
             evidence = attach_workspace_progress(evidence, workspace_progress)
@@ -671,7 +734,7 @@ class ConversationControllerMixin:
                                 'Give a concise [reply] using the results; do not call another tool.'})
 
     def _stream_conversation_choice(self, client, settings, messages, cancel, epoch, actions, *, terminal_report=None, completion=None,
-                                    project_image_binding=None):
+                                    project_image_binding=None, turn_review=None):
         """Model-selected routing when supported; compatible one-pass fallback.
 
         Stop as soon as one complete, validated tool object arrives. Waiting for
@@ -684,6 +747,7 @@ class ConversationControllerMixin:
         if all(callable(getattr(type(client), name, None)) for name in ('stream_route', 'stream_tool', 'stream_reply')):
             return (yield from self._stream_routed_choice(client, settings, messages, cancel, epoch, actions,
                                                         terminal_report=terminal_report, completion=completion,
+                                                        **({'turn_review': turn_review} if turn_review else {}),
                                                         project_image_binding=project_image_binding))
         from .conversation_tools import reply_context
         working = reply_context(messages) if not actions else messages
@@ -697,6 +761,8 @@ class ConversationControllerMixin:
                 working.insert(0, {'role': 'system', 'content': note})
         if completion is not None:
             working = [{'role': 'system', 'content': completion.note()}, *working]
+        if turn_review:
+            working = [{'role': 'system', 'content': 'Observed tool feedback ' + json.dumps(turn_review)}, *working]
         for attempt in range(2):
             parser, emitted = ConversationToolStream(actions), False
             method = client.stream_chat
@@ -753,9 +819,11 @@ class ConversationControllerMixin:
                     'Do not append a reply to a tool call or claim an unexecuted action succeeded.'}]
 
     def _stream_routed_choice(self, client, settings, messages, cancel, epoch, actions, *, terminal_report=None, completion=None,
-                              project_image_binding=None):
+                              project_image_binding=None, turn_review=None):
         from .conversation_router import routing_messages, validate_route, scoped_routing_for_model
-        from .operation_routes import route_choices, resolve_route, validate_operation_binding, PAYLOAD_MODE_ROUTES
+        from .operation_routes import route_choices, resolve_route, validate_operation_binding, PAYLOAD_MODE_ROUTES, MORE_TOOLS
+        from .routing_effort import routine_selection
+        from .route_pages import conversation_page
         from .conversation import bounded_messages, conversation_budget, LocalServiceError
         from .project_image_request import scoped_actions, routing_note
         actions = scoped_actions(actions, project_image_binding)
@@ -765,6 +833,7 @@ class ConversationControllerMixin:
         scope_policy = scoped_routing_for_model(client, settings)
         operation_choices = getattr(client, 'supports_operation_routes', False) is True
         payload_modes = operation_choices and getattr(client, 'supports_payload_mode_routes', False) is True
+        paged = payload_modes and getattr(client, 'supports_route_pages', False) is True
         operation = None
         payload_mode = None
         stage_metrics = {'agent_route_seconds': 0., 'agent_argument_seconds': 0.,
@@ -774,14 +843,35 @@ class ConversationControllerMixin:
         # One small canonical checkpoint per selection, reused for its argument
         # pass. The model authors its milestone; the host supplies no task plan.
         project_note = ''
+        checkpoint = None
+        decision_review = False
         if completion is not None:
             from .project_brief import conversation_context, PROJECT_ITERATION_GUIDE
             checkpoint = conversation_context(getattr(self, 'memory', None), completion.request,
                                                task_id=getattr(completion, 'task_id', ''))
             if checkpoint:
-                project_note = '\n' + PROJECT_ITERATION_GUIDE + '\nSaved task checkpoint: ' + json.dumps(checkpoint, ensure_ascii=False)
+                from .project_decision import needs_review
+                from .working_record import brief_for_model
+                decision_review = needs_review({'project_brief': checkpoint})
+                shown = brief_for_model(checkpoint)
+                project_note = '\n' + PROJECT_ITERATION_GUIDE + '\nSaved task checkpoint: ' + json.dumps(shown, ensure_ascii=False)
+        if turn_review and not decision_review:
+            project_note += '\nObserved tool feedback ' + json.dumps(turn_review)
+            decision_review = True
         def build_routing_messages(rows, available, **kwargs):
-            note = (completion.note() if completion is not None else '') + routing_note(project_image_binding) + project_note
+            task_note = project_note
+            if kwargs.get('route_page') is not None and checkpoint:
+                # Only replace the host's update hint. Keep the stored task and
+                # all user-authored fields byte-for-byte intact.
+                hint = ('Save the milestone and next step by current revision before substantial work. '
+                        'Update after a check or change of direction.')
+                if 'vm_harness_save_task' in kwargs['route_page'].choices:
+                    hint = 'vm_harness_save_task: ' + hint
+                task_note = ('\nPrefer direct methods. For missing inputs, discover by output and plan backward. '
+                             'Verify results and revise. Saved task checkpoint: ' +
+                             json.dumps(dict(shown, update=hint), ensure_ascii=False))
+            note = ((completion.note() if completion is not None else '')
+                    + routing_note(project_image_binding, selection=kwargs.get('route_page') is not None) + task_note)
             try:
                 built = routing_messages(rows, available, max_chars=routing_budget['max_chars']-len(note),
                                          max_turns=routing_budget['max_turns'],
@@ -802,23 +892,38 @@ class ConversationControllerMixin:
                                              include_images=bool({'show_image', 'remove_artifact'}.intersection(actions)))
                            if getattr(self, 'memory', None) is not None else None)
                 route_actions = available_route_actions(actions, catalog)
-                visible_choices = route_choices(route_actions, payload_modes=payload_modes) if operation_choices else route_actions
+                all_choices = route_choices(route_actions, payload_modes=payload_modes) if operation_choices else route_actions
                 started = time.perf_counter()
-                stream = self._conversation_generation_stream(client, client.stream_route(settings['agent_model'],
-                    build_routing_messages(messages, route_actions, catalog=catalog,
-                                           scoped_prohibitions=scope_policy,
-                                           operation_choices=operation_choices, payload_modes=payload_modes), cancel, visible_choices), epoch, 'route')
-                chunks = []
-                try:
-                    for chunk in stream:
-                        if cancel.is_set() or epoch != self.chat_epoch: return None
-                        chunks.append(chunk)
-                finally:
-                    close = getattr(stream, 'close', None)
-                    if close: close()
+                routine = routine_selection(messages, decision_review=decision_review or bool(terminal_report)
+                                            or bool(project_image_binding))
+                for expanded in (False, True):
+                    if cancel.is_set() or epoch != self.chat_epoch: return None
+                    page = (conversation_page(all_choices, route_actions, messages, checkpoint, expanded=expanded,
+                                              image_binding=project_image_binding) if paged else None)
+                    visible_choices = page.choices if page else all_choices
+                    prompt = build_routing_messages(messages, route_actions, catalog=catalog,
+                        scoped_prohibitions=scope_policy, operation_choices=operation_choices,
+                        payload_modes=payload_modes, route_page=page)
+                    stream = self._conversation_generation_stream(client, client.stream_route(
+                        settings['agent_model'], prompt, cancel, visible_choices), epoch, 'route',
+                        routine_route=routine and not expanded, decision_review=decision_review)
+                    chunks = []
+                    try:
+                        for chunk in stream:
+                            if cancel.is_set() or epoch != self.chat_epoch: return None
+                            chunks.append(chunk)
+                    finally:
+                        close = getattr(stream, 'close', None)
+                        if close: close()
+                    if cancel.is_set() or epoch != self.chat_epoch: return None
+                    try:
+                        selected = validate_route(''.join(chunks), visible_choices)
+                    except ValueError as exc: raise ConversationToolError(str(exc)) from exc
+                    if selected != MORE_TOOLS:
+                        break
+                    stage_metrics['agent_route_expanded'] = True
                 stage_metrics['agent_route_seconds'] = time.perf_counter() - started
                 try:
-                    selected = validate_route(''.join(chunks), visible_choices)
                     stage_metrics['agent_selected_route'] = selected
                     if operation_choices:
                         payload_mode = PAYLOAD_MODE_ROUTES.get(selected, (None, None))[1]
@@ -871,6 +976,7 @@ class ConversationControllerMixin:
             from .creator_mission import creator_mission
             creator = creator_mission(settings) if selected == 'write_draft' else None
             argument_error = None
+            correcting_arguments = False
             allow_reconsider = getattr(client, 'supports_tool_reconsideration', False) is True
             from .tool_reconsideration import SelectionReconsideration
             started = time.perf_counter()
@@ -891,7 +997,9 @@ class ConversationControllerMixin:
                                                 **({'operation':operation} if operation is not None else {}),
                                                 **({'payload_mode':payload_mode} if payload_mode is not None else {}),
                                                 **({'allow_reconsider':True} if allow_reconsider else {})),
-                        epoch, 'arguments', action=selected, operation=operation)
+                        epoch, 'arguments', action=selected, operation=operation, payload_mode=payload_mode,
+                        decision_review=decision_review or bool(argument_error),
+                        argument_recovery=correcting_arguments)
                     argument_chunks = []
                     try:
                         try:
@@ -924,21 +1032,21 @@ class ConversationControllerMixin:
                                 # yielding tool bytes. Use the same bounded correction as
                                 # parser rejection; never replay rejected content or relax
                                 # the selected action, operation, schema or reference checks.
-                                from .generation_diagnostics import validation_summary
-                                detail = validation_summary(getattr(exc, 'response_validation', None), {})
-                                raise ConversationToolError(
-                                    'Provider rejected the tool arguments; no action was emitted. Validation: '
-                                    + json.dumps(detail, separators=(',', ':'))) from exc
+                                from .generation_diagnostics import argument_rejection
+                                failure = ConversationToolError(argument_rejection(exc))
+                                failure.rejected_selection = getattr(exc, 'rejected_selection', None)
+                                raise failure from exc
                             raise
                         finally:
                             close = getattr(stream, 'close', None)
                             if close: close()
                     except SelectionReconsideration as exc:
-                        raise exc.bind(selected, operation)
+                        raise exc.bind(selected, operation, payload_mode=payload_mode)
                     except IncompleteToolGeneration:
                         raise
                     except ConversationToolError as exc:
                         if attempt or cancel.is_set(): raise
+                        correcting_arguments = bool(getattr(exc, 'rejected_selection', None))
                         argument_error = str(exc)
             finally:
                 stage_metrics['agent_argument_seconds'] = time.perf_counter() - started

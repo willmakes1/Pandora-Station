@@ -29,6 +29,8 @@ def explicit_source_read(call, result=None):
             payload = None
     if isinstance(payload, dict) and payload.get('mode') in {'read', 'context'}:
         return True
+    if isinstance(payload, dict):
+        return False
     # Older saved observation wrappers contain the receipt, not the request.
     # Only recognize explicit read receipts, never raw fetch/capture results.
     value = result.get('result', result) if isinstance(result, dict) else {}
@@ -37,7 +39,10 @@ def explicit_source_read(call, result=None):
     for research in (value.get('research'), value.get('result'), value):
         if isinstance(research, dict) and (
                 'content_offset' in research and 'record_revision' in research
-                or 'cards' in research and 'coverage' in research and 'workspace_revision' in research):
+                or 'cards' in research and 'coverage' in research and 'workspace_revision' in research
+                or {'workspace_revision', 'kind', 'rows', 'total', 'offset', 'returned_count'} <= research.keys()
+                or research.get('record_kind') == 'analyses' and 'record_revision' in research
+                and 'read_request' in research and 'stale_reasons' in research):
             return True
     return False
 
@@ -142,7 +147,29 @@ def compact_saved_observations(value):
         return rows if any(a is not b for a, b in zip(rows, value)) else value
     if not isinstance(value, dict):
         return value
+    # A paused decision can already contain an older tool presentation. Only
+    # translate a bound project envelope, never ordinary user JSON or output.
+    outcome = value.get('activity_outcome')
+    if (isinstance(outcome, dict) and outcome.get('scope') == 'isolated_vm_project'
+            and outcome.get('operation') == 'project' and outcome.get('correctness_verified') is False
+            and isinstance(outcome.get('run'), dict) and 'startup_notice' in outcome['run']):
+        from .project_preflight import project_result_for_prompt
+        value = dict(value, activity_outcome=project_result_for_prompt(outcome))
     stored = value.get('result')
+    if (value.get('type') == 'untrusted_tool_result' and value.get('action') == 'mini_task'
+            and value.get('activity_id') and isinstance(stored, dict)
+            and stored.get('activity_id') == value['activity_id']):
+        outcome, receipt = value.get('outcome'), stored.get('result')
+        if (isinstance(outcome, dict) and isinstance(receipt, dict)
+                and outcome.get('operation') == receipt.get('operation') == 'project'
+                and receipt.get('actor') == 'harley-pc' and receipt.get('execution_scope') == 'isolated_vm_project'
+                and isinstance(receipt.get('result'), dict)):
+            from .project_preflight import project_result_for_prompt
+            data = receipt['result']
+            projected, details = project_result_for_prompt(outcome), project_result_for_prompt(data)
+            if projected != outcome or details != data:
+                value = dict(value, outcome=projected, result=dict(stored, result=dict(receipt, result=details)))
+                stored = value['result']
     if isinstance(stored, dict) and isinstance(stored.get('operation'), str) and value.get('activity_id'):
         call = {'action': 'mini_task', 'parameters': {'operation': stored['operation']}}
         projected = compact_saved_tool_result(call, value, value)

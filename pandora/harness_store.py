@@ -216,27 +216,34 @@ def validate_workflow(value):
                 raise ValueError(f'{nid}: connect both true and false outputs.')
             if node['condition'].get('source') not in index or index[node['condition']['source']]['kind'] != 'operation':
                 raise ValueError(f'{nid}: choose an operation whose saved receipt will be compared.')
+    children = {nid: [] for nid in index}
+    for (source, _), target in outgoing.items():
+        children[source].append(target)
     reachable, stack = set(), [start]
     while stack:
         nid = stack.pop()
         if nid in reachable:
             continue
         reachable.add(nid)
-        stack.extend(target for (source, _), target in outgoing.items() if source == nid)
+        stack.extend(children[nid])
     if reachable != set(index):
         raise ValueError('Disconnected nodes: ' + ', '.join(sorted(set(index) - reachable)))
     for nid, node in index.items():
         sources = {binding['node'] for binding in node.get('bindings', {}).values() if binding['source'] == 'receipt'}
-        if sources:
-            before, pending = set(), [start]
+        if node['kind'] == 'branch':
+            sources.add(node['condition']['source'])
+        # A consumer reachable with its producer removed could execute with no
+        # receipt at all, potentially after other nodes have already written.
+        for producer in sources:
+            visited, pending = {producer}, [start]
             while pending:
                 current = pending.pop()
-                if current == nid or current in before:
+                if current == nid:
+                    raise ValueError(f'{nid}: receipt source {producer} must execute earlier on every path.')
+                if current in visited:
                     continue
-                before.add(current)
-                pending.extend(target for (source, _), target in outgoing.items() if source == current)
-            if sources - before:
-                raise ValueError(f'{nid}: receipt bindings must reference operations that can execute earlier.')
+                visited.add(current)
+                pending.extend(children[current])
     # A cycle must include an explicit checkpoint so the GUI/model regains control.
     visiting, visited = set(), set()
     def cycle(nid):
@@ -419,6 +426,7 @@ class HarnessStoreMixin:
                 if type(restored_from) is not int or restored_from < 1:
                     raise ValueError('Restored revision must be a positive integer.')
                 row['restored_from_revision'] = restored_from
+                row.pop('output_plan', None)
             else:
                 row.pop('restored_from_revision', None)
             _save(conn, 'WorkItem', row); _revision(conn, 'WorkItem', row)
@@ -429,6 +437,34 @@ class HarnessStoreMixin:
                 elif 'status' in fields or not old:
                     release_work(conn, row)
         return deepcopy(row)
+
+    @after_work_change
+    def save_output_plan(self, request, *, source='agent'):
+        """Revise prerequisites on the active card without creating an agenda."""
+        from .memory import _now
+        from .work_eligibility import assert_work_eligible
+        from .output_plan import apply_plan, describe
+        if source not in {'user', 'agent'}:
+            raise ValueError('Invalid plan author.')
+        ident = identifier(request['id'])
+        with self._operation(write=True) as conn:
+            row = _load(conn, 'WorkItem', ident)
+            if not row or request['expected_revision'] != row['revision']:
+                raise ValueError('Task changed. Read its brief before revising the plan.')
+            assert_editable(row, source)
+            if row['status'] != 'in_progress':
+                raise ValueError('Plan only on an active task.')
+            if source == 'agent':
+                assert_work_eligible(self, work_item_id=ident, conn=conn)
+                if not row.get('agenda_id') or row['agenda_id'] != self.current_agenda().get('id'):
+                    raise ValueError('Plan only on the current bound task.')
+            apply_plan(row, request, lambda aid: _load(conn, 'Activity', identifier(aid)))
+            row.update(_authored(row, source, {}))
+            row.update(revision=row['revision'] + 1, updated_at=_now(), source=source, owner_verified=False)
+            row.pop('verification_source', None)
+            _save(conn, 'WorkItem', row)
+            _revision(conn, 'WorkItem', row)
+            return {'task_id': ident, 'revision': row['revision'], 'plan': describe(row)}
 
     def work_brief(self, ident='', *, agenda_id='', compact=False):
         """Read the canonical task brief/checklist without creating work or files."""
@@ -445,7 +481,7 @@ class HarnessStoreMixin:
                     'MATCH(w:WorkItem) WHERE w.payload CONTAINS $agenda RETURN w.payload AS payload', {'agenda': agenda_id})]
                 row = next((item for item in candidates if item.get('agenda_id') == agenda_id
                             and item.get('status') == 'in_progress'), None)
-            if not row or compact and not (row.get('brief') or row.get('checks')):
+            if not row or compact and not (row.get('brief') or row.get('checks') or row.get('output_plan')):
                 return {}
             return projection(row, lambda aid: _load(conn, 'Activity', aid), compact=compact)
 
@@ -499,6 +535,8 @@ class HarnessStoreMixin:
             activity['harness_work_item_id'] = task_id
             activity['harness_agenda_id'] = task.get('agenda_id', '')
             self._save_activity(conn, activity)
+            if task.get('output_plan'):
+                task = _load(conn, 'WorkItem', task_id)
             if activity_id not in task['activity_ids']:
                 task['activity_ids'].append(activity_id)
                 task.update(revision=task['revision'] + 1, updated_at=_now())

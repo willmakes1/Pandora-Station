@@ -17,6 +17,14 @@ from pandora.idle_runtime import IdleCoordinator, _argument_preflight_diagnostic
 from pandora.reflection import ReflectionError
 
 
+def test_rejected_multiple_outputs_prompt_for_single_object():
+    diagnostic = {'category': 'invalid_json', 'syntax_issue': 'extra_data', 'token_kind': 'open_object'}
+    row = {'id': 'failed', 'status': 'failed', 'result': {'planner_rejection': {'response_validation': diagnostic}}}
+    feedback = _plan_rejection_feedback(row)
+    assert 'single object' in feedback['recovery']
+    assert feedback['response_validation'] == diagnostic
+
+
 def argument_error():
     return ArgumentValidationError('Expected a lowercase SHA-256 hash.', validator='project_request',
                                    path='parameters.payload.expected_sha256')
@@ -137,6 +145,35 @@ def test_planning_failure_persists_proof_of_no_execution(recorder):
     assert recorder.row['result']['planner_rejection']['output_excerpt'] == ''
     assert not recorder.runtime_failures
     assert recorder.events[-1]['idle_id'] == 'failed'
+
+
+def test_idle_rejection_scopes_correction_to_same_task_and_exact_tool(recorder):
+    from pandora.routing_effort import rejected_selection, same_rejected_selection
+    from pandora.conversation import LocalServiceError
+    from pandora.generation_diagnostics import private_generation_scope, record_structured_result
+    metadata = dict(phase='idle_agenda_arguments', task_id='a', action='mini_task',
+                    operation='project', payload_mode='save', argument_recovery=True)
+    error = LocalServiceError('Invalid response', failure_kind='response_format')
+    error.response_validation = dict(category='invalid_json', phase='parse',
+                                     protocol_mismatch='empty_public_output')
+    client = SimpleNamespace(last_metrics={}, generation_progress_context=metadata)
+    with private_generation_scope():
+        record_structured_result(client, error=error, schema={})
+    recorder.row['harness_work_item_id'] = 'a'
+    recorder._fail(recorder.activity, recorder.cancel, error, planning_output='')
+    feedback = _plan_rejection_feedback(recorder.row)
+    assert 'Change method' in feedback['recovery']
+    context = dict(last_plan_rejection=feedback)
+    assert same_rejected_selection(context, metadata)
+    for key, value in (('task_id','b'), ('action','read_self'), ('operation','research'),
+                       ('payload_mode','launch')):
+        assert not same_rejected_selection(context, dict(metadata, **{key: value}))
+    assert not same_rejected_selection(dict(context, user_updates=[{}]), metadata)
+    assert not same_rejected_selection({'last_plan_rejection': {'reason': str(metadata)}}, metadata)
+    assert not rejected_selection(dict(metadata, phase='route'), error.response_validation)
+    assert not rejected_selection(metadata, {'category': 'incomplete'})
+    recorder.row['plan'] = {'action': 'mini_task'}
+    assert 'rejected_selection' not in _plan_rejection_feedback(recorder.row)
 
 
 @pytest.mark.parametrize('state', ['accepted', 'other_run', 'completed'])

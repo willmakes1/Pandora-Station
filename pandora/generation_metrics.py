@@ -12,13 +12,14 @@ MAX_BYTES = 512 * 1024
 _LOCK = threading.Lock()
 _LABELS = ('generation_id', 'task_id', 'model', 'provider', 'phase', 'generation_pass',
            'action', 'operation', 'state', 'finish_reason', 'runtime',
-           'agent_argument_field', 'agent_argument_operation', 'generation_finish_reason',
+           'agent_argument_field', 'agent_argument_operation', 'generation_finish_reason', 'agent_route_menu_source',
            'agent_reasoning_budget_scope', 'agent_routine_reasoning_scope', 'agent_reasoning_effort')
 _NUMBERS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_characters',
             'context_capacity', 'prompt_tokens', 'output_tokens', 'tokens_per_second',
             'agent_metadata_seconds', 'agent_first_token_seconds', 'agent_total_seconds',
             'agent_first_server_event_seconds', 'agent_template_seconds', 'agent_submitted_text_characters',
             'agent_schema_text_characters', 'agent_context_capacity', 'agent_requested_reasoning_budget_tokens',
+            'agent_route_choice_count',
             'agent_reasoning_budget_tokens',
             'agent_generation_seconds', 'agent_prompt_eval_seconds', 'agent_prompt_tokens_per_second',
             'agent_reused_prefix_tokens', 'agent_processed_prompt_tokens', 'agent_draft_tokens',

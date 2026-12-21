@@ -59,11 +59,14 @@ def workspace_activity_evidence(activity):
                           'a render, geometry quality or project completion. Inspect/read or run the saved '
                           'source as needed; do not treat a missing UI preview as a failed source write.')
     if 'research' in receipt:
-        receipt['meaning'] = ('Saved task research receipt. Reuse its task_id and current revision; '
+        receipt['meaning'] = ('Historical research receipt. Use the active task binding and current revision; '
                               'stored counts do not prove candidate eligibility or completed analysis.')
     elif 'web_error' in receipt:
         receipt['meaning'] = ('Read failure classification is host-observed. Local selection/argument errors '
                               'do not indicate a website block; correct the read using its saved snapshot.')
+    elif outcome.get('run_failed') is True:
+        receipt.update(run_failed=True, inspection=deepcopy(outcome['inspection']),
+                       meaning='Read succeeded. The observed program failed. Reuse matching evidence.')
     from .mini_task_contract import RUN_OPERATIONS
     from .workspace_run_history import _host_receipt, _saved_artifacts
     if (_host_receipt(activity) is not None and observed.get('operation') in RUN_OPERATIONS

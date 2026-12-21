@@ -58,8 +58,23 @@ def activity_in_scope(activity, work_item_ids=(), agenda_id=''):
     work_id = activity.get('harness_work_item_id')
     if work_ids and work_id:
         return work_id in work_ids
-    return bool(agenda_id and (activity.get('harness_agenda_id') == agenda_id
-                or (activity.get('context') or {}).get('working_agenda_id') == agenda_id))
+    anchor = activity.get('harness_agenda_id') or (activity.get('context') or {}).get('working_agenda_id')
+    return bool(agenda_id and anchor == agenda_id)
+
+
+def page_delivery_eligible(activity):
+    """A chain can consume a page privately. Its children are not model observations."""
+    context = activity.get('context') or {}
+    delivered = context.get('delivered_to_model', activity.get('delivered_to_model'))
+    if delivered is False or context.get('origin') == 'action_sequence_step' and delivered is not True:
+        return False
+    result = activity.get('result') or {}
+    if not isinstance(result, dict):
+        return False
+    # read_self uses "truncated" for an intact page with later rows.
+    return (not (result.get('operation') == 'research' and result.get('truncated'))
+            and result.get('visible_complete') is not False
+            and not result.get('automatic_context_projection'))
 
 
 def history_read_checkpoint(history, *, work_item_ids=(), agenda_id='', max_chars=2200):
@@ -67,7 +82,7 @@ def history_read_checkpoint(history, *, work_item_ids=(), agenda_id='', max_char
     groups, operations, repeated = {}, 0, 0
     work_ids = set(work_item_ids)
     for activity in history:
-        if activity.get('status') != 'completed':
+        if activity.get('status') != 'completed' or not page_delivery_eligible(activity):
             continue
         if not activity_in_scope(activity, work_ids, agenda_id):
             continue

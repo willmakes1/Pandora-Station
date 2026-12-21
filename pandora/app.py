@@ -31,6 +31,7 @@ from .session_commands import is_deactivate_command, desktop_control_command
 from .image_dialog import ImageDialogMixin
 from .desktop_controller import DesktopControllerMixin
 from .conversation_controller import ConversationControllerMixin
+from .conversation_status import ChatRetry
 from .user_updates_controller import UserUpdatesControllerMixin
 from .image_queue import ImageQueueMixin
 from .data_cleanup_controller import DataCleanupMixin
@@ -121,6 +122,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.job = None
         self.history = []
         self._active_turn = {}
+        self._chat_retry = None
         self.listened = set()
         self.settings = load_settings(startup=True)
         self.initialize_visual_trials()
@@ -132,6 +134,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         from .storage_budget import StorageBudget
         self.storage = storage_budget if storage_budget is not None else StorageBudget(ROOT if DATA.is_relative_to(ROOT) else DATA)
         self.initialize_user_updates()
+        window.queue_code_request = self.queue_code_request
         window.attachment_storage = self.storage
         self.memory.set_persistence_storage(self.storage)
         self._memory_startup_pending = self.memory.persistence_status().get('mode') == 'ram'
@@ -194,7 +197,12 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if self.settings.get("agent_model"):
             window.set_agent_models([self.settings["agent_model"]])
         window.apply_settings(self.settings)
+        if hasattr(window, 'visual_monitor_requested'):
+            from .visual_monitor import MonitorController
+            self.visual_monitor = MonitorController(self)
         window.send_requested.connect(self.chat)
+        if hasattr(window, 'retry_chat_requested'):
+            window.retry_chat_requested.connect(self.retry_chat)
         if hasattr(window, 'questions_requested'):
             window.questions_requested.connect(self.open_pending_questions)
         if hasattr(window, 'send_images_requested'):
@@ -426,6 +434,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.settings.update(updates)
 
     def _restore_memory_session(self, session):
+        self._forget_chat_retry()
         self._active_turn = {}
         self.memory_session_id = session
         budget = conversation_budget(self.current())
@@ -509,9 +518,13 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     "used_gb": round(storage["used_bytes"] / 1e9, 2) if storage["used_bytes"] is not None else None,
                     "available_gb": round(storage["remaining_bytes"] / 1e9, 2),
                     "measured": storage["known"] and not storage["stale"]}
+            from .limits_policy import working_memory_budget
+            available = conversation_budget(settings)['max_chars'] - len(query) - sum(len(m['content']) for m in messages)
+            memory_budget = working_memory_budget(settings, available_chars=available)
             context = self._memory_call(build_dynamic_context, self.memory, state,
-                query=query, session_id=session if selected == '' else None, max_chars=3000, instruction="",
-                profile=profile, speaker_id=selected, default="")
+                query=query, session_id=session if selected == '' else None,
+                max_chars=max(3000, min(100_000, memory_budget.estimated_chars)), instruction="",
+                profile=profile, speaker_id=selected, working_memory=memory_budget, include_recent=False, default="")
             if context:
                 data = json.loads(context)
                 from .self_controls import self_style_context
@@ -1440,6 +1453,31 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
     def emit(self, kind, **data):
         self.events.event.emit({"type": kind, '_generation': self._event_generation, **data})
 
+    def queue_code_request(self, text):
+        """Explicit operator request from Code. Never interrupt a turn or steer a benchmark."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('Enter a request for the agent.')
+        if (self._closed or self._private_analysis_active or self._deactivation is not None
+                or self._recovery is not None or getattr(self, '_visual_trial_token', None) is not None):
+            raise ValueError('Code requests are unavailable during trials, private analysis or recovery.')
+        target = self.active_user_update_target()
+        if not target:
+            if self.job and self.job.is_alive():
+                raise ValueError('Finish the current action before sending a Code request.')
+            if self.window.prompt.toPlainText().strip():
+                raise ValueError('The Prompt tab already has a draft. Send or clear it first.')
+            self.window.prompt.setPlainText(text)
+            return 'Copied to Prompt. Review and send when ready.'
+        try:
+            row = self._updates().enqueue(target, text, session_id=self.memory_session_id or '',
+                speaker_id=self.active_speaker_id or '', speaker_source=self.active_speaker_source or '')
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValueError('Request was not queued. ' + str(exc)) from exc
+        self.window.append_message('You · queued update', text, preserve_stream=True)
+        notice = 'Queued for next step' if row['status'] == 'queued' else 'Update waiting · Memory → Queued updates'
+        self.window.set_user_update_status(notice)
+        return notice
+
     def run(self, task, status, *, kind="action"):
         if getattr(self, '_private_analysis_active', False):
             self.window.set_status('Finish or cancel private file analysis first.')
@@ -1691,6 +1729,27 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             return
         if self._recovery is not None or event.get('_generation', self._event_generation) != self._event_generation:
             return
+        if event['type'] in ('visual_output', 'visual_run'):
+            monitor = getattr(self, 'visual_monitor', None)
+            if monitor is not None and not self._private_analysis_active:
+                monitor.receive(event)
+            return
+        if event['type'] == 'code_activity':
+            dialog = getattr(self.window, 'code_workspace_dialog', None)
+            activity = event.get('activity', {})
+            if not self._private_analysis_active:
+                from .code_activity import recent_source
+                pointer = recent_source(activity)
+                if pointer:
+                    self.window._code_last_file = pointer
+            # A queued event may outlive the Qt window it belongs to.
+            from PyQt6 import sip
+            if (dialog is not None and not (isinstance(dialog, QObject) and sip.isdeleted(dialog))
+                    and dialog.isVisible() and not self._private_analysis_active
+                    and activity.get('session_id') and activity['session_id'] ==
+                    getattr(getattr(dialog, 'client', None), 'session_id', None)):
+                dialog.agent_activity(activity)
+            return
         if event['type'] == 'memory_startup_progress':
             if self._memory_startup_pending:
                 self.window.set_status(event['text'], ongoing=True)
@@ -1764,6 +1823,13 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             self.window.set_generation_progress(event['progress'])
         elif kind == 'work_status':
             self.window.set_work_status(event['status'])
+        elif kind == 'chat_retry_available':
+            # Wait for the worker to finish and the update queue to settle
+            # before exposing a user action. Do not forward the ticket to Qt views.
+            ticket = event['ticket']
+            if isinstance(ticket, ChatRetry) and ticket.matches(
+                    self.chat_epoch, self._active_turn, self.memory_session_id, self.active_speaker_id):
+                self._chat_retry = ticket
         elif kind == "history":
             if not self.cancel.is_set():
                 self.history = event["history"]
@@ -1815,6 +1881,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             if event.get("action_id", self.action_id) != self.action_id:
                 return
             if self.job_kind == 'chat':
+                self._offer_chat_retry(event)
                 self.finish_user_update_turn()
             if hasattr(self, "idle"):
                 self.idle.engine.note_user_activity()
@@ -1884,6 +1951,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             if event.get("fullscreen"):
                 self.window.show_generated_image_fullscreen(event["path"])
             self.record_conversation_image_result(event)
+            if getattr(self, 'visual_monitor', None) is not None and not self._private_analysis_active:
+                from .visual_outputs import publish_generated
+                publish_generated(self, event)
         elif kind == "image_progress":
             if hasattr(self.window, "set_image_progress"):
                 self.window.set_image_progress(event["text"])
@@ -2251,6 +2321,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self._refresh_memory_persistence_status()
 
     def _begin_deactivation(self):
+        self._forget_chat_retry()
         state = self._deactivation
         state['phase'] = 'draining'
         private_view = getattr(self, '_private_file_view', None)
@@ -2259,6 +2330,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         get_browser_service().stop()
         self.request_visual_trials_shutdown()
         self.suspend_image_queue()
+        if getattr(self, 'visual_monitor', None) is not None:
+            self.visual_monitor.reset()
         self._event_generation += 1
         self.chat_epoch += 1
         self.cancel.set()
@@ -2491,14 +2564,14 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                             break
                         except WorkspaceRuntimeBusy:
                             if not waiting and not getattr(self, '_memory_startup_failed', False):
-                                self.emit('status', text='Workspace busy · tools will update after the current operation')
+                                self.emit('status', text='Local VM busy · waiting to sync tools from this computer')
                             waiting = True
                             time.sleep(5)
                     else:
                         self._workspace_runtime_started = False
                         return
                     if (result.get('status') == 'updated' or waiting) and not self._closed and not getattr(self, '_memory_startup_failed', False):
-                        self.emit('status', text='Workspace tools updated · saved projects preserved')
+                        self.emit('status', text='Local VM tools updated from this computer · saved projects preserved')
                 except Exception as exc:
                     self._workspace_runtime_started = False
                     if not self._closed and not getattr(self, '_memory_startup_failed', False):
@@ -2663,26 +2736,87 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.emit('status', text='Reading attached images with the local vision observer…')
         return observer.prepare(settings, defaults, messages, cancel)
 
-    def chat(self, text, *, speaker_id=None, speaker_source=None, metadata=None):
+    def _forget_chat_retry(self):
+        self._chat_retry = None
+        previous = getattr(getattr(self.window, 'work_status_strip', None), 'snapshot', {})
+        if isinstance(previous, dict) and previous.get('action') == 'retry':
+            self.window.set_work_status(dict(previous, action='prompt', next_step='Review the request in Prompt.'))
+
+    def _offer_chat_retry(self, event):
+        ticket = getattr(self, '_chat_retry', None)
+        if ticket is None:
+            return
+        if (event.get('cancelled') or event.get('succeeded') or self.cancel.is_set()
+                or not ticket.matches(self.chat_epoch, self._active_turn, self.memory_session_id, self.active_speaker_id)):
+            self._forget_chat_retry()
+            return
+        # Steering may have changed the user's intent during selection. Never
+        # silently retry just the original instruction and drop those updates.
+        try:
+            updates = self._chat_user_update_target and self._updates().records(self._chat_user_update_target)
+        except (OSError, RuntimeError, ValueError):
+            updates = True
+        if updates:
+            self._forget_chat_retry()
+            self.window.set_work_status({'state': 'error', 'summary': 'Action selection failed. No tool ran.',
+                'next_step': 'Review Updates before continuing the request.', 'action': 'prompt'})
+            return
+        if ticket.recovery and self.idle.request_fresh_selection(ticket.recovery):
+            # The saved agenda remains the only source of work. Never leave a
+            # second, replayable foreground request alongside its continuation.
+            self._chat_retry = None
+            self.window.set_work_status({'state': 'waiting', 'summary': 'Selection failed. No tool ran.',
+                'next_step': 'Activity will revisit the saved goal when eligible. Chat won’t replay this message.',
+                'action': 'kanban'})
+            return
+        previous = self.window.work_status_strip.snapshot
+        summary = previous.get('summary') if previous.get('state') == 'error' else ''
+        self.window.set_work_status({'state': 'error', 'summary': summary or 'Invalid action format. No tool ran.',
+            'next_step': ('Retry uses the same saved task.' if ticket.task_id else
+                          'Retry uses your original request.'), 'action': 'retry'})
+
+    def retry_chat(self):
+        """User-only first-selection retry. Never replay a previously dispatched action."""
+        ticket = self._chat_retry
+        if self._recovery_blocked() or ticket is None:
+            return
+        current = self.window.work_status_strip.snapshot
+        if (current.get('action') != 'retry' or self.cancel.is_set()
+                or not ticket.matches(self.chat_epoch, self._active_turn, self.memory_session_id, self.active_speaker_id)):
+            self._forget_chat_retry()
+            self.window.set_status('This request is no longer current. Review the task before continuing.')
+            return
+        if (self.recording or self._private_analysis_active or getattr(self, '_visual_trial_token', None) is not None
+                or (self.job and self.job.is_alive()) or self.idle.working() or self.idle.pending):
+            self.window.set_status('Wait for current work to finish before retrying.')
+            return
+        if not self.current().get('conversation_tools_enabled', True):
+            self.window.set_status('Conversation tools are disabled. Review your settings before retrying.')
+            return
+        self.chat(ticket.text, speaker_id=ticket.speaker_id, speaker_source=ticket.speaker_source, _retry=ticket)
+
+    def chat(self, text, *, speaker_id=None, speaker_source=None, metadata=None, _retry=None):
+        if _retry is not None and (_retry is not self._chat_retry or _retry.text != text):
+            return
         if is_deactivate_command(text):
             self.deactivate_harley()
             return
         if self._recovery_blocked(): return
         selected_speaker = self.active_speaker_id if speaker_id is None else speaker_id
         selected_source = self.active_speaker_source if speaker_source is None else speaker_source
-        if metadata is None:
+        if metadata is None and _retry is None:
             candidate = self._turn_metadata or self._transcript_metadata
             if candidate and str(candidate.get('text', '')).strip() == str(text).strip():
                 metadata = dict(candidate)
                 selected_speaker = metadata.get('_manual_speaker_id', selected_speaker)
                 selected_source = metadata.get('_speaker_source', selected_source)
             self._turn_metadata = self._transcript_metadata = None
-        if self.route_desktop_input(text, speaker_id=selected_speaker, speaker_source=selected_source):
+        if _retry is None and self.route_desktop_input(text, speaker_id=selected_speaker, speaker_source=selected_source):
             return
-        if self.queue_user_update_if_busy(text, metadata=metadata, speaker_id=selected_speaker,
+        if _retry is None and self.queue_user_update_if_busy(text, metadata=metadata, speaker_id=selected_speaker,
                                           speaker_source=selected_source):
             return
-        if hasattr(self, "idle") and self.idle.defer(lambda: self.chat(text, speaker_id=selected_speaker, speaker_source=selected_source, metadata=metadata)):
+        if _retry is None and hasattr(self, "idle") and self.idle.defer(lambda: self.chat(text, speaker_id=selected_speaker, speaker_source=selected_source, metadata=metadata)):
             return
         if self.recording or (self.job and self.job.is_alive()):
             self.window.set_status("Finish or stop the current action first.")
@@ -2690,7 +2824,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         text = str(text).strip()
         if not text:
             return
-        if self.handle_image_dialog_input(text, speaker_id=selected_speaker, speaker_source=selected_source):
+        if _retry is None and self.handle_image_dialog_input(text, speaker_id=selected_speaker, speaker_source=selected_source):
             return
         image_paths = (metadata or {}).get('image_paths', [])
         file_paths = (metadata or {}).get('file_paths', [])
@@ -2705,6 +2839,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if image_paths and not settings_support_images(current_settings):
             self.window.set_status('Select a local vision model or a vision observer in Agent Config, or remove the attachment.')
             return
+        self._forget_chat_retry()
         from .wardrobe_intent import outfit_intent
         outfit = False if image_paths or self.current().get('conversation_tools_enabled', True) else outfit_intent(text)
         if outfit is not False:
@@ -2741,11 +2876,19 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         memory_session = (metadata or {}).get('_memory_session_id') or self.memory_session_id
         self.chat_epoch += 1
         epoch = self.chat_epoch
+        # Epochs restart at zero when a saved conversation is reopened. They
+        # cancel stale workers, but cannot identify durable tasks or workspaces.
+        prompt_id = _retry.prompt_id if _retry else uuid.uuid4().hex
         self._chat_user_update_target = 'chat:' + uuid.uuid4().hex
         user_update_target = self._chat_user_update_target
-        self._active_turn = {'prompt_id': str(epoch), 'session_id': memory_session or '',
-                             'text': transcript_text[:6000], 'truncated': len(transcript_text)>6000,
-                             'user_message_id': None, 'assistant_message_id': None, 'completed': False}
+        if not _retry:
+            self._active_turn = {'prompt_id': prompt_id, 'epoch': epoch, 'session_id': memory_session or '',
+                                 'text': transcript_text[:6000], 'truncated': len(transcript_text)>6000,
+                                 'user_message_id': None, 'assistant_message_id': None, 'completed': False}
+        else:
+            self._active_turn = dict(self._active_turn, epoch=epoch)
+            self.window.set_work_status({'state': 'retrying', 'summary': 'Retrying action selection.'})
+        original_message_id = self._active_turn.get('user_message_id')
         def task(cancel):
             nonlocal transcript_text
             started = time.perf_counter()
@@ -2767,7 +2910,10 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             if image_paths:
                 from .vision_messages import local_image_message
                 image_message = local_image_message(prompt_text, image_paths)
-            self.update_character_state("user_message", text, session_id=memory_session)
+            if _retry:
+                _retry.check_saved_work(self.memory, original_message_id)
+            else:
+                self.update_character_state("user_message", text, session_id=memory_session)
             turn_segments = self.ingest_speaker_event(metadata, session_id=memory_session,
                             record=bool(settings.get('memory_history_enabled', True))) if metadata else None
             messages = self.compose_chat_messages(settings, prompt_text, history,
@@ -2782,9 +2928,11 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     return
                 metrics.update(observation_metrics)
             self.emit("memory_context", text=self._context_preview(messages))
-            user_message_id = (self._memory_call(self.memory.add_message, memory_session, "user", transcript_text, speaker_id=selected_speaker, speaker_source=selected_source or 'unknown')
-                               if memory_session and settings.get("memory_history_enabled", True) and not turn_segments else None)
-            if epoch == self.chat_epoch:
+            user_message_id = original_message_id
+            if not _retry and memory_session and settings.get("memory_history_enabled", True) and not turn_segments:
+                user_message_id = self._memory_call(self.memory.add_message, memory_session, "user", transcript_text,
+                                                    speaker_id=selected_speaker, speaker_source=selected_source or 'unknown')
+            if not _retry and epoch == self.chat_epoch:
                 self._active_turn = dict(self._active_turn, user_message_id=user_message_id,
                     segment_message_ids=[row.get('message_id') for row in (turn_segments or [])])
                 if hasattr(self, 'record_turn_context'): self.record_turn_context('request')
@@ -2792,7 +2940,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 for segment in turn_segments:
                     self._memory_call(self.memory.remember_from_user, memory_session, segment['text'],
                         message_id=segment.get('message_id'), record_message=False, speaker_id=segment.get('speaker_id', ''))
-            elif memory_session:
+            elif memory_session and not _retry:
                 self._memory_call(self.memory.remember_from_user, memory_session, transcript_text,
                                   message_id=user_message_id,
                                   record_message=bool(settings.get("memory_history_enabled", True)), speaker_id=selected_speaker)
@@ -2891,7 +3039,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             try:
                 client = self.reasoning_client(settings)
                 for token in self.stream_conversation(client, settings, messages, cancel, epoch, tool_controls,
-                        turn_context={'session_id': memory_session, 'speaker_id': selected_speaker, 'prompt_id': str(epoch)}):
+                        turn_context={'session_id': memory_session, 'speaker_id': selected_speaker, 'prompt_id': prompt_id}):
                     if cancel.is_set():
                         break
                     consume(*avatar_filter.feed(token))
@@ -2911,11 +3059,20 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     else:
                         for sentence in chunker.flush():
                             enqueue(sentence)
-            except BaseException:
+            except BaseException as exc:
                 # A failed text producer must not wait for queued speech to finish.
                 # Keep user cancellation separate so run() reports the real error.
                 speech_aborted.set()
                 self.player.stop()
+                if (isinstance(exc, LocalServiceError) and getattr(exc, 'retry_before_dispatch', False)
+                        and not metadata and not answer and not cancel.is_set() and epoch == self.chat_epoch):
+                    recovery = getattr(exc, 'recovery_focus', None)
+                    if recovery and not recovery.current(self.memory, epoch,
+                            message_id=self._active_turn.get('user_message_id')):
+                        recovery = None
+                    notify('chat_retry_available', ticket=ChatRetry(
+                        epoch, prompt_id, memory_session or '', selected_speaker, selected_source,
+                        exc.retry_task_id, text, recovery=recovery))
                 raise
             finally:
                 if speech_thread:
@@ -2981,7 +3138,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     notify("message", role="System", text="Voice stopped; text response completed. " + error)
                 notify("status", text="Ready · text complete; voice unavailable" if voice_errors else "Ready · local response complete")
         if self.run(task, "Thinking · local reasoning model", kind="chat"):
-            self.window.append_message("You", transcript_text)
+            if not _retry:
+                self.window.append_message("You", transcript_text)
         else:
             self.finish_user_update_turn()
 
@@ -3252,6 +3410,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.run(task, "Transcribing · local Omni" if self._uses_native_omni_asr(settings) else "Transcribing · cached Whisper", kind="asr")
 
     def stop(self):
+        self._forget_chat_retry()
         self.reset_conversation_tools()
         if hasattr(self, "idle"):
             self.idle.interrupt(clear_pending=True)
@@ -3625,6 +3784,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
     def start_new_chat_session(self):
         """Explicit Memory/New session action, separate from display clearing."""
         if self._recovery_blocked(): return
+        self._forget_chat_retry()
         self.interrupt_desktop_task()
         self._desktop_pending = self._desktop_recorded = None
         self.desktop_timer.stop()
@@ -3725,7 +3885,10 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             # next launch. Leave normal work state intact and expose the save error.
             self.image_cancel.set()
             return False
+        if getattr(self, 'visual_monitor', None) is not None:
+            self.visual_monitor.reset()
         self._event_generation += 1
+        self._forget_chat_retry()
         self.chat_epoch += 1; self.image_request_id += 1
         self._activation = None
         self._activation_notice = ""
@@ -3939,6 +4102,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if self._closed:
             return
         self._closed = True
+        if getattr(self, 'visual_monitor', None) is not None:
+            self.visual_monitor.reset()
         if getattr(self, 'tray', None) is not None:
             self.tray.shutdown()
         try:

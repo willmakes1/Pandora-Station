@@ -17,7 +17,8 @@ PROJECT_ITERATION_GUIDE = (
     'Work toward the saved goal in small, checkable milestones. Keep brief.milestone as the current '
     'outcome and brief.next_step as the next concrete action. Save them with harness save_task before '
     'substantial implementation, and update them after a meaningful check or change of direction. '
-    'Choose the milestones yourself; a saved workflow graph is optional. Within a milestone, build, '
+    'Prefer the simplest adequate method. For missing inputs work backward with harness plan; '
+    'discover by output, drop unnecessary steps or switch methods if blocked. Build, '
     'inspect/test the saved result, then revise and check again as needed. Advance when the evidence '
     'supports it; revisit earlier work when new evidence requires it. Record unresolved questions '
     'and task-bound checklist observations without claiming a launch or file write proves success. '
@@ -179,14 +180,18 @@ def evidence_observation(activity, task_id):
 def checklist_status(row, lookup):
     checks = row.get('checks') or []
     stale = bool(checks) and row.get('checks_goal_sha256') != goal_digest(row)
+    superseded = {n['previous'] for n in (row.get('output_plan') or {}).get('steps', {}).values()
+                  if n.get('previous')}
+    superseded.update((row.get('output_plan') or {}).get('stale_checks', []))
     items = []
     for entry in checks:
         receipts = [dict(id=identifier, **evidence_observation(lookup(identifier), row['id']))
                     for identifier in entry.get('evidence_ids', [])]
-        supported = (not stale and entry.get('assessment') == 'met' and bool(entry.get('note', '').strip())
+        changed = any(r['id'] in superseded for r in receipts)
+        supported = (not stale and not changed and entry.get('assessment') == 'met' and bool(entry.get('note', '').strip())
                      and bool(receipts) and all(r['usable'] for r in receipts))
         assessment = entry.get('assessment', 'pending')
-        state = ('scope_changed' if stale else 'supported_assessment' if supported else
+        state = ('scope_changed' if stale else 'input_changed' if changed else 'supported_assessment' if supported else
                  'needs_evidence_or_review_note' if assessment == 'met' else assessment)
         items.append(dict(deepcopy(entry), evidence=receipts, supported=supported, state=state))
     return {'items': items, 'total': len(items), 'supported': sum(r['supported'] for r in items),
@@ -212,6 +217,12 @@ def projection(row, lookup, *, compact=False):
              'goal': row.get('goal', ''), 'brief': brief, 'checklist': status,
              'brief_scope_changed': bool(brief) and row.get('brief_goal_sha256') != goal_digest(row),
              'read_full': {'section': 'work_items', 'id': row['id']}}
+    handoff = (row.get('work_provenance') or {}).get('coding_handoff_id')
+    if handoff:
+        value['requirements_read'] = {'section': 'activities', 'id': handoff, 'pointer': '/result/original_request'}
+    if row.get('output_plan'):
+        from .output_plan import describe
+        value['plan'] = describe(row, compact=compact)
     if not compact:
         return value
     # Display bounds, not save limits. The complete version stays retrievable.
@@ -243,7 +254,7 @@ def conversation_context(memory, request, *, task_id='', history=None):
     value = memory.work_brief(**kwargs, compact=True)
     if value:
         from .code_execution_context import with_execution_context
-        return with_execution_context(memory, value, history=history)
+        return with_execution_context(memory, value, history=history, agenda_id=kwargs.get('agenda_id', ''))
     # Newly accepted work has no model-authored brief yet. Supply its identity
     # so saving a first checkpoint updates this card rather than duplicating it.
     value = memory.work_brief(**kwargs)
@@ -251,14 +262,17 @@ def conversation_context(memory, request, *, task_id='', history=None):
         return {}
     from .code_execution_context import with_execution_context
     return with_execution_context(memory,
-        {key: value[key] for key in ('task_id', 'revision', 'status', 'brief', 'read_full')}, history=history)
+        {key: value[key] for key in ('task_id', 'revision', 'status', 'brief', 'read_full', 'requirements_read')
+         if key in value},
+        history=history, agenda_id=kwargs.get('agenda_id', ''))
 
 
 def active_context(memory, agenda, *, history=None):
     if not agenda.get('id') or not agenda.get('text') or not callable(getattr(memory, 'work_brief', None)):
         return {}
     from .code_execution_context import with_execution_context
-    return with_execution_context(memory, memory.work_brief(agenda_id=agenda['id'], compact=True), history=history)
+    return with_execution_context(memory, memory.work_brief(agenda_id=agenda['id'], compact=True),
+                                  history=history, agenda_id=agenda['id'])
 
 
 def guard_active_checks(memory):

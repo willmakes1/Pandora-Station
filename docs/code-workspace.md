@@ -1,6 +1,21 @@
-# Coding and game workspace
+# Code workspace
 
-The Coding workspace uses an owned Ubuntu 24.04 guest: WSL2 on Windows or Lima
+Open **Code** in the main header to watch your agent work. **Auto-follow: ON**
+tracks reads and writes in the selected project. **Explorer** shows file activity,
+**Outline** jumps to symbols, and the bottom panel keeps logs, tests and changes
+together. Choose **Edit** or select a file to pin it and turn off Auto-follow.
+Save or reload your edits before resuming Auto-follow.
+
+**Prompt** returns to the main conversation. Right-click selected lines in a saved
+file to draft a question or request a change. Review and send it there.
+
+Use **Ctrl+P** for Quick open, **Ctrl+Shift+F** for project search, **Ctrl+B**
+for Explorer, **Ctrl+J** for output and **Ctrl+S** to save. On macOS use **Cmd**
+instead of **Ctrl**. **F5** runs the project or shows its live build.
+
+## Where code runs
+
+Pandora runs projects in an Ubuntu 24.04 guest using WSL2 on Windows or Lima
 on macOS. Source files and generated projects stay inside that workspace.
 The same project can be edited by its owner and the assistant, then launched
 through a supported run profile. Godot 4 is the supplied portable game engine.
@@ -12,9 +27,9 @@ not mounted into running projects.
 
 ## Install the optional tools
 
-Use **Setup…** in the Coding workspace for the recommended bundle.
+Use **Options → Setup…** in the Code workspace for the recommended bundle.
 The optional full IDE adds code-server, an open-source browser editor based on
-VS Code. It is a separate approximately 222 MB download before extraction.
+VS Code. The separate download is about 222 MB before extraction.
 Setup downloads software into the guest; it never downloads models, starts
 project processes or restarts the application or guest.
 
@@ -52,6 +67,23 @@ the pinned official release URLs. Schedule package installation when the guest
 is idle if uninterrupted active work is important; setup has not been validated
 against every running native application's library usage.
 
+## VM Apps and editor sharing
+
+Open **VM Files → VM Apps** to watch a live run, view its console or select a
+runtime in Code. **Open editor** launches code-server on an isolated copy of
+the project selected in Code. Only the operator can launch this editor.
+
+Editor sharing starts off. **Share saved changes with agent** in the editor
+and **Let the agent inspect saved editor changes** under **Code → Runtimes**
+control the same permission. The built-in, read-only `local.editor` MCP connector
+runs in process. It can list changed paths (`list_changes`) and read saved text
+diffs (`read_diff`) for this checkout only. Unsaved edits remain private.
+
+Only the operator can use **Review editor changes → Apply selected** in
+**Runtimes** to copy reviewed changes into shared source. Uncheck sharing or
+close **Code** to revoke future reads. Earlier reviews can remain in task
+history. Use **Stop editor** to end the checkout.
+
 ## Runtime locations and limits
 
 | Component | Guest location / behavior |
@@ -86,7 +118,8 @@ archives are reused. An incomplete editor directory must be moved aside by the
 operator before retrying; setup will not delete it.
 
 Run profiles launch unprivileged guest processes through the project's runtime
-supervisor. Editor, preview, display and audio endpoints must remain inside the
+supervisor. Runs continue until exit or explicit Stop, without a duration cutoff;
+legacy `max_seconds` values are ignored. Editor, preview, display and audio endpoints must remain inside the
 private session or use the authenticated loopback bridge. Never expose a no-auth
 code-server, VNC or WebSocket endpoint on a LAN address. Setup itself enables no
 listening service. Stopping a session should terminate its process group and its

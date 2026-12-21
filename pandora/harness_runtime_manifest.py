@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+from .limits_policy import WORKING_MEMORY_DEFAULTS, validate_working_memory
 
 
 def _number(settings, key, default):
@@ -63,6 +64,8 @@ def runtime_tuning_manifest(settings, *, env=None):
                 'agent_temperature': 0., 'agent_top_p': .9, 'agent_top_k': 20, 'agent_min_p': 0.,
                 'agent_native_threads': 8, 'agent_native_batch_threads': settings.get('agent_native_threads', 8)}
     values = {key: _number(settings, key, default) for key, default in defaults.items()}
+    for key, default in WORKING_MEMORY_DEFAULTS.items():
+        values[key] = validate_working_memory(key, settings.get(key, default))
     for key in ('agent_route_reasoning_budget', 'agent_lookup_reasoning_budget'):
         if type(values[key]) is not int or not 64 <= values[key] <= 131072:
             raise ValueError('Invalid stage thinking-token ceiling: ' + key)
@@ -103,11 +106,19 @@ def runtime_tuning_manifest(settings, *, env=None):
         versions.update(frontend=strata_runtime.VERSION, engine=strata_runtime.ENGINE_VERSION,
                         source_commit=strata_runtime.SOURCE_COMMIT, archive_sha256=strata_runtime.ARCHIVE_SHA256)
         cache = values['agent_strata_prompt_cache']
+        from .strata_vision import qwen4_vision_tokens, vision_reserve_mib
+        if family == 'qwen4':
+            minimum, maximum = qwen4_vision_tokens(settings)
+        else:
+            from .strata_qwen36 import VISION_MIN_TOKENS, VISION_MAX_TOKENS
+            minimum, maximum = VISION_MIN_TOKENS, VISION_MAX_TOKENS
+        reader_mib = vision_reserve_mib(maximum)
+        effective.update(vision_min_tokens=minimum, vision_max_tokens=maximum)
         constraints.update(context_max_tokens=_constraint(131072, 'Strata adapter launch validation'),
             kv_dtype=_constraint('int8' if family == 'qwen4' else KV_FORMAT, 'pinned model-specific Strata recipe'),
             prefill_batch=_constraint(256 if family == 'qwen4' else 'auto', 'pinned model-specific Strata recipe'),
-            vision_tokens=_constraint({'minimum': strata_runtime.VISION_MIN_TOKENS, 'maximum': strata_runtime.VISION_MAX_TOKENS}, 'strata_runtime'),
-            vision_device_constraint=_constraint('Compatible GPU with at least 2048 MiB free. Qwen4 may share its primary with 2048 MiB extra reserved; shared placement must be confirmed on GPU at startup.', 'strata_vision'),
+            vision_tokens=_constraint({'minimum': minimum, 'maximum': maximum}, 'strata_vision'),
+            vision_device_constraint=_constraint(f'Compatible GPU with at least {reader_mib} MiB free. Qwen4 may share its primary with {reader_mib} MiB extra reserved. Shared placement must be confirmed on GPU at startup.', 'strata_vision'),
             mtp_enabled=_constraint(False, 'MTP is unsupported by the pinned Strata adapter'),
             fit_max_tokens=_constraint(False, 'Strata frontend config'),
             schema_enforcement=_constraint('Schema prompt plus complete host validation; raw GBNF unsupported.', 'strata_tools'))

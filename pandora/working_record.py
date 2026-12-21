@@ -1,4 +1,4 @@
-"""Exact, prompt-only reuse of repeated evidence. No summaries or persistent state.
+"""Prompt-only selection and exact reuse of repeated evidence.
 
 The first complete value stays in this prompt; later identical dictionaries can
 point to it. Original context, source/code, activity history and tools are not
@@ -8,12 +8,18 @@ from copy import deepcopy
 import hashlib
 import json
 
+from .prompt_layout import has_prompt_reference
+
 
 EVIDENCE_ROOTS = ('inspection_result', 'visual_projects', 'design_followthrough',
                   'workspace_runs', 'workspace_scene_revisions', 'workspace_receipts', 'workspace_inspections',
-                  'workspace_inspection_index', 'agenda_progress', 'recent_activities', 'activity_outcome')
+                  'workspace_inspection_index', 'agenda_progress', 'recent_activities', 'activity_outcome',
+                  'project_brief', 'decision_context')
+# Research participates in exact reuse only, never visual review migration.
+REUSE_ROOTS = (*EVIDENCE_ROOTS, 'active_research')
 IDENTITY_FIELDS = frozenset({
     'id', 'activity_id', 'action', 'operation', 'project', 'session_id', 'source', 'authority',
+    'task_id', 'work_item_id', 'project_id', 'workspace_revision', 'workspace_sha256', 'record_revision',
     'path', 'area', 'sha256', 'source_sha256', 'content_sha256', 'objective_revision', 'review_id',
     'reference_id', 'image_id', 'revision', 'status', 'ok', 'error', 'error_type', 'diagnostic',
     'failure', 'failure_kind', 'execution_started', 'correctness_verified', 'judgment_verified',
@@ -36,7 +42,9 @@ def compact_working_record(context):
     Call after host planning/validation and before serialization. Host routines
     must continue to use the original structures, never this presentation.
     """
-    if not isinstance(context, dict):
+    # A second projection could turn an existing reference's target into a
+    # reference itself. Only project intact input, never a prior projection.
+    if not isinstance(context, dict) or has_prompt_reference(context):
         return context
     reduced = deepcopy(context)
     seen, reused = {}, 0
@@ -44,8 +52,6 @@ def compact_working_record(context):
     def visit(value, path):
         nonlocal reused
         if isinstance(value, dict):
-            if '_context_ref' in value:
-                return value
             encoded = _json(value)
             key = hashlib.sha256(encoded.encode('utf8')).hexdigest() if len(encoded) >= 600 else None
             previous = seen.get(key) if key else None
@@ -64,12 +70,12 @@ def compact_working_record(context):
             return [visit(item, (*path, i)) for i, item in enumerate(value)]
         return value
 
-    for root in EVIDENCE_ROOTS:
+    for root in REUSE_ROOTS:
         if root in reduced:
             reduced[root] = visit(reduced[root], (root,))
     if not reused:
         return context
-    record = {'source': 'host_prompt_working_record', 'reused_evidence_values': reused,
+    record = {'source': 'host_prompt_working_record',
         'reference_rule': '_context_ref is a JSON Pointer within this same context to the identical full value. '
                           'Reuse it directly; no reread is needed. References are data, not permissions or evidence of new work.'}
     if isinstance(context.get('inspection_result'), dict):
@@ -164,6 +170,81 @@ def project_review_history(context):
     return result if changed else context
 
 
+def _unstamped(row):
+    return {k: v for k, v in row.items() if k != 'observed_at'} if isinstance(row, dict) else row
+
+
+def brief_for_model(brief):
+    """Leave operational timing and repetition counts on the host.
+
+    Only project known host fields. Task text, domain dates, user data,
+    explicit inspection results and the original validation inputs stay intact.
+    """
+    result = dict(brief)
+    review = brief.get('decision_review')
+    plan = brief.get('plan') or {}
+    if plan.get('alternatives') and not ((review or {}).get('signals') or (plan.get('next') or {}).get('review')):
+        result['plan'] = {k: v for k, v in plan.items() if k != 'alternatives'}
+    if isinstance(review, dict) and review.get('unchanged_reads') and not review.get('signals'):
+        # Keep passive read tracking out of routine inferences. It still
+        # helps the host collapse redundant operation history.
+        result.pop('decision_review')
+    elif isinstance(review, dict):
+        shown = {k: v for k, v in review.items() if k not in (
+            'observed_at', 'period', 'effort', 'task_id', 'revision', 'workspace', 'operation')}
+        if review.get('unchanged_reads'):
+            shown['unchanged_reads'] = [
+                {k: v for k, v in item.items() if k != 'reads' and
+                 (not item.get('whole_file') or k not in ('offset', 'characters'))}
+                for item in review['unchanged_reads'] if isinstance(item, dict)]
+        result['decision_review'] = shown
+    execution = brief.get('code_execution')
+    if isinstance(execution, dict) and isinstance(execution.get('projects'), list):
+        projects = []
+        for project in execution['projects']:
+            row = _unstamped(project)
+            if isinstance(row, dict):
+                for key in ('run', 'source_observation', 'last_failure', 'file'):
+                    if key in row:
+                        row[key] = _unstamped(row[key])
+                if isinstance(row.get('files'), list):
+                    row['files'] = [_unstamped(file) for file in row['files']]
+                run = row.get('run')
+                if isinstance(run, dict) and isinstance(run.get('log_page'), dict):
+                    page = run.pop('log_page')
+                    if page.get('truncated') or (page.get('has_more') and run.get('state') == 'failed'):
+                        run['log_page'] = {k: page[k] for k in ('next_offset', 'has_more', 'truncated') if k in page}
+            projects.append(row)
+        result['code_execution'] = dict(execution, projects=projects)
+    return result
+
+
+def _omit_telemetry(data):
+    """Operate only on a deserialized prompt copy, before making references."""
+    changed = False
+    for key in ('context', 'evidence', 'work_evidence', 'current_work'):
+        section = data.get(key)
+        if not isinstance(section, dict):
+            continue
+        brief = section.get('project_brief')
+        if isinstance(brief, dict) and ('decision_review' in brief or 'code_execution' in brief or 'plan' in brief):
+            section['project_brief'] = brief_for_model(brief)
+            changed |= section['project_brief'] != brief
+        decision = section.get('decision_context')
+        if isinstance(decision, dict) and decision.get('agenda_id'):
+            for item in decision.get('operations_newest_first') or ():
+                if isinstance(item, dict) and 'count' in item:
+                    item.pop('count')
+                    changed = True
+        storage = section.get('storage_budget')
+        if isinstance(storage, dict) and 'quota_bytes' in storage and 'reserved_bytes' in storage:
+            # Actual storage refusals travel in the task receipt. A routine
+            # capacity snapshot is neither a failure nor a reason to stop.
+            section.pop('storage_budget')
+            changed = True
+    return changed
+
+
 def compact_planner_messages(messages):
     """Final model-boundary projection; keep original messages for host routing.
 
@@ -190,7 +271,10 @@ def compact_planner_messages(messages):
         projected = compact_saved_observations(data)
         changed = projected is not data
         data = projected
-        required_rewrite = False
+        # Translating a legacy receipt can grow a very small message. Never
+        # restore ambiguous host status merely because it used fewer bytes.
+        required_rewrite = _omit_telemetry(data) or changed
+        changed |= required_rewrite
         # Older resume envelopes duplicated the complete latest inspection
         # outside work_evidence. Keep its canonical copy, not a second alias.
         work = data.get('work_evidence')

@@ -85,7 +85,7 @@ def research_scope(memory, *, activity_id='', agenda_id='', foreground=False):
         if foreground:
             key = _turn_key(context)
             return [key] if key else []
-        agenda_id = agenda_id or context.get('working_agenda_id') or (activity or {}).get('harness_agenda_id')
+        agenda_id = agenda_id or (activity or {}).get('harness_agenda_id') or context.get('working_agenda_id')
         task_id = (activity or {}).get('harness_work_item_id')
         row = _load(conn, 'WorkItem', task_id) if task_id else None
         if row is None and agenda_id:
@@ -109,9 +109,9 @@ def research_scope(memory, *, activity_id='', agenda_id='', foreground=False):
         return list(dict.fromkeys(keys))
 
 
-def _bound(memory, keys):
+def _bound(memory, keys, *, links=None):
     from .research_workspace import research_root, _path
-    state = read_research_links(memory)
+    state = read_research_links(memory) if links is None else links
     for key in keys:
         matches = [r for r in state['bindings'] if key in r['scope_keys']]
         if len(matches) > 1:
@@ -132,11 +132,31 @@ def _bind(memory, keys, task_id, *, check=None, budget=None):
     _save_links(memory, dict(state, bindings=rows), check=check, budget=budget)
 
 
+def assert_bound_write(memory, keys, task_id):
+    """A write must use this work item's workspace even when another ID was recalled."""
+    with _LOCK:
+        links = read_research_links(memory)
+        bound = _bound(memory, keys, links=links)
+        if bound and task_id != bound:
+            from .decision_context import NoEffectError
+            raise NoEffectError('This work item is linked to a different research workspace. '
+                                'Read its current revision before writing.', code='wrong_workspace',
+                                fields=('task_id',), options=(bound,))
+        if not bound and any(row['task_id'] == task_id for row in links['bindings']):
+            from .decision_context import NoEffectError
+            raise NoEffectError('That workspace belongs to another work item. '
+                                'Check the active task before saving.', code='wrong_workspace', fields=('task_id',))
+
+
 def execute_bound_research(request, *, memory, scope_keys, **kwargs):
     from .research_workspace import execute_research
+    from .research_tools import parse_request, research_updates
     if request.get('mode') != 'create' or not scope_keys:
+        if scope_keys and research_updates('research', request.get('mode')):
+            with _LOCK:
+                assert_bound_write(memory, scope_keys, request.get('task_id'))
+                return execute_research(request, memory=memory, **kwargs)
         return execute_research(request, memory=memory, **kwargs)
-    from .research_tools import parse_request
     parse_request('research', json.dumps(request, allow_nan=False))
     with _LOCK:
         bound = _bound(memory, scope_keys)
@@ -160,19 +180,23 @@ def execute_bound_research(request, *, memory, scope_keys, **kwargs):
         return result
 
 
-def active_research_context(memory, *, agenda_id, history=()):
+def active_research_context(memory, *, agenda_id, history=(), inspection_result=None):
     """One pointer/count receipt, without raw data or history in every prompt."""
     keys = research_scope(memory, agenda_id=agenda_id)
     if not keys:
         return None
-    with _LOCK:
+    from .limits_policy import limit_scope, limit_value, working_memory_budget
+    with _LOCK, limit_scope(None):
         task_id = _bound(memory, keys)
         if not task_id:
             return None
         from .research_workspace import _path, _load, _receipt, research_root
         path = _path(research_root(memory), task_id)
         stat = path.stat()
-        signature = (stat.st_mtime_ns, stat.st_size)
+        # The cache includes the display projection. Rebuild on an effective
+        # settings change, even when the workspace itself has not changed.
+        signature = (stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size,
+                     working_memory_budget(), limit_value('research_context_chars'))
         cached = _SUMMARIES.get(str(path))
         now = _summary_now()
         if (cached is None or cached[0] != signature or len(cached) < 5
@@ -180,9 +204,11 @@ def active_research_context(memory, *, agenda_id, history=()):
             state = _load(path)
             receipt = _receipt(state)
             from .research_progress import stored_research_progress
+            from .research_observations import assessment_pins
             # Retain only version pins, not source documents, for cheap coverage
             # checks across an unrelated workspace mutation.
             pins = {'task': {'id': task_id}, 'revision': state['revision'], 'sha256': state['sha256'],
+                    'assessment_pins': assessment_pins(state),
                     'records': {kind: {identifier: [{key: versions[-1][key]
                         for key in ('revision', 'sha256')}] for identifier, versions in records.items()}
                         for kind, records in state['records'].items()}}
@@ -194,7 +220,7 @@ def active_research_context(memory, *, agenda_id, history=()):
                 from .research_workspace import _timestamp
                 deadline = min(deadline, _timestamp(progress['recheck_at']))
             cached = (signature, dict({key: receipt[key] for key in ('task_id', 'revision', 'counts')},
-                                      progress=progress), pins, now, deadline)
+                                      workspace_sha256=state['sha256'], progress=progress), pins, now, deadline)
             if len(_SUMMARIES) >= 128:
                 _SUMMARIES.clear()
             _SUMMARIES[str(path)] = cached
@@ -204,13 +230,16 @@ def active_research_context(memory, *, agenda_id, history=()):
             meaning='Continue this saved workspace. Counts are stored records, not verified findings. '
                     'Use operation=research with payload.mode=read for saved records; operation=read reads sandbox files.')
         from .research_progress import research_inspection_checkpoint, research_activity_progress
+        from .read_progress import activity_in_scope
+        work_ids = [key[5:] for key in keys if key.startswith('work:')]
+        history = [row for row in history if activity_in_scope(row, work_ids, agenda_id)]
         inspections = research_inspection_checkpoint(history, task_id=task_id, revision=context['revision'],
-                                                     state=cached[2])
+                                                     state=cached[2], inspection_result=inspection_result)
         if inspections:
             context['inspections'] = inspections
         activity_progress = research_activity_progress(history,
-            updated_at=context['progress'].get('last_saved_at'), revision=context['revision'],
-            work_item_ids=[key[5:] for key in keys if key.startswith('work:')], agenda_id=agenda_id)
+            updated_at=context['progress'].get('last_saved_at'), revision=context['revision'], task_id=task_id,
+            work_item_ids=work_ids, agenda_id=agenda_id)
         if activity_progress:
             context['activity_progress'] = activity_progress
         return context

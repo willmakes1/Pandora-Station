@@ -12,6 +12,8 @@ from .conversation_grammar import selected_tool_grammar
 QWEN_MODELS = frozenset({'qwen35-9b-q4', 'qwen36-35b-a3b-q4', 'qwen38-27b-q4', 'qwen38-27b-ai3', 'qwen4-35b-a3b-q4'})
 LOOKUP_OPERATIONS = frozenset({'list', 'list_artifacts', 'read', 'read_lines', 'inspect_artifact',
     'design_list', 'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api', 'improvement_list'})
+LOOKUP_MODES = {'research': {'read', 'context', 'verify'}, 'project': {'list', 'inspect', 'status', 'logs', 'capabilities'},
+                'harness': {'list', 'brief', 'history', 'discover'}}
 
 
 def validate_reasoning_budget(value):
@@ -112,11 +114,18 @@ class QwenReasonedToolClient(LlamaCppClient):
     def _routine_structure(self):
         """Host phase metadata only; never infer a fast path from prompt text.
 
-        Classify already-selected lookups, continuation checks and tool-effect
-        reviews for the configured routine effort. No classification depends on
-        model-written text, and choosing a new goal/tool retains normal effort.
+        Classify grounded follow-ups, selected lookups, continuation checks and
+        tool-effect reviews for the configured routine effort.
         """
         context = getattr(self, 'generation_progress_context', None) or {}
+        if (context.get('phase') in {'arguments', 'idle_agenda_arguments'}
+                and context.get('argument_recovery') is True):
+            return 'argument_correction'
+        if context.get('decision_review'):
+            return None
+        if (context.get('phase') in {'route', 'idle_agenda_resume', 'idle_agenda_decision'}
+                and context.get('routine_route') is True):
+            return 'routine_route'
         if context.get('phase') == 'idle_agenda_effect_review':
             return 'tool_confirmation'
         if context.get('phase') == 'idle_read_continuation':
@@ -126,6 +135,9 @@ class QwenReasonedToolClient(LlamaCppClient):
         if context.get('action') in {'read_self', 'read_skill'}:
             return 'lookup_arguments'
         if context.get('action') == 'mini_task' and context.get('operation') in LOOKUP_OPERATIONS:
+            return 'lookup_arguments'
+        if (context.get('action') == 'mini_task'
+                and context.get('payload_mode') in LOOKUP_MODES.get(context.get('operation'), ())):
             return 'lookup_arguments'
         return None
 
@@ -147,14 +159,18 @@ class QwenReasonedToolClient(LlamaCppClient):
             context.get('action') in {'read_self', 'read_skill'} or
             (context.get('action') == 'mini_task' and context.get('operation') in LOOKUP_OPERATIONS))
         routine = self._routine_structure()
-        inspection = inspection or routine is not None
+        if routine == 'routine_route':
+            route = True
+        elif routine is not None:
+            inspection = True
         ceiling = (self.lookup_reasoning_budget_tokens if inspection else
                    self.route_reasoning_budget_tokens if route else self.reasoning_budget_tokens)
         budget = min(self.reasoning_budget_tokens, ceiling)
         if isinstance(max_tokens, int) and max_tokens > 0:
             budget = min(budget, max_tokens * 3 // 4)
         self.last_metrics['agent_reasoning_budget_tokens'] = budget
-        self.last_metrics['agent_reasoning_budget_scope'] = 'metadata_arguments' if inspection else 'route' if route else 'turn'
+        self.last_metrics['agent_reasoning_budget_scope'] = ('argument_correction' if routine == 'argument_correction'
+            else 'metadata_arguments' if inspection else 'route' if route else 'turn')
         if routine:
             self.last_metrics['agent_routine_reasoning_scope'] = routine
         return budget

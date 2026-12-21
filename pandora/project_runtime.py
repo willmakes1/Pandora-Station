@@ -25,11 +25,13 @@ import uuid
 
 try:
     from .project_contract import PROFILES, MAX_SOURCE_BYTES, identifier, relative_path, validate_project, ProjectSourceMissing
+    from .project_preflight import check_launch, entry_for, startup_fields
 except ImportError:
     # -I deliberately removes the script directory. This directory contains
     # only the deployed trusted helpers, never the authored /work checkout.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from project_contract import PROFILES, MAX_SOURCE_BYTES, identifier, relative_path, validate_project, ProjectSourceMissing
+    from project_preflight import check_launch, entry_for, startup_fields
 
 MAX_LOG_BYTES = 1024 * 1024
 MAX_SESSIONS = 8
@@ -42,6 +44,10 @@ TERMINAL = {'exited', 'failed', 'stopped', 'timeout', 'lost'}
 RUNTIME_LIMITS = {'address_space_bytes': 8 * 1024**3, 'file_bytes': 128 * 1024**2,
                   'processes': 256, 'open_files': 256, 'tmpfs_bytes': 256 * 1024**2,
                   'log_bytes': MAX_LOG_BYTES, 'concurrent_runs': MAX_SESSIONS}
+
+
+class ProjectRevisionConflict(ValueError):
+    """Launch refused before starting a process. Refresh the whole source tree."""
 
 
 def _sha(raw):
@@ -149,6 +155,8 @@ def capabilities():
             else 'Runtime dependencies are not installed in this guest.')
         profiles[name] = {'available': bool(available), 'executable': executable, 'reason': reason}
     return {'ok': True, 'profiles': profiles, 'sandbox_available': bool(sandbox),
+            'image_tools': {'opencv_installed': any(Path('/usr/lib/python3/dist-packages').glob('cv2*.so')),
+                            'harley_cv': Path(__file__).with_name('harley_cv.py').is_file()},
             'native': {'available': bool(native_ok), **native_tools, 'novnc': novnc,
                        'reason': None if native_ok else 'Repair the VM display tools, XKB keyboard data and noVNC in Code.'},
             'limits': RUNTIME_LIMITS, 'network': 'isolated; no internet or guest/host network',
@@ -291,6 +299,14 @@ def build_sandbox_command(directory, transport, config):
     novnc = config['native_tools'].get('novnc')
     if config.get('native'):
         command += ['--ro-bind', str(runner.with_name('project_display.py')), '/project_display.py']
+    python_runtime = config.get('runtime') in ('python', 'pygame')
+    if python_runtime:
+        import sysconfig
+        arch = sysconfig.get_config_var('MULTIARCH') or 'x86_64-linux-gnu'
+        libraries = ':'.join('/usr/lib/' + arch + '/' + d for d in ('openblas-pthread', 'blas', 'lapack'))
+        helper = runner.with_name('harley_cv.py')
+        if helper.is_file():
+            command += ['--ro-bind', str(helper), '/skills/harley_cv.py']
     if novnc and not novnc.startswith('/usr/'):
         command += ['--ro-bind', novnc, novnc]
     for root in ('/opt/pandora-projects/python', '/opt/pandora-projects/godot', '/opt/pandora-projects/editor'):
@@ -302,6 +318,8 @@ def build_sandbox_command(directory, transport, config):
     command += ['--remount-ro', '/proc', '--remount-ro', '/dev', '--remount-ro', '/',
         '--chdir', '/work', '--clearenv', '--setenv', 'PATH', '/usr/bin:/usr/local/bin:/bin',
         '--setenv', 'HOME', '/runtime/home', '--setenv', 'TMPDIR', '/tmp',
+        *(['--setenv', 'PYTHONPATH', '/skills', '--setenv', 'LD_LIBRARY_PATH', libraries,
+           '--setenv', 'OPENCV_FOR_THREADS_NUM', '1'] if python_runtime else []),
         '--setenv', 'PYTHONDONTWRITEBYTECODE', '1', '--setenv', 'PYTHONUNBUFFERED', '1',
         '--setenv', 'LIBGL_ALWAYS_SOFTWARE', '1', '--setenv', 'GALLIUM_DRIVER', 'llvmpipe',
         '--setenv', 'OMP_NUM_THREADS', '2', '--setenv', 'OPENBLAS_NUM_THREADS', '1',
@@ -331,16 +349,16 @@ def _launch(executor, session, payload, files, project, request_id=None):
     if payload['native'] and not available['native']['available']:
         raise RuntimeError(available['native']['reason'])
     if payload['expected_revision'] != project['revision']:
-        raise ValueError('Project revision changed; inspect current source before launching.')
-    if not files and runtime != 'editor':
-        raise ValueError('This project has no saved source files.')
-    defaults = {'web': 'index.html', 'python': 'main.py', 'pygame': 'main.py', 'node': 'index.js',
-                'godot': 'project.godot', 'cpp': 'main.cpp', 'cmake': 'app', 'editor': 'index.html'}
-    entry = payload.get('entry', defaults[runtime])
-    if runtime not in ('cmake', 'editor') and entry not in files:
-        raise FileNotFoundError('Project entry is not saved: ' + entry)
-    if runtime == 'cmake' and 'CMakeLists.txt' not in files:
-        raise FileNotFoundError('CMake project needs CMakeLists.txt at its root.')
+        if any(f['sha256'] == payload['expected_revision'] for f in project['files']):
+            raise ProjectRevisionConflict(
+                'expected_revision received a file hash. List this project and use project.revision.')
+        raise ProjectRevisionConflict('Project revision changed. List this project and use project.revision.')
+    # Check the actual launch snapshot only after replay and revision checks.
+    # A refusal creates neither a run nor logs and cannot retire a live preview.
+    blocked = check_launch(payload, files, project)
+    if blocked:
+        return blocked
+    entry = entry_for(payload)
     build_id = _build_id(payload, entry, profile['executable'])
     retained, active, supersedes = [], 0, []
     for child in parent.iterdir():
@@ -369,7 +387,8 @@ def _launch(executor, session, payload, files, project, request_id=None):
     if len(retained) >= MAX_RETAINED_SESSIONS:
         import shutil
         for _, old_directory, old_record in sorted(retained):
-            if old_record['state'] in TERMINAL:
+            # A later agent build must not evict an operator's editor checkout.
+            if old_record['state'] in TERMINAL and not (request_id and old_record.get('runtime') == 'editor'):
                 shutil.rmtree(old_directory)
                 break
         else:
@@ -410,6 +429,7 @@ def _launch(executor, session, payload, files, project, request_id=None):
         'preview': {'kind': kind, 'socket_path': socket_path if kind != 'none' else None,
                     'url_path': '/vnc.html?autoconnect=1&resize=scale' if kind == 'native'
                         else '/' + entry if runtime == 'web' else '/'}}
+    record.update(startup_fields(payload, files))
     config = {**payload, 'max_seconds': 0, 'entry': entry, 'executable': profile['executable'],
               'native_tools': available['native'], 'preview_kind': kind}
     _atomic_json(directory / 'launch.json', config)
@@ -436,17 +456,21 @@ def execute_project(executor, session, payload, *, request_id=None):
     if not executor.enabled:
         raise PermissionError('Workspace execution is not enabled.')
     mode = payload['mode']
+    if request_id and payload.get('runtime') == 'editor':
+        raise PermissionError('The optional editor is operator-only.')
     if mode == 'capabilities':
         return capabilities()
     with closing(executor._db()) as db:
         if not db.execute('SELECT 1 FROM sessions WHERE id=?', (session,)).fetchone():
             raise FileNotFoundError('Unknown shared workspace.')
     if mode in ('changes', 'apply'):
-        return _checkout_changes(executor, session, payload)
+        return _checkout_changes(executor, session, payload, agent=bool(request_id))
     if mode in ('observe', 'interact'):
         return _visual_request(executor, session, payload, request_id)
     if mode in ('status', 'logs', 'stop'):
         directory, record = _read_run(executor, session, payload['run_id'])
+        if request_id and record.get('runtime') == 'editor':
+            raise PermissionError('The optional editor is operator-only.')
         if mode == 'stop' and record.get('visual_controls') and record['state'] not in TERMINAL and request_id:
             if _live_run(record).get('input_owner') != 'agent':
                 raise PermissionError('The operator has control. Wait for release before stopping this run.')
@@ -473,7 +497,7 @@ def execute_project(executor, session, payload, *, request_id=None):
             end = min(len(raw), begin + payload['limit'])
             result['logs'] = {'content': raw[begin:end].decode('utf8', 'replace'),
                 'offset': log['offset'] + begin, 'next_offset': log['offset'] + end,
-                'truncated': payload['offset'] < log['offset']}
+                'truncated': payload['offset'] < log['offset'], 'has_more': end < len(raw)}
         return result
     # The request admission fence prevents overwriting a source exported by an
     # already running ordinary mini_task. Both admissions use BEGIN IMMEDIATE.
@@ -496,6 +520,8 @@ def execute_project(executor, session, payload, *, request_id=None):
                     else 'Target source does not exist. Use expected_sha256="new" only when creating this file.')
                 if exists and payload['expected_sha256'] == 'new':
                     message = 'Target source already exists. Read its observed file hash before replacing it.'
+                elif exists and payload['expected_sha256'] == project_view(files, payload['project_path'])[1]['revision']:
+                    message = 'expected_sha256 received a project revision. Inspect this file and use file.sha256.'
                 raise SourceEditError(message, 'stale_source' if exists else 'missing_source',
                     previous or '', expected_sha256=payload['expected_sha256'],
                     observed_sha256=observed if exists else None,
@@ -527,7 +553,10 @@ def execute_project(executor, session, payload, *, request_id=None):
         # Serialize launch admissions/retries without holding the source task slot.
         with closing(executor._db()) as db:
             db.execute('BEGIN IMMEDIATE')
-            result['run'] = _launch(executor, session, payload, files, project, request_id)
+            launch = _launch(executor, session, payload, files, project, request_id)
+            if launch.get('ok') is False:
+                return launch
+            result['run'] = launch
             db.commit()
     return result
 
@@ -585,6 +614,8 @@ def _control_request(transport, command='snapshot', *, timeout=15):
 
 def _native_run(executor, session, run_id):
     directory, record = _read_run(executor, session, run_id)
+    if record.get('runtime') == 'editor':
+        raise PermissionError('The optional editor has no shared visual controls.')
     if not record.get('visual_controls') or record['state'] in TERMINAL or not _same_process(record):
         raise ValueError('Select a live native run with visual controls. Check status before retrying.')
     return directory, record
@@ -665,8 +696,10 @@ def _validate_checkout(value):
     return value
 
 
-def _checkout_changes(executor, session, payload):
+def _checkout_changes(executor, session, payload, *, agent=False):
     directory, record = _read_run(executor, session, payload['run_id'])
+    if agent and record.get('runtime') == 'editor':
+        raise PermissionError('Only the operator reviews and applies editor checkouts directly.')
     if record['state'] in TERMINAL:
         checkout = _read_json(directory / 'checkout.json', limit=MAX_EXPORT_BYTES)
     else:

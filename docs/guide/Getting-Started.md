@@ -9,7 +9,7 @@ Use the package and launcher for your computer: [Windows installation](Installat
 1. Open **Models → Setup**. Review the detected hardware and recommendation. A smaller model is a useful starting point on limited hardware.
 2. Review the download sizes and explicitly approve the files you want. For an Ollama recommendation, follow its displayed setup command instead. A downloaded model also needs its compatible runtime software.
 3. Open **Agent Config**, select the matching **Provider**, then **Refresh models** and choose the installed model. Save settings.
-4. Open the main agent tab and send a short question. The model loads when needed; the top and bottom status messages show progress.
+4. Open the main agent tab and send a short question. The model loads when needed; the stream and status line show progress.
 
 For independent background work, enable **Settings → Activity → Run autonomous activity**. That saved setting also resumes eligible work at startup. Leave it off for conversation only. Import and trial pauses remain in force until you explicitly clear them.
 
@@ -23,15 +23,16 @@ With the sandbox installed, try:
 
 If the active profile has no sandbox, close Pandora, reopen its launcher and choose **Manage agents → Set up sandbox**. New or imported inactive profiles can be set up directly from the app's **Manage agents** window. The default is a separate **32 GiB** artifact disk; review its size and software downloads before proceeding.
 
-Use **File** to attach an input and **Image** for a reference. **Private file** opens a separate temporary analysis session. For passwords, use the credential manager instead of attaching a document.
+Use **Attach → File…** or **Image…** for a project input. **Attach → Analyze file privately…** opens a separate temporary session. For passwords, use the credential manager instead of attaching a document.
 
-**Kanban** shows queued, active and completed work. Manage independent background work in **Settings → Activity**. A normal chat request does not require that schedule. **Stop** cancels the current work; **Updates** lets you review queued clarifications.
+**Kanban** shows queued, active and completed work. Manage independent background work in **Settings → Activity**. A normal chat request does not require that schedule. **Stop** cancels the current work. Review queued clarifications in **Memory → Queued updates…**.
 
 ## 3. Find the results
 
 | Where | What it contains |
 | --- | --- |
-| **VM Files** in the main header | Sandbox files. Choose **Artifacts · /data** for outputs or **Source code · /work** for scripts. Preview a file or **Save copy**. |
+| **VM Files** below the conversation | Sandbox files. Choose **Artifacts · /data** for outputs or **Source code · /work** for scripts. Preview a file or **Save copy**. |
+| **Code** and **Monitor** | [Follow file changes, run an app and play a build](Code-Workspace.md). |
 | **Images** | Saved images and controls for optional image and mesh generation. |
 | **Status Page** | Local project updates rendered from saved work. Its **Profile** link opens selected completed work with recorded checks. An empty collection is normal at first. |
 | **Memory** | Conversations, notes, knowledge and retention controls. |
@@ -40,7 +41,7 @@ The two websites are local previews, not public uploads. Pick their shared theme
 
 ## 4. Grant access only when needed
 
-In **Settings → Connections**, add domains under **Edit Allowed Sites**, then enable **Agent Web Access**. Enable autonomous interaction separately if the task needs clicks or form entry. Watch **Agent Browser** and use its pause or takeover controls when necessary.
+In **Settings → Connections**, add domains under **Edit Allowed Sites**, then enable **Agent Web Access**. Enable autonomous interaction separately if the task needs clicks or form entry. Click **Browser** to watch the page and use its pause or takeover controls when necessary.
 
 **Connections → Advanced → Manage credentials** handles website sign-ins. Email requires **Email setup** and **Allow email updates**. These permissions start off; saving a task or importing a bundle does not grant them.
 

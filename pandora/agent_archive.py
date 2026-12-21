@@ -28,7 +28,7 @@ MAX_MANIFEST = 64 * 1024**2
 MAX_ARCHIVE_BYTES = 1024**4
 EXCLUDED_ROOTS = frozenset({'models', 'runtime', 'runtimes', 'runtime_sessions', 'dependency_cache',
     'maintenance', 'recovery', 'install', 'local_vm', 'workspace_vm', 'private_integrations',
-    'browser_profiles', 'browser_sessions', 'cookies', '__pycache__', 'configuration_mirror'})
+    'browser_profiles', 'browser_sessions', 'cookies', '__pycache__', 'configuration_mirror', 'visual_history'})
 EXCLUDED_NAMES = frozenset({'.profile.lock', 'writer.lock', '.env', '.env.local',
     'id_rsa', 'id_ed25519', 'credentials.json', 'secrets.json', 'cookies.sqlite',
     'login data', 'key4.db', 'cert9.db'})

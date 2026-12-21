@@ -289,8 +289,10 @@ def main(argv=None):
         if shared:
             engine_args = config.get('args') or []
             reserve = int(engine_args[engine_args.index('--vram-reserve-mib') + 1])
-            if not plan.get('shared_vision') or reserve < 3072 or reader.get('elastic') is not False:
-                raise ValueError('Shared Strata vision requires a fixed GPU reservation of at least 3072 MiB.')
+            from pandora.strata_vision import vision_reserve_mib
+            required = 1024 + vision_reserve_mib(reader['max_tokens'])
+            if not plan.get('shared_vision') or reserve < required or reader.get('elastic') is not False:
+                raise ValueError(f'Shared Strata vision requires a fixed GPU reservation of at least {required} MiB.')
         install(upstream, vision_gpu_uuid=vision_uuid, reasoning_gpu_uuid=reasoning_uuid, allow_shared=shared)
     return upstream.main(args)
 

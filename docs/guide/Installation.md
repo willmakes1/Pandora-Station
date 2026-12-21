@@ -1,18 +1,18 @@
 # Installation
 
-Choose the **Pandora Station v1.2.0** package for your platform, then follow [Getting started](Getting-Started.md). Model weights are separate downloads. [Earlier v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) remain available at their existing links.
+Choose a **Pandora Station v2.0.0** package. Model downloads are separate. If you're upgrading, [back up your profile](Agent-Profiles.md) and close the existing installation first.
 
 | Platform | Package and setup |
 | --- | --- |
-| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-Windows-v1.2.0.zip); follow the steps below. |
-| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-macOS-v1.2.0.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
+| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.0/Pandora-Station-Windows-v2.0.0.zip); follow the steps below. |
+| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.0/Pandora-Station-macOS-v2.0.0.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
 | Linux / app running inside WSL | Manual source configuration with a separately installed local model server. The hardware planner detects Linux/WSL; no complete Linux desktop installer is supplied. |
 
-Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-Source-v1.2.0.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. Earlier Windows and Mac release links remain available.
+Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.0/Pandora-Station-Source-v2.0.0.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. [Release files and SHA-256 checksums](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.0).
 
 ## Install the Windows package
 
-1. Download the **Windows installer ZIP** from [v1.2.0 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.2.0). GitHub's automatic source ZIP is a different package.
+1. Download the **Windows installer ZIP** from [v2.0.0 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.0). GitHub's automatic source ZIP is a different package.
 2. Extract the entire ZIP into a normal local folder.
 3. Run **Pandora.cmd** and choose **Install Pandora Station and its workspace**. Review and accept the software terms and proposed downloads.
 4. If prompted to enable WSL, use **Enable WSL** in the launcher. Windows may request administrator approval and a reboot. Afterwards, choose **Repair an installation**.
@@ -20,6 +20,8 @@ Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/
 6. Choose a compatible cached reasoning model in **Agent Config**, then open your agent's workspace and send a short question. The model loads when needed. Then try [your first task](Using-Pandora.md#complete-a-first-task).
 
 **Harley** is the workspace name for the HarleyQwen starter template. You can change its name and persona and choose other supported models. The workspace name does not determine which model is loaded.
+
+For graphical coding projects, open **Code → Options → Setup…** and choose **Recommended runtimes**. Confirm **Window preview** under **Runtimes** before starting a game. The standard workspace includes OpenCV. [Follow a coding project](Code-Workspace.md).
 
 ## Hardware profiles
 
@@ -83,7 +85,7 @@ Choose **Open Pandora Station** afterwards, or run this from the source folder:
 .\.venv\Scripts\python.exe main.py
 ```
 
-Source setup installs the desktop Python dependencies. In current source, **Manage agents → Set up sandbox…** can provision an inactive profile's workspace and download its guest software after approval. Close Pandora and use the launcher's profile manager to set up the active profile. The full Windows installer and its bundled native inference programs still require the release packet's payloads; do not run that installer against a source-only checkout.
+Source setup installs the desktop Python dependencies. **Manage agents → Set up sandbox…** can provision an inactive profile's workspace and download its guest software after approval. Close Pandora and use the launcher's profile manager to set up the active profile. The full Windows installer and its bundled native inference programs still require the release packet's payloads; do not run that installer against a source-only checkout.
 
 Some optional voice and mesh packages need separate environments because their dependency versions conflict with the desktop environment. Use the provided setup flows rather than combining their packages into `.venv`. The launcher offers optional stock speech software; model selection and approval remain in the app.
 

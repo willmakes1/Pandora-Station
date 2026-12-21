@@ -65,6 +65,16 @@ def create_argv(limactl, name, disk_gib, cpus, memory_gib):
             '--cpus=' + str(cpus), 'template:ubuntu-24.04']
 
 
+def instance_names(listing):
+    """Accept JSON Lines and array output, refusing an unreadable registry."""
+    rows = (json.loads(listing) if listing.lstrip().startswith('[')
+            else [json.loads(line) for line in listing.splitlines() if line.strip()])
+    if any(not isinstance(row, dict) or not isinstance(row.get('name'), str)
+           or not row['name'].strip() for row in rows):
+        raise ValueError('Could not identify the existing Lima instances. No VM was changed.')
+    return {row['name'] for row in rows}
+
+
 def public_payload(root):
     """Copy fixed runtime sources only; never user_data, env, models or projects."""
     files = [(p, 'pandora/' + p.name) for p in (root / 'pandora').iterdir()
@@ -154,8 +164,7 @@ def setup(root, *, disk_gib=32, cpus=2, memory_gib=4, project_runtimes=False, pr
                    or config.get('location') != 'this_pc'):
         raise ValueError('A different workspace is configured; no existing workspace was replaced.')
     rows = subprocess.check_output([limactl, 'list', '--json'], text=True)
-    instances = [json.loads(line) for line in rows.splitlines() if line.strip()]
-    exists = any(row.get('name') == name for row in instances)
+    exists = name in instance_names(rows)
     if exists and not receipt_path.exists():
         raise ValueError('Refusing to adopt an existing VM without its installation receipt.')
     # Repair is fail-closed too; preserve the work/session but require new real

@@ -143,7 +143,9 @@ def _validate_mini_task(params, *, recorded=False):
             from project_contract import validate_project
         if not isinstance(params['payload'], str):
             raise ValueError('Project payload must be a JSON object encoded as text.')
-        validate_project(json.loads(params['payload']))
+        project = validate_project(json.loads(params['payload']))
+        if project.get('runtime') == 'editor':
+            raise ValueError('The optional editor is launched by the operator in VM Apps. Use shared project tools.')
         return params
     if operation in {'connector_list', 'connector_call'}:
         try:
@@ -199,11 +201,10 @@ def _validate_mini_task(params, *, recorded=False):
         validate_request(json.loads(params['payload']))
         return params
     if operation == 'action_sequence':
-        import json
         from .workspace_sequences import validate_sequence_payload
         if not isinstance(params['payload'], str):
             raise ValueError('action_sequence payload must be a JSON object encoded as text.')
-        validate_sequence_payload(json.loads(params['payload']))
+        validate_sequence_payload(params['payload'])
         return params
     if operation == 'visual_interact':
         try:

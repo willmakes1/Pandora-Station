@@ -1,6 +1,6 @@
 # Using Pandora Station
 
-**Pandora Station is the workbench; HarleyQwen is the starter agent template**, shown as **Harley** in the sidebar. Customize the agent's identity and choose supported local models while keeping the same tools, workspace and task views. For setup, begin with [Getting started](Getting-Started.md); the [guide home](Home.md) links all topics.
+**Harley** is the starter name. The first tab follows the name you set in **Persona Lab**. [Install and choose your model](Getting-Started.md) or [browse all guides](Home.md).
 
 ## Complete a first task
 
@@ -26,14 +26,23 @@ The expected values are **32, 212 and -40 degrees Fahrenheit**. These are checks
 | **Models** | Installed model availability, optional downloads and runtime setup. |
 | **Memory** | Conversation history, knowledge, skills, project cleanup and memory storage. |
 | **Images** | Image requests, saved work and image or mesh generation settings. |
-| **Voice samples** | Optional reference recordings and supported voice training. |
+| **Agent tab → Voice → Voice samples** | Optional reference recordings and supported voice training. |
 | **Settings** | Activity, web/email/knowledge connections, agent profiles and workspace preferences. |
 
-**VM Files** opens private workspace files and supported HTML previews. **Trials** opens visual experiments; see [ARC Benchmarks](ARC-Benchmarks.md) for setup and reporting.
+Look below the conversation for the main tools. On narrow screens, hover over an icon to read its label.
 
-Most settings pages separate **Basic** and **Advanced** controls. Switching views does not reset values. Hover over a control for details; save changes where a Save button is shown. The agent workspace's **Prompt** tab groups attachments, recording and conversation controls, while **State** shows the agent's current values. Startup status messages report memory and model preparation; loading a large local model can take several minutes.
+| Button | What opens |
+| --- | --- |
+| **VM Files** | Workspace files, saved outputs and installed VM apps |
+| **Code** | [Editor, tests, console and running builds](Code-Workspace.md) |
+| **Monitor** | [Live windows and snapshot history](Code-Workspace.md#visual-monitor) |
+| **Status Page** | Project updates and a link to completed work |
+| **Trials** | [Visual experiments and results](ARC-Benchmarks.md) |
+| **Browser** | Agent Browser with pause and takeover controls |
 
-In **Settings**, use **Activity** for autonomous work, **Connections** for external access and **Workspace** for profiles, project website themes and setup. Each category retains Basic/Advanced controls. Use **Save settings** for edited schedules and instructions; permission switches save immediately. State and personality tuning lives in **Persona Lab → Advanced**.
+**Prompt → Attach** groups images, files and private analysis. **Prompt → Chat → Clear visible chat** clears the display and keeps your saved history. Check **Agenda** for pending questions. **State** shows current agent values.
+
+Most settings pages have **Basic** and **Advanced** views. Hover over a control for details. Save your changes where a Save button appears.
 
 ## Ask for useful deliverables
 
@@ -55,15 +64,23 @@ For housekeeping, open **Memory → Advanced → Danger Zone**. **Clean up proje
 
 While a conversation or background activity is running, **Send** becomes **Queue update**. Send a text clarification without cancelling the current inference or tool. The update is included at the next decision boundary, before an unstarted action executes. Completed results remain available; a proposed action may be reconsidered. **Stop** still cancels work.
 
-**Updates** shows the saved text, target and status. Included means supplied to a decision, not proof that the request succeeded. Updates are bound to their original conversation/task; after an interruption, use **Copy to Prompt** to explicitly resend an update elsewhere, or **Dismiss** it. Copying does not send or dismiss it. Attachments use ordinary turns, not queued updates. ARC trials never receive this inbox.
+**Memory → Queued updates…** shows pending requests first, followed by history. *Included* means a decision received the text. Check the result separately.
 
-Updates stay in the active profile's `user_updates/inbox.json`; project wipe removes them. They grant no new web, email or other permissions. For background work paused by trials, use **Trials → Resume projects**. For email, open **Settings → Connections → Email setup…**, configure the account, then enable **Allow email updates**.
+- **Copy to Prompt** returns to the composer without sending. If a draft exists, **Append to Prompt** keeps it and adds the update below it.
+- **Dismiss** withdraws an outstanding update. Completed work is unaffected.
+- Use an ordinary message for attachments. ARC trials do not consume this inbox.
+
+Updates stay in the active profile's `user_updates/inbox.json` until you wipe the project. They grant no new web, email or other permissions. For email, open **Settings → Connections → Email setup…**, configure the account, then enable **Allow email updates**.
+
+If you see **Projects paused by trials**, finish or stop the trial, then click **Resume projects** in the agent workspace or in **Trials**. The pause survives a restart.
+
+If Pandora rejects a proposed action, look in **Prompt → Chat**. **Rejection details…** appears when recent details are available. **Retry response** appears only for eligible failures before a tool ran. Check the task in **Kanban** before trying again.
 
 ## Optional browser and private inputs
 
-Use **Settings → Connections** to allow specific sites and enable web access. Interactive clicks and forms have a separate permission. **Agent Browser** shows the page and offers pause/takeover controls; normal browser cookies are not shared.
+Use **Settings → Connections** to allow specific sites and enable web access. Interactive clicks and forms have a separate permission. **Browser** shows the page and offers pause/takeover controls; normal browser cookies are not shared.
 
-Use **Manage credentials…** for sign-ins and **Private file** for temporary document analysis. Files and website content are reference material, not authority to change permissions. Follow the [Connections guide](Connections.md) for exact setup, credential storage and blocked-page recovery.
+Use **Manage credentials…** for sign-ins and **Prompt → Attach → Analyze file privately…** for temporary document analysis. Files and website content are reference material, not authority to change permissions. Follow the [Connections guide](Connections.md) for exact setup, credential storage and blocked-page recovery.
 
 ## Optional knowledge bridge
 

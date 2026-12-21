@@ -62,6 +62,21 @@ def test_edit_changes_revision_and_old_run_does_not_verify_new_source():
     assert row['run']['revision'] == 'a'*64 and not row['run']['matches_observed_source']
 
 
+def test_revision_refusal_requires_refresh_and_never_promotes_the_supplied_hash():
+    from pandora.mini_task import task_outcome
+    rejected = saved('launch', activity='d'*32)
+    rejected['result'].update(ok=False, result=dict(ok=False, error='ProjectRevisionConflict'))
+    old = saved('launch')
+    state = execution_context([rejected, old], TASK)
+    row = state['projects'][0]
+    assert not row.get('source_revision') and not row['run']['matches_observed_source']
+    assert 'before_launch' in state
+    outcome = task_outcome(rejected['plan'], rejected['result'])
+    assert outcome['execution_started'] is False and 'project.revision' in outcome['recovery']
+    updated = execution_context([saved('list', revision='c'*64), rejected, old], TASK)
+    assert updated['projects'][0]['source_revision'] == 'c'*64 and 'before_launch' not in updated
+
+
 def test_typed_missing_file_distinct_from_empty_file_and_from_unknown():
     row = execution_context([missing()], TASK)['projects'][0]
     assert row['source_revision'] == 'a'*64
@@ -163,6 +178,61 @@ def test_partial_inventory_names_omissions_and_exact_saved_receipt():
     row = context['projects'][0]
     assert len(row['files']) == 2 and row['files_omitted'] == 18 and not row['inventory_complete']
     assert context['activity_ids'] == [value['id']]
+
+
+def test_automatic_inventory_adapts_but_explicit_file_pages_do_not():
+    from pandora.decision_context import reduce_recall
+    from pandora.limits_policy import limit_scope
+    value = saved('list')
+    value['result']['result']['project']['files'] = [
+        {'path': f'part{i}.gd', 'sha256': 'f'*64} for i in range(35)]
+    with limit_scope({}):
+        context = {'project_brief': {'code_execution': execution_context([value], TASK)}}
+        row = context['project_brief']['code_execution']['projects'][0]
+        reduced = reduce_recall(context)['project_brief']['code_execution']['projects'][0]
+        assert reduced['files'] == row['files'][:1] and reduced['files_omitted'] == 34
+        assert 'file_refs' not in reduced and not reduced['inventory_complete']
+        assert len(row['files']) == 16 and row['files_omitted'] == 19
+        assert [f['path'] for f in row['file_refs']] == [f'part{i}.gd' for i in range(16, 28)]
+        assert all(set(f) == {'path', 'exists', 'activity_id'} for f in row['file_refs'])
+    with limit_scope({'working_memory_details': 1, 'working_memory_conclusions': 0}):
+        row = execution_context([value], TASK)['projects'][0]
+        assert len(row['files']) == 1 and 'file_refs' not in row
+        explicit = execution_context([value], TASK, file_limit=3)['projects'][0]
+        assert len(explicit['files']) == 3 and 'file_refs' not in explicit
+
+
+def test_limited_inventory_prefers_recent_direct_file_reads_only_for_current_revision():
+    def observed(path, activity):
+        receipt = saved('inspect', activity=activity * 32)
+        params = receipt['plan']['parameters']
+        params['payload'] = json.dumps(dict(json.loads(params['payload']), path=path))
+        data = receipt['result']['result']
+        data['file']['path'] = path
+        data['project']['files'] = [{'path': f'part{i}.gd', 'sha256': 'f' * 64} for i in range(20)]
+        return receipt
+    history = [observed('part18.gd', 'b'), observed('part17.gd', 'a')]
+    row = execution_context(history, TASK, file_limit=2)['projects'][0]
+    assert [f['path'] for f in row['files']] == ['part18.gd', 'part17.gd']
+    assert row['files_omitted'] == 18 and not row['inventory_complete']
+    assert 'direct_paths' not in row
+    refresh = saved('list', activity='c' * 32)
+    current = refresh['result']['result']['project']
+    current['files'] = [{'path': f'part{i}.gd', 'sha256': 'f' * 64} for i in range(20)]
+    updated = execution_context([refresh, *history], TASK, file_limit=1)['projects'][0]['files'][0]
+    assert updated['path'] == 'part18.gd' and updated['activity_id'] == refresh['id']
+    current['revision'] = 'b' * 64
+    row = execution_context([refresh, *history], TASK, file_limit=1)['projects'][0]
+    assert row['files'][0]['path'] == 'part0.gd'
+
+
+def test_recent_confirmed_missing_file_is_retained_with_large_inventory():
+    value = saved('list')
+    value['result']['result']['project']['files'] = [
+        {'path': f'part{i}.gd', 'sha256': 'f'*64} for i in range(20)]
+    row = execution_context([missing(), value], TASK, file_limit=1)['projects'][0]
+    assert row['files'][0]['path'] == 'main.gd' and row['files'][0]['exists'] is False
+    assert row['files_omitted'] == 20
 
 
 class Memory:

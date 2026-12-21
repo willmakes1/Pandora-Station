@@ -4,6 +4,11 @@ Strata accepts JSON schemas, but does not implement llama.cpp's GBNF request
 field. Never pass that field through or treat a prompt as constrained decoding.
 Completed structured replies are checked locally before any executable envelope
 is yielded; the dispatcher still owns permissions, live state and execution.
+
+The pinned v0.2.26 server (serve/structured.py) prompts then validates. Its
+Qwen4 engine also refuses token biases and logprobs (serve/qwen4_kind.py).
+For action selection we send one finite text menu and check the entire name
+against the effective schema. This is a host-side gate, not a decoder mask.
 """
 from copy import deepcopy
 import ast
@@ -64,21 +69,129 @@ def _schema_copy(schema):
 
 
 def _single_contract(messages, parameters):
-    """Elide only an exact duplicate host-authored contract in an idle system message."""
+    """Elide only the exact host-authored contract in a selected call's system message."""
     if not messages or messages[0].get('role') != 'system':
         return messages
     content = messages[0].get('content')
-    if not isinstance(content, str) or not content.startswith('Plan one call for the step you just chose.'):
+    if not isinstance(content, str):
         return messages
-    prefix = 'Arguments for mini_task: '
-    literal = prefix + json.dumps(parameters, ensure_ascii=False, separators=(',', ':')) + '. '
+    if content.startswith('Plan one call for the step you just chose.'):
+        literal = 'Arguments for mini_task: ' + json.dumps(parameters, ensure_ascii=False, separators=(',', ':')) + '. '
+    elif (content.startswith(('The action has already been selected.', 'Fill arguments for the selected local tool:'))
+          and 'Fill arguments for the selected local tool: mini_task.' in content):
+        literal = 'Schema: ' + json.dumps(parameters, separators=(',', ':')) + '\n'
+    else:
+        return messages
     if content.count(literal) != 1:
         return messages
     compact = content.replace(literal, 'Use the parameters schema below. ', 1)
+    if 'contentSchema' in parameters.get('properties', {}).get('payload', {}):
+        compact = compact.replace('payload is a JSON-encoded object. ', '', 1)
+        compact += '\nSupply parameters.payload directly as an object. The host encodes it.'
     return [dict(messages[0], content=compact), *messages[1:]]
 
 
-def _schema_prompt_messages(messages, schema, *, metrics=None):
+def _workspace_transport(schema, operation):
+    """Present a pinned tool's declared inner object directly to Strata.
+
+    The compiled contract is still checked after serialization. No transport
+    adaptation for arbitrary strings, unselected actions or visual responses.
+    """
+    if not operation:
+        return schema
+    # A selected tool may also offer a separate reconsider branch.
+    for index, branch in enumerate(schema.get('anyOf', [schema])):
+        fields = branch.get('properties', {})
+        if fields.get('action', {}).get('enum') != ['mini_task']:
+            continue
+        params = fields.get('parameters', {}).get('properties', {})
+        payload = params.get('payload', {})
+        inner = payload.get('contentSchema')
+        if (params.get('operation', {}).get('const') != operation
+                or payload.get('type') != 'string' or payload.get('contentMediaType') != 'application/json'
+                or not isinstance(inner, dict) or not _only_object_schema(inner)):
+            continue
+        transport = deepcopy(schema)
+        target = transport.get('anyOf', [transport])[index]
+        target['properties']['parameters']['properties']['payload'] = inner
+        return transport
+    return schema
+
+
+def _prefix_stable_schema(schema):
+    """Put the contract before numbered reference catalogs in prompt text.
+
+    Strata checkpoints exact token prefixes. An early enum that grows after
+    each decision otherwise invalidates all the following shared rules. This
+    is only a key-order heuristic, not a test of reference validity. Never
+    sort properties, branches or the choices themselves, or retain a previous
+    request's IDs to try to get a cache hit.
+    """
+    definitions = schema.get('$defs')
+    if not definitions:
+        return schema
+
+    def has_catalog(node):
+        if isinstance(node, dict):
+            choices = node.get('enum')
+            if isinstance(choices, list) and choices and all(
+                    isinstance(item, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*[0-9]', item)
+                    for item in choices):
+                return True
+            return any(has_catalog(child) for child in node.values())
+        return isinstance(node, list) and any(has_catalog(child) for child in node)
+
+    fixed, varying = {}, {}
+    for name, rule in definitions.items():
+        (varying if has_catalog(rule) else fixed)[name] = rule
+    if not varying:
+        return schema
+    ordered = {key: value for key, value in schema.items() if key != '$defs'}
+    ordered['$defs'] = {**fixed, **varying}
+    return ordered
+
+
+def _label_route(client, schema):
+    if (getattr(client, '_reasoning_budget_scope', None) != 'route'
+            or schema.get('required') != ['action']
+            or set(schema.get('properties', {})) != {'action'}
+            or schema.get('additionalProperties') is not False):
+        return False
+    field = schema['properties']['action']
+    labels = field.get('enum') if isinstance(field, dict) else None
+    return bool(labels) and all(isinstance(name, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', name)
+                                for name in labels)
+
+
+def _route_prompt(content, labels, metrics):
+    """Present the compiled enum once. The prompt never determines authorization."""
+    from .conversation_router import _route_output_instruction
+    content = content.replace(_route_output_instruction('json', ''), '', 1)
+    header = 'Allowed actions:\n'
+    prefix, marker, rest = content.partition(header)
+    shared = False
+    if marker and (not prefix or prefix.endswith('\n')) and header not in rest:
+        # Only a complete, unambiguous host menu is reusable. The schema may
+        # have been narrowed by the operator after the router built its rows.
+        menu, separator, tail = rest.partition('\n\n')
+        rows = menu.splitlines()
+        names = [row.partition(': ')[0] for row in rows]
+        allowed = set(labels)
+        if (len(names) == len(set(names)) and allowed.issubset(names)
+                and all(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*: .+', row) for row in rows)):
+            rows = [row for name, row in zip(names, rows) if name in allowed]
+            content = prefix + header + '\n'.join(rows) + separator + tail
+            shared = True
+    if not shared:
+        content += ('\n\n' if content else '') + 'Valid names for this step:\n' + ' '.join(labels)
+    if metrics is not None:
+        metrics['agent_route_choice_count'] = len(labels)
+        metrics['agent_route_menu_source'] = 'system' if shared else 'inline'
+    return (content.rstrip() + '\n\nReturn one enabled action name alone. Copy the full name exactly, '
+            'including prefixes. No arguments, markup or explanation.')
+
+
+def _schema_prompt_messages(messages, schema, *, metrics=None, route=False):
     """Present an equivalent compact contract; validate the original on the host.
 
     Upstream structured_chunks drops invalid PUBLIC replies before sending
@@ -87,7 +200,25 @@ def _schema_prompt_messages(messages, schema, *, metrics=None):
     provider validation and native grammar schemas remain unchanged.
     Never yield executable output before _structured_json validates it.
     """
-    schema_text = json.dumps(compact_schema_for_prompt(schema), ensure_ascii=False,
+    messages = deepcopy(messages)
+    if not messages:
+        raise LocalServiceError('Structured Strata requests require messages.', failure_kind='configuration')
+    if messages[0].get('role') not in ('system', 'developer'):
+        messages.insert(0, {'role': 'system', 'content': ''})
+    content = messages[0].get('content') or ''
+    if isinstance(content, list):
+        # The pinned frontend converts initial system text parts to one
+        # string before adding its directive, without separators.
+        if any(not isinstance(part, dict) or part.get('type') not in ('text', 'input_text', None)
+               or not isinstance(part.get('text', ''), str) for part in content):
+            raise LocalServiceError('Structured system messages must contain text.', failure_kind='configuration')
+        content = ''.join(part.get('text', '') for part in content)
+    if not isinstance(content, str):
+        raise LocalServiceError('Structured system messages must contain text.', failure_kind='configuration')
+    if route:
+        messages[0]['content'] = _route_prompt(content, schema['properties']['action']['enum'], metrics)
+        return messages
+    schema_text = json.dumps(_prefix_stable_schema(compact_schema_for_prompt(schema)), ensure_ascii=False,
                              allow_nan=False, separators=(",", ":"))
     if metrics is not None:
         original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
@@ -99,23 +230,7 @@ def _schema_prompt_messages(messages, schema, *, metrics=None):
                  "Use every required field, correct types, and only allowed fields. "
                  "Put all requested writing inside the appropriate JSON string fields.\nJSON Schema:\n" +
                  schema_text)
-    messages = deepcopy(messages)
-    if not messages:
-        raise LocalServiceError('Structured Strata requests require messages.', failure_kind='configuration')
-    if messages[0].get('role') in ('system', 'developer'):
-        content = messages[0].get('content') or ''
-        if isinstance(content, list):
-            # The pinned frontend converts initial system text parts to one
-            # string before adding its directive, without separators.
-            if any(not isinstance(part, dict) or part.get('type') not in ('text', 'input_text', None)
-                   or not isinstance(part.get('text', ''), str) for part in content):
-                raise LocalServiceError('Structured system messages must contain text.', failure_kind='configuration')
-            content = ''.join(part.get('text', '') for part in content)
-        if not isinstance(content, str):
-            raise LocalServiceError('Structured system messages must contain text.', failure_kind='configuration')
-        messages[0]['content'] = content + '\n\n' + directive
-    else:
-        messages.insert(0, {'role': 'system', 'content': directive})
+    messages[0]['content'] = (content + '\n\n' if content else '') + directive
     return messages
 
 
@@ -317,6 +432,7 @@ def _grounded_parameters(action, catalog=None, operation=None, *, idle=False):
 class StrataToolClient(QwenReasonedToolClient):
     service_name = 'Strata'
     supports_payload_mode_routes = True
+    supports_route_pages = True
     tool_argument_format = 'json'  # stream_tool adds [tool] only after full validation.
 
     def __init__(self, *args, reasoning_effort='xhigh', **kwargs):
@@ -357,15 +473,18 @@ class StrataToolClient(QwenReasonedToolClient):
                 raise LocalServiceError('Unsupported Strata structured-output contract.', failure_kind='configuration')
             schema = _schema_copy(wrapper['schema'])
             before_schema = _text_characters(payload['messages'])
-            payload['messages'] = _schema_prompt_messages(payload['messages'], schema, metrics=self.last_metrics)
+            route = _label_route(self, schema)
+            payload['messages'] = _schema_prompt_messages(payload['messages'], schema, metrics=self.last_metrics,
+                route=route)
             _check_complete_request(payload['messages'], self.sampling, visual=self.supports_images)
             submitted = _text_characters(payload['messages'])
             self.last_metrics['agent_submitted_text_characters'] = submitted
-            self.last_metrics['agent_schema_text_characters'] = submitted - before_schema
+            self.last_metrics['agent_schema_text_characters'] = max(0, submitted - before_schema)
             self.last_metrics['agent_context_preflight_method'] = 'complete_text_estimate_server_tokenizes'
             self.last_metrics['agent_context_capacity'] = self.sampling['context_size']
             self.last_metrics['agent_requested_reasoning_budget_tokens'] = self.reasoning_budget_tokens if thinking else 0
-            self.last_metrics['agent_structured_reasoning_protocol'] = 'strata_host_json_schema'
+            self.last_metrics['agent_structured_reasoning_protocol'] = (
+                'strata_host_finite_menu' if route else 'strata_host_json_schema')
             self.last_metrics['agent_schema_validation_location'] = 'host'
         payload['cache_prompt'] = True
         return LlamaCppClient._completion_request(self, payload, cancel)
@@ -444,15 +563,18 @@ class StrataToolClient(QwenReasonedToolClient):
             self._active_cancel = None
 
     @compile_provider_request("schema")
-    def _structured_json(self, model, messages, cancel, schema, *, visual=False, thinking=None):
+    def _structured_json(self, model, messages, cancel, schema, *, visual=False, thinking=None,
+                         workspace_operation=None):
         """Buffer one complete public object; no invalid prefix reaches a tool."""
         if cancel.is_set():
             return None
         if visual and not self.supports_images:
             raise LocalServiceError('Structured visual decisions require an explicit local vision capability.',
                                     failure_kind='configuration')
-        schema = _schema_copy(schema)
-        _check_complete_request(_schema_prompt_messages(messages, schema), self.sampling, visual=visual)
+        canonical = _schema_copy(schema)
+        schema = _workspace_transport(canonical, workspace_operation)
+        route = _label_route(self, schema)
+        _check_complete_request(_schema_prompt_messages(messages, schema, route=route), self.sampling, visual=visual)
         effective = self._effective_thinking(thinking)
         routine = self._routine_structure() if thinking is None and not visual else None
         previous = getattr(self, '_routine_reasoning_scope', None)
@@ -470,15 +592,38 @@ class StrataToolClient(QwenReasonedToolClient):
                     finish_reason='incomplete_stream', partial_text=raw, metrics=dict(self.last_metrics))
             validation = None
             try:
-                parsed = parse_structured_json(raw)
-                self.last_metrics['agent_structured_json'] = deepcopy(parsed.audit)
-                value = parsed.value
+                labels = schema.get('properties', {}).get('action', {}).get('enum', ()) if route else ()
+                if route and raw.strip() in labels:
+                    # No token extraction or fuzzy matching. The entire response
+                    # must be one exact label and pass the effective host schema.
+                    value = {'action': raw.strip()}
+                    self.last_metrics['agent_route_protocol'] = 'exact_label'
+                else:
+                    parsed = parse_structured_json(raw)
+                    self.last_metrics['agent_structured_json'] = deepcopy(parsed.audit)
+                    value = parsed.value
+                    if isinstance(value, str) and value in labels:
+                        value = {'action': value}
+                        self.last_metrics['agent_route_protocol'] = 'quoted_label'
                 if visual:
                     from .visual_response_schema import canonicalize_declared_aliases
                     value, aliases = canonicalize_declared_aliases(value, schema)
                     if aliases:
                         self.last_metrics['agent_reference_normalizations'] = aliases
-                validation = schema_diagnostics(value, schema)
+                params = value.get('parameters') if isinstance(value, dict) else None
+                if (schema is not canonical and isinstance(params, dict)
+                        and isinstance(params.get('payload'), dict)):
+                    validation = schema_diagnostics(value, schema)
+                    if validation is None:
+                        # Preserve source bytes, including embedded quotes, escapes,
+                        # line endings and Unicode. Never infer a mode or target.
+                        params['payload'] = json.dumps(params['payload'], ensure_ascii=False,
+                                                       allow_nan=False, separators=(',', ':'))
+                        self.last_metrics['agent_payload_transport'] = 'object'
+                if validation is None:
+                    # Older clients may still emit the original encoded string.
+                    # Both paths keep operator narrowing and all dispatcher checks.
+                    validation = schema_diagnostics(value, canonical)
             except (ValueError, RecursionError) as exc:
                 if isinstance(exc, StructuredJSONError):
                     self.last_metrics['agent_structured_json'] = deepcopy(exc.audit)
@@ -488,6 +633,8 @@ class StrataToolClient(QwenReasonedToolClient):
                 failure = LocalServiceError('Strata returned invalid structured data; no action was emitted.',
                                             failure_kind='response_format')
                 failure.public_response = raw
+                if route:
+                    failure.route_labels = tuple(labels)
                 failure.response_validation = validation
                 self.last_metrics['agent_response_validation'] = deepcopy(failure.response_validation)
                 from .generation_diagnostics import record_structured_result
@@ -553,7 +700,9 @@ class StrataToolClient(QwenReasonedToolClient):
         if allow_reconsider:
             from .tool_reconsideration import SCHEMA
             schema = {'type': 'object', 'anyOf': [schema, _object_schema(reconsider=SCHEMA)]}
-        value = self._structured_json(model, messages, cancel, schema)
+        if operation:
+            messages = _single_contract(messages, parameters)
+        value = self._structured_json(model, messages, cancel, schema, workspace_operation=operation)
         if value is None or cancel.is_set():
             return
         if allow_reconsider and set(value) == {'reconsider'}:
@@ -603,9 +752,10 @@ class StrataToolClient(QwenReasonedToolClient):
             parameters=(operation_schema(operation, payload_mode=payload_mode) if name == 'mini_task' and payload_mode
                 else _grounded_parameters(name, catalog, operation=operation, idle=True)), appraisal=appraisal,
             summary={'type': 'string', 'minLength': 1, **({'maxLength': 160} if pinned else {})}) for name in names]}
-        if payload_mode and names == ['mini_task']:
-            messages = _single_contract(messages, schema['anyOf'][0]['properties']['parameters'])
-        value = self._structured_json(model, messages, cancel, schema)
+        if operation and names == ['mini_task']:
+            parameters = schema['anyOf'][0]['properties']['parameters']
+            messages = _single_contract(messages, parameters)
+        value = self._structured_json(model, messages, cancel, schema, workspace_operation=operation)
         if value is not None and not cancel.is_set():
             value = validate_plan(value)
             validate_operation_binding(value, operation, payload_mode=payload_mode)

@@ -392,7 +392,8 @@ def script_runtime_plan(files, path, operation, available, *, args=(), timeout_s
                     imports.add(root)
     report['source_files'] = [{'path': name, 'sha256': digest} for name, digest in list(checked.items())[:32]]
     report['source_files_truncated'] = len(checked) > 32
-    report['runtime_imports'] = sorted(imports & (BLENDER_MODULES | CAD_MODULES))
+    vision = imports & {'cv2', 'harley_cv'}
+    report['runtime_imports'] = sorted(imports & (BLENDER_MODULES | CAD_MODULES | vision))
     blender, cad = bool(imports & BLENDER_MODULES), bool(imports & CAD_MODULES)
     if blender and cad:
         report.update(status='runtime_mismatch', required_runtime='mixed',
@@ -414,7 +415,10 @@ def script_runtime_plan(files, path, operation, available, *, args=(), timeout_s
                 parameters['timeout_seconds'] = timeout_seconds
             report['corrected_call'] = {'action': 'mini_task', 'parameters': parameters}
         return report
-    selected = 'blender' if resolved == 'run_blender' else 'cad_python' if report['available_runtimes']['cad_python'] else 'python'
+    # Ubuntu's cv2 extension uses the distribution NumPy ABI. Avoid placing
+    # CadQuery's private NumPy ahead of it for independent vision scripts.
+    selected = ('blender' if resolved == 'run_blender' else
+                'cad_python' if report['available_runtimes']['cad_python'] and (cad or not vision) else 'python')
     report['selected_runtime'] = selected
     if not report['available_runtimes'][selected] or cad and not report['available_runtimes']['cad_python']:
         report.update(status='runtime_unavailable',

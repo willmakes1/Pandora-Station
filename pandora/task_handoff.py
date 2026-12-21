@@ -6,6 +6,7 @@ import re
 import uuid
 
 from .mini_task_contract import RUN_OPERATIONS
+from .project_preflight import project_result_for_prompt
 
 SOURCE = 'pandora.host_task_handoff'
 MAX_BYTES = 1024 * 1024
@@ -384,6 +385,23 @@ def _project_decisions(memory, acceptance_id):
     return memory.list_activities(status='completed', limit=64)
 
 
+def _bound_build_request(record, saved):
+    """A focused intake already owns this coding request and its receipts.
+
+    An activity may be stamped with an unrelated foreground agenda, so
+    require both the host binding and the exact original submission key.
+    A folder name or a similar goal is never sufficient.
+    """
+    if not record.get('harness_work_item_id') or not record.get('harness_agenda_id'):
+        return False
+    from .project_intake import _request_id
+    original = saved['original_request']
+    try:
+        return record['harness_work_item_id'] == _request_id(original.get('session_id'), original.get('prompt_id'))
+    except (ValueError, TypeError):
+        return False
+
+
 def pending_project_handoff(memory, *, speaker_id=''):
     """Expose accepted foreground work until a real saved goal decision reconciles it.
 
@@ -406,7 +424,8 @@ def pending_project_handoff(memory, *, speaker_id=''):
                     if isinstance(item, dict) and _id(item.get('creation_activity_id'))
                     and isinstance(item.get('project'), str)
                     and re.fullmatch('[a-z0-9][a-z0-9_-]{0,79}', item['project'])]
-        coding = [dict(item, kind='coding_project') for item in saved['evidence'].get('coding_projects', [])
+        coding = [dict(project_result_for_prompt(item), kind='coding_project')
+                  for item in saved['evidence'].get('coding_projects', [])
                   if item.get('accepted_work') and _id(item.get('creation_activity_id'))]
         projects.extend(coding)
         if not projects or not saved['original_request'].get('text'):
@@ -422,6 +441,10 @@ def pending_project_handoff(memory, *, speaker_id=''):
         if acceptance_id in seen:
             continue
         seen.add(acceptance_id)
+        if coding and len(coding) == len(projects) and _bound_build_request(row, saved):
+            # Already scheduled by explicit intake. Do not make a second
+            # model decision merely to copy internal IDs into the same goal.
+            continue
         acknowledged = False
         for decision in _project_decisions(memory, acceptance_id):
             assessment = (decision.get('context') or {}).get('goal_assessment') or {}
@@ -526,7 +549,8 @@ def historical_task_handoff_context(memory, request, *, speaker_id='', limit=3, 
         if value['evidence'].get('design_requests'):
             item['design_requests'] = value['evidence']['design_requests'][-3:]
         if value['evidence'].get('coding_projects'):
-            item['coding_projects'] = value['evidence']['coding_projects'][-3:]
+            item['coding_projects'] = [project_result_for_prompt(row)
+                                       for row in value['evidence']['coding_projects'][-3:]]
         candidates.append((exact, overlap, item))
     candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
     result = {'source': SOURCE, 'historical_observations': True, 'checkpoints': [],

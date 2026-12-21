@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QTabWidget,
+from PyQt6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QTabWidget,
                             QVBoxLayout, QWidget)
 from .settings_sections import SettingsSections
 from .profile_restore_ui import RestoreChecklist
@@ -38,7 +38,7 @@ class SettingsWorkspace(QWidget):
         for key, title, tip in (
             ('activity', 'Activity', 'Autonomy, allowed work, results, schedule and instructions.'),
             ('connections', 'Connections', 'Web access, allowed sites, email, knowledge sources and credentials.'),
-            ('workspace', 'Workspace', 'Agent profiles, local project websites and installation resources.'),
+            ('workspace', 'Workspace', 'Agent profiles, visual previews, local project websites and installation resources.'),
         ):
             sections = SettingsSections()
             sections.setAccessibleName(title + ' settings')
@@ -99,6 +99,16 @@ class SettingsWorkspace(QWidget):
         self.profiles_button.clicked.connect(self.profiles_requested.emit)
         body.addWidget(self.profiles_button, alignment=Qt.AlignmentFlag.AlignLeft)
         workspace.add_card(agents)
+        monitor, body = self._card('Visual Monitor')
+        self.visual_monitor_auto = QCheckBox('Automatically show visual previews')
+        self.visual_monitor_auto.setChecked(True)
+        self.visual_monitor_auto.setProperty('nextTurnPreference', True)
+        self.visual_monitor_auto.setToolTip(
+            'Open live previews and new visual results as the agent works. '
+            'Turn this off to open Visual Monitor yourself with the monitor icon beside Code. '
+            'Save settings to keep your choice.')
+        body.addWidget(self.visual_monitor_auto)
+        workspace.add_card(monitor)
         workspace.add_card(websites_card)
         resources, body = self._card('Installation and storage')
         self.setup_button = QPushButton('Installation setup…')

@@ -1,5 +1,7 @@
 # Pandora Station v1.0.0
 
+> **Archived release.** These notes describe an earlier version. [Install v2.0.0](Release-v2.0.0.md#downloads) · [Release history](Release-v2.0.0.md#release-history)
+
 Create separate local agents, keep their work private, and inspect the workflows behind their tools. Existing installations retain their data; upgrading does not wipe an agent or start imported tasks.
 
 ## What's new
@@ -12,13 +14,7 @@ Create separate local agents, keep their work private, and inspect the workflows
 
 ## Downloads
 
-| Package | Use |
-| --- | --- |
-| [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Windows-v1.0.0.zip) · [SHA-256](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Windows-v1.0.0.zip.sha256) | Windows x64 + WSL2; extract and run `Pandora.cmd`. |
-| [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-macOS-v1.0.0.zip) · [SHA-256](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-macOS-v1.0.0.zip.sha256) | macOS 13+, native Python 3.12; `bash Pandora.command setup`. |
-| [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Source-v1.0.0.zip) · [SHA-256](https://github.com/willmakes1/Pandora-Station/releases/download/v1.0.0/Pandora-Station-Source-v1.0.0.zip.sha256) | Reviewed source, guides, assets and platform setup scripts. |
-
-No model weights, private projects, memories, credentials, recordings or trial histories are supplied. Software/model downloads require approval. The default sandbox artifact allowance is 32 GiB, with separate model storage. [Installation](Installation.md) · [Mac setup](macOS.md) · [First task](Getting-Started.md).
+For current packages and setup instructions, use the [v2.0.0 download guide](Release-v2.0.0.md#downloads).
 
 ## Upgrade or restore
 
@@ -35,4 +31,4 @@ To move an agent, export a private `.pandora-agent` backup and import it through
 
 These are software and integration checks, not model-quality or speed benchmarks. Real model/image/speech inference, microphone permissions, physical print quality and Apple-silicon VZ/Lima restoration require additional testing. Strata/CUDA-specific packages and Windows host automation are not Mac features. Use native Ollama or compatible llama.cpp on Mac.
 
-Previous [v0.3.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v0.3.0) and [notes](Release-v0.3.0.md) remain available at their existing URLs.
+[Earlier release notes](Release-v0.3.0.md)

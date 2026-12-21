@@ -35,7 +35,7 @@ HOST_TARGETS = {
                  'harness_runs', 'research_workspaces', 'research_workspace_links.json', 'user_updates',
                  'website_outbox', 'website_lifecycle.json', 'website_publisher/published.json', 'website_publisher/previous.json',
                  'project_verification.sqlite', 'project_verification.sqlite-wal',
-                 'project_verification.sqlite-shm'),
+                 'project_verification.sqlite-shm', 'visual_history'),
     'generated_images': ('generated_images', 'image_jobs.json', 'last_generated_image.json'),
     # Atomic image-queue/marker leftovers only; never arbitrary tmp/cache trees.
     'owned_temps': ('image_jobs.json.tmp', 'last_generated_image.json.tmp'),
@@ -463,6 +463,9 @@ def _execute_project_cleanup(memory, options, confirmation, *, workers_stopped=F
                     path.unlink(); deleted_files += 1; deleted_bytes += row['bytes']
                 for name in sorted(plan['directories'], key=lambda name: len(Path(name).parts), reverse=True):
                     _clean(root / name, directory=True).rmdir()
+                if options['generated_images'] and not options['projects'] and (root / 'visual_history').exists():
+                    from .visual_history import History
+                    History(root).forget_generated()
             except (OSError, ValueError) as exc:
                 return dict(status='partial' if deleted_files else 'blocked', files=deleted_files,
                             bytes=deleted_bytes, graph_changed=False, errors=[str(exc)], plan_id=plan['plan_id'])

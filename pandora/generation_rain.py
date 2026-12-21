@@ -4,7 +4,9 @@ from __future__ import annotations
 import math
 import re
 import time
+from weakref import finalize
 from collections import deque
+from itertools import groupby, islice
 
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import (QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen,
@@ -20,6 +22,10 @@ _WHITE = QColor('#e4e8f0')
 _RED = QColor('#ff6078')
 _BLUE = QColor('#69aeff')
 _DIM = QColor('#64768f')
+_NOTICE = QColor('#ffbf74')
+_SOURCES = {'reasoning': ('Think', QColor('#c3a6ff')),
+            'output': ('Model', _BLUE),
+            'system': ('System', _NOTICE)}
 
 
 class GenerationRain(QWidget):
@@ -46,14 +52,19 @@ class GenerationRain(QWidget):
         self._observed_window = None
         self.setObjectName('generationRain')
         self.setAccessibleName('Live local model generation waterfall')
-        self.setToolTip('Live local-model reasoning and generated text. Hover to freeze; right-click for controls. '
-                        'Display only: never saved to chat or memory. The latest 32K characters are retained. '
-                        'A hidden or minimized view stops collecting text.')
+        self.setToolTip('Think shows local reasoning. Model shows raw generated text, which can include invented errors. '
+                        'System shows failures detected by the app.\n'
+                        'Hover to freeze the display. Right-click for controls. '
+                        'The readout keeps up to 32K characters in memory while visible.')
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.font_ = QFont('Consolas', 9)
         self.font_.setStyleHint(QFont.StyleHint.Monospace)
         self.font_.setFixedPitch(True)
         self._header_font = QFont(self.font_)
+        self._tag_font = QFont(self.font_)
+        self._tag_font.setPointSize(8)
+        self._tag_font.setBold(True)
+        self._tag_width = self._measure_tags()
         self.setFont(self.font_)
         self._font_metrics = QFontMetricsF(self.font_, self)
         self._timer = QTimer(self)
@@ -61,7 +72,7 @@ class GenerationRain(QWidget):
         self._timer.timeout.connect(self._tick)
         self.collapse_button = QToolButton(self)
         self.collapse_button.setText('−' if floating else 'Ⅱ')
-        self.collapse_button.setToolTip('Collapse or expand the generation waterfall' if floating else 'Pause or resume the readout; Harley keeps working')
+        self.collapse_button.setToolTip('Collapse or expand the generation waterfall' if floating else 'Pause or resume the readout. The agent keeps working.')
         self.collapse_button.setStyleSheet('QToolButton { color: #9cacbf; background: transparent; border: none; font-size: 16px; } QToolButton:hover { color: #ff6078; }')
         self.collapse_button.setFixedSize(24, 24)
         self.collapse_button.clicked.connect(self._toggle_collapsed)
@@ -71,7 +82,11 @@ class GenerationRain(QWidget):
         if parent is not None and floating:
             parent.installEventFilter(self)
         # No closure over this widget: deleting it must release its subscription.
-        self.destroyed.connect(lambda _=None, bus=self.stream, viewer=self._viewer: bus.watch(viewer, False))
+        # Qt can destroy a child during Python cycle collection, after a
+        # lambda's default arguments have been cleared. Keep a single cleanup
+        # independent of the widget, callable by either lifecycle.
+        release = finalize(self, self.stream.watch, self._viewer, False)
+        self.destroyed.connect(release)
         self._place()
 
     def _place(self):
@@ -174,11 +189,11 @@ class GenerationRain(QWidget):
             return
         key = (identifier, channel)
         if key != self._last_key or not self._source:
-            self._new_source_line(channel)
+            self._new_source_line(key)
             self._last_key = key
         for piece_index, piece in enumerate(text.split('\n')):
             if piece_index:
-                self._new_source_line(channel)
+                self._new_source_line(key)
             self._source[-1]['text'] += piece
             self._source[-1]['layout'] = None
             self._source_characters += len(piece)
@@ -195,15 +210,21 @@ class GenerationRain(QWidget):
         if reflow:
             self._reflow()
 
-    def _new_source_line(self, channel):
+    def _new_source_line(self, key):
         # Count separators even at channel boundaries, keeping empty lines bounded.
         self._source_characters += bool(self._source)
-        self._source.append(dict(text='', channel=channel, layout=None))
+        self._source.append(dict(text='', key=key, channel=key[1], layout=None))
+
+    def _measure_tags(self):
+        metrics = QFontMetricsF(self._tag_font, self)
+        return math.ceil(max(metrics.horizontalAdvance(label) for label, _ in _SOURCES.values())) + 10
 
     def _reflow(self):
         self._font_metrics = QFontMetricsF(self.font_, self)
-        self.LINE = max(type(self).LINE, math.ceil(self._font_metrics.height() + 3))
-        width = max(1., self.width() - 43.)
+        self._tag_width = self._measure_tags()
+        self.LINE = max(type(self).LINE, math.ceil(self._font_metrics.height() + 3),
+                        math.ceil(QFontMetricsF(self._tag_font, self).height() + 4))
+        width = max(1., self.width() - self._tag_width - 34.)
         layout_key = (width, self.font_.toString(), self.logicalDpiX(), self.logicalDpiY())
         rows = deque(maxlen=self.MAX_ROWS)
         for source in reversed(self._source):
@@ -224,7 +245,7 @@ class GenerationRain(QWidget):
                     # QTextLayout uses UTF-16 positions, including for emoji.
                     item.length = len(token.encode('utf-16-le')) // 2
                     item.format = QTextCharFormat()
-                    item.format.setForeground(self._color(token))
+                    item.format.setForeground(_NOTICE if source['channel'] == 'system' else self._color(token))
                     formats.append(item)
                     offset += item.length
                 layout.setFormats(formats)
@@ -242,7 +263,7 @@ class GenerationRain(QWidget):
                 line = layout.lineAt(index)
                 start, end = line.textStart(), line.textStart() + line.textLength()
                 rows.append(dict(text=text_utf16[start * 2:end * 2].decode('utf-16-le'),
-                                 layout=layout, line=line, channel=source['channel']))
+                                 layout=layout, line=line, channel=source['channel'], key=source['key']))
                 if len(rows) == self.MAX_ROWS:
                     break
             if len(rows) == self.MAX_ROWS:
@@ -280,6 +301,25 @@ class GenerationRain(QWidget):
             return _BLUE
         return _WHITE
 
+    def _display_state(self):
+        if self._collapsed:
+            return 'HIDDEN', _DIM
+        if self._hover or self._paused:
+            return 'PAUSED', _WHITE
+        state, activity = self._status.get('state'), self._status.get('activity')
+        if state == 'failed':
+            return ('REJECTED' if activity == 'validation' else 'FAILED'), _NOTICE
+        if state == 'running':
+            return {'reasoning': 'REASONING', 'waiting': 'WAITING'}.get(activity, 'GENERATING'), _BLUE
+        return 'IDLE', _DIM
+
+    def _visible_rows(self):
+        # Keep the newest lines at the top and the tail of oversize lines
+        # visible. Read each wrapped line from beginning to end within that tail.
+        count = max(0, (self.height() - self.HEADER - 14) // self.LINE)
+        for _, wrapped in groupby(islice(self._rows, count), key=lambda row: row['layout']):
+            yield from reversed(list(wrapped))
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -290,17 +330,18 @@ class GenerationRain(QWidget):
         painter.setFont(self._header_font)
         painter.setPen(_RED)
         painter.drawText(QPointF(12, 20), '♦')
-        painter.setPen(_WHITE)
-        painter.drawText(QPointF(29, 20), 'STREAM')
         frozen = self._hover or self._paused
         running = self._status.get('state') == 'running'
-        state = 'PAUSED' if frozen else ('REASONING' if self._status.get('activity') == 'reasoning' else 'GENERATING') if running else 'IDLE'
-        if running and self._status.get('activity') == 'waiting' and not frozen:
-            state = 'WAITING'
-        if self._collapsed:
-            state = 'HIDDEN'
-        painter.setPen(_BLUE if running else _DIM)
-        painter.drawText(QRectF(95, 5, max(0, self.width() - 129), 21), Qt.AlignmentFlag.AlignRight, state)
+        state, color = self._display_state()
+        metrics = QFontMetricsF(self._header_font, self)
+        available = self.width() - 70 - metrics.horizontalAdvance(state)
+        title = 'MODEL STREAM' if metrics.horizontalAdvance('MODEL STREAM') <= available else 'STREAM'
+        if metrics.horizontalAdvance(title) <= available:
+            painter.setPen(_WHITE)
+            painter.drawText(QPointF(29, 20), title)
+        painter.setPen(color)
+        painter.drawText(QRectF(29, 5, max(0, self.width() - 63), 21),
+                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, state)
         if self._collapsed:
             return
         painter.setFont(self.font_)
@@ -312,7 +353,8 @@ class GenerationRain(QWidget):
         if not self._rows:
             painter.setPen(_DIM)
             painter.drawText(QPointF(16, self.HEADER + 26), 'Awaiting local generation…')
-        for index, row in enumerate(self._rows):
+        previous = None
+        for index, row in enumerate(self._visible_rows()):
             # Anchor the newest line inside the clip. Sliding fresh rows in from
             # above it used to hide their tail during a fast stream.
             top = self.HEADER + 7 + index * self.LINE
@@ -320,9 +362,22 @@ class GenerationRain(QWidget):
             if y < self.HEADER or y > self.height() + self.LINE:
                 continue
             painter.setOpacity(max(.16, 1 - max(0, y - 55) / max(1, self.height() - 30)))
-            painter.setPen(_RED if row['channel'] == 'reasoning' else _BLUE)
-            painter.drawText(QPointF(13, y), '›')
-            row['line'].draw(painter, QPointF(27., top))
+            # The gutter is outside the model's text layout. A generated
+            # "System" prefix or JSON error can never draw its own badge.
+            label, color = _SOURCES[row['channel']]
+            if row['key'] != previous:
+                tag = QRectF(11, top, self._tag_width, self.LINE - 1)
+                painter.setFont(self._tag_font)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(color.red(), color.green(), color.blue(), 32))
+                painter.drawRoundedRect(tag, 4, 4)
+                painter.setPen(color)
+                painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, label)
+                painter.setFont(self.font_)
+            else:
+                painter.fillRect(QRectF(11 + self._tag_width - 3, top, 1, self.LINE), color)
+            previous = row['key']
+            row['line'].draw(painter, QPointF(19. + self._tag_width, top))
         painter.setOpacity(1)
         if running and not frozen:
             # A subtle scan line; the text itself always comes from the model.

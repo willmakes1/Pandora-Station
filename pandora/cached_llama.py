@@ -14,7 +14,8 @@ from pathlib import Path
 
 from .background_coder import CACHE, MODEL, MODEL_BYTES, SERVER, available_memory
 from .cache import CacheMissing, ModelCache, SPECS
-from .config import DATA, SHARED_DATA, profile_environment
+from .config import (DATA, SHARED_DATA, profile_environment, STRATA_VISION_TOKEN_DEFAULT,
+                     validate_strata_vision_tokens)
 from .conversation import LlamaCppClient, LocalServiceError, MODEL_TIMEOUT, bounded_messages, conversation_budget
 from .owned_process import OwnedProcessJob
 from .model_context import capped_context
@@ -91,6 +92,8 @@ def cached_runtime_options(settings):
         # Exact-prefix prompt reuse is an owner opt-in; the default reads each prompt in full.
         result['prompt_cache'] = bool(settings.get('agent_strata_prompt_cache', False))
         if settings.get('agent_model') == QWEN4_MODEL_ID:
+            from .strata_vision import qwen4_vision_tokens
+            result['vision_min_tokens'], result['vision_max_tokens'] = qwen4_vision_tokens(settings)
             result['helper_gpu_device'] = settings.get('agent_strata_helper_gpu_device', 'cpu')
             result['helper_cache_mib'] = settings.get('agent_strata_helper_cache_mib', 3072)
     return result
@@ -372,6 +375,8 @@ class CachedLlamaServer:
         engine = identity[7] if qwen4 or strata36 else None
         vision_gpu_device = identity[9] if engine == 'strata' and len(identity) > 9 else 'cpu'
         helper_gpu_device, helper_cache_mib = identity[10:12] if len(identity) > 11 and engine == 'strata' else ('cpu', 3072)
+        vision_min, vision_max = (identity[12:14] if qwen4 and engine == 'strata' and len(identity) >= 14
+                                  else (STRATA_VISION_TOKEN_DEFAULT, STRATA_VISION_TOKEN_DEFAULT))
         if qwen4:
             from .alternative_runtime import runtime_files, require_capabilities
             require_capabilities(engine, vision=True, grammar=engine != 'strata', schema=True)
@@ -459,6 +464,7 @@ class CachedLlamaServer:
                                   secret=self.secret, gpu_reserve_mib=gpu_reserve_mib, env=env,
                                   mtp=mtp, mtp_enabled=mtp_enabled, ple_mode='ram',
                                   vision_gpu_device=vision_gpu_device, prompt_cache=self.prompt_cache,
+                                  vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                                   helper_gpu_device=helper_gpu_device, helper_cache_mib=helper_cache_mib,
                                   run_directory=self.runtime_directory.name if self.runtime_directory else None)
             command, env = list(launch.command), launch.env
@@ -480,11 +486,11 @@ class CachedLlamaServer:
                             mtp_enabled=mtp_enabled)
             if engine == 'strata':
                 from .strata_runtime import (VERSION, ENGINE_VERSION, SOURCE_COMMIT, DERIVED, CONVERSATION_CACHE_MIB,
-                                            prompt_cache_every, PROMPT_CACHE_EVERY_ENV, VISION_MIN_TOKENS, VISION_MAX_TOKENS)
+                                            prompt_cache_every, PROMPT_CACHE_EVERY_ENV)
                 metadata.update(runtime_version=VERSION, engine_version=ENGINE_VERSION,
                     source_commit=SOURCE_COMMIT, derived_receipt=str(DERIVED / 'derived-receipt.json'),
                     schema_method='prompt_and_host_validation', vision_device=vision_gpu_device,
-                    vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
+                    vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                     conversation_cache_mib=CONVERSATION_CACHE_MIB if self.prompt_cache else 0,
                     kv_cache='int8', lookup_spec=2, prompt_cache_enabled=self.prompt_cache,
                     prompt_cache_every_tokens=prompt_cache_every(env) if self.prompt_cache else 0,
@@ -495,7 +501,8 @@ class CachedLlamaServer:
                 config = json.loads((Path(self.runtime_directory.name) / 'strata-config.json').read_text(encoding='utf8'))
                 metadata['strata_gpu_plan'] = config.get('pandora_gpu_plan', {})
         elif strata36:
-            from .strata_runtime import VERSION, ENGINE_VERSION, SOURCE_COMMIT, VISION_MIN_TOKENS, VISION_MAX_TOKENS
+            from .strata_runtime import VERSION, ENGINE_VERSION, SOURCE_COMMIT
+            from .strata_qwen36 import VISION_MIN_TOKENS, VISION_MAX_TOKENS
             metadata.update(runtime_engine='strata', model_family='qwen35moe', runtime_version=VERSION,
                 engine_version=ENGINE_VERSION, source_commit=SOURCE_COMMIT, kv_cache='fp16',
                 mtp_enabled=False, vision_device=vision_gpu_device,
@@ -520,6 +527,7 @@ class CachedLlamaServer:
     def connect(self, model, options, gpu, threads, cancel, *, gpu_device='auto',
                 threads_batch=None, gpu_reserve_mib=2048, runtime_engine='auto', mtp_enabled=False,
                 vision_gpu_device='cpu', prompt_cache=False, status_callback=None,
+                vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
                 helper_gpu_device='cpu', helper_cache_mib=3072):
         def notice(text):
             if callable(status_callback):
@@ -549,6 +557,8 @@ class CachedLlamaServer:
         from .alternative_runtime import DEFAULT_QWEN4_ENGINE
         qwen4_strata = model == QWEN4_MODEL_ID and (runtime_engine == 'strata' or
             runtime_engine == 'auto' and DEFAULT_QWEN4_ENGINE == 'strata')
+        if qwen4_strata:
+            validate_strata_vision_tokens(vision_min_tokens, vision_max_tokens)
         if gpu and qwen4_strata:
             from .strata_gpu_plan import resolve_helper
             primary = resolve_gpu(gpu_device, role='reasoning')['uuid']
@@ -605,11 +615,15 @@ class CachedLlamaServer:
             is_strata = model in STRATA_MODELS and len(identity) > 7 and identity[7] == 'strata'
             # Only Strata launches read this; other runtimes keep their own cache policy.
             prompt_cache = bool(prompt_cache) and is_strata
-            if is_strata and (vision_gpu_device != 'cpu' or helper):
+            if qwen4_strata:
+                # The encoder owns a cache keyed by image. Changing its scale
+                # must retire that worker even if GPU placement is unchanged.
+                vision = resolve_gpu(vision_gpu_device, role='speech') if vision_gpu_device != 'cpu' else None
+                identity += (vision['uuid'] if vision else 'cpu', helper or 'cpu',
+                             helper_cache_mib if helper else 3072, vision_min_tokens, vision_max_tokens)
+            elif is_strata and vision_gpu_device != 'cpu':
                 vision = resolve_gpu(vision_gpu_device, role='speech') if vision_gpu_device != 'cpu' else None
                 identity += (vision['uuid'] if vision else 'cpu',)
-                if helper:
-                    identity += (helper, helper_cache_mib)
             if is_strata and vision_gpu_device != 'cpu':
                 vision = resolve_gpu(vision_gpu_device, role='speech')
                 if (self.identity != identity or self.prompt_cache != prompt_cache
@@ -743,6 +757,9 @@ class CachedLlamaServer:
                 state = self._worker_diagnostic
                 if state is not None and state['process'] is process:
                     client.generation_runtime_metrics['agent_vision_device_actual'] = state['metadata'].get('vision_device_actual')
+                    for key in ('vision_min_tokens', 'vision_max_tokens'):
+                        if key in state['metadata']:
+                            client.generation_runtime_metrics['agent_' + key] = state['metadata'][key]
                     client.generation_runtime_metrics['agent_strata_gpu_plan'] = state['metadata'].get('strata_gpu_plan')
                     from .generation_metrics import cache_runtime_metrics
                     client.generation_runtime_metrics.update(cache_runtime_metrics(state['metadata']))
@@ -773,6 +790,7 @@ class CachedLlamaClient(LlamaCppClient):
     def __init__(self, server, *, gpu, threads, model_id=None, gpu_device='auto',
                  threads_batch=None, gpu_reserve_mib=2048, reasoning_budget_tokens=1024,
                  runtime_engine='auto', mtp_enabled=False, vision_gpu_device='cpu', prompt_cache=False,
+                 vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
                  reasoning_effort='xhigh', helper_gpu_device='cpu', helper_cache_mib=3072,
                  route_reasoning_budget_tokens=65536, lookup_reasoning_budget_tokens=16384,
                  routine_reasoning_effort='low', **options):
@@ -800,6 +818,7 @@ class CachedLlamaClient(LlamaCppClient):
         self.runtime_engine = runtime_engine
         self.mtp_enabled = bool(mtp_enabled)
         self.vision_gpu_device = validate_selector(vision_gpu_device)
+        self.vision_min_tokens, self.vision_max_tokens = validate_strata_vision_tokens(vision_min_tokens, vision_max_tokens)
         self.helper_gpu_device = validate_selector(helper_gpu_device)
         if type(helper_cache_mib) is not int or not 256 <= helper_cache_mib <= 131072:
             raise ValueError('Helper cache must be between 256 and 131072 MiB.')
@@ -808,6 +827,10 @@ class CachedLlamaClient(LlamaCppClient):
         if reasoning_effort not in ('low', 'high', 'xhigh'):
             raise ValueError('Reasoning level must be low, high or xhigh; OFF disables reasoning separately.')
         self.reasoning_effort = reasoning_effort
+        # Some backends accept a thinking toggle only. Advertise graded
+        # effort only for the native clients which actually consume it.
+        self.supports_reasoning_effort = (model_id == QWEN4_MODEL_ID or
+            (runtime_engine == 'strata' and model_id in STRATA_MODELS))
         self._active_cancel = None
 
     def models(self):
@@ -816,6 +839,7 @@ class CachedLlamaClient(LlamaCppClient):
     @property
     def options(self):
         return dict(self.sampling, gpu=self.gpu, gpu_device=self.gpu_device,
+                    **self._vision_options(),
                     threads=self.threads, threads_batch=self.threads_batch,
                     gpu_reserve_mib=self.gpu_reserve_mib, enable_thinking=self.enable_thinking,
                     runtime_engine=self.runtime_engine, mtp_enabled=self.mtp_enabled,
@@ -826,6 +850,11 @@ class CachedLlamaClient(LlamaCppClient):
                     lookup_reasoning_budget_tokens=self.lookup_reasoning_budget_tokens,
                     routine_reasoning_effort=self.routine_reasoning_effort,
                     reasoning_budget_tokens=self.reasoning_budget_tokens)
+
+    def _vision_options(self, model=None):
+        if (model or self.model_id) == QWEN4_MODEL_ID and self.runtime_engine in ('strata', 'auto'):
+            return dict(vision_min_tokens=self.vision_min_tokens, vision_max_tokens=self.vision_max_tokens)
+        return {}
 
     def status(self):
         # The headless session transcript asks for the exact local file identity.
@@ -850,6 +879,7 @@ class CachedLlamaClient(LlamaCppClient):
                        lookup_reasoning_budget_tokens=self.lookup_reasoning_budget_tokens,
                        routine_reasoning_effort=self.routine_reasoning_effort)
         return self.server.connect(model, options, self.gpu, self.threads, cancel, gpu_device=self.gpu_device,
+                                   **self._vision_options(model),
                                    threads_batch=self.threads_batch, gpu_reserve_mib=self.gpu_reserve_mib,
                                    **({'status_callback': self.runtime_status_callback}
                                       if callable(getattr(self, 'runtime_status_callback', None)) else {}),
@@ -868,16 +898,29 @@ class CachedLlamaClient(LlamaCppClient):
             self.last_metrics = client.warm(model, cancel, system_prompt) if client else {}
             return dict(self.last_metrics)
 
+    def _uses_strata(self, model):
+        from .alternative_runtime import DEFAULT_QWEN4_ENGINE
+        engine = (DEFAULT_QWEN4_ENGINE if model == QWEN4_MODEL_ID and self.runtime_engine == 'auto'
+                  else self.runtime_engine)
+        return model in STRATA_MODELS and engine == 'strata'
+
+    @property
+    def supports_route_pages(self):
+        return self._uses_strata(getattr(self, 'model_id', None))
+
+    @property
+    def tool_argument_format(self):
+        # Strata adds stream tags after JSON validation. Never ask the model
+        # for a tag that its own response contract explicitly rejects.
+        return 'json' if self.supports_route_pages else 'tagged'
+
     def _semantic_stream(self, method, model, messages, cancel, *args, **kwargs):
         """Keep typed intent until the selected runtime chooses its wire format.
 
         Building a native grammar in this proxy would discard the tool/schema
         identity before Strata sees it. Native clients retain their existing path.
         """
-        from .alternative_runtime import DEFAULT_QWEN4_ENGINE
-        engine = (DEFAULT_QWEN4_ENGINE if model == QWEN4_MODEL_ID and self.runtime_engine == 'auto'
-                  else self.runtime_engine)
-        if model not in STRATA_MODELS or engine != 'strata':
+        if not self._uses_strata(model):
             yield from getattr(super(), method)(model, messages, cancel, *args, **kwargs)
             return
         self.last_metrics = {}
@@ -942,6 +985,9 @@ class CachedLlamaClient(LlamaCppClient):
 
     def stream_goal_assessment(self, model, messages, cancel, choices, evidence_ids):
         yield from self._semantic_stream('stream_goal_assessment', model, messages, cancel, choices, evidence_ids)
+
+    def stream_agenda_decision(self, model, messages, cancel, schema):
+        yield from self._semantic_stream('stream_agenda_decision', model, messages, cancel, schema)
 
     def _structured_json(self, model, messages, cancel, schema, *, visual=False, thinking=None):
         """Keep correction requests on the selected, leased runtime too.

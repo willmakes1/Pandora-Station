@@ -120,14 +120,25 @@ def execute_research_tool(params, *, activity_id, cancel, controller, store=None
             if permissions['updates_enabled'] is False:
                 raise PermissionError(permissions['guidance'])
     check()
-    if operation == 'market_research':
+    from .research_continuity import assert_bound_write, execute_bound_research, research_scope
+    keys = []
+    if request['mode'] == 'create' or (invocation_source == 'autonomous' and research_updates(operation, request['mode'])):
+        keys = research_scope(memory, activity_id=parent_activity_id or activity_id,
+                              foreground=invocation_source != 'autonomous')
+    scoped_update = (invocation_source == 'autonomous' and request['mode'] != 'create'
+                     and research_updates(operation, request['mode']) and callable(getattr(memory, '_operation', None)))
+    if operation == 'research' and scoped_update and not keys:
+        assert_bound_write(memory, keys, request.get('task_id'))
+    if operation == 'market_research' and scoped_update:
+        from .market_capture import execute_market_capture
+        assert_bound_write(memory, keys, request.get('task_id'))
+        result = execute_market_capture(request, memory=memory, cancel=cancel, check=check, scope_keys=keys,
+                                        budget=getattr(controller, 'storage', None))
+    elif operation == 'market_research':
         from .market_research import execute_market_research
         result = execute_market_research(request, memory=memory, cancel=cancel, check=check,
                                          budget=getattr(controller, 'storage', None))
     else:
-        from .research_continuity import execute_bound_research, research_scope
-        keys = research_scope(memory, activity_id=parent_activity_id or activity_id,
-                              foreground=invocation_source != 'autonomous') if request['mode'] == 'create' else []
         result = execute_bound_research(request, memory=memory, scope_keys=keys, cancel=cancel, check=check,
                                         budget=getattr(controller, 'storage', None))
     # Preserve successful effect receipts even if cancellation arrives after a write.
@@ -162,7 +173,7 @@ def research_outcome(call, observed):
                 'kind', 'view', 'offset', 'limit', 'returned_count', 'total', 'projection_complete'):
         if key in result and (result[key] is None or type(result[key]) in (str, int, bool)):
             progress[key] = result[key]
-    for key in ('source_evidence_ids', 'counts'):
+    for key in ('source_evidence_ids', 'counts', 'recent_result_ids', 'saved_exclusion_counts', 'coverage'):
         if key in result and len(json.dumps(result[key], ensure_ascii=False)) <= 1000:
             progress[key] = result[key]
     if request['mode'] == 'cost' and 'budget' in result:

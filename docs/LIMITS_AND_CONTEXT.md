@@ -14,6 +14,10 @@ An explicit per-call read size can request a smaller page. Default mode preserve
 
 Settings are stored under `character_limits` in the local settings file. Missing keys mean Default, positive integers mean Custom, and zero means Off. Existing `workspace_read_chars` remains the inherited file-page preference. Harness exports include these settings, without including project research or personal credentials.
 
+**Vision** sets the minimum and maximum image tokens for Qwen4 on Strata. Both default to 1,024 per image. Changing either value reloads the worker on its next use. Higher values may improve detail at the cost of memory and processing time.
+
+Pandora validates field lengths locally. A rejected field gets a length diagnostic with its measured count. Routine decisions use plain guidance about brevity.
+
 ## Runtime behavior
 
 `pandora/limits_policy.py` is the shared registry. Reader schemas and validators use the same request snapshot. Explicit saved research reads/context packets are not replaced again by automatic saved-result pointers; final response visibility metadata and the actual model-context fit remain authoritative. Historical saved content is not deleted when a cap is lowered.

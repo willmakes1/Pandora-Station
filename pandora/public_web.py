@@ -77,12 +77,16 @@ def search_availability():
     return available
 
 
-def search_discovery_note():
+def search_discovery_note(*, selection=False):
     available = search_availability()
     providers = ', '.join(available['providers'])
     note = ('Public search: web_search uses ' + providers + '.' if providers else
             'Public search: web_search is unavailable.')
-    if available['google_browser_url']:
+    if selection:
+        note = 'Public search providers: ' + (providers or 'none') + '.'
+    if selection and available['google_browser_url']:
+        note += (' Google search uses the browser. Interaction and cited sites require their own permissions.')
+    elif available['google_browser_url']:
         note += (' Google uses browser_open(url="' + available['google_browser_url'] +
                  '?q=<URL-encoded query>", analyze=false), then browser_observe. '
                  'Follow-up clicks/typing require interaction permission; cited sites need their own permission.')

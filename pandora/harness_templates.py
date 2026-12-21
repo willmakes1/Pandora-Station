@@ -412,6 +412,11 @@ def _snapshot(snapshot):
     return snapshot if snapshot is not None else (_scope.get() if _scope.get() is not None else load_snapshot())
 
 
+def has_schema_overrides():
+    """A new shortcut cannot assume that it inherits a customized full plan."""
+    return any(entry['kind'] == 'schema' for entry in _snapshot(None)['entries'])
+
+
 def compile_messages(messages, snapshot=None):
     entries = [item for item in _snapshot(snapshot)['entries'] if item['kind'] == 'prompt' and item['id'] not in _ASSEMBLY_BOUND]
     if not entries:

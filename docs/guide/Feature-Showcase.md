@@ -1,14 +1,26 @@
 # A visual tour
 
-These are real Pandora Station interface captures with demonstration values. Chat, stream text and task examples are synthetic; no screenshot below is evidence of a completed agent project or benchmark score.
+Two views are worth opening together. **Code** shows the saved project. **Monitor** lets you try the result.
 
 ## The agent workspace
 
-Keep conversation, current activity and the generation stream together. The sidebar name follows your persona. Use **VM Files** to inspect outputs and **Kanban** for saved tasks; clear the visible chat without erasing project memory.
+Send the task in **Prompt** and follow model output and system notices on the right. The buttons below the conversation open the project tools. Change the sidebar name in **Persona Lab**.
 
-![Agent workspace with avatar, prompt area and demonstration stream](../../assets/docs/workspace.png)
+![Pandora Station workspace with the main controls below the conversation](../../assets/docs/station.png)
 
 [Send a first task](Getting-Started.md) · [Update work while it runs](Using-Pandora.md#update-a-task-while-it-runs)
+
+## Code and play in the sandbox
+
+**Code** follows the agent through its project files. Watch its edits, inspect a failed test or choose a saved build to run yourself.
+
+![The Godot scene and main script for Mothlight open in the built-in editor](../../assets/docs/code-workspace.png)
+
+HarleyQwen built **Mothlight** in Godot. The source above sets the goal at 20 lights. In this early run the moth has collected one. Choose **Take control** to try a supported build. **History** lets you compare saved frames.
+
+![Mothlight running with a score of one out of twenty lights](../../assets/docs/mothlight.png)
+
+[Set up live previews](Code-Workspace.md) · [Import Orbit Garden](Orbit-Garden.md)
 
 ## See the Harness
 
@@ -33,16 +45,6 @@ Create a clean profile or import a private backup as a new inactive agent. Its s
 ![Profile manager with clean and imported demonstration agents](../../assets/docs/agent-profiles.png)
 
 [Back up or restore an agent](Agent-Profiles.md) · [Compare sharing formats](Sharing.md#what-travels-with-a-package)
-
-## Code and play in the sandbox
-
-The **Code** workspace brings shared source editing, runtime logs and interactive previews together. Launch a supported web app or stream a native game window from the sandbox. The optional IDE uses a separate run copy; review its changes before applying them to shared source.
-
-[Shared coding and live previews](Code-Workspace.md) explains the controls and platform requirements. For an offline project you can import and customize, try [Orbit Garden](Orbit-Garden.md).
-
-![Orbit Garden authored starter with interactive color and motion controls](../../assets/docs/orbit-garden.png)
-
-*Actual rendering of the supplied example. This is a preview of authored starter code, not a recorded agent-created game or a completed clean-profile test.*
 
 ## Run inspectable visual experiments
 

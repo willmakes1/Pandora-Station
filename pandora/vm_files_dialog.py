@@ -129,6 +129,11 @@ class VMFilesDialog(QDialog):
         self.filter.setToolTip('Filter the loaded entries by name. More files loads additional entries.')
         self.filter.textChanged.connect(self._filter)
         address.addWidget(self.filter, 1)
+        self.apps_button = self._button(address, 'VM Apps', self.open_vm_apps)
+        self.apps_button.setToolTip('View live runs, open code-server or choose a runtime for the active Code workspace.')
+        self.apps_button.setAutoDefault(False)
+        self.apps_button.setStyleSheet('QPushButton { color: #96f1c7; border-color: #35866c; }')
+        self.apps_dialog = None
         layout.addLayout(address)
         self.connection = QLabel('Not connected · ' + self.backend_label)
         self.connection.setTextFormat(Qt.TextFormat.PlainText)
@@ -238,6 +243,20 @@ class VMFilesDialog(QDialog):
     def _selection(self):
         item = self.files.currentItem()
         return item.data(0, Qt.ItemDataRole.UserRole) if item is not None and not item.isHidden() else None
+
+    def open_vm_apps(self):
+        # Apps belong to the active Code workspace, even when browsing older files.
+        from .vm_apps_dialog import VMAppsDialog
+        if self.apps_dialog is None:
+            self.apps_dialog = VMAppsDialog(self.parentWidget() or self)
+        dialog = self.apps_dialog
+        if dialog.isMinimized():
+            dialog.setWindowState(dialog.windowState() & ~Qt.WindowState.WindowMinimized)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        dialog.refresh()
+        return dialog
 
     def _import_files(self):
         from .prompt_files import PICKER_FILTER, stage_file

@@ -60,10 +60,18 @@ def capability_focus(request, receipts=()):
         if call.get('action') != 'mini_task':
             continue
         operation = (call.get('parameters') or {}).get('operation')
-        for name, (_, operations) in _FAMILIES.items():
-            if operation in operations and name not in selected:
+        for name in operation_families(operation):
+            if name not in selected:
                 selected.append(name)
     return tuple(selected)
+
+
+def family_operations(family):
+    return _FAMILIES[family][1]
+
+
+def operation_families(operation):
+    return (name for name, (_, operations) in _FAMILIES.items() if operation in operations)
 
 
 def focused_route_menu(actions, purposes, *, operations=False, focus=(), payload_modes=False):

@@ -177,16 +177,18 @@ class ToolsSkillsDialog(QDialog):
         self.list.blockSignals(True)
         self.list.clear()
         chosen = None
+        guides = self.catalog.get('workflows', [])
         for kind, label, rows in (('tool', 'Built-in tools', self.catalog.get('tools', [])),
                                   ('skill', 'Saved skills', skills),
                                   ('operation', 'Workspace operations', self.catalog.get('operations', [])),
-                                  ('workflow', 'Creative workflows', self.catalog.get('workflows', []))):
+                                  ('workflow', 'Creative workflows', [g for g in guides if g.get('category') != 'cv']),
+                                  ('workflow', 'OpenCV', [g for g in guides if g.get('category') == 'cv'])):
             if kind in {'operation', 'workflow'} and not rows:
                 continue
             group = QTreeWidgetItem([f'{label} · {len(rows)}'])
             group.setFlags(group.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             self.list.addTopLevelItem(group)
-            group.setExpanded(True)
+            group.setExpanded(label != 'OpenCV')
             for row in rows:
                 key = (kind, row['id'])
                 name = row['id'].replace('_', ' ').capitalize() if kind == 'tool' else row['name']
@@ -209,15 +211,19 @@ class ToolsSkillsDialog(QDialog):
 
     def _filter(self):
         text = self.search.text().casefold().strip()
+        if text.startswith(('cv2 ', 'opencv ')):
+            text = text.split(' ', 1)[1].strip()
         for i in range(self.list.topLevelItemCount()):
             group = self.list.topLevelItem(i)
             visible = False
             for j in range(group.childCount()):
                 child = group.child(j)
-                show = text in (child.text(0) + ' ' + child.toolTip(0)).casefold()
+                show = text in (group.text(0) + ' ' + child.text(0) + ' ' + child.toolTip(0)).casefold()
                 child.setHidden(not show)
                 visible |= show
             group.setHidden(not visible)
+            if visible and text:
+                group.setExpanded(True)
 
     def _selected(self, item, _previous=None):
         if item is None or not item.data(0, Qt.ItemDataRole.UserRole):

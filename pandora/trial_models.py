@@ -410,7 +410,31 @@ class ImageObserver:
         return transformed, dict(self.last_metrics)
 
 
-class ObserverReasonerClient:
+class _ReasonerEffort:
+    """Forward request-local effort through wrappers without mutating the resident provider."""
+    _reasoner_attr = 'reasoner'
+
+    @property
+    def supports_reasoning_effort(self):
+        inner = getattr(self, self._reasoner_attr)
+        return getattr(inner, 'supports_reasoning_effort', hasattr(inner, 'reasoning_effort'))
+
+    @property
+    def routine_reasoning_effort(self):
+        return getattr(getattr(self, self._reasoner_attr), 'routine_reasoning_effort', 'inherit')
+
+    @property
+    def reasoning_effort(self):
+        return getattr(getattr(self, self._reasoner_attr), 'reasoning_effort', None)
+
+    @reasoning_effort.setter
+    def reasoning_effort(self, level):
+        inner = copy(getattr(self, self._reasoner_attr))
+        inner.reasoning_effort = level
+        setattr(self, self._reasoner_attr, inner)
+
+
+class ObserverReasonerClient(_ReasonerEffort):
     """Explicit two-model visual system; cached observations remain unverified."""
     supports_images = True
 
@@ -427,11 +451,13 @@ class ObserverReasonerClient:
         if model != self.model_id:
             raise ValueError('The selected reasoner differs from this composed system.')
         if self.model_id == self.observer_id and self.reasoner.supports_images:
-            self.reasoner.last_metrics = {}
+            request = copy(self.reasoner)
+            request.enable_thinking = self.enable_thinking
+            request.last_metrics = {}
             try:
-                yield from self.reasoner.stream_structured_chat(model, messages, cancel, response_schema=response_schema)
+                yield from request.stream_structured_chat(model, messages, cancel, response_schema=response_schema)
             finally:
-                self.last_metrics = dict(self.reasoner.last_metrics, agent_visual_system='native_vision')
+                self.last_metrics = dict(request.last_metrics, agent_visual_system='native_vision')
             return
         started, reasoning_started = time.perf_counter(), False
         observation_metrics = {}
@@ -597,6 +623,7 @@ class TrialPlannerFactory:
 
     def profile(self, model_id):
         from .benchmark_manifest import PROFILE_KEYS
+        from .visual_decision import VisualDecisionLimits
         from .visual_workflow import workflow_metadata
         profile = selected_profile(self.settings, model_id, engine=self.config.model_engines.get(model_id))
         profile['visual_trial_workflow'] = self.config.visual_workflow
@@ -604,6 +631,7 @@ class TrialPlannerFactory:
         from .cached_llama import cached_runtime_options
         return {**{key: profile.get(key) for key in PROFILE_KEYS},
             'visual_workflow': workflow_metadata(self.config.visual_workflow),
+            'visual_citation_chars': VisualDecisionLimits.from_settings(profile).citation_chars,
             'harness_templates': deepcopy(self.template_snapshot),
             'custom_harness_configuration': bool(self.template_snapshot['entries']),
             'cached_runtime_options': cached_runtime_options(profile) if profile['agent_provider'] == 'llama_cached' else None,
@@ -618,8 +646,10 @@ class TrialPlannerFactory:
             'external_memory_input': False, 'observer_status': 'unverified_model_interpretation' if observer else None}}
 
     def __call__(self, model_id, *, limits=None):
-        from .visual_decision import CachedVisualDecisionAdapter
+        from .visual_decision import CachedVisualDecisionAdapter, VisualDecisionLimits
         settings = selected_profile(self.settings, model_id, engine=self.config.model_engines.get(model_id))
+        if limits is None:
+            limits = VisualDecisionLimits.from_settings(settings)
         client = build_client(settings, model_id, resources=self.resources,
             reasoning_client=self.reasoning_client, server=self.server, capabilities=self.catalog[model_id])
         observer_id = self._observer_for(model_id)
@@ -651,8 +681,9 @@ class TrialPlannerFactory:
         return planner
 
 
-class AliasedClient:
+class AliasedClient(_ReasonerEffort):
     """Keep public registry IDs distinct from local provider model names."""
+    _reasoner_attr = 'client'
     def __init__(self, client, model_id):
         self.client, self.model_id = client, model_id
         self.sampling, self.enable_thinking = dict(client.sampling), client.enable_thinking

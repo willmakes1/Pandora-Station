@@ -68,17 +68,19 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
     if on_sequence_step is not None and not callable(on_sequence_step):
         raise ValueError('The sequence observation callback must be callable.')
     if params['operation'] in {'connector_list', 'connector_call'}:
-        from .connectors import execute_connector
+        from .editor_mcp import dispatch as dispatch_connector
         def connector_check():
             if cancel.is_set() or getattr(controller, '_closed', False):
                 raise RuntimeError('Connector operation interrupted.')
             if callable(authorize):
                 authorize()
-        value = execute_connector(params, cancel=cancel, check=connector_check)
+        value = dispatch_connector(params, controller=controller, session=lambda: _config(config_path)['task_session_id'],
+                                   cancel=cancel, check=connector_check)
         return dict(ok=value.get('ok', False), operation=params['operation'], result=value,
                     actor='harley-pc', request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
                     session_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:connectors')),
-                    execution_scope='operator_approved_connector', correctness_verified=False)
+                    execution_scope=('local_read_only_editor' if value.get('execution_scope') == 'local_read_only_editor'
+                                     else 'operator_approved_connector'), correctness_verified=False)
     if params['operation'] == 'tool_help':
         from .tool_documentation import uses_host_documentation
         if uses_host_documentation(params['id'], params.get('mode')):
@@ -114,7 +116,7 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         if memory is None or cancel.is_set() or getattr(controller, '_closed', False):
             raise RuntimeError('Harness access needs an active local controller and memory.')
         request = json.loads(params['payload'])
-        if request['mode'] not in {'list', 'brief'}:
+        if request['mode'] not in {'list', 'brief', 'discover'}:
             if store is None:
                 from .group_control import GroupControlStore, default_path
                 store = GroupControlStore(default_path())
@@ -134,7 +136,8 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
                 client=client, store=store, config_path=config_path, authorize=authorize,
                 invocation_source=invocation_source, parent_activity_id=parent_activity_id or activity_id)
             from .sequence_activity import record_sequence_step
-            return record_sequence_step(memory, child_id, step, result, parent_request_activity_id=activity_id)
+            return record_sequence_step(memory, child_id, step, result, parent_request_activity_id=activity_id,
+                                        parent_activity_id=parent_activity_id)
         result = execute_harness(memory, request, dispatch=harness_dispatch,
             cancel=cancel, invocation_id=activity_id, activity_id=parent_activity_id, source='agent')
         return {'ok': result.get('status') not in {'failed', 'uncertain'}, 'operation': 'harness',
@@ -154,17 +157,20 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
                 parent_activity_id=parent_activity_id or activity_id)
             from .sequence_activity import record_sequence_step
             result = record_sequence_step(getattr(controller, 'memory', None), child_activity_id,
-                step, result, parent_request_activity_id=activity_id)
+                step, result, parent_request_activity_id=activity_id, parent_activity_id=parent_activity_id)
             if on_sequence_step is not None:
                 on_sequence_step(step, result)
             return result
-        value = execute_workspace_sequence(json.loads(params['payload']), activity_id=activity_id,
-            cancel=cancel, dispatch=dispatch, storage=getattr(controller, 'storage', None))
+        value = execute_workspace_sequence(params['payload'], activity_id=activity_id,
+            cancel=cancel, dispatch=dispatch, storage=getattr(controller, 'storage', None),
+            memory=getattr(controller, 'memory', None), parent_activity_id=parent_activity_id)
+        preview = value.get('status') == 'preview'
         return dict(ok=value.get('status') not in {'failed', 'uncertain', 'blocked'},
             operation='action_sequence', result=value, actor='harley-pc',
             request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
             session_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:action-sequences')),
-            execution_scope='existing_workspace_operations', correctness_verified=False)
+            execution_scope='sequence_preview' if preview else 'existing_workspace_operations',
+            correctness_verified=False, **({'execution_started': False} if preview else {}))
     if params['operation'] == 'visual_interact':
         if cancel.is_set() or controller is None or getattr(controller, '_closed', False):
             raise RuntimeError('Visual interaction is unavailable or interrupted.')
@@ -236,6 +242,18 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
     config = _config(config_path)
     session_id = config['task_session_id']
     request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id))
+    from .code_activity import observe_operation
+    payload = json.loads(params['payload']) if params['operation'] == 'project' else None
+    return observe_operation(params, activity_id=activity_id, request_id=request_id,
+        session_id=session_id, controller=controller, payload=payload,
+        dispatch=lambda: _execute_workspace(params, session_id=session_id, request_id=request_id,
+            activity_id=activity_id, controller=controller, client=client, store=store,
+            config_path=config_path, cancel=cancel, authorize=authorize,
+            invocation_source=invocation_source, payload=payload))
+
+
+def _execute_workspace(params, *, session_id, request_id, activity_id, controller, client, store,
+                       config_path, cancel, authorize, invocation_source, payload):
     if store is None:
         from .group_control import GroupControlStore, default_path
         store = GroupControlStore(default_path())
@@ -275,18 +293,21 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
     checkpoint_before_workspace_effect(getattr(controller, 'memory', None), params['operation'])
     check()
     if params['operation'] == 'project':
-        payload = json.loads(params['payload'])
         if payload['mode'] in {'save', 'apply'}:
             checkpoint_before_workspace_effect(getattr(controller, 'memory', None), 'write')
         check()
         if callable(authorize):
             authorize()
         request = {'op': 'project_control', 'session_id': session_id, 'payload': payload}
-        if payload['mode'] in {'launch', 'interact', 'stop'}:
+        # Callers cannot supply this identity. Mark every agent request for a
+        # run, including status and logs, so the guest can protect IDE checkouts.
+        if payload['mode'] == 'launch' or 'run_id' in payload:
             request['request_id'] = request_id
         result = client.remote.request(request)
         if not isinstance(result, dict):
             raise RuntimeError('Project operation returned an invalid result.')
+        if payload['mode'] == 'capabilities' and isinstance(result.get('profiles'), dict):
+            result = dict(result, profiles={k: v for k, v in result['profiles'].items() if k != 'editor'})
         receipt = dict(ok=result.get('ok', True) is True, operation='project', result=result,
                        request_id=request_id, actor='harley-pc', session_id=session_id,
                        execution_scope='isolated_vm_project', correctness_verified=False)
@@ -374,6 +395,9 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         raise RuntimeError('Mini returned a mismatched task receipt.')
     from .project_verification import record_workspace_result
     record_workspace_result(getattr(controller,'memory',None),receipt,activity_id=activity_id)
+    if controller is not None and receipt['ok']:
+        from .visual_outputs import publish_receipt
+        publish_receipt(controller, activity_id, params, receipt)
     return dict(receipt, execution_scope=receipt.get('execution_scope', 'mini_vm_workspace'), correctness_verified=False)
 
 
@@ -899,9 +923,80 @@ def _object_brief(index, obj):
     return row
 
 
+def _project_read_hint(outcome, mode, **page):
+    """Only issue validated read suggestions for an observed run."""
+    params = {'operation': 'project', 'payload': json.dumps(
+        {'mode': mode, 'run_id': outcome['run']['run_id'], **page}, separators=(',', ':'))}
+    try:
+        outcome['recovery_read'] = {'action': 'mini_task', 'parameters': validate_mini_task(params)}
+    except (ValueError, TypeError):
+        pass
+
+
+def _project_failure(call, observed, outcome):
+    """Distinguish a failed command from a successful read of its output."""
+    from .project_contract import validate_project
+    from .project_diagnostics import failed_log_review
+    from .workspace_progress import coding_project_observation
+    data = observed.get('result') or {}
+    run = outcome['run']
+    if not run.get('run_id'):
+        # A rejected launch never created a process. Its saved preflight is
+        # the evidence to use instead of looking for output from a prior run.
+        if data.get('error') == 'ProjectRevisionConflict':
+            outcome.update(execution_started=False, note='Launch refused before execution.',
+                           recovery='List the same project. Set expected_revision to project.revision.')
+            return
+        preflight = data.get('preflight')
+        if (data.get('error') == 'project_preflight' and data.get('code_executed') is False
+                and isinstance(preflight, dict) and preflight.get('source') == 'pandora.project_runtime'):
+            outcome.update(execution_started=False,
+                note='Launch blocked before execution. No run logs exist for this attempt.',
+                recovery='Use the preflight findings to resolve the missing input or reference before launching again.')
+        return
+    # Keep uncertainty distinct. Never repeat an input, launch or edit.
+    if data.get('uncertain'):
+        outcome['recovery'] = 'Input may have reached the window. Check status and observe before choosing another action.'
+        check = ('logs' if run.get('state') in {'failed', 'lost', 'timeout', 'exited'} else
+                 'observe' if (run.get('display') or {}).get('ready') else 'status')
+        _project_read_hint(outcome, check)
+        return
+    if run.get('state') not in {'failed', 'lost', 'timeout', 'exited'}:
+        outcome['recovery'] = 'Check this run’s status, display readiness and input owner.'
+        _project_read_hint(outcome, 'status')
+        return
+    # Require the same validated VM envelope, session, run, revision and
+    # request binding as the durable execution history. No output parsing
+    # can turn a failed read or a mismatched receipt into a successful read.
+    receipt = {'type': 'completed_tool_observation', 'ok': observed.get('ok'), 'call': call, 'outcome': outcome}
+    record = coding_project_observation(receipt, {'result': observed})
+    mode = (record or {}).get('mode')
+    if mode in ('logs', 'status'):
+        if mode == 'logs':
+            payload = validate_project(json.loads(call['parameters']['payload']))
+            review = failed_log_review(payload, data.get('logs'))
+            if not review:
+                outcome['recovery'] = 'The log page does not match its requested range. Check the saved receipt.'
+                return
+            outcome.update(status='inspection_completed', run_failed=True,
+                inspection={'mode': mode, **review},
+                note='Run failed. Log page received. Reuse this evidence to address the cause and verify a revised run.')
+            if review['state'] == 'more_output':
+                _project_read_hint(outcome, 'logs', offset=review['next_offset'])
+            return
+        outcome.update(status='inspection_completed', run_failed=True, inspection={'mode': mode},
+                       note='Status received. The run failed.')
+    outcome['recovery'] = 'Use this run’s saved diagnostic. Read logs only if evidence is missing.'
+    _project_read_hint(outcome, 'logs')
+
+
 def task_outcome(call, observed):
     if not isinstance(call, dict) or call.get('action') != 'mini_task' or not isinstance(observed, dict):
         return None
+    if observed.get('execution_scope') == 'operator_file_hold' and observed.get('execution_started') is False:
+        return {'scope': 'operator_file_hold', 'status': 'blocked', 'operation': observed.get('operation'),
+                'request_id': observed.get('request_id'), 'execution_started': False,
+                'workspace_changed': False, 'correctness_verified': False, 'recovery': observed.get('error')}
     if (call.get('parameters') or {}).get('operation') in {'research', 'market_research'}:
         from .research_tools import research_outcome
         outcome = research_outcome(call, observed)
@@ -918,13 +1013,16 @@ def task_outcome(call, observed):
             'request_id': observed.get('request_id')}
     outcome.update(_workspace_read_evidence(call, observed))
     if observed.get('operation') == 'project':
+        from .project_preflight import startup_observation
         result = observed.get('result') or {}
         project, run = result.get('project') or {}, result.get('run') or {}
         outcome.update(scope='isolated_vm_project',
             project={key: project[key] for key in ('project_path', 'revision') if key in project},
             run={key: run[key] for key in ('run_id', 'state', 'runtime', 'exit_code', 'revision', 'build_id',
                                           'input_owner', 'display', 'error', 'reused') if key in run},
-            note='Run acceptance is not success. Inspect status, output and behavior for the captured source revision.')
+            note='Use same-revision evidence. Only check missing status, output or behavior before claiming success.')
+        if facts := startup_observation(run):
+            outcome['run']['startup_observation'] = facts
         if isinstance(result.get('active_runs'), list) and project.get('revision'):
             outcome['active_runs'] = [
                 {**{key: item[key] for key in ('run_id', 'runtime', 'state', 'revision') if key in item},
@@ -944,27 +1042,19 @@ def task_outcome(call, observed):
         elif run.get('state') in {'failed', 'lost', 'timeout'} or (
                 type(run.get('exit_code')) is int and run['exit_code'] != 0 and run.get('state') != 'stopped'):
             outcome['status'] = 'execution_failed'
-        if outcome['status'] == 'execution_failed' and run.get('run_id'):
-            # A failed or partially delivered input sequence must never be replayed as recovery.
-            if result.get('uncertain'):
-                outcome['recovery'] = 'Input may have reached the window. Check status and observe before choosing another action.'
-            elif run.get('state') in {'failed', 'lost', 'timeout', 'exited'}:
-                outcome['recovery'] = 'Inspect this run’s logs and runtime error before editing source or launching again.'
-            else:
-                outcome['recovery'] = 'Check this run’s status, display readiness and input owner.'
-            check = ('logs' if run.get('state') in {'failed', 'lost', 'timeout', 'exited'} else
-                     'observe' if result.get('uncertain') and (run.get('display') or {}).get('ready') else 'status')
-            params = {'operation': 'project', 'payload': json.dumps(
-                {'mode': check, 'run_id': run['run_id']}, separators=(',', ':'))}
-            try:
-                outcome['recovery_read'] = {'action': 'mini_task', 'parameters': validate_mini_task(params)}
-            except (ValueError, TypeError):
-                pass
+        if outcome['status'] == 'execution_failed':
+            _project_failure(call, observed, outcome)
     if observed.get('operation') == 'action_sequence':
         result = observed.get('result') or {}
+        if result.get('status') == 'preview' and observed.get('execution_scope') == 'sequence_preview':
+            fields = ('status', 'total_steps', 'completed_steps', 'remaining_steps', 'first_binding_step', 'projection')
+            outcome.update(status='sequence_preview', scope='sequence_preview', execution_started=False,
+                           sequence={key: result[key] for key in fields if key in result},
+                           note='Historical projection only. No step ran, no journal was created and no result was verified.')
+            return outcome
         outcome.update(scope='existing_workspace_operations', sequence={key: result[key] for key in
             ('id', 'status', 'next_index', 'total_steps', 'completed_steps', 'remaining_steps', 'next_checkpoint',
-             'next_call', 'read_receipts', 'checkpoint_result', 'error', 'steps', 'next_offset') if key in result},
+             'next_call', 'read_receipts', 'checkpoint_result', 'checkpoint_reason', 'error', 'steps', 'next_offset') if key in result},
             note='Execution receipts only; a checkpoint or completed sequence does not verify the whole project. '
                  'Inspect a failed or uncertain step before choosing a revised sequence. Completed steps are not replayed.')
     if str(observed.get('operation','')).startswith('design_'):
@@ -1164,8 +1254,8 @@ def task_outcome(call, observed):
             # truncates a long stdout, source file or manifest before stderr.
             outcome['diagnostic'] = str(observed.get('stderr') or observed.get('error') or observed.get('failure')
                                         or observed.get('error_type') or observed.get('stdout') or '')[-850:]
-            outcome['recovery'] = ('Read the saved script and the diagnostic, edit the source, run it again, '
-                                   'then inspect the saved output against the task. A failed run can leave partial files.')
+            outcome['recovery'] = ('Reuse the diagnostic and unchanged source. Inspect missing evidence, correct the cause, '
+                                   'rerun and verify outputs. Partial files may remain.')
             stderr = str(observed.get('stderr') or '')
             if 'export_artifacts' in stderr and 'UnicodeDecodeError' in stderr:
                 outcome['recovery'] = ('The script wrote a non-text file (for example an STL, PNG, GLB or .blend) under /work. '

@@ -218,6 +218,7 @@ class RouterTests(unittest.TestCase):
         self.assertEqual([event[0] for event in client.events], ['route', 'tool', 'route', 'reply'])
         plan = runner.execute.call_args.args[0]
         self.assertEqual(plan['action'], 'read_self')
+        self.assertEqual(plan['intent'], 'Selected action: read_self')
         self.assertEqual(plan['parameters']['section'], 'tasks')
         runner.inspect_work_status.assert_not_called()
         self.assertNotIn('agent_work_status_snapshot', client.last_metrics)

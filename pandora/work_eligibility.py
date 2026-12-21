@@ -101,6 +101,10 @@ def bind_accepted_request(conn, row, activity_id):
     provenance = dict(row.get('work_provenance') or {})
     provenance['project_ids'] = sorted(set(provenance.get('project_ids', [])) | projects)
     provenance['handoff_activity_ids'] = sorted(set(provenance.get('handoff_activity_ids', [])) | {handoff['id']})
+    if saved['evidence'].get('coding_projects'):
+        # Carry the actual requirements pointer even when the authored goal
+        # uses a workspace path instead of repeating an opaque Activity ID.
+        provenance['coding_handoff_id'] = handoff['id']
     row['work_provenance'] = provenance
     if not row.get('project_id') and len(projects) == 1:
         row['project_id'] = next(iter(projects))

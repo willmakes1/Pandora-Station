@@ -1,10 +1,12 @@
-"""One editor for the optional character budgets used by runtime consumers."""
+"""Edit text budgets, automatic recall counts and image tokens independently."""
 from PyQt6.QtCore import Qt, QRegularExpression, pyqtSignal, QSignalBlocker
 from PyQt6.QtGui import QRegularExpressionValidator
 from PyQt6.QtWidgets import (QWidget, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
-                             QComboBox, QLineEdit, QTabWidget, QPushButton, QScrollArea)
+                             QComboBox, QLineEdit, QTabWidget, QPushButton, QScrollArea, QSpinBox)
 
-from .limits_policy import LIMIT_SPECS, LIMIT_MINIMUMS, limit_value, policy_from_settings
+from .config import STRATA_VISION_TOKEN_BOUNDS, STRATA_VISION_TOKEN_DEFAULT, validate_strata_vision_tokens
+from .limits_policy import (LIMIT_SPECS, LIMIT_MINIMUMS, limit_value, policy_from_settings,
+                            WORKING_MEMORY_DEFAULTS, WORKING_MEMORY_MAX, validate_working_memory)
 
 
 COMMON_LIMIT_GROUPS = (
@@ -62,7 +64,7 @@ class LimitsPanel(QWidget):
             'Model context, transport/resource guards, required fields and identifier/path validation remain in force. '
             'A custom prompt/schema can further restrict a field. Explicit per-call read sizes still select smaller pages. '
             'Save agent settings to persist changes; current work keeps its captured settings.')
-        self.tabs = QTabWidget(); self.tabs.setAccessibleName('Character limit groups'); layout.addWidget(self.tabs)
+        self.tabs = QTabWidget(); self.tabs.setAccessibleName('Limits and context'); layout.addWidget(self.tabs)
         self._build_common()
         detailed = QWidget(); detailed_layout = QVBoxLayout(detailed)
         detailed_layout.setContentsMargins(0, 0, 0, 0)
@@ -101,6 +103,8 @@ class LimitsPanel(QWidget):
                 row += 1
             grid.setColumnStretch(0, 1); grid.setRowStretch(row, 1)
             scroll.setWidget(body); self.detailed_tabs.addTab(scroll, group)
+        self._build_vision()
+        self._build_working_memory()
         about = QWidget(); about_layout = QVBoxLayout(about)
         for text in (
             'Generation uses tokens, not characters. Context, output and thinking budgets remain in their existing model controls.',
@@ -119,10 +123,120 @@ class LimitsPanel(QWidget):
         footer = QHBoxLayout()
         self.summary = QLabel(); self.summary.setObjectName('muted'); self.summary.setWordWrap(True)
         footer.addWidget(self.summary, 1)
-        reset = QPushButton('Use defaults')
+        reset = QPushButton('Reset text limits')
         reset.setToolTip('Clear these optional overrides in the editor. Save agent settings to apply. Existing model settings stay unchanged.')
         reset.clicked.connect(self.reset_defaults); footer.addWidget(reset); layout.addLayout(footer)
+        self.tabs.currentChanged.connect(lambda _: self._show_text_controls(intro, reset))
         self.set_settings({})
+
+    def _show_text_controls(self, intro, reset):
+        text_page = self.tabs.currentWidget() not in (self.vision_page, self.memory_page)
+        for widget in (intro, self.summary, reset):
+            widget.setVisible(text_page)
+
+    def _build_working_memory(self):
+        self.memory_page = QWidget()
+        layout = QVBoxLayout(self.memory_page)
+        layout.setSpacing(12)
+        description = QLabel('Set how many items to recall automatically. When context is tight, the agent uses fewer.')
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        self.memory_fields = {}
+        grid = QGridLayout()
+        for row, (key, label, minimum, hint) in enumerate((
+                ('working_memory_details', 'Detailed beliefs', 1, 'Relevant beliefs with supporting detail.'),
+                ('working_memory_conclusions', 'Compact conclusions', 0, 'Additional supported findings in brief. Set to 0 to skip them.'))):
+            field = QSpinBox()
+            field.setRange(minimum, WORKING_MEMORY_MAX)
+            if not minimum:
+                field.setSpecialValueText('Off')
+            field.setValue(WORKING_MEMORY_DEFAULTS[key])
+            field.setKeyboardTracking(False)
+            field.setAccessibleName(label)
+            field.setProperty('nextTurnPreference', True)
+            title = QLabel(label)
+            title.setBuddy(field)
+            tip = (f'{hint} Default {WORKING_MEMORY_DEFAULTS[key]}. Automatic recall can use fewer items. '
+                   'Changing this limit leaves saved records intact.')
+            field.setToolTip(tip)
+            title.setToolTip(tip)
+            grid.addWidget(title, row, 0)
+            grid.addWidget(field, row, 1)
+            self.memory_fields[key] = field
+        grid.setColumnStretch(0, 1)
+        layout.addLayout(grid)
+        footer = QHBoxLayout()
+        note = QLabel('Save agent settings to apply. Saved records stay available.')
+        note.setWordWrap(True)
+        note.setObjectName('muted')
+        footer.addWidget(note, 1)
+        reset = QPushButton('Reset counts')
+        reset.setProperty('nextTurnPreference', True)
+        reset.setToolTip('Restore both recall counts to their defaults. This does not clear memory.')
+        reset.clicked.connect(lambda: self.set_working_memory(WORKING_MEMORY_DEFAULTS))
+        footer.addWidget(reset)
+        layout.addLayout(footer)
+        layout.addStretch()
+        self.tabs.addTab(self.memory_page, 'Working memory')
+
+    def set_working_memory(self, settings):
+        for key, field in self.memory_fields.items():
+            if key in settings:
+                with QSignalBlocker(field):
+                    field.setValue(validate_working_memory(key, settings[key]))
+
+    def memory_values(self):
+        return {key: field.value() for key, field in self.memory_fields.items()}
+
+    def _build_vision(self):
+        self.vision_page = QWidget()
+        layout = QVBoxLayout(self.vision_page)
+        layout.setSpacing(12)
+        layout.addWidget(QLabel('Qwen4 on Strata · tokens per image'))
+        description = QLabel('Higher values can help with fine details. They use more context, time and GPU memory.')
+        description.setWordWrap(True)
+        description.setObjectName('muted')
+        layout.addWidget(description)
+        grid = QGridLayout()
+        self.vision_min_tokens, self.vision_max_tokens = QSpinBox(), QSpinBox()
+        for index, (field, name, hint) in enumerate((
+                (self.vision_min_tokens, 'Minimum', 'Upscales small images before encoding.'),
+                (self.vision_max_tokens, 'Maximum', 'Bounds encoding of larger images and determines the reader memory budget.'))):
+            title = QLabel(name)
+            title.setBuddy(field)
+            title.setToolTip(hint)
+            field.setAccessibleName(f'Qwen4 Strata vision {name.lower()} tokens per image')
+            field.setRange(*STRATA_VISION_TOKEN_BOUNDS)
+            field.setValue(STRATA_VISION_TOKEN_DEFAULT)
+            field.setSingleStep(256)
+            field.setKeyboardTracking(False)
+            field.setProperty('nextTurnPreference', True)
+            field.setToolTip(hint + ' Crossing the other value adjusts both. Other models and engines keep their own settings.')
+            grid.addWidget(title, index, 0)
+            grid.addWidget(field, index, 1)
+        grid.setColumnStretch(0, 1)
+        layout.addLayout(grid)
+        low, high = self.vision_min_tokens, self.vision_max_tokens
+        low.valueChanged.connect(lambda n: high.setValue(max(n, high.value())))
+        high.valueChanged.connect(lambda n: low.setValue(min(n, low.value())))
+        footer = QHBoxLayout()
+        note = QLabel('Save agent settings to apply on the next worker load.')
+        note.setObjectName('muted')
+        note.setWordWrap(True)
+        footer.addWidget(note, 1)
+        reset = QPushButton('Reset vision')
+        reset.setToolTip('Restore both image token settings to 1,024. Text limits stay unchanged.')
+        reset.clicked.connect(lambda: self.set_vision_tokens(STRATA_VISION_TOKEN_DEFAULT, STRATA_VISION_TOKEN_DEFAULT))
+        footer.addWidget(reset)
+        layout.addLayout(footer)
+        layout.addStretch()
+        self.tabs.addTab(self.vision_page, 'Vision')
+
+    def set_vision_tokens(self, minimum, maximum):
+        minimum, maximum = validate_strata_vision_tokens(minimum, maximum)
+        with QSignalBlocker(self.vision_min_tokens), QSignalBlocker(self.vision_max_tokens):
+            self.vision_min_tokens.setValue(minimum)
+            self.vision_max_tokens.setValue(maximum)
 
     def _build_common(self):
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumHeight(290)
@@ -242,6 +356,7 @@ class LimitsPanel(QWidget):
 
     def set_settings(self, settings):
         policy = policy_from_settings(settings)
+        self.set_working_memory(settings)
         self._baseline = {'workspace_read_chars': policy.legacy.get('workspace_read_chars', 32000)}
         self._loading = True
         try:

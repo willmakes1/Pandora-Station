@@ -4,6 +4,10 @@ Core connectors describe code, not an alternative hidden scheduler. Attribute
 edits use normal settings; each request still freezes its own settings snapshot.
 """
 from copy import deepcopy
+from .config import STRATA_VISION_TOKEN_BOUNDS, STRATA_VISION_TOKEN_DEFAULT, validate_strata_vision_tokens
+from .limits_policy import WORKING_MEMORY_DEFAULTS, WORKING_MEMORY_MAX, validate_working_memory
+
+_VISION_TOKEN_FIELDS = ('agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens')
 
 GROUPS = (
  ('conversation', 'Conversation', 'Receive a user request and compose the current persona and tools.',
@@ -12,15 +16,21 @@ GROUPS = (
   'At a safe boundary, include updates in goal review and action planning with the original goal and completed receipts. '
   'Pending updates persist locally; Updates opens their status and text. This host mechanism grants no permissions '
   'and does not feed ARC trials. Its boundary order is code, not an editable scheduler.', ()),
- ('memory', 'Working memory', 'Retrieve relevant local evidence; full records remain searchable.',
+ ('memory', 'Working memory', 'Retrieve relevant local evidence. Full records remain searchable. '
+  'Adjust automatic recall in Limits & Context → Working memory.',
   ('memory_context_enabled', 'memory_instruction', 'memory_buffer_pool_mib', 'memory_ram_enabled', 'memory_ram_checkpoint_seconds')),
- ('reasoning', 'Reasoning', 'The model proposes a decision. Requested ceilings can be reduced by available context.',
+ ('reasoning', 'Reasoning',
+  'The shared decision loop reviews recent project results. '
+  'It flags repetition and conflicting outcomes. The model can preview a sequence against saved results without running any steps. '
+  'Available context can reduce the requested reasoning budget.',
   ('enable_thinking', 'agent_context', 'agent_reasoning_budget', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget', 'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature', 'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads')),
  ('limits', 'Limits & context', 'Shared optional character/page budgets for reads, context excerpts and tool prose. '
-  'Omitted keys use defaults, positive values customize a cap, and 0 removes that optional cap. '
+  'Within character limits, omitted keys use defaults, positive values customize a cap, and 0 removes that optional cap. '
+  'Working memory adapts automatic recall to the available context, up to the selected counts. '
+  'Qwen4 on Strata uses separate minimum and maximum tokens per image. '
   'Model context, transport guards, identifiers and required fields remain validated. '
   'Use Kanban More → Limits & context for labeled controls. This policy adds no inference stage.',
-  ('character_limits', 'workspace_read_chars')),
+  ('character_limits', 'workspace_read_chars', *WORKING_MEMORY_DEFAULTS, *_VISION_TOKEN_FIELDS)),
  ('runtime', 'Runtime and cache', 'Resident model routing and prefix reuse. Model/runtime changes apply on the next load; trials keep their snapshot.',
   ('agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
    'agent_qwen4_mtp', 'agent_reasoning_effort', 'agent_model_engines', 'agent_gpu_layers')),
@@ -44,10 +54,12 @@ GROUPS = (
   'Explicit recall retrieves a selected page without moving the environment. Text conclusions can be reused without re-analyzing archived images. '
   'Fresh benchmark inputs stay isolated from unrelated Kuzu memories; trial outputs can be published through the separate output bridge.', ()),
  ('visual', 'Visual decision',
-  'Compose the image/evidence request and the current action contract. The model selects a sequence, a recall request or belief revisions. '
-  'Compact removes repeated instructions; Standard keeps the previous prompt layout. Both use the same action contract, model, reasoning policy and scoring. '
-  'Eligible unchanged-world memory follow-ups use a smaller packet and thinking off, retaining current images, working memory and the actual execution checkpoint. New observations, errors or relevant conflicts restore configured thinking. '
-  'Changes apply to new visual trial batches only; an existing batch keeps its saved snapshot.',
+  'The shared decision loop reviews actions and images from this session. '
+  'The model can act, recall evidence, revise beliefs or preview a sequence against observed transitions. '
+  'A preview stops at unknown or conflicting results and never moves the environment. '
+  'Eligible memory follow-ups on an unchanged observation use a smaller request with thinking off. '
+  'A repeated transition that matches its projection may use lower reasoning effort. Conflicts restore configured effort. '
+  'Compact shortens instructions. Both layouts keep the same actions and scoring. Existing trials retain their saved settings.',
   ('visual_trial_workflow', 'enable_thinking', 'agent_reasoning_budget')),
  ('visual_predict', 'Predict',
   'Optionally state the observable result expected from the selected actions and cite the beliefs it depends on. '
@@ -61,11 +73,13 @@ GROUPS = (
   'Deferred notes and writes remain uncommitted drafts in the decision archive; they are not facts, accepted notes or replay instructions. '
   'Missing decisions or unknown actions cannot be invented by the formatter; unresolved errors return diagnostics without moving the environment.', ()),
  ('visual_actions', 'Act / checkpoint / feedback',
+  'Before acting, check the proposed sequence against known paths in this session. This predicts only the observed prefix and never changes a choice. '
   'Execute validated actions in order through the normal environment adapter. Keep actual results, executed-prefix counts and before/after evidence. '
   'Stop the sequence at cancellation, terminal state, changed controls or a stage transition; observe again before continuing. '
   'Update the session ledger and benchmark receipts, then return to the next observation. No puzzle solution or move sequence is supplied by this graph.', ()),
  ('visual_compare', 'Compare expected / observed',
-  'At the next observation, show pending predictions with actual execution receipts and before/after evidence. '
+  'Show where pixels changed, repeated local changes and previous paths alongside the actual images. '
+  'Review the current prediction and conflicts affecting active premises. Older records stay searchable. '
   'The model can report matched, mismatched or uncertain and cite the earlier decision. Its outcome report remains unverified; '
   'executed-prefix counts and changed pixels alone do not establish whether a prediction matched.', ()),
  ('visual_reconsider', 'Reconsider premises',
@@ -110,12 +124,16 @@ DESCRIPTIONS = {
  'character_limits': 'Shared optional character caps. Omit a key for Default, set a positive integer for Custom, or 0 for Off. '
                      'Model context, structural schemas and resource limits remain. Agent Config provides the same labeled editor.',
  'workspace_read_chars': 'Legacy workspace page default, retained for existing settings. An explicit workspace_read_chars entry inside character_limits takes precedence.',
+ 'working_memory_details': 'Maximum number of relevant beliefs recalled in detail. Saved records stay available.',
+ 'working_memory_conclusions': 'Maximum number of additional supported findings recalled in brief. Set to 0 to omit them.',
  'agent_reasoning_budget': 'Requested thinking-token ceiling, not a target. The runtime can reduce it to preserve final-answer room.',
  'agent_route_reasoning_budget': 'Thinking ceiling for choosing the next action/tool. The smaller of this value, the overall thinking budget and available output room applies; the model may finish early.',
  'agent_lookup_reasoning_budget': 'Thinking ceiling for routine lookup arguments, read continuations and tool confirmations. The overall thinking budget and available output room remain upper bounds.',
- 'agent_routine_reasoning_effort': 'Request-local effort for routine lookup arguments, read continuations and tool confirmations. Low allows reasoning; Off disables it; Inherit uses the main effort. Model support and explicit task thinking choices still apply. No model reload.',
+ 'agent_routine_reasoning_effort': 'Effort for routine lookups, continuations, confirmations and verified visual replays. Off disables thinking on these steps. Inherit keeps the main effort. A requested follow-up on a new image may use a lower enabled level after the predicted change. Conflicts restore main effort.',
  'agent_max_tokens': 'Output-token ceiling. Zero uses the runtime remaining-context policy, not infinite memory.',
  'agent_strata_prompt_cache': 'Reuse matching prompt prefixes in Strata. Disabled means checkpoint spacing has no effect. Changing this requires the next worker load.',
+ 'agent_strata_vision_min_tokens': 'Qwen4 on Strata only. Raise the minimum to encode small pictures in more detail. This uses more context.',
+ 'agent_strata_vision_max_tokens': 'Qwen4 on Strata only. Higher image caps can use more GPU memory. Keep this at or above the minimum.',
  'enable_thinking': 'Allow model reasoning for decisions. Routine retrieval and syntax-only repairs can use the cheaper request-local policy.',
  'reflection_max_cycles_per_hour': 'Zero means no configured hourly cap; this does not bypass explicit Pause or sandbox permissions.',
  'agent_qwen4_mtp': 'Qwen4 native llama.cpp speculative draft head. Strata has its own speculation path; it does not load this sidecar.',
@@ -136,9 +154,13 @@ BOUNDS = {'agent_context': (1024, 262144), 'agent_reasoning_budget': (0, 131072)
           'reflection_interval_seconds': (0, 3600), 'reflection_max_cycles_per_hour': (0, 12),
           'reflection_max_images_per_hour': (0, 4), 'agent_gpu_layers': (0, 34)}
 BOUNDS['workspace_read_chars'] = (1, 2147483647)
+BOUNDS['working_memory_details'] = (1, WORKING_MEMORY_MAX)
+BOUNDS['working_memory_conclusions'] = (0, WORKING_MEMORY_MAX)
 RESTART_SETTINGS = {'memory_ram_enabled', 'memory_buffer_pool_mib', 'memory_ram_checkpoint_seconds'}
 BOUNDS['agent_strata_helper_cache_mib'] = (256, 131072)
+BOUNDS.update(dict.fromkeys(_VISION_TOKEN_FIELDS, STRATA_VISION_TOKEN_BOUNDS))
 WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib',
+                   *_VISION_TOKEN_FIELDS,
                    'agent_qwen4_engine', 'agent_context', 'agent_native_threads', 'agent_native_batch_threads',
                    'agent_qwen4_mtp', 'agent_model_engines', 'agent_gpu_layers'}
 FLOAT_SETTINGS = {'agent_temperature', 'agent_top_p', 'agent_min_p'}
@@ -169,6 +191,10 @@ def _field_schema(key, *, gpu_ids=()):
     if key == 'visual_trial_workflow':
         from .visual_workflow import WORKFLOW_LABELS
         rule.update(title='Trial workflow', enum_titles=dict(WORKFLOW_LABELS))
+    if key in _VISION_TOKEN_FIELDS:
+        rule['title'] = 'Strata image tokens · ' + ('minimum' if key == _VISION_TOKEN_FIELDS[0] else 'maximum')
+    if key in WORKING_MEMORY_DEFAULTS:
+        rule['title'] = 'Detailed beliefs' if key == 'working_memory_details' else 'Compact conclusions'
     if key == 'agent_model_engines':
         rule.update(type='object', additionalProperties={'type': 'string', 'enum': ['auto', 'ollama', 'strata', 'llama_cpp_qwen4', 'rustingstrata']})
     if key == 'character_limits':
@@ -179,13 +205,15 @@ def _field_schema(key, *, gpu_ids=()):
     return rule
 
 
-def validate_profile_changes(settings, changes):
-    """Cheap restart-safe validation; device discovery belongs to the editor worker."""
+def validate_profile_fields(settings, changes):
+    """Validate individual fields before paired settings are merged into an import."""
     from jsonschema import Draft202012Validator
     declared = {key for group in GROUPS for key in group[3]}
     for key, value in changes.items():
         if key not in declared or key not in settings:
             raise ValueError('Undeclared Harness setting: ' + key)
+        if key in WORKING_MEMORY_DEFAULTS:
+            validate_working_memory(key, value)
         rule = _field_schema(key)
         if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'}:
             # UUID remains stable if enumeration order changes. Runtime owns availability.
@@ -199,6 +227,14 @@ def validate_profile_changes(settings, changes):
             for model, engine in value.items():
                 if engine not in {choice[0] for choice in runtime_choices(model)}:
                     raise ValueError(f'{model}: runtime {engine!r} is not supported by its installed adapter.')
+
+
+def validate_profile_changes(settings, changes):
+    """Validate the selected settings together before applying edits."""
+    validate_profile_fields(settings, changes)
+    if any(key in changes for key in _VISION_TOKEN_FIELDS):
+        validate_strata_vision_tokens(*(changes.get(key, settings.get(key, STRATA_VISION_TOKEN_DEFAULT))
+                                       for key in _VISION_TOKEN_FIELDS))
     result = deepcopy(changes)
     if 'agent_strata_vision_gpu_device' in changes and settings.get('agent_model'):
         result['agent_strata_vision_devices'] = dict(settings.get('agent_strata_vision_devices') or {},
@@ -359,10 +395,10 @@ def harness_profile(settings):
         ('tools', 'user_updates'): 'An executing tool finishes first; retain its receipt for the next decision.',
         ('reasoning', 'tools'): 'No queued update requires reconsideration; normal schema and permission checks still apply.',
         ('limits', 'tools'): 'Shared request snapshot supplies optional text caps; this is configuration, not an inference stage.',
-        ('visual_evidence', 'visual_compare'): 'Only when a previous prediction needs review; included in the next decision.',
+        ('visual_evidence', 'visual_compare'): 'A prediction, repeated observation or conflicting result needs review in the next decision.',
         ('visual_compare', 'visual_reconsider'): 'Only when the model chooses to revisit uncertain or contradicted premises.',
         ('visual_reconsider', 'visual'): 'Optional review returns to the same decision; no separate mandatory reasoning pass.',
-        ('visual', 'visual_predict'): 'Optional prediction field in the same decision response.',
+        ('visual', 'visual_predict'): 'An optional prediction can include whether the final image should change.',
         ('visual_predict', 'visual_validation'): 'Prediction accompanies the action response; it does not add a model call.',
     }
     for edge in edges:
@@ -373,12 +409,12 @@ def harness_profile(settings):
         {'source': 'visual_evidence', 'target': 'visual', 'port': 'next'},
         {'source': 'visual', 'target': 'visual_validation', 'port': 'next'},
         {'source': 'visual_validation', 'target': 'visual_evidence', 'port': 'next',
-         'condition': 'Only on an accepted explicit recall request. A recall-only response retrieves evidence without moving the environment; action-plus-recall waits for its execution checkpoint.'},
+         'condition': 'An accepted preview or explicit recall can return evidence without moving the environment. Recall paired with actions waits for the execution checkpoint.'},
         {'source': 'visual_validation', 'target': 'visual', 'port': 'next',
          'condition': 'Only if local validation/format repair cannot resolve the response; report the error without executing actions.'},
     ])
     return {'id': 'core-harness', 'title': 'Agent Harness', 'description':
-            'Core stages follow application code. The lower route expands visual trials. Edit attributes here; connectors are explanatory and read-only. '
+            'Projects and visual trials share a decision loop. Each uses its own evidence. Core connections are read-only. '
             'Create a sandbox workflow to author executable connections. Trial runs keep their original settings. '
             'Field tooltips explain when edits apply; memory RAM and persistence changes require an app restart.',
             'mode': 'profile', 'graph': {'nodes': nodes, 'edges': edges, 'start': 'conversation'}}

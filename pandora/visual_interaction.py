@@ -171,10 +171,15 @@ class VisualSession:
                     raise VisualDecisionError('next_reasoning must be auto, deep or routine.')
                 if decision.get('memory_commit', 'atomic') not in ('atomic', 'independent'):
                     raise VisualDecisionError('memory_commit must be atomic or independent.')
-                if (not isinstance(actions, list) or not actions and recall is None and not belief_updates
+                if (not isinstance(actions, list) or not actions and recall is None and not belief_updates and 'preview' not in decision
                         and not decision.get('outcome_review') and decision.get('next_reasoning') != 'deep'):
                     raise VisualDecisionError('Select a nonempty action sequence.')
                 initial_schema, validator = _validator(self.state['action_schema'])
+                from .visual_experience_adapter import validate_preview
+                try:
+                    validate_preview(decision, validator, available=getattr(self.planner, 'supports_evidence_recall', False))
+                except ValueError as exc:
+                    raise VisualDecisionError(str(exc)) from exc
                 initial_epoch = deepcopy(self.state.get('observation_epoch'))
                 for action in actions:
                     if cancel.is_set():
@@ -235,6 +240,9 @@ class VisualSession:
             self.planner.last_receipt.update(evidence_decision_id=evidence_decision,
                                             belief_revisions=deepcopy(belief_revisions))
             committed = {'evidence_decision_id': evidence_decision, 'belief_revisions': deepcopy(belief_revisions)}
+            if 'preview' in decision:
+                committed['preview'] = self.evidence.record_preview(evidence_decision, decision['preview'])
+                self.planner.last_receipt['preview'] = deepcopy(committed['preview'])
             for key in ('prediction', 'outcome_review', 'deferred_memory'):
                 if key in saved_decision:
                     committed[key] = deepcopy(saved_decision[key])
@@ -254,8 +262,10 @@ class VisualSession:
                     **({'recall': deepcopy(recall)} if recall is not None else {}), 'sequence_receipts': [],
                     'sequence': {'status': 'checkpoint', 'planned': 0, 'completed': 0,
                         'next_index': 0, 'remaining_actions': [],
-                        'reason': 'Updated or retrieved public memory; no environment action executed.'}}
+                        'reason': ('Checked a hypothetical path. No actions executed.' if 'preview' in decision
+                                   else 'Updated or retrieved public memory; no environment action executed.')}}
             environment_before = self.environment_seconds
+            projection = self.evidence.experience.project(actions, self.evidence.current_frame_id)
             before_observation = deepcopy(_pixels(self.state))
             failure = []
 
@@ -343,6 +353,17 @@ class VisualSession:
             # those effects or mask the original execution failure.
             if not self._uncertain:
                 self.evidence.finish_prediction(evidence_decision, self.last_execution)
+                if (self.state.get('observation_epoch') != initial_epoch
+                        or self.state.get('action_schema') != initial_schema):
+                    from .visual_experience_adapter import VisualExperience
+                    self.evidence.experience = VisualExperience()
+                else:
+                    self.evidence.experience.finish(evidence_decision, projection, self.last_execution,
+                                                    self.evidence.current_frame_id)
+                    if self.evidence.experience.preflight:
+                        self.planner.last_receipt['preflight'] = deepcopy(self.evidence.experience.preflight)
+                    if self.evidence.experience.comparison:
+                        self.planner.last_receipt['path_check'] = deepcopy(self.evidence.experience.comparison)
             if 'prediction' in committed and not self._uncertain:
                 saved = self.evidence.lookup('decisions', ids=[evidence_decision])['items'][0]
                 if 'prediction_execution' in saved:

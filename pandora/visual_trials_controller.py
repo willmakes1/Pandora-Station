@@ -16,6 +16,14 @@ from .benchmark_manifest import PROFILE_KEYS, capture_benchmark_manifest
 HOLD = 'visual_trials'
 
 
+def _sync_trial_header(controller, *, starting=False):
+    """Mirror the saved gate without opening the Trials dialog or reading a catalog."""
+    strip = getattr(getattr(controller, 'window', None), 'trial_hold_strip', None)
+    if strip is not None:
+        strip.set_hold(getattr(controller, 'settings', {}).get('operator_activity_hold') == HOLD,
+                       running=starting or getattr(controller, '_visual_trial_token', None) is not None)
+
+
 def trial_settings(settings, model_id):
     """Trial model choice is scoped to the run; never persist the chosen model."""
     from .trial_models import selected_profile
@@ -52,6 +60,8 @@ class VisualTrialsControllerMixin:
         self.visual_trial_timer.setInterval(250)
         self.visual_trial_timer.timeout.connect(self._poll_visual_trial_start)
         self.window.visual_trials_requested.connect(self.open_visual_trials)
+        self.window.trial_hold_strip.resume_button.clicked.connect(self.resume_projects_after_trials)
+        _sync_trial_header(self)
 
     def open_visual_trials(self):
         from .visual_trials_view import VisualTrialsView
@@ -89,7 +99,10 @@ class VisualTrialsControllerMixin:
                 finally:
                     notice(catalog_finished=True)
             threading.Thread(target=read_catalog, name='Pandora trial catalog', daemon=True).start()
-        self.visual_trials_view.set_hold(bool(self.settings.get('operator_activity_hold')))
+        owner = self.settings.get('operator_activity_hold', '')
+        from .agent_profiles import activity_hold_label
+        other_hold = activity_hold_label(owner) if owner and owner != HOLD else ''
+        self.visual_trials_view.set_hold(owner == HOLD, other_hold=other_hold)
         self.visual_trials_view.show()
         self.visual_trials_view.raise_()
         self.visual_trials_view.activateWindow()
@@ -126,10 +139,14 @@ class VisualTrialsControllerMixin:
     def _set_trial_hold(self, held):
         value = HOLD if held else ''
         existing = self.settings.get('operator_activity_hold', '')
-        if existing not in ('', HOLD):
+        saved = load_settings()
+        if existing not in ('', HOLD) or saved.get('operator_activity_hold', '') not in ('', HOLD):
             raise ValueError('Another operator activity owns the project hold.')
-        save_settings(load_settings() | {'operator_activity_hold': value})
+        if not held and existing != HOLD:
+            raise ValueError('There is no trial pause to release.')
+        save_settings(saved | {'operator_activity_hold': value})
         self.settings['operator_activity_hold'] = value
+        _sync_trial_header(self, starting=held)
         service = getattr(self, 'code_assist_service', None)
         if service is not None:
             service.set_admission_hold(held)
@@ -202,10 +219,16 @@ class VisualTrialsControllerMixin:
 
         def work(cancel):
             try:
-                from .arc_environment import ArcEnvironment, catalog
+                from .arc_environment import ArcEnvironment, checked_catalog
                 from .visual_trials import TrialRunner
                 from .visual_experience import publish_experiences
                 from .trial_models import TrialPlannerFactory
+                if not config.competition_mode:
+                    self.emit('visual_trial_progress', token=token, stage='Checking ARC in the active workspace')
+                    games = checked_catalog(() if config.competition_rehearsal else config.environment_ids)
+                    if cancel.is_set():
+                        self.emit('visual_trial_progress', token=token, terminal=True, summary={'status': 'stopped'})
+                        return
                 self.emit('visual_trial_progress', token=token,
                           stage='Checking cached trial models and vision routing')
                 with ExitStack() as resources:
@@ -221,7 +244,7 @@ class VisualTrialsControllerMixin:
                         run_config = replace(config, environment_ids=game_ids)
                         environment_factory = arena.environment
                     elif config.competition_rehearsal:
-                        game_ids = tuple(row['game_id'] for row in catalog())
+                        game_ids = tuple(row['game_id'] for row in games)
                         run_config = replace(config, environment_ids=game_ids)
                         environment_factory = lambda game_id, seed: ArcEnvironment(
                             game_id, seed, competition_rehearsal=True)
@@ -246,6 +269,7 @@ class VisualTrialsControllerMixin:
         else:
             self._visual_trial_token = None
             self.visual_trials.release_benchmark()
+            _sync_trial_header(self)
             self.visual_trial_timer.stop()
             self.visual_trials_view.set_running(False)
             self.visual_trials_view.status.setText('Trials did not start. Project work remains paused.')
@@ -265,6 +289,7 @@ class VisualTrialsControllerMixin:
             self._visual_trial_pending = None
             self._visual_trial_token = None
             self.visual_trials.release_benchmark()
+            _sync_trial_header(self)
             self.visual_trial_timer.stop()
             if self.visual_trials_view:
                 self.visual_trials_view.set_running(False)
@@ -334,6 +359,7 @@ class VisualTrialsControllerMixin:
             self.visual_trial_timer.stop()
             self._visual_trial_token = None
             self.visual_trials.release_benchmark()
+            _sync_trial_header(self)
             summary = event.get('summary') or {}
             if view is not None:
                 view.observe(summary)
@@ -348,9 +374,13 @@ class VisualTrialsControllerMixin:
             self.window.set_status('Trial ' + str(summary.get('status', 'finished')) + ' · review results in Trials')
 
     def resume_projects_after_trials(self):
-        if self._visual_trial_token is not None or (self.job and self.job.is_alive()):
+        if self._recovery_blocked():
+            return
+        if self._visual_trial_token is not None or self._visual_trial_pending is not None or (self.job and self.job.is_alive()):
+            message = 'Finish or stop the current action before resuming projects.'
+            self.window.set_status(message)
             if self.visual_trials_view:
-                self.visual_trials_view.status.setText('Finish or stop the trial before resuming projects.')
+                self.visual_trials_view.status.setText(message)
             return
         try:
             self._set_trial_hold(False)
@@ -361,7 +391,13 @@ class VisualTrialsControllerMixin:
         from .group_control import resume_configured_idle
         resumed = resume_configured_idle(self)
         self.image_queue_timer.start()
-        message = 'Project work resumed from its saved agenda.' if resumed else 'Trial hold released · project work follows your existing activity settings.'
+        message = ('Projects resumed · waiting for quiet time.' if resumed else
+                   'Trial pause lifted · projects follow your Activity settings.')
+        status = self.window.work_status_strip.snapshot
+        if status.get('hold_reason') == HOLD:
+            self.window.set_work_status({'state': 'waiting', 'summary': message,
+                                         'last_success': status.get('last_success', ''),
+                                         'action': '' if resumed else 'activity'})
         self.window.set_status(message)
         if self.visual_trials_view:
             self.visual_trials_view.status.setText(message)

@@ -66,8 +66,15 @@ def main():
         from pandora.agent_profiles_ui import AgentProfilesDialog
         import pandora.app  # Import controller, never activate it.
         application = QApplication.instance() or QApplication([])
-        window = MainWindow(); window.apply_settings(config.load_settings())
+        settings = config.load_settings()
+        assert not any(settings.get(key) for key in (
+            'owner_email_enabled', 'agent_web_access_enabled', 'agent_web_interaction_enabled',
+            'agent_web_allow_all_domains', 'agent_web_allowed_sites', 'trained_voice_id'))
+        window = MainWindow(); window.apply_settings(settings)
         assert window.settings_workspace.tabs.count() == 3
+        assert window.memory_panel.isAncestorOf(window.user_updates_button)
+        assert window.studio_splitter.widget(1) is window.generation_rain
+        assert window.studio_splitter.widget(0).isAncestorOf(window.harley_toolbar)
         dialog = AgentProfilesDialog(window, store=store, current_id='default')
         assert dialog.profiles.count() >= 3
         dialog.close()
@@ -78,7 +85,8 @@ def main():
         assert config.DATA.is_relative_to(root)
     print(json.dumps({'passed': True, 'platform': sys.platform,
         'checks': ['isolated_profile', 'archive_binary_roundtrip', 'writer_lock', 'kuzu', 'quickjs',
-                   'settings_ui', 'profile_manager', 'hardware_setup_plan', 'runtime_bundle_resources'],
+                   'private_defaults', 'studio_layout', 'settings_ui', 'profile_manager',
+                   'hardware_setup_plan', 'runtime_bundle_resources'],
         'model_inference': False, 'vm_execution': False}))
 
 

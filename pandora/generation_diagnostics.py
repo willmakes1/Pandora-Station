@@ -66,7 +66,7 @@ def validation_summary(detail, schema):
             ('phase', {'parse', 'schema'}),
             ('syntax_issue', JSON_SYNTAX_ISSUES),
             ('token_kind', JSON_TOKEN_KINDS),
-            ('protocol_mismatch', {'tool_markup_in_json_response'}),
+            ('protocol_mismatch', {'tool_markup_in_json_response', 'empty_public_output'}),
             ('validator', {'json', 'provider_schema', 'type', 'enum', 'const', 'required',
                            'additionalProperties', 'pattern', 'anyOf', 'oneOf', 'allOf', 'not',
                            'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum',
@@ -93,6 +93,30 @@ def validation_summary(detail, schema):
     return result
 
 
+def argument_rejection(error):
+    """Use only this call's schema-filtered locations, never the rejected response."""
+    # record_structured_result already matched these names against the exact
+    # request schema. Filtering again against {} erases even required fields.
+    detail = getattr(error, 'response_validation_summary', None)
+    if not isinstance(detail, dict):
+        detail = validation_summary(getattr(error, 'response_validation', None), {})
+    if detail.get('protocol_mismatch') == 'empty_public_output':
+        return 'No public tool arguments were returned. Supply a complete call or reconsider if available.'
+    # Keep the primary error and as many distinct complete locations as fit.
+    # Never slice a serialized diagnostic in the middle of a field name.
+    primary = {k: v for k, v in detail.items() if k not in ('errors', 'more_errors')}
+    rows = [row for row in detail.get('errors', []) if row and
+            any(primary.get(k) != v for k, v in row.items())]
+    while True:
+        packet = dict(primary, errors=rows) if rows else primary
+        text = json.dumps(packet, separators=(',', ':'))
+        if len(text) <= 500:
+            return text
+        if not rows:
+            return json.dumps({k: v for k, v in primary.items() if k in ('category', 'validator', 'phase')})
+        rows.pop()
+
+
 def record_structured_result(client, *, error=None, schema=None):
     """Finalize validation after the inner token stream has already completed.
 
@@ -105,6 +129,9 @@ def record_structured_result(client, *, error=None, schema=None):
         if error is not None:
             detail = validation_summary(getattr(error, 'response_validation', None), schema)
             error.response_validation_summary = detail
+            from .routing_effort import rejected_selection
+            error.rejected_selection = rejected_selection(
+                getattr(client, 'generation_progress_context', None) or {}, detail)
             client.last_metrics['agent_response_validation_summary'] = detail
             client.last_metrics['agent_failure_stage'] = 'response_validation'
         if _PRIVATE_GENERATION.get():
@@ -122,7 +149,8 @@ def record_structured_result(client, *, error=None, schema=None):
                             recoverable=False, exception_type=type(error).__name__)
             from .generation_stream import live_stream
             live_stream.status(snapshot['generation_id'], model=snapshot.get('model'),
-                               phase=snapshot.get('phase'), state='failed', activity='validation')
+                               phase=snapshot.get('phase'), state='failed', activity='validation',
+                               validation=detail)
             callback = getattr(client, 'generation_progress_callback', None)
             if callable(callback):
                 try:
@@ -385,6 +413,8 @@ class GenerationTracker:
                     'reasoning_characters': self.reasoning_characters, 'activity': self.activity,
                     'context_capacity': metrics.get('agent_context_capacity'),
                     'finish_reason': self.reason}
+        if self.context.get('argument_recovery') is True:
+            snapshot['argument_recovery'] = True
         for source, target in (('agent_prompt_tokens', 'prompt_tokens'),
                                ('agent_output_tokens', 'output_tokens'),
                                ('agent_tokens_per_second', 'tokens_per_second')):
@@ -511,10 +541,13 @@ def progress_text(progress, elapsed_seconds=None):
     """A compact user-facing status with explicit unknown token counts."""
     phase = {'route': 'Choosing a tool', 'arguments': 'Preparing tool', 'reply': 'Replying',
              'idle_planning': 'Self-assessment', 'idle_goal_assessment': 'Reviewing goals',
+             'idle_agenda_decision': 'Choose tool + inputs',
              'idle_agenda_arguments': 'Preparing agenda step', 'idle_capability_planning': 'Planning a capability',
              'idle_read_continuation': 'Choosing whether to read the next saved page',
              'visual_decision': 'Choosing next action',
              'generation': 'Generating', 'execution': 'Running tool'}.get(progress.get('phase'), 'Working')
+    if progress.get('argument_recovery') is True:
+        phase = 'Correcting tool input'
     if progress.get('generation_pass') == 'advisory':
         phase += ' advice'
     activity = progress.get('activity')

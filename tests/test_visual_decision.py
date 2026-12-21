@@ -129,7 +129,9 @@ def test_stable_visual_contract_extends_prefix_without_changing_evidence_or_imag
     common = next(i for i, (a, b) in enumerate(zip(before, after)) if a != b)
     old_before, old_after = original_json(old_data), original_json({key: next_data[key] for key in old_data if key in next_data})
     old_common = next(i for i, (a, b) in enumerate(zip(old_before, old_after)) if a != b)
-    assert common > before.index('"response_limits"')
+    assert common > before.index('"response_guidance"')
+    assert 'response_limits' not in new_data
+    assert 'notes_characters' not in new_data['response_guidance']
     assert common > old_common + len(original_json(new_data['response_shape']))
 
 

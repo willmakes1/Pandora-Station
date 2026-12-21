@@ -41,6 +41,10 @@ for name in ('/mnt/c','/opt/mini-harley/config.json','/var/lib/mini-harley'):
 try: socket.socket()
 except OSError: pass
 else: raise AssertionError('network socket was allowed')
+import cv2, numpy as np, harley_cv
+sample = np.zeros((4,4,4), dtype=np.uint8)
+sample[1:3,1:3,3] = 255
+assert cv2.countNonZero(harley_cv.alpha_mask(sample)) == 4, 'OpenCV alpha mask check failed'
 print('python boundary passed')
 '''),
             ('blender_smoke.py', '''import bpy

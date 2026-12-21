@@ -26,13 +26,15 @@ SELECTOR_PURPOSES = {**OPERATION_PURPOSES,
     'harness': 'Share tasks/workflows with the user; edit/fork/archive/restore revisions, hand off phases or run pinned flows.',
     'research': 'Read saved research (payload mode=read), inspect source fields, screen, save assessments, rank and verify; create only when needed.',
     'read': 'Read /work source/text. /data output text/JSON uses inspect_artifact; saved research uses research mode=read.',
+    'execute_code': 'Save and run one small headless Python/CAD/Blender step that exits. Use project save/launch for interactive apps.',
+    'replace_lines_and_run': 'Patch a range at its file hash and run a finite headless script. Use project launch for interactive apps.',
     'market_research': 'Capture up to100 public Polymarket US records plus provenance into research in one call; no trades.',
     'read_web': 'Read allowed public sources; page JSON by whole records/selected fields, or text by pinned snapshot.',
     'web_search': 'Search allowed Bing/DuckDuckGo providers for public links; Google uses browser_open.',
     'design_update': 'Update criteria, verified source-geometry bindings, targets and status; supplied geometry governs.',
     'design_generate_component': "Generate one declared component's isolated concept image for its own mesh; declare components first.",
     'run_blender': 'Run saved bpy/Python in sandbox Blender; optional scene_output saves/reopens a new /data .blend.',
-    'action_sequence': 'Chain tools in one plan. Pass earlier results to later steps and pause at chosen checkpoints.',
+    'action_sequence': 'Preview steps against saved evidence or execute them with checkpoints. Bind paths, IDs and revisions from receipts.',
     'avatar_behavior_save': 'Save or replace an avatar performance/emotion preset with clip, expression and presentation controls.',
     'benchmark_report': 'Read/compare saved benchmark metrics/configuration; no game hints, execution or agenda changes.',
     'slice_model': 'Slice saved /data geometry with installed printer/material/process profiles; save G-code, never print.',
@@ -53,10 +55,10 @@ OPERATION_ROUTES = {'vm_' + operation: operation for operation in sorted(OPERATI
 _MODE_PURPOSES = {
     'project': {
         'capabilities': 'Discover installed Code runtimes and preview support.',
-        'list': 'List project source, revision and active preview runs.',
-        'inspect': 'Read a project source file and its current hash.',
-        'save': 'Save a project source file with its current hash, or new for a missing file.',
-        'launch': 'Start an isolated Run/Play preview of an observed project revision.',
+        'list': 'Get project.revision for launch, files and active runs.',
+        'inspect': 'Read source, file.sha256 and project.revision.',
+        'save': 'Save one source file with file.sha256 or new if absent. No run.',
+        'launch': 'Run/Play a saved app interactively with project.revision.',
         'status': 'Read the actual state of an observed Code run.',
         'observe': 'Capture a frame from a ready native preview by run_id.',
         'interact': 'Send actions to an agent-controlled native run and capture the resulting frame.',
@@ -68,6 +70,8 @@ _MODE_PURPOSES = {
     'harness': {
         'list': 'List saved tasks, workflows, runs or templates.',
         'brief': 'Read a saved task and its current revision/checkpoint.',
+        'discover': 'Find tools and inputs for a desired output.',
+        'plan': 'Plan missing prerequisites backward or revise one step.',
         'history': 'Read revisions of a saved task or workflow.',
         'save_task': 'Save task fields, milestone, next step or checks using its current revision.',
         'save_workflow': 'Save an owned workflow definition using its current revision.',
@@ -85,7 +89,7 @@ _MODE_PURPOSES = {
         'upsert': 'Save sourced evidence, candidates or conclusions in existing research.',
         'assess': 'Assess or skip once per candidate. Revise the same ID when evidence changes.',
         'rank': 'Compare assessed candidates using declared criteria.',
-        'verify': 'Check saved ranking inputs and calculations.',
+        'verify': 'Recheck saved calculations by exact ranking or analysis ID. Cannot supply missing inputs.',
         'publish': 'Export saved research results.',
         'cost': 'Compute quantity-aware costs from declared inputs.',
         'screen': 'Apply explicit numerical criteria to saved candidates.',
@@ -103,6 +107,12 @@ _MODE_PURPOSES = {
 }
 PAYLOAD_MODE_ROUTES = {'vm_' + operation + '_' + mode: (operation, mode)
     for operation, modes in _MODE_PURPOSES.items() for mode in modes}
+
+MORE_TOOLS = 'more_tools'
+
+
+class RoutePage(tuple):
+    """Provider choices for one menu. Navigation is never an executable action."""
 
 
 def route_purpose(choice, effects):
@@ -136,6 +146,8 @@ def enabled_route_choices(actions):
     except TypeError as exc:
         raise ValueError('Route choices must be known string names.') from exc
     canonical = names - OPERATION_ROUTES.keys() - PAYLOAD_MODE_ROUTES.keys()
+    if isinstance(actions, RoutePage):
+        canonical = canonical - {MORE_TOOLS}
     _enabled(canonical)
     return names
 
@@ -248,13 +260,51 @@ def operation_parameter_grammar(operation):
     return schema_rule(operation_schema(operation))
 
 
-def operation_argument_guide(operation):
+def operation_argument_guide(operation, *, payload_mode=None):
     """Small input contract for a pinned operation; full manuals stay discoverable.
 
     Argument generation should not repeat instructions for unrelated avatar,
     website, mail and modeling operations on every source read or edit.
     This changes presentation only, never permissions or dispatcher validation.
     """
+    if payload_mode is not None:
+        # The selector has already chosen an operation and mode. Restate them
+        # at the argument boundary, alongside the actual required payload keys.
+        inner = _mode_schema(operation, payload_mode)
+        required = [k for k in inner.get('required', ()) if k != 'mode']
+        purpose = _MODE_PURPOSES[operation][payload_mode]
+        use = (f'Keep parameters.operation="{operation}" and parameters.payload.mode="{payload_mode}". '
+               + purpose)
+        if required:
+            use += ' Required alongside mode: ' + ', '.join(required) + '.'
+        hint = 'payload is a JSON-encoded object. '
+        if operation == 'project':
+            if 'project_path' in inner['properties']:
+                hint += ('project_path is the folder under /work. File paths are relative to that folder. ')
+            if payload_mode == 'save':
+                hint += ('Make one small checkable change. Supply the full file, preserving other work. '
+                         'expected_sha256 is the observed file.sha256 or "new" only if absent, never project.revision. '
+                         'Launch separately.')
+            elif payload_mode == 'launch':
+                hint += ('expected_revision = project.revision (source_revision). Refresh via list after edits. '
+                         'Check existing runs first. A launch alone proves no functional result.')
+            else:
+                hint += 'Use observed run identifiers and source revisions where needed. Verify returned state.'
+        elif operation == 'harness' and payload_mode == 'plan':
+            hint += ('Patch the active task. First step is the initial root. Give each new step a short id, output '
+                     'and only required input IDs in needs. Later send changed steps only. Change method and needs '
+                     'to switch approach; disconnected branches drop. Link a completed task activity_id, specifying '
+                     'artifact if ambiguous. Reopen to recheck. Links never prove completion.')
+        elif operation == 'harness' and payload_mode == 'discover':
+            hint += 'Name the desired result, not an entire project. Suggestions grant no permission.'
+        elif operation == 'harness':
+            hint += ('Put the task id and edits inside fields, milestone and next_step inside fields.brief. '
+                     'Use the current task revision or 0 for creation.' if payload_mode == 'save_task' else
+                     'Use observed identifiers and current revisions. Respect ownership and permissions.')
+        else:
+            hint += ('Use observed workspace IDs and current revisions where needed. Keep evidence and estimates '
+                     'distinct. Respect permission failures and returned continuations.')
+        return {'use_when': use, 'verification': hint}
     if operation == 'harness':
         return {'use_when': SELECTOR_PURPOSES[operation], 'verification': (
             'payload is a JSON-encoded object. For save_task its top-level keys are mode, '
@@ -268,7 +318,7 @@ def operation_argument_guide(operation):
                 'capabilities discovers unknown runtimes and list/inspect reads needed source or missing current hashes. '
                 'project_path is relative to /work or an explicit /work/... '
                 'folder; omit it for /work. path/entry are relative to that project folder, without repeating its prefix. '
-                'save needs expected_sha256: the observed file hash, or literal new only for a missing file. '
+                'Save one file at a time, preserving existing work. save needs expected_sha256: the observed file hash, or literal new only for a missing file. '
                 'An empty file still has a hash. launch needs runtime and the observed project expected_revision '
                 'from list/inspect, not a file hash. Omit entry for the runtime default, never pass an empty entry. '
                 'Check list.active_runs and status before launching another preview. Once display.ready, observe '
@@ -292,8 +342,10 @@ def operation_argument_guide(operation):
             'Keep observations, estimates, unknown values and computed results distinct. '
             'read_self workflows id=research.phases describes optional phase handoffs.')}
     if operation == 'action_sequence':
-        return {'use_when': 'Optional execution of known steps without another model turn between each. '
-            'payload is JSON: {"mode":"start","steps":[existing mini_task parameter objects],'
+        return {'use_when': 'Use mode=preview to compare proposed steps with past observations. '
+            'Preview executes zero steps and creates no sequence journal. A match does not verify the current outcome. '
+            'Use mode=start separately to execute known steps with the same payload fields. '
+            'The JSON payload takes the form {"mode":"start","steps":[existing mini_task parameter objects],'
             '"checkpoints":[1-based completed-step counts],"label":"optional name"}. '
             'The sequence stops at each chosen checkpoint and at its end. '
             '{"mode":"continue","id":"returned id"} continues the unexecuted tail; '
@@ -303,6 +355,10 @@ def operation_argument_guide(operation):
             '1-based receipts. Bind path for local inspection, before_path for comparison, payload.run_id from '
             '/result/run/run_id for project status/logs/observe, or payload.expected_revision from '
             '/result/project/revision to launch the same project. Keep operation and mode literal. '
+            'For a research verification after ranking, omit id inside payload and set '
+            'bindings={"payload.id":{"step":1,"pointer":"/result/ranking_id"}} on the verify step. '
+            'Keep the same workspace. Bind payload.task_id from /result/task_id or '
+            'payload.expected_revision from /result/revision when available. '
             'Use a checkpoint when further choices need new information. No nested action_sequence. '
             'There is no fixed operation-count or lifetime cutoff.',
             'verification': 'Each step keeps its existing permissions and checks. Completed steps are not replayed. '
@@ -350,8 +406,8 @@ def operation_argument_guide(operation):
             'search results are pointers, not answers. Prefer an available structured data adapter for large collections; '
             'otherwise read_web json_pointer selects a JSON array and fields projects needed record keys '
             '(offset/limit count whole records, at most100). Save sourced records in research rather than recopying pages. '
-            'Text read_web accepts find (literal text, up to300characters), '
-            'offset (absolute character position) and limit (up to5000). A URL #fragment jumps to an existing section '
+            'Text read_web accepts find (literal text), offset (absolute character position) and limit. '
+            'Omit limit for the configured page size. A URL #fragment jumps to an existing section '
             'when offset/find are absent. Follow next_call for more of the section or next_match_call for another match; '
             'retain snapshot_id so continuations read the same captured document. refresh=true without snapshot_id '
             'explicitly fetches a new observation. A missing snapshot needs a fresh read, not the old offset. '
@@ -462,7 +518,7 @@ def operation_argument_guide(operation):
             'wardrobe_install': 'Use the current inspected clothing-only skinned GLB path relative to /data and exact expected_sha256. '
                 'Installs the Designed slot after structure/hash checks; fit/motion quality is not guaranteed. change_outfit displays it.',
             'tool_help': 'id is an exact registered workspace operation or vm_ route; the host also accepts registered action IDs. Documentation only. '
-                'offset/limit count characters; follow observed next_offset for needed details.'}
+                'For more detail, continue from the returned next_offset.'}
         return {'use_when': OPERATION_PURPOSES[operation], 'verification': notes.get(operation,
             'Keep this selected operation and its exact schema. Use observed identifiers and paths. '
             'Use tool_help with this operation id for missing semantics; never invent evidence or claim execution before its result.')}
@@ -477,17 +533,16 @@ def operation_argument_guide(operation):
         notes.append('Omit path for the root; list limits count entries. Follow observed next_offset. '
                      'list reads source inventory, list_artifacts reads generated output inventory.')
     elif operation=='read':
-        notes.append('offset and limit count characters within the supplied schema limit. Follow next_offset; '
-                     'a partial source page is not a complete file. Preserve content_sha256 for edits.')
+        notes.append('Use the default page size and follow next_offset for more text. '
+                     'A partial source page is not a complete file. Preserve content_sha256 for edits.')
         notes.append('This reads /work only. For /data text/JSON use inspect_artifact, not read. '
                      'Activity /result/stdout is a read_self activities JSON pointer, not a VM filename.')
     elif operation=='read_lines':
-        notes.append('start_line is one-based; limit counts up to200 whole lines within5000characters. '
-                     'Use actual numbered lines/content_sha256/next_line; follow a returned character-read cursor for an oversized line.')
+        notes.append('start_line is one-based. Use the returned line numbers, content_sha256 and next_line. '
+                     'Follow the returned read cursor for an oversized line.')
     elif operation in {'write','append'}:
-        notes.append('content is exact UTF-8 source/text, not a plan. write replaces the complete file; '
-                     'append adds text. Neither executes code. Preserve existing helpers and valid syntax. '
-                     'Writing .blend or .stl text does not create native geometry; execute a real Blender/CAD script.')
+        notes.append('Stage one small unit of UTF-8 text. write replaces the whole file, append adds only the new text. '
+                     'Neither checks a hash or runs code. Preserve existing work. Check syntax before running.')
     elif operation=='edit':
         notes.append('old must be an exact unique fragment from observed current source; new is its replacement. '
                      'A save is not execution or verification. Preserve imports, helpers and requirements.')
@@ -498,17 +553,15 @@ def operation_argument_guide(operation):
                      'do not reread the whole file just to repeat those lines. A stale hash requires a fresh read. '
                      'Preserve untouched helpers/imports and test expectations.')
     elif operation=='execute_code':
-        notes.append('content is the complete runnable .py file. expected_sha256 is new only for a missing source; '
-                     'otherwise use its observed current hash. Saves then selects Python/Blender/CAD from imports '
-                     'and saved dependencies and executes. Do not guess a hash or discard unrelated existing code.')
+        notes.append('Implement one small checkable step now. Split larger work across calls. '
+                     'content is one complete runnable .py file. Preserve existing work. '
+                     'expected_sha256 is new only for a missing file, otherwise its observed current file hash. '
+                     'Saves and runs using imports to select Python/CAD/Blender.')
     if operation in EXECUTION_GUIDE_OPERATIONS:
-        notes.append('A run requires the actual saved .py path; args is an optional list of script arguments. '
-                     'execute_code and replace_lines_and_run save AND run. Read installed blender_api/cad_api '
-                     'or their help for unknown calls. '
-                     'Write outputs to absolute /data/... paths; the script runs in /work. Create output directories before saving. '
-                     'Inspect exit_code/stderr and source_execution; zero exit alone does not verify geometry or test coverage. '
-                     'Preserve original requirements and test expectations; do not hide failures with bare try/except-pass.')
-        if operation != 'run_python':
+        notes.append('Headless only. The script must exit without waiting for input. '
+                     'For interactive apps, save source and launch separately via project. '
+                     'Check exit_code, stderr and actual outputs. Keep tests intact and surface failures.')
+        if operation == 'run_blender':
             notes.append('Blender is headless in this sandbox; use CPU-capable '
                      'render settings or inspect harley_blender.render. In Blender scripts, import harley_blender as h: '
                      'import_mesh, split_parts, fit, align, boolean, join, modifier, stl, glb, render and save use '
@@ -523,9 +576,12 @@ def operation_argument_guide(operation):
                      'need real volume overlap, not point contact. Apply preceding modifiers before applying '
                      'later Booleans if Blender warns about stack order. Preserve dimensional/topology checks '
                      'when repairing a failed build; do not weaken them to hide missing geometry.')
+        elif operation != 'run_python':
+            notes.append('For CAD/Blender details use cad_api or blender_api. '
+                         'Only Blender supports scene_input with expected_scene_sha256 and scene_output at a new /data .blend path.')
     if operation in guides:
         notes.append('Documentation only, not source execution. Use the operation itself, never an invented help filename. '
-                     'offset/limit count characters, up to5000 per page; follow next_offset.')
+                     'Use the default page size and follow next_offset for more text.')
         if operation.endswith('_api'):
             notes.append('symbol is a public dotted installed API name, never an expression or workspace/scene access. '
                          'An absent symbol or nearby name is not a verified replacement.')

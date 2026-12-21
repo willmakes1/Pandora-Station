@@ -1,7 +1,7 @@
 name: Desktop compatibility
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
@@ -71,17 +71,22 @@ jobs:
               env.write('PANDORA_STATION_HOME=' + str(Path(os.environ['RUNNER_TEMP']) / 'pandora-station-ci') + '\n')
       - name: Check source installation completeness
         run: python scripts/check_source_layout.py
-      - name: Install core software without model weights
+      - name: Install Windows desktop dependencies without model weights
+        if: runner.os == 'Windows'
         run: python -m pip install -r requirements.txt
+      - name: Install and diagnose the macOS desktop using the public launcher
+        if: runner.os == 'macOS'
+        run: |
+          bash -n Pandora.command
+          bash Pandora.command setup --yes
+          bash Pandora.command doctor
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Install the focused recovery test runner
         run: python -m pip install pytest
       - name: Check archive isolation, restore streaming and tool-call recovery
         run: python -m pytest -q tests/test_agent_archive.py tests/test_profile_workspace.py tests/test_conversation_router.py tests/test_code_operation_contract.py tests/test_code_execution_context.py tests/test_idle_argument_recovery.py
       - name: Compile application and installers
         run: python -m compileall -q pandora distribution/installer scripts/macos_smoke.py
-      - name: Check macOS launcher
-        if: runner.os == 'macOS'
-        run: bash -n Pandora.command
       - name: Check profiles, backups, settings UI and runtime planning
         run: python scripts/macos_smoke.py
       - name: Create a synthetic Windows archive for portability checks

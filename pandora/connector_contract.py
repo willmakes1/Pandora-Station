@@ -2,9 +2,9 @@
 
 CONNECTOR_OPERATIONS = {
     'connector_list': {'required': (), 'optional': ('connector_id',), 'host_only': True,
-        'purpose': 'list native capability groups and operator-configured connectors; optional connector_id returns approved tool schemas. No network or permission changes'},
+        'purpose': 'list native and approved connectors including local.editor when the user shares an editor checkout. Optional connector_id returns tool schemas. No network access'},
     'connector_call': {'required': ('connector_id', 'tool', 'arguments'), 'optional': (), 'host_only': True,
-        'purpose': 'call one operator-approved remote MCP tool using its pinned schema and current web permissions; unknown outcomes must not be blindly retried'},
+        'purpose': 'call an approved MCP tool. Shared local.editor offers read-only list_changes and read_diff. Remote tools require web permissions and pinned schemas. Do not blindly retry unknown outcomes'},
 }
 
 

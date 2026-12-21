@@ -4,7 +4,7 @@ The desktop app runs natively on **macOS 13 Ventura or newer**, on Apple Silicon
 
 ## Install
 
-1. Download the [v1.2.0 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.2.0/Pandora-Station-macOS-v1.2.0.zip), or clone the repository. Extract it into a writable local folder and keep that folder for the application and its Python environments. New agent profiles live under `~/Library/Application Support/PandoraStation/profiles`; existing installations retain their original `user_data` folder. [Earlier v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) remain available.
+1. Download the [v2.0.0 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.0/Pandora-Station-macOS-v2.0.0.zip), or clone the repository. Extract it into a writable local folder and keep that folder for the application and its Python environments. New agent profiles live under `~/Library/Application Support/PandoraStation/profiles`; existing installations retain their original `user_data` folder.
 2. Install native **Python 3.12** from [python.org](https://www.python.org/downloads/macos/). Python 3.11 is also supported. With [Homebrew](https://brew.sh), `brew install python@3.12` works. On Intel, install Apple's Command Line Tools with `xcode-select --install`; the pinned JavaScript engine builds from source there.
 3. Open Terminal in the extracted folder and run:
 
@@ -13,14 +13,14 @@ The desktop app runs natively on **macOS 13 Ventura or newer**, on Apple Silicon
    ```
 
    Approve the core Python packages when prompted. Setup creates `.venv`, checks imports and initializes only missing user settings. It does not download models or erase existing data.
-4. Install [Ollama](https://ollama.com/download/mac), the hardware planner's recommended local runtime on Mac. In **Models → Setup**, review the suggested model's size before running the displayed `ollama pull …` command. Select **Ollama** in Agent Config and refresh the model list. Apple Silicon can use Metal; Intel can use CPU inference.
+4. Install [Ollama](https://ollama.com/download/mac) for local inference. The Mac hardware planner recommends this runtime.
 5. Launch the app:
 
    ```bash
    bash Pandora.command launch
    ```
 
-   Choose Auto, CPU only or Low memory in **Models → Setup** and review the proposal before applying it. No model download starts automatically. Select the installed model and send a short question in your agent's workspace; the model loads when needed. Independent background work is controlled by **Settings → Activity → Run autonomous activity**.
+   In **Models → Setup**, choose Auto, CPU only or Low memory. Review the proposed model size before running the displayed `ollama pull …` command. In **Agent Config**, select **Ollama**, refresh the list and choose the installed model. Ask a short question in **Prompt**. To continue eligible work between chats, enable **Settings → Activity → Run autonomous activity**.
 
 Alternatively, `bash Pandora.command runtime` offers to install **llama.cpp** through an existing Homebrew installation after approval. You can install it yourself and put `llama-server` on `PATH`. Compatible cached GGUF models require their matching projector for native image input. Windows Strata/CUDA binaries cannot run on macOS.
 
@@ -48,6 +48,17 @@ Blender, CadQuery, document tools and the architecture-matched Orca slicer are c
 
 Re-running setup repairs the existing workspace; it does not silently resize or delete disks. The **400 GB application allowance** is separate from VM allocation; new profiles and shared-cache acquisitions have separate accounting. Back up the active agent and its workspace before migrating or resizing. See [profiles and private backups](Agent-Profiles.md).
 
+## Code and game previews
+
+The standard workspace includes OpenCV. For graphical projects, choose one of these commands instead of the plain workspace command. When adding tools to an existing disk, use the original `--work-disk-gib` value if you changed it.
+
+| What you need | Command |
+| --- | --- |
+| Godot, Python, Pygame, web, Node.js, C++ and the private display | `bash Pandora.command workspace --project-runtimes` |
+| The same tools plus the optional code-server editor | `bash Pandora.command workspace --project-editor` |
+
+In **Code → Runtimes**, check **Window preview**. A guest window uses software rendering. [Watch and play a build](Code-Workspace.md#visual-monitor).
+
 ## Optional ARC environment
 
 After creating the workspace, install the official ARC SDK and cached sample games with:
@@ -71,7 +82,7 @@ bash Pandora.command speech
 
 **Speech:** setup installs CPU Whisper recognition and an isolated Kokoro environment. The approval includes a 12.806 MB English NLP support package; model weights and stock voices are approved separately in **Models**. Enable speech in **Agent Config**, select CPU and `.venv-kokoro/bin/python` for the voice runtime. Intel uses its last compatible PyTorch wheel in that isolated environment. Microphone access may require macOS approval for Terminal/Python. Speech stays off until you enable it; no recordings or custom voices are supplied.
 
-Release checks passed Windows-created backup imports, native image-server builds and offline Whisper/Kokoro library imports on Intel and Apple silicon. The Apple-silicon image server enumerated MTL0 and CPU; Intel verified CPU. Native Apple-silicon avatar rendering also passed first-frame checks and visual inspection. The hosted Intel desktop renders its controls, but its virtual GPU could not create WebGL2 through the default, Metal or OpenGL routes. Physical Intel 3D rendering remains unverified. The bundled Qt WebEngine does not include SwiftShader; forcing software compositing does not provide a CPU 3D stage.
+Earlier desktop checks covered Windows-created backup imports, native image-server builds and offline Whisper/Kokoro library imports on Intel and Apple silicon. The Apple-silicon image server enumerated MTL0 and CPU; Intel verified CPU. Native Apple-silicon avatar rendering also passed first-frame checks and visual inspection. The hosted Intel desktop renders its controls, but its virtual GPU could not create WebGL2 through the default, Metal or OpenGL routes. Physical Intel 3D rendering remains unverified. The bundled Qt WebEngine does not include SwiftShader; forcing software compositing does not provide a CPU 3D stage.
 
 ARM Linux sandbox checks passed real Python isolation, Blender save and CAD export, with document/slicer software available. An actual disposable Intel Lima VM passed those execution checks and restored a synthetic backup: graph data, binary checksum, saved source, executor session and profile/VM ownership, followed by trusted runtime synchronization. Its temporary VM and files were removed after verification. Imported project code was not executed and no models were called. ARM Linux coverage does not establish Apple-silicon VZ/Lima restoration. These checks do not establish real model/image/speech inference, microphone permissions, Metal performance or physical print quality. See [native software evidence](https://github.com/willmakes1/Pandora-Station/actions/runs/49179461770) and [Intel Lima restore evidence](https://github.com/willmakes1/Pandora-Station/actions/runs/49191503775) for tested revisions.
 
@@ -87,7 +98,7 @@ ARM Linux sandbox checks passed real Python isolation, Blender save and CAD expo
 | Speech input/output | Optional CPU Whisper and Kokoro setup; separate approved weights and stock voices. |
 | Image-to-mesh neural models | Optional Hunyuan/CUDA-specific environments are not packaged for Mac. Blender/CadQuery geometry creation remains available in the VM. |
 | Automated email | SMTP with a password held in macOS Keychain; configure in Settings → Connections. No plaintext-password fallback. |
-| Website research and interaction | The same domain allowlist, browser actions and session/Keychain credentials; web access is disabled by default. |
+| Website research and interaction | Allowed sites, browser actions and session or Keychain credentials. Web access starts off. |
 | Desktop mouse/keyboard control | Windows host automation is not a supported Mac capability. |
 
 Strata, RustingStrata, llamAmpere AI3, the custom Windows Gemma package and the two-CUDA-device Omni suite are not Mac backends. Use an architecture supported by native llama.cpp or Ollama instead. These engine-specific differences do not remove the agent's memory, Harness, tools or ARC workflow.

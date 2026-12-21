@@ -11,7 +11,7 @@ Pandora's model inference can stay local while the agent uses explicitly enabled
 1. Open **Edit Allowed Sites** and add the domains needed for the task. With the default restriction, an empty list permits no sites.
 2. Enable **Agent Web Access** and acknowledge the access notice.
 3. Give the agent the URL and the question you want answered.
-4. Inspect its cited source and saved result. For visual browsing, open **Agent Browser** to watch the page.
+4. Inspect its cited source and saved result. For visual browsing, open **Browser** below the conversation to watch the page.
 
 The agent has structured page/data reading and visual browser tools. It can use page text and controls when those are sufficient, or inspect screenshots when layout matters. Not every action needs another screenshot, and not every website permits automated access.
 
@@ -33,7 +33,7 @@ Open **Connections → Advanced → Manage credentials…**, or **Session Creden
 
 Temporary credentials remain in RAM. **Remember across sessions** uses the supported operating-system vault, such as Windows Credential Manager or macOS Keychain, with no plaintext fallback. Delete saved entries in the manager. Deleting a credential does not log out an already authenticated website.
 
-Use **Private file** for temporary analysis of supported documents, not passwords. It opens a separate analysis session without importing the file into the VM or ordinary project/chat memory. Close or clear that session when finished. Session-only handling cannot prevent operating-system swap or crash dumps.
+Use **Prompt → Attach → Analyze file privately…** for temporary analysis of supported documents, not passwords. It opens a separate analysis session without importing the file into the VM or ordinary project/chat memory. Close or clear that session when finished. Session-only handling cannot prevent operating-system swap or crash dumps.
 
 ## Send email updates
 

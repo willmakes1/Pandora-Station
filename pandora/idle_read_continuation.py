@@ -26,7 +26,8 @@ def research_page_progress(call, result):
     """Propose one forward page from checked local coverage, never a next_call."""
     from .research_observations import research_read_observation, next_research_read
     observed = research_read_observation(call, result)
-    if observed is None:
+    if (observed is None or not observed['workspace_sha256']
+            or observed['result'].get('projection_complete') is False):
         return None
     coverage = observed['coverage']
     following_request = next_research_read(observed)
@@ -92,9 +93,12 @@ def history_page_progress(call, result):
 
 def read_candidate(activity, agenda):
     """Rebuild from a host call/receipt, never from a source's next_call."""
+    from .read_progress import page_delivery_eligible
     if not agenda.get('id') or not agenda.get('text') or activity.get('status') != 'completed':
         return None
-    if (activity.get('context') or {}).get('working_agenda_id') != agenda['id']:
+    if (not page_delivery_eligible(activity)
+            or (activity.get('context') or {}).get('working_agenda_id') != agenda['id']
+            or (activity.get('harness_agenda_id') or agenda['id']) != agenda['id']):
         return None
     call, result = activity.get('plan') or {}, activity.get('result') or {}
     if not isinstance(result, dict):
@@ -142,7 +146,34 @@ def _unreviewed_updates(context, agenda):
     return basis != state.get('basis_key', state.get('context_key'))
 
 
+def _with_checked_cursor(candidate, active):
+    """Only the offset can advance. The host rebuilds all other fields from the original call."""
+    pin = candidate['research_pin']
+    cursor = (active.get('inspections') or {}).get('cursor') or {}
+    if (active.get('task_id') != pin['task_id'] or active.get('revision') != pin['workspace_revision']
+            or active.get('workspace_sha256') != pin['workspace_sha256']
+            or cursor.get('after_activity_id') != candidate['activity_id']):
+        return None
+    coverage = candidate['page']['coverage']
+    offset = cursor.get('offset')
+    if type(offset) is not int or not coverage['next_offset'] <= offset < coverage['total']:
+        return None
+    if offset == coverage['next_offset']:
+        return candidate
+    key = 'content_offset' if coverage['unit'] == 'characters' else 'offset'
+    params = candidate['next_read']['parameters']
+    request = json.loads(params['payload'])
+    request[key] = offset
+    params['payload'] = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    candidate['checked_offset'] = offset
+    candidate['page']['already_covered_until'] = offset
+    return candidate
+
+
 def attach_read_candidate(context, activity, agenda):
+    from .project_decision import needs_review
+    if needs_review(context):
+        return {key: value for key, value in context.items() if key != 'routine_read'}
     continuity = context.get('goal_reconsideration') or {}
     if (continuity.get('due') is not False or continuity.get('continue_current_goal') is not True
             or continuity.get('current_goal') != agenda or _unreviewed_updates(context, agenda)
@@ -150,6 +181,8 @@ def attach_read_candidate(context, activity, agenda):
             or (context.get('question_state') or {}).get('parked_agenda_id')):
         return context
     candidate = read_candidate(activity, agenda)
+    if candidate and candidate.get('research_pin'):
+        candidate = _with_checked_cursor(candidate, context.get('active_research') or {})
     return dict(context, routine_read=candidate) if candidate else context
 
 
@@ -164,6 +197,16 @@ class PinnedPageRead:
             raise ReflectionError('The selected read capability is unavailable.')
         activity = memory.get_activity(self.candidate['activity_id']) or {}
         current = read_candidate(activity, memory.current_agenda() or {})
+        if current and current.get('research_pin') and 'checked_offset' in self.candidate:
+            # Pay the cost of checking other receipts again only if skipping a
+            # previously delivered range. Source or model text cannot skip rows.
+            from .research_continuity import active_research_context
+            try:
+                history = memory.list_activities(limit=64)
+                active = active_research_context(memory, agenda_id=current['agenda_id'], history=history)
+                current = _with_checked_cursor(current, active or {})
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+                raise ReflectionError('The saved read coverage changed. Replan from current data.') from exc
         if current != self.candidate:
             raise ReflectionError('The agenda or pinned read changed before continuation.')
         if current.get('research_pin'):
@@ -210,7 +253,7 @@ def _validate_research_pin(memory, agenda_id, pin):
         with _LOCK:
             state = _load(_path(research_root(memory), pin['task_id']))
             if (state['revision'] != pin['workspace_revision']
-                    or pin.get('workspace_sha256') and state['sha256'] != pin['workspace_sha256']):
+                    or state['sha256'] != pin.get('workspace_sha256')):
                 raise ValueError('The saved research revision changed.')
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         raise ReflectionError('The research workspace or active task changed before continuation; replan from current data.') from exc
@@ -241,6 +284,11 @@ def choose_read(client, model, data, cancel, actions, observe):
     if research:
         packet['saved_progress'] = {key: research[key] for key in
             ('task_id', 'revision', 'counts', 'progress', 'activity_progress') if key in research}
+        inspections = research.get('inspections') or {}
+        if inspections:
+            packet['saved_progress']['visible_reads'] = {key: inspections[key] for key in (
+                'distinct_pages', 'repeat_reads', 'candidate_ids_returned', 'fetched_without_complete_visibility')
+                if key in inspections}
         if isinstance(packet['saved_progress'].get('progress'), dict):
             # The fixed continuation cannot change columns or mode. Keep saved
             # findings and current counts, but leave those tool-selection

@@ -187,8 +187,8 @@ def schema():
                                    'An existing empty file has a real hash. Never use a project revision here.'},
                 'expected_revision': {**digest, 'description': 'Observed project revision from list/inspect, covering its source tree. '
                     'Not a file hash; never new or a guessed value. Launch preserves this exact revision.'},
-                'runtime': {'enum': list(PROFILES)},
-                'entry': {**relative, 'description': 'Entry path relative to project_path. Omit to use the runtime default; an empty string is invalid.'},
+                'runtime': {'enum': [name for name in PROFILES if name != 'editor']},
+                'entry': {**relative, 'description': 'Relative entry file. For CMake use the built executable relative to the build directory (default app). Omit for the runtime default.'},
                 'args': {'type': 'array', 'items': {'type': 'string', 'maxLength': 2048, 'pattern': '^[^\u0000]*$'}, 'maxItems': 32},
                 'native': {'type': 'boolean'}, 'max_seconds': {'type': 'integer', 'minimum': 0,
                     'description': 'Legacy compatibility field, ignored. Omit: runs continue until exit or explicit Stop, with no duration cutoff.'},

@@ -1,4 +1,4 @@
-"""Optional text budgets, shared by settings, schemas and paged tool readers.
+"""Optional text and recall budgets shared by settings, prompts and tool readers.
 
 Missing overrides keep the established defaults; positive integers are custom
 character caps; zero removes this optional cap. Model context, transport/resource
@@ -38,7 +38,7 @@ _SPECS = (
     LimitSpec('web_read_chars', 'Web text page', 16000, 'Reads', 'Readable text from allowed websites. Explicit page requests remain supported.'),
     LimitSpec('web_json_page_chars', 'Web data page', 16000, 'Reads', 'Paged structured data retrieved from allowed websites.'),
     LimitSpec('browser_read_chars', 'Browser text page', 16000, 'Reads', 'Visible page text returned by browser inspection.'),
-    LimitSpec('automatic_result_chars', 'Automatic tool preview', 12000, 'Context', 'Saved execution/research result previews injected into automatic work.'),
+    LimitSpec('automatic_result_chars', 'Automatic tool preview', 12000, 'Context', 'Saved tool results and cited evidence included automatically. Additional records remain available by ID.'),
     LimitSpec('library_read_chars', 'Library read page', 12000, 'Reads', 'Subject-library document text per page.'),
     LimitSpec('guide_read_chars', 'Workflow guide page', 12000, 'Reads', 'Guide excerpts per page. Workspace and host help default to 12,000, up to 24,000 on request. Custom sets one shared cap.'),
     LimitSpec('library_search_chars', 'Library search results', 16000, 'Reads', 'Text excerpts returned by subject-library searches.'),
@@ -58,10 +58,60 @@ LIMIT_MINIMUMS = MappingProxyType({'goal_reason_chars': 8, 'tool_result_chars': 
     'research_context_chars': 1000, 'web_json_page_chars': 1024})
 
 
+WORKING_MEMORY_DEFAULTS = MappingProxyType({
+    'working_memory_details': 16,
+    'working_memory_conclusions': 12,
+})
+WORKING_MEMORY_MAX = 1024
+
+
+def validate_working_memory(key: str, value: int) -> int:
+    if key not in WORKING_MEMORY_DEFAULTS:
+        raise ValueError(f'Unknown working memory setting: {key}')
+    minimum = 1 if key == 'working_memory_details' else 0
+    if type(value) is not int or not minimum <= value <= WORKING_MEMORY_MAX:
+        raise ValueError(f'{key}: use an integer from {minimum} to {WORKING_MEMORY_MAX}.')
+    return value
+
+
+def estimated_input_chars(context: int, output: int) -> int:
+    """Same preliminary input room for history and recall, before tokenization."""
+    reserve = output or min(8192, max(512, context // 4))
+    return (context - reserve - 256) * 3
+
+
+@dataclass(frozen=True)
+class WorkingMemoryBudget:
+    details: int = WORKING_MEMORY_DEFAULTS['working_memory_details']
+    conclusions: int = WORKING_MEMORY_DEFAULTS['working_memory_conclusions']
+
+    @property
+    def estimated_chars(self) -> int:
+        return self.details * 850 + self.conclusions * 360
+
+    def fit(self, available_chars: int | None) -> WorkingMemoryBudget:
+        """Scale optional recall to a fifth of free input, retaining a focal item.
+
+        Estimate the cost of a detailed record and a short cited summary. Callers
+        still enforce their actual packet budgets and never truncate stored data.
+        """
+        if available_chars is None:
+            return self
+        room = max(0, available_chars // 5)
+        cost = self.estimated_chars
+        if room >= cost:
+            return self
+        details = max(1, self.details * room // cost)
+        compact = min(self.conclusions * room // cost, max(0, room - details * 850) // 360)
+        return WorkingMemoryBudget(details, compact)
+
+
 @dataclass(frozen=True)
 class LimitsPolicy:
     overrides: Mapping[str, int]
     legacy: Mapping[str, int]
+    memory: WorkingMemoryBudget = WorkingMemoryBudget()
+    input_chars: int | None = None
 
 
 _CURRENT: ContextVar[LimitsPolicy | None] = ContextVar('pandora_character_limits', default=None)
@@ -92,7 +142,15 @@ def policy_from_settings(settings: Mapping | LimitsPolicy) -> LimitsPolicy:
         value = settings.get(spec.legacy_key) if spec.legacy_key else None
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             legacy[key] = value
-    return LimitsPolicy(MappingProxyType(dict(overrides)), MappingProxyType(legacy))
+    memory = WorkingMemoryBudget(**{
+        key.removeprefix('working_memory_'): validate_working_memory(key, settings.get(key, default))
+        for key, default in WORKING_MEMORY_DEFAULTS.items()
+    })
+    context = settings.get('agent_context', settings.get('context_size'))
+    output = settings.get('agent_max_tokens', settings.get('max_tokens', 512))
+    capacity = (estimated_input_chars(context, output)
+                if type(context) is int and context > 0 and type(output) is int and output >= 0 else None)
+    return LimitsPolicy(MappingProxyType(dict(overrides)), MappingProxyType(legacy), memory, capacity)
 
 
 @lru_cache(maxsize=1)
@@ -142,6 +200,14 @@ def limit_scope(settings):
         _CURRENT.reset(token)
 
 
+def working_memory_budget(settings=None, *, available_chars: int | None = None) -> WorkingMemoryBudget:
+    """Resolve the request snapshot once, constraining it by actual remaining room."""
+    policy = current_policy(settings)
+    if policy.input_chars is not None:
+        available_chars = policy.input_chars if available_chars is None else min(policy.input_chars, available_chars)
+    return policy.memory.fit(available_chars)
+
+
 def limit_mode(key: str, settings=None) -> str:
     LIMIT_SPECS[key]
     overrides = current_policy(settings).overrides
@@ -185,6 +251,10 @@ def policy_settings(settings=None) -> dict:
     """Serializable, non-personal snapshot for another worker or the sandbox."""
     policy = current_policy(settings)
     result = {'character_limits': dict(policy.overrides)}
+    for key, default in WORKING_MEMORY_DEFAULTS.items():
+        value = getattr(policy.memory, key.removeprefix('working_memory_'))
+        if value != default:
+            result[key] = value
     for key, value in policy.legacy.items():
         legacy_key = LIMIT_SPECS[key].legacy_key
         if legacy_key:

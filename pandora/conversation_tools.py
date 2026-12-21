@@ -601,10 +601,28 @@ def documentation_loop_report(messages):
             'so no further work was done.')
 
 
+def chat_result_limit(call, *, error=False):
+    """Budget the result by its channel, independently of the requested page size."""
+    from .limits_policy import limit_value
+    action = call['action']
+    operation = (call.get('parameters') or {}).get('operation')
+    if error:
+        key = 'chat_feedback_chars'
+    elif action == 'mini_task':
+        # The same workspace projection, cursors and saved-activity references
+        # apply to every registered operation, including future operations.
+        key = 'workspace_result_chars'
+    elif (action in {'read_self', 'read_knowledge', 'read_skill', 'run_skill', 'test_skill', 'compare_plan'}
+          or action in {'code_assist', 'repair_skill'} and operation in {'inspect', 'compare'}):
+        key = 'tool_result_chars'
+    else:
+        key = 'chat_feedback_chars'
+    return limit_value(key) or 0
+
+
 def tool_result_message(call, result=None, *, error=None, failure_kind=None, max_chars=None, previous_messages=()):
     """A bounded untrusted data turn accepted by all current local chat clients."""
-    # A VM source page can contain 6000 characters before JSON escaping and
-    # cursor metadata. Other tool observations retain their existing bound.
+    # Source page limits are separate from JSON escaping and cursor metadata.
     from .limits_policy import limit_value
     maximum = limit_value('workspace_result_chars' if isinstance(call, dict) and call.get('action') == 'mini_task' else 'tool_result_chars')
     # None means the configured default; zero explicitly removes the optional
@@ -675,7 +693,8 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
             if source_scope.get('scope') == 'skill_source_with_related_evidence' else
             'skill_source_only; no saved test results or expert advice were read')
     if error is not None:
-        payload['error'] = str(error)[:1000] or 'The tool failed.'
+        diagnostic = str(error) or 'The tool failed.'
+        payload['error'] = diagnostic[:max_chars]
     else:
         try:
             # Validate the original too; presentation must not hide invalid JSON.
@@ -704,7 +723,12 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
         payload.pop('result')  # Keep the typed outcome when even an empty preview cannot fit.
         content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     while len(content) > max_chars and 'error' in payload:
-        payload['error'] = payload['error'][:len(payload['error']) // 2]
+        # The terminal line often contains the actionable cause. Keep both
+        # ends, mark omission, and account for JSON escaping in the fit.
+        retained = len(payload['error']) // 2
+        payload['error_truncated'] = True
+        payload['error'] = (diagnostic[:retained // 2] + ' … ' + diagnostic[-(retained // 2):]
+                            if retained >= 8 else '…')
         content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     visible_complete = 'result' in payload and not presentation_truncated and not saved_projection
     if saved_projection:
@@ -725,6 +749,18 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
                         and not saved_projection
                         and outcome.get('operation') == 'research'
                         and outcome['research'].get('mode') in {'read', 'context'})
+    clipped_log = (not visible_complete and (outcome or {}).get('run_failed') is True
+                   and outcome.get('inspection', {}).get('mode') == 'logs')
+    if clipped_log:
+        # This byte page reached the host. A clipped model preview cannot
+        # consume it or suggest skipping straight to the next page.
+        outcome.pop('recovery_read', None)
+        inspection = outcome['inspection']
+        inspection.update(state='preview_only', visible_complete=False)
+        inspection.pop('next_offset', None)
+        outcome['note'] = 'Run failed. Log preview clipped. Use the saved Activity for omitted output.'
+        if isinstance(result.get('activity_id'), str):
+            inspection['activity_id'] = result['activity_id']
     if clipped_research:
         from .research_tools import research_read_visibility
         research_read_visibility(call, outcome, complete=False)
@@ -757,7 +793,7 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
         if progress.get('offset_unit') == 'records' and progress['received_records'] <= 1:
             progress.update(status='projection_required', next_read=None,
                             note='One whole JSON record exceeds the visible result budget. Select fewer/smaller fields; repeating this record limit cannot expose more data.')
-    if saved_projection or clipped_research or outcome is not None and isinstance(outcome.get('read_progress'), dict) and not visible_complete:
+    if saved_projection or clipped_research or clipped_log or outcome is not None and isinstance(outcome.get('read_progress'), dict) and not visible_complete:
         # The new retry metadata can be larger than the original end-of-source
         # cursor. Fit the preview again while retaining the corrected outcome.
         content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
@@ -772,6 +808,11 @@ def tool_result_message(call, result=None, *, error=None, failure_kind=None, max
             outcome['research'] = {key: progress[key] for key in
                 ('mode', 'visible_complete', 'source_complete') if key in progress}
             outcome['research']['retry_same_page'] = True
+            content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        if clipped_log and len(content) > max_chars:
+            # Preserve the full internal receipt and shrink only the prompt.
+            payload['outcome'] = {key: outcome[key] for key in (
+                'status', 'run_failed', 'correctness_verified', 'inspection')}
             content = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         if saved_projection and len(content) > max_chars:
             for key in ('research', 'read_progress'):

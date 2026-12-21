@@ -82,13 +82,25 @@ def architecture_cards(settings):
     configured['tts_adapter_configured'] = bool(settings.get('voxcpm_adapter_path'))
     engine = engine_status()
     entries = [
+        ('decision-loop', 'How project work and visual trials review evidence',
+         'Foreground and idle projects use eligible Activity records for the current task. Visual trials use public '
+         'observations and executed actions from their own session. The shared decision loop flags repeated patterns, '
+         'failed checks and conflicting results for review. The model chooses what to do next. In either setting a preview checks '
+         'a proposed sequence against recorded transitions without executing it. Unknown or conflicting outcomes stop '
+         'the preview. Duplicate evidence in a request can point to the same record within that request.',
+         'decision loop problem solving project experience visual preview repeated outcomes',
+         [('pandora/problem_solving.py', 'class DecisionLoop'), ('pandora/project_experience.py', 'def project_events'),
+          ('pandora/project_decision.py', 'def project_review'),
+          ('pandora/visual_experience_adapter.py', 'class VisualExperience'),
+          ('pandora/visual_memory_projection.py', 'def compact_visual_memory')]),
         ('project-workbench', 'Briefs, checks, lessons and measured improvement',
          'Kanban WorkItems hold optional authored brief and evidence-linked checks. harness mode=brief reads them; save_task revisions preserve ownership. '
+         'Harness discover finds ways to produce an output. Plan links task steps by need, records alternatives and flags changed inputs. '
          'Substantial projects can keep goals and next steps compact without another planning pass. Host checks resolve same-task activity evidence; model assessment is not universal proof. '
-         'The Improve header opens saved experiment outcomes, lessons and timing. Existing adoption/rollback checks and permissions still apply. '
+         'Existing adoption/rollback checks and permissions still apply. '
          'lesson searches, reads, saves or retires revisioned methods with observed evidence and dependency hashes; it never enters every prompt automatically. '
          'read_self assets finds host-observed workspace file references in Kuzu. They are historical: recheck workspace/hash, and do not resume archived projects. '
-         'Native and optional remote tools are listed by connector_list; only user-approved remote schemas may be called via connector_call under current web permissions. No external server is enabled by default.',
+         'Use connector_list to discover approved tools. When shared by the user, local.editor offers read-only list_changes and read_diff via connector_call for saved editor changes. Remote tools require user-approved schemas and web permissions. No external server is enabled by default.',
          'brief completion checklist performance timing reusable lessons recipes assets connectors',
          [('pandora/project_brief.py','def active_context'), ('pandora/performance_timeline.py','def record'),
           ('pandora/reusable_lessons.py','def execute_lesson'), ('pandora/asset_catalog.py','def search_assets'),
@@ -120,8 +132,9 @@ def architecture_cards(settings):
          [('pandora/document_contract.py','DOCUMENT_OPERATIONS'), ('pandora/document_guides.py','GUIDES'),
           ('pandora/document_templates.py','TEMPLATES'), ('pandora/harley_documents.py','def invoke')]),
         ('action-sequences', 'Execute chosen operations between evidence checkpoints',
-         'Optional mini_task action_sequence accepts a JSON payload. start saves existing mini_task parameter objects '
-         'as steps and optional checkpoint positions; continue resumes the unexecuted tail, status reads durable receipts. '
+         'Optional mini_task action_sequence accepts a JSON payload. Mode preview compares proposed steps with recorded '
+         'results without running them. Mode start saves existing mini_task parameter objects as steps with optional '
+         'checkpoints. Mode continue resumes the remaining steps. Mode status reads durable receipts. '
          'The model chooses sequence length and checkpoints; there is no fixed operation-count or lifetime cutoff. '
          'A step can bind a local inspection path, comparison before_path, project run ID or launch revision '
          'from an earlier successful receipt using bindings and a JSON Pointer. Checkpoint for judgment. Every step retains '
@@ -130,7 +143,7 @@ def architecture_cards(settings):
          'sequence is not verified project completion. This capability supplies no agenda, objective or periodic activity.',
          'action_sequence sequence batch operations checkpoint evidence execution continue resume partial failure',
          [('pandora/action_sequences.py','def run_action_sequence'),
-          ('pandora/workspace_sequences.py','def execute_workspace_sequence')]),
+          ('pandora/workspace_sequences.py','def execute_workspace_sequence'), ('pandora/project_decision.py','def preview_steps')]),
         ('visual-interaction', 'Image-only observe, decide and act in offline environments',
          'mini_task visual_interact exposes catalog, start, step, status and close. Discover an exact fixed offline environment ID, '
          'start it with an optional goal, and retain its interaction_id. Each step uses the selected cached vision model to choose '
@@ -150,6 +163,7 @@ def architecture_cards(settings):
          'inference never downloads them.',
          'visual_interact visual session interactive game play action observe decide offline benchmark',
          [('pandora/visual_interaction.py','class VisualSession'), ('pandora/visual_decision.py','class CachedVisualDecisionAdapter'),
+          ('pandora/visual_changes.py','def compare_frames'), ('pandora/visual_prediction_ledger.py','def decision_memory'),
           ('pandora/workspace_registry.py',"'visual_interact'")]),
         ('retained-expertise', 'Retrieve and maintain topic knowledge only when needed',
          'Subject libraries are versioned local files with a rebuildable Kuzu projection. Search read_self libraries '
@@ -263,7 +277,7 @@ def architecture_cards(settings):
          [('pandora/mini_task_contract.py','def validate_mini_task'), ('pandora/mini_task_executor.py','def _scene_operation'),
           ('pandora/workspace_activity_evidence.py','def workspace_inspection_index')]),
         ('runtime-efficiency', 'Measured runtime, goal continuity and visual evidence',
-         'The current model and configured context capacity are retained while planner JSON places stable fields before changing state for prefix reuse. Full evidence values remain available; cached tokens do not prove correctness. Bounded generation_metrics.json stores only measured counts, phase timings, worker residency and cache/speculation statistics, never prompt or reasoning text. Routine agenda revisions retain objective identity so they do not force another immediate goal assessment. Keep a complete concise goal and links to the full specification. Project render reviews use saved concept pixels and retain their critique; metadata prioritizes the active concept and recent renders. Camera uncertainty and geometry verification remain separate. Avatar rendering can use the secondary GTX 1660 with a software override, leaving the reasoning GPU unchanged.',
+         'The current model and configured context capacity are retained while planner JSON places stable fields before changing state for prefix reuse. Full evidence values remain available; cached tokens do not prove correctness. Bounded generation_metrics.json stores only measured counts, phase timings, worker residency and cache/speculation statistics, never prompt or reasoning text. Routine agenda revisions retain objective identity so they do not force another immediate goal assessment. Keep a complete concise goal and links to the full specification. Project render reviews use saved concept pixels and retain their critique; metadata prioritizes the active concept and recent renders. Camera uncertainty and geometry verification remain separate. Avatar rendering can use a secondary GPU with a software override, leaving the reasoning GPU unchanged.',
          'performance prefix cache timing tokens agenda objective continuity render concept graphics GPU',
          [('pandora/prompt_layout.py','def planner_json'), ('pandora/goal_review.py','def review_context'),
           ('pandora/avatar_rendering.py','def configure_environment')]),
@@ -282,7 +296,13 @@ def architecture_cards(settings):
           ('pandora/mini_task.py','def _workspace_read_evidence'),
           ('pandora/workspace_activity_evidence.py','def workspace_activity_evidence')]),
         ('design-evidence-selection', 'Project image and review evidence during selection',
-         'Design-history tool results provide the selector with bounded observed project IDs, image IDs/kinds/labels/notes, criteria, quality blockers, review observations and queued-image status. Complete pages from the same project snapshot can be combined; clipped previews are not parsed into invented records. External reference images are inspiration, generated concepts are design proposals, and saved CAD renders show particular builds. Listing an image does not inspect its pixels. Visual review remains a model judgment, not geometry or physical-load verification. Keep original external attribution and distinguish reference photographs from authored portfolio assets. The owner allows hybrid shoe construction: main body/bulk printable, with trim, lining, straps, fasteners and other details optionally made conventionally.',
+         'Design-history tool results provide the selector with bounded observed project IDs, image '
+         'IDs/kinds/labels/notes, criteria, quality blockers, review observations and queued-image status. '
+         'Complete pages from the same project snapshot can be combined; clipped previews are not parsed into '
+         'invented records. External reference images are inspiration, generated concepts are design proposals, '
+         'and saved CAD renders show particular builds. Listing an image does not inspect its pixels. Visual '
+         'review remains a model judgment, not geometry or physical-load verification. Keep original external '
+         'attribution and distinguish reference photographs from authored portfolio assets.',
          'design image reference concept render review criteria queue selection hybrid shoe',
          [('pandora/design_route_evidence.py','def design_evidence_projection'),
           ('pandora/design_workflow.py','def execute')]),
@@ -302,7 +322,7 @@ def architecture_cards(settings):
          [('pandora/design_views.py','def import_views'),('pandora/harley_blender.py','def render_saved_views'),
           ('pandora/design_quality.py','def camera_alignment'),('pandora/creative_workflows.py','design.visual_iteration')]),
         ('design-generated-mesh', 'Image-to-3D starting meshes with Hunyuan3D (2mv multi-view by default, 2.1 single image)',
-         'design_generate_mesh(project, image_id?|component|batch) sends reviewed images to a locally installed Hunyuan3D shape model and saves an untextured GLB (glTF Y-up) and STL (Z-up) with parameters and hashes in the project history; design_list shows them under meshes and the files are copied into sandbox /data. Hunyuan3D-2mv, the default, takes a front view plus optional left, back and right views of the same subject (the left view shows its left side, front facing the left edge of the image); Hunyuan3D-2.1 takes exactly one image; neither reads text. design_generate_views(project, component) makes a part\'s views with FLUX.2 klein: clothing is dressed on a flat green form, turned and the form removed, so every view shows the garment filled out as worn; other parts are turned directly. The images queue automatically; the mesh then uses the newest set\'s clean views and leaves out any that still show green. Isolate the subject on a plain background first. While it runs, the reasoner releases the RTX 3060 (default exclusive mode), or the shape model is offloaded onto the GTX 1660 (offload mode). The owner sets defaults (model, variant, steps, guidance, surface detail, FlashVDM) on the Images page; seed, steps, guidance, octree_resolution, face_limit and remove_background can be passed per call. Supplied CAD and required source cells take precedence over generated concepts: retain their verified paths/hashes in design_update source_geometry and import the actual geometry. Generated meshes can suggest a silhouette but cannot replace required source parts. For freeform projects without supplied-geometry requirements, generating a starting mesh is optional; inspect its suitability before building on it. In sandbox Blender, harley_blender.import_mesh(path,name,longest_side) imports it as one mesh with transforms baked, centred and grounded; fit, align, boolean, join, remesh, decimate and replace develop it with modeled parts. The unseen sides of a generated mesh are guesses: render and compare it with the target views before accepting or building on it.',
+         'design_generate_mesh(project, image_id?|component|batch) sends reviewed images to a locally installed Hunyuan3D shape model and saves an untextured GLB (glTF Y-up) and STL (Z-up) with parameters and hashes in the project history; design_list shows them under meshes and the files are copied into sandbox /data. Hunyuan3D-2mv, the default, takes a front view plus optional left, back and right views of the same subject (the left view shows its left side, front facing the left edge of the image); Hunyuan3D-2.1 takes exactly one image; neither reads text. design_generate_views(project, component) makes a part\'s views with FLUX.2 klein: clothing is dressed on a flat green form, turned and the form removed, so every view shows the garment filled out as worn; other parts are turned directly. The images queue automatically; the mesh then uses the newest set\'s clean views and leaves out any that still show green. Isolate the subject on a plain background first. While it runs, the reasoner releases its GPU in exclusive mode, or the shape model is offloaded onto the configured device in offload mode. The owner sets defaults (model, variant, steps, guidance, surface detail, FlashVDM) on the Images page; seed, steps, guidance, octree_resolution, face_limit and remove_background can be passed per call. Supplied CAD and required source cells take precedence over generated concepts: retain their verified paths/hashes in design_update source_geometry and import the actual geometry. Generated meshes can suggest a silhouette but cannot replace required source parts. For freeform projects without supplied-geometry requirements, generating a starting mesh is optional; inspect its suitability before building on it. In sandbox Blender, harley_blender.import_mesh(path,name,longest_side) imports it as one mesh with transforms baked, centred and grounded; fit, align, boolean, join, remesh, decimate and replace develop it with modeled parts. The unseen sides of a generated mesh are guesses: render and compare it with the target views before accepting or building on it.',
          'Hunyuan3D image to 3D mesh multi-view views front left back right green form generate starting mesh GLB STL import Blender boolean join align replace remesh decimate regenerate seed',
          [('pandora/design_mesh.py','def generate_mesh'),('pandora/hunyuan3d_contract.py','def readiness'),
           ('pandora/hunyuan3d_contract.py','def mv_readiness'),('pandora/design_workflow.py','def queue_view_set'),
@@ -344,7 +364,7 @@ def architecture_cards(settings):
          'Blender bpy bmesh Geometry Nodes material color texture UV normal roughness sculpt mesh face hair avatar shape keys',
          [('pandora/harley_blender.py','def uv_unwrap'),('pandora/harley_blender.py','def pbr_material'),('pandora/blender_guide.md','## Coloring, texture maps and broad Blender authoring')]),
         ('pbri-identity-and-improvement', 'PBRI identity and accountable improvement',
-         'PBRI (Persona-Based-Recursive-Intelligence) is the owner\'s framing for Harley: a persistent local agent with an origin, evolving goals, memory, persona and a bounded tool harness. Continuity comes from saved experience, explicit goals and verified work across model/context changes; a compelling persona or a self-description is not proof of consciousness. Choose useful work from memories and goals; revise goals deliberately, preserve original constraints and explain tradeoffs. Improve executable skills through isolated code edits, real regression checks, observed artifact receipts and reversible adoption. A repeated inspection or a successful plan is not an improvement. Do not treat self-authored claims, concept images or flattering reviews as verified capability. Existing sandbox and runtime charter remain authoritative; changing a personal goal does not expand permissions. Park or revise an infeasible task honestly rather than weakening checks to manufacture completion. Professional presentation and detailed, useful work are the current owner preference.',
+         'PBRI (Persona-Based-Recursive-Intelligence) describes a persistent local agent with an origin, evolving goals, memory, persona and a bounded tool harness. Continuity comes from saved experience, explicit goals and verified work across model/context changes; a compelling persona or a self-description is not proof of consciousness. Choose useful work from memories and goals; revise goals deliberately, preserve original constraints and explain tradeoffs. Improve executable skills through isolated code edits, real regression checks, observed artifact receipts and reversible adoption. A repeated inspection or a successful plan is not an improvement. Do not treat self-authored claims, concept images or flattering reviews as verified capability. Existing sandbox and runtime charter remain authoritative; changing a personal goal does not expand permissions. Park or revise an infeasible task honestly rather than weakening checks to manufacture completion.',
          'identity PBRI origin purpose motive character recursive self improvement consciousness memory goals evidence professional',
          [('pandora/runtime_charter.py','RUNTIME_CHARTER'),('pandora/design_quality.py','quality_summary'),('pandora/creative_workflows.py','WORKFLOWS')]),
         ('design-quality-followthrough', 'Visual fidelity and objective-bound design completion',
@@ -387,7 +407,7 @@ def architecture_cards(settings):
         ('owner-email', 'Discretionary owner-only email and durable delivery receipts',
          'Use email_owner only when the user has enabled Email owner. The user configures one fixed recipient and account outside the agent; neither credentials nor recipient are model-selectable. Email is optional, not required after each output or cycle. status without receipt_id checks readiness; status with an observed receipt_id checks delivery. Attach owned image/draft IDs or workspace files with observed SHA256. At most eight supported image/text/PDF/macro-free Office files and 10 MB combined; no executables or disguised archives. Inspect current results before summarizing work. sent confirms SMTP acceptance, not inbox delivery or reading. Unknown delivery must not be retried automatically; inspect the receipt. Settings and secrets never enter prompts or Harness exports. A private delivery adapter may be installed separately.',
          'email owner mail delivery attachments inline images receipts idempotency communication',
-         [('pandora/owner_email.py','def execute_email'),('pandora/reflection_ui.py','Email owner'),('pandora/tool_manual.py',"'email_owner'")]),
+         [('pandora/owner_email.py','def execute_email'),('pandora/email_settings_ui.py','Email owner'),('pandora/tool_manual.py',"'email_owner'")]),
         ('llamampere-runtime', 'llamAmpere AI3 reasoning and RAM-backed context',
          'The optional cached qwen38-27b-ai3 profile uses pinned llamAmpere v0.7.5.1, its AI3 weights and LSA sidecar. '
          'It retains the same host tool schemas, validation, memory and sandbox. The 12dense preset owns its '
@@ -397,17 +417,16 @@ def architecture_cards(settings):
          'attention is experimental and may omit older positions. Existing context_pages stores completed '
          'tool evidence between calls; unfinished public-source recovery is separate and cannot compact an '
          'in-progress private reasoning completion. The initial AI3 profile uses 65536 context. Image encoding '
-         'uses the cached Qwen projector on CPU to preserve the 3060 weight/cache budget; multimodal reasoning '
+         'uses the cached Qwen projector on CPU to preserve GPU memory for weights and cache; multimodal reasoning '
          'uses the GPU. Selecting Speech models off closes microphone and unloads ASR/TTS without deleting '
-         'voice settings or weights. Images can use the separate1660. Inspect actual settings/residency and '
+         'voice settings or weights. Images can use a separate device. Inspect actual settings/residency and '
          'test receipts before claiming performance or full GPU placement; no inference-time downloads.',
          'llamAmpere AI3 LSA RAM KV cache context paging compression MTP Qwen GPU speech disabled',
          [('pandora/llamampere_runtime.py','MODEL_ID'),('pandora/cached_llama.py','def _start'),
           ('pandora/context_pages.py','def page_tool_context'),('pandora/app.py','def set_speech_models_enabled')]),
         ('dual-gpu-runtime', 'Independent reasoning, Studio voice and speech GPU assignments',
          'Physical NVIDIA GPU UUIDs select workers independently; CUDA workers see only their selected card. '
-         'The installed RTX 3060 has12GiB and GTX1660 has6GiB; their memory is separate. Reasoning and local '
-         'vision prefer3060; the November26 owner preference suspends ASR/TTS and puts image generation on1660. '
+         'Each device has its own memory budget. Check the selected devices and actual memory use. '
          'Inspect the saved assignments below before describing the active configuration. '
          'Studio auto inherits the speech selector. Optional share_reasoning_voice_gpu permits '
          'cached reasoner/Studio coexistence only while actual memory fits. Ordinary requests retain cached '
@@ -418,16 +437,13 @@ def architecture_cards(settings):
          'Fast spoken replies skips extended thinking only for the final spoken answer on supported '
          'models; tool decisions/coding/RSI still follow Enable reasoning. It changes no permissions. '
          'Current saved controls: ' + json.dumps(gpu_assignments, sort_keys=True, separators=(',', ':')),
-         'dual GPU 3060 1660 UUID devices speech Studio voice vision image assignment fast spoken replies',
-         [('pandora/gpu_devices.py', 'def resolve_gpu'),
-          ('pandora/compute_policy.py', 'def reasoning_gpu_conflict'),
-          ('pandora/image_runtime.py', 'def _gpu_binding'),
-          ('docs/DUAL_GPU.md', '# Dual GPU operation')]),
-        ('dual-gpu-measurements', 'Measured component performance on the two-GPU workstation',
-         'Measured component performance on the two-GPU workstation. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
+         'dual GPU UUID devices speech Studio voice vision image assignment fast spoken replies',
+         [('pandora/gpu_devices.py', 'def resolve_gpu'), ('pandora/compute_policy.py', 'def reasoning_gpu_conflict'), ('pandora/image_runtime.py', 'def _gpu_binding')]),
+        ('dual-gpu-measurements', 'Checking device performance',
+         'Use current local measurements if a comparison is requested. Compare the same input, settings and task '
+         'outcome across configurations. GPU assignments and measured usage are different observations.',
          'dual GPU performance measured speed voice latency real time factor RTF image benchmark',
-         [('docs/DUAL_GPU.md', '## Measured local fixtures'),
-          ('scripts/benchmark_dual_gpu_image.py', 'def main')]),
+         [('pandora/config.py', 'reasoning_gpu_device')]),
         ('self-directed-operating-model', 'Self-directed goals and operator-controlled boundaries',
          'Harley can develop and reconsider her own productive goals. Conversation supplies suggestions, '
          'not mandatory assignments; deferring or resting is allowed. Choosing to execute a build activates '
@@ -545,7 +561,7 @@ def architecture_cards(settings):
          'thinking has a configurable overall budget and stage ceilings (defaults: overall65536, routing65536, routine16384tokens). '
          'The sampler then closes thinking and continues public output; this does not cap answer/code '
          'length, tool steps or task duration. Unlimited-output input paging reserves8192tokens plus '
-         'framing at large context sizes for the next result. The owner requested262144context capacity; '
+         'framing at large context sizes for the next result. Use the configured context capacity; '
          'runtime model support and available memory still govern actual capacity. Older completed '
          'tool evidence remains retrievable by saved Activity references. This is not transparent KV '
          'swapping or comprehensive automatic compression. Large prompts/public outputs can still be slow. '
@@ -556,9 +572,7 @@ def architecture_cards(settings):
          'override the routine policy. Syntax-only repairs remain isolated. Actual budgets are recorded in generation metrics. '
          'User sampling and generation limits remain authoritative.',
          'reasoning tools protocol status inspection schema grammar context tokens performance',
-         [('pandora/qwen_reasoned_tools.py','def _stream_reasoned_structure'),
-          ('pandora/conversation_controller.py','def stream_conversation'),
-          ('docs/REASONER_LATENCY_AUDIT.md','## November 23')]),
+         [('pandora/qwen_reasoned_tools.py', 'def _stream_reasoned_structure'), ('pandora/conversation_controller.py', 'def stream_conversation')]),
         ('reasoning-runtime-memory', 'GPU cache and RAM prefix reuse',
          'The cached worker uses separate configured decode/prompt CPU thread counts. Auto-fit reserves '
          '1024 MiB when both speech and Studio resolve to other devices, otherwise2048 MiB; it still '
@@ -782,17 +796,11 @@ def architecture_cards(settings):
          [('pandora/tool_reconsideration.py','class ReconsiderationTracker'),('pandora/conversation_controller.py','SelectionReconsideration'),
           ('pandora/mini_task_executor.py','def _json_report_summary'),('pandora/qwen_reasoned_tools.py','def _reasoning_budget')]),
         ('outfit-authorship', 'Original design choices and outfit provenance',
-         'The owner wants original clothing and expressive details to come from Harley choosing, building and evaluating them. '
-         'Keep owner-supplied constraints separate from your own public design choices. Installed, worn or recolored clothing '
-         'is not necessarily your original design. The current professional navy blouse and charcoal trousers, asset '
-         '2c17a983c76ca410831efb9ccad40bb790f70dec61d960c8e7a8a569eba0e92a, were authored by Codex. '
-         'Designed is a custom clothing slot, not an authorship claim. Its existing hip-hand idle pose is inherited; '
-         'the outfit export contains no new animations. Outfit selector tooltips identify known authorship and installation evidence. '
-         'Future wardrobe installs retain actual activity, source path, workspace and asset hash, while unknown creators stay unknown. '
-         'Read workflow blender.avatar_clothing for actual design and fit work; keep proposed, executed and visually verified changes distinct.',
+         'Keep supplied constraints and inherited assets separate from original design choices. Wearing, '
+         'installing or recoloring an asset does not establish authorship. Inspect current provenance and '
+         'distinguish proposed, executed and visually verified changes.',
          'outfit clothing wardrobe designed designer authorship origin self expression creative choice provenance',
-         [('pandora/wardrobe_provenance.py','PROFESSIONAL_CREATION'),('scripts/avatar/build_professional_wardrobe.py','export_animations=False'),
-          ('scripts/avatar/motion_curves.py','if name == "idle"'),('pandora/creative_workflows.py','blender.avatar_clothing')]),
+         [('pandora/wardrobe_provenance.py', 'PROFESSIONAL_CREATION'), ('pandora/creative_workflows.py', 'blender.avatar_clothing')]),
         ('measured-helper-improvements', 'Compare, adopt and roll back sandbox helper improvements',
          'The improvement_begin/list/evaluate/decide mini_task operations preserve source snapshots and frozen regression/transfer tests '
          'for Python, Blender and CAD helpers. Save separate baseline/candidate modules and tests first; begin pins their hashes. '
@@ -819,15 +827,15 @@ def architecture_cards(settings):
          [('pandora/harley_assembly.py','def bundle'),('pandora/assembly_design.py','def inspect_plan'),
           ('pandora/assembly_guide.md','#'),('pandora/creative_workflows.py','cad.assembly')]),
         ('print-product-workshop', 'Original products and the available printer',
-         'Owner-requested directions: '+', '.join(item['area'] for item in workshop['product_directions'])+'. '
-         'Available printer: '+workshop['printer']['model']+'; manufacturer build volume '+
+         'Example product areas: '+', '.join(item['area'] for item in workshop['product_directions'])+'. '
+         'Example printer profile: '+workshop['printer']['model']+'; manufacturer build volume '+
          json.dumps(workshop['printer']['build_volume_mm'])+' mm, nozzle maximum '+str(workshop['printer']['max_nozzle_c'])+
          ' C, bed maximum '+str(workshop['printer']['max_bed_c'])+' C. Source: '+workshop['printer']['manufacturer_source']+'. '
          'The 5 mm planning margin is an application heuristic (246 x 246 x 251 mm usable), not a manufacturer restriction. '
          'Installed nozzle, filament stock and calibration are unknown. '+workshop['workflow']+' '+workshop['limitations']+' '
-         'Read docs/PRINT_PRODUCT_WORKSHOP.md in captured configuration guides for acceptance evidence and source attribution.',
+         'Confirm the intended printer and settings before slicing.',
          'print product workshop Centauri Carbon Elegoo FDM cosplay wearables tabletop miniature mechanical furniture printer',
-         [('pandora/print_workshop.py','def workshop_context'),('docs/PRINT_PRODUCT_WORKSHOP.md','#')]),
+         [('pandora/print_workshop.py', 'def workshop_context')]),
         ('creative-capacity', 'Creative work sizes and continuation',
          'Zero configured tool-count, hourly-work and output-token limits remove those stop ceilings; finite model context, '
          'current permissions, cancellation and storage still apply. The VM /work source bundle holds 16 MiB, with paged '
@@ -839,10 +847,10 @@ def architecture_cards(settings):
          'creative capacity limit size context budget output source 16MiB 4GiB 262144 large file append',
          [('pandora/mini_task_contract.py','MAX_TEXT_CHARS'),('pandora/mini_task_executor.py','MAX_DATA_FILE_BYTES'),
           ('pandora/local_skills.py','MAX_CODE_CHARS'),('pandora/reflection.py','MAX_PLAN_CHARS')]),
-        ('workstation-models', 'RTX 3060 local reasoning and image choices',
+        ('workstation-models', 'Local reasoning and image choices',
          'Discover installed models and runtime capabilities from the Models registry and current configuration. A cached model is not necessarily loaded, compatible with the selected backend, or better at a task. Vision requires the matching supported projector or an explicitly configured observer. Image generation uses its own selected model and per-job settings. Hardware placement and model availability are local configuration, not a built-in inventory.',
-         'RTX 3060 Qwen3.5 Qwen3.6 GPT-OSS Devstral Kimi Linear VL cached CUDA DreamShaper SDXL FLUX image generator',
-         [('docs/REASONING.md','RTX 3060 workstation'),('docs/IMAGES.md','SDXL Turbo'),('pandora/cached_llama.py','class CachedLlamaServer')]),
+         'local reasoning hardware GPU Qwen GPT-OSS Devstral Kimi Linear VL image generator',
+         [('pandora/cached_llama.py', 'class CachedLlamaServer')]),
         ('blender-design', 'Blender design and Python in the local VM',
          'Use mini_task blender_help for the installed design guide. Write Python modules in /work and use run_blender '
          'on the saved .py file to model meshes and curves, design materials, rig, animate, light, render and export. '
@@ -880,17 +888,11 @@ def architecture_cards(settings):
          'reference document documents PDF ZIP folder file read research manual source page provenance',
          [('pandora/reference_library.py', 'def inspect_references'), ('pandora/reference_worker.py', 'def main'),
           ('pandora/owned_process.py', 'memory_bytes'), ('pandora/self_inspection.py', "section == 'references'")]),
-        ('mini-harley-collaboration', 'Local workspace and disabled Mini collaboration',
-         'Current operator choice: Mini Harley on the Mac is disabled. Do not delegate, contact Mini, or wait for Mini. '
-         'Harley reasons on this PC and performs code/Blender/CAD work through mini_task in the configured local '
-         'PandoraWorkspace WSL2 VM. The historical tool name mini_task does not mean the Mac is involved. '
-         'The workspace transport and peer-inference switches are independent. There is no automatic Mac fallback. '
-         'Windows drives, Windows executable interop, credentials and host commands are unavailable to generated code. '
-         'Guest code runs in the existing unprivileged, network-isolated namespace; /work stores source and /data stores '
-         'binary artifacts. VM Files shows the machine location and can browse/save files and preview both canonical sites. '
-         'Activate starts local self-assessment; Work together is disabled. Pause, Sleep and Stop still control local Harley. '
-         'Old collaboration transcripts describe history, not current capability. Tools and past claims are not evidence '
-         'of finished work: build, inspect actual saved files, test, and verify the current artifact before closing its agenda.',
+        ('mini-harley-collaboration', 'Local workspace and project files',
+         'The mini_task tool runs work in the configured local Linux workspace. Check workspace status first. The '
+         'tool name does not imply a second computer or a remote assistant. Project source belongs under /work and '
+         'saved artifacts under /data. Use VM Files to inspect and save outputs. Confirm execution and inspect the '
+         'current artifact before reporting completion.',
          'local VM WSL2 PC workspace mini disabled Mac collaboration peer sandbox execution files',
          [('pandora/workspace_backend.py', 'def workspace_config_path'),
           ('pandora/mini_task.py', 'def execute_mini_task'),('pandora/group_control.py', 'def configured_service')]),
@@ -978,14 +980,19 @@ def architecture_cards(settings):
           ('pandora/idle_draft_review.py', 'def review_revision'),
           ('scripts/evaluate_unseeded_creator.py', 'def assess(')]),
         ('capability-review', 'How to inspect, test and adopt a local skill during conversation or an idle assessment',
-         'Use code_assist create to capture a new skill contract and fixed cases before generation. A ready creation can be tested against those cases with adopt_skill, expected_revision 0. A passing candidate is committed through the ordinary permission and revision gates. An existing revision needs saved tests. In conversation, an explicit named guide is read through read_self; a direct request to install an exact job or unique ready proposal for a skill uses the guarded installer and reports its receipt. During idle work, eligible ready jobs expose their goal and adoption arguments. A native model can review one ready text-result creation for a matching capability request or saved agenda. Material goal terms, fit against original examples and a separate model choice with preferences and state govern this shortcut. Uncovered terms lead to a bounded next-step assessment or waiting. Fixed tests still run before saving. Recent same-candidate failure receipts help avoid repeated work. Source record comparison, absence of shape errors and passing saved cases do not establish general correctness. A tested word counter survived Kuzu reopen and an independent Unicode case in an isolated trial. A separate empty-library trial used a direct capability request with two fixed examples; Qwen authored the draft contract, the cached CPU expert generated fresh code and Qwen chose guarded adoption. The installed lowercase-title skill passed the two original cases and one independent input. These three phases totaled about 86.5 seconds on this PC. See CAPABILITY_REVIEW.md for usage, limitations and evidence.',
+         'Use code_assist create to capture a new skill contract and fixed cases before generation. A ready '
+         'creation can be tested against those cases with adopt_skill, expected_revision 0. A passing candidate is '
+         'committed through the ordinary permission and revision gates. An existing revision needs saved tests. In '
+         'conversation, an explicit named guide is read through read_self; a direct request to install an exact '
+         'job or unique ready proposal for a skill uses the guarded installer and reports its receipt. During idle '
+         'work, eligible ready jobs expose their goal and adoption arguments. A native model can review one ready '
+         'text-result creation for a matching capability request or saved agenda. Material goal terms, fit against '
+         'original examples and a separate model choice with preferences and state govern this shortcut. Uncovered '
+         'terms lead to a bounded next-step assessment or waiting. Fixed tests still run before saving. Recent '
+         'same-candidate failure receipts help avoid repeated work. Source record comparison, absence of shape '
+         'errors and passing saved cases do not establish general correctness.',
          'skills tools adoption self improvement idle reflection agenda knowledge guide proposal cases coverage',
-         [('docs/CAPABILITY_REVIEW.md', '# Local skill improvement'),
-          ('pandora/idle_creation_contract.py', 'def author_creation_plan'),
-          ('pandora/proposal_requests.py', 'def resolve_proposal_request'),
-          ('pandora/idle_skill_review.py', 'def choose_review'),
-          ('pandora/idle_runtime.py', 'def _planning_catalog'),
-          ('pandora/tool_manual.py', 'def requested_tool_guide')]),
+         [('pandora/idle_creation_contract.py', 'def author_creation_plan'), ('pandora/proposal_requests.py', 'def resolve_proposal_request'), ('pandora/idle_skill_review.py', 'def choose_review'), ('pandora/idle_runtime.py', 'def _planning_catalog'), ('pandora/tool_manual.py', 'def requested_tool_guide')]),
         ('routing-model-evidence', 'Measured limits of Qwen prompts and cached CPU expert routing',
          'Measured limits of Qwen prompts and cached CPU expert routing. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'routing model selection Qwen Nemotron CPU latency benchmark hypothetical tool guide limitations',
@@ -993,61 +1000,81 @@ def architecture_cards(settings):
           ('scripts/evaluate_inspection_intent.py', 'def inspection_intent('),
           ('scripts/evaluate_expert_routing.py', 'def main(')]),
         ('adoption-guide-branches', 'One-page adoption guide distinguishes new and existing skills',
-         'The exact adopt_skill tool guide now fits one source page at 2939 characters, formerly 3147. new_skill_example documents a kind=creation proposal with expected_revision0 and no from_test; the host uses its pre-generation fixed cases and requires an unused name. The existing example remains for a current installed revision and original saved suite. Both examples pass foreground and idle validators. Only existing skills need installed-source inspection. Compilation, original expectations, source/revision recheck, no action dispatch during tests, save-on-pass, cancellation, permission, storage and coverage limits remain. Documentation examples grant no permission and use placeholder IDs. test_skill still tests installed revisions without installing. The actual cached Huihui advisor suggested redirecting test_skill to installation, then repeated this after correction; all four messages were retained and neither suggestion was applied. A description-only candidate scored the same 5/8 as baseline, with adoption still wrong, so no routing change was promoted. A full guide-request trial made no tool calls and gave an inaccurate explanation after 42.474 seconds; it never read the new guide. This improves documentation/pagination, not demonstrated model competence or autonomous adoption. See ADOPTION_GUIDE_BRANCHES.md and completion89.json.',
+         'Use the adopt_skill guide matching the proposal. For a new skill, test the captured cases before '
+         'installation. For an existing skill, pin its revision and supply the required saved test evidence. A '
+         'guide grants no permission and does not show that the proposal passed.',
          'adopt_skill new creation existing skill example expected_revision zero fixed tests guide pagination advice verification',
-         [('pandora/tool_manual.py', "'new_skill_example'"),
-          ('tests/test_tool_manual.py', 'Both adoption branches must fit one real inspection page'),
-          ('docs/ADOPTION_GUIDE_BRANCHES.md', '# Adoption guide: new and existing skills')]),
+         [('pandora/tool_manual.py', "'new_skill_example'")]),
         ('original-qwen-saved-test-routing', 'Original Qwen distinguishes saved test inspection from execution',
-         'The optional native original Qwen Q4 policy now distinguishes read_self saved-test inspection from test_skill new test execution, and read_self arguments distinguish expert code- job IDs from installed skill IDs. Existing actual-model/provider/variant gating applies; Huihui remains the saved default and receives neither change. User requests and identifiers remain verbatim. No tool is forced, no permission changes, and specialized repair follow-ups and other tools arguments remain unchanged. Controlled first-decision probes showed opaque ID spelling alone could flip the original model between read_self and reply. Typed aliases did not fix it. Precise purpose descriptions improved original Qwen from 10/13 to 12/13 checks and all four combined installed/test-history IDs selected inspection; the test-guide request still failed. Huihui regressed 10/13 to 8/13, so its guidance was preserved. Separate original-model adoption controls stayed 2/4 with adoption still unresolved. An actual fixed-ID full trial completed correctly with three reads in 53.599 seconds using the purpose descriptions; combining the earlier original-model namespace cue reduced that run to one exact read and correct installed/3-of-3 saved-test reporting in 28.927 seconds. These are limited cold trials, not broad competence or general speedup. No tests ran during lookup and installation was prepared by the diagnostic host in a temporary graph. See ORIGINAL_QWEN_TEST_ROUTING.md and completion88.json for controlled contexts, preserved baselines and normal-controller verification.',
+         'Use read_self to inspect saved test evidence. Use test_skill to execute new tests. A coding job ID and '
+         'an installed skill ID identify different records. Check the current revision before relying on older '
+         'results.',
          'original Qwen saved test inspection execution read_self test_skill job namespace identifier reliability routing',
-         [('pandora/conversation_router.py', 'def saved_test_route_instruction'),
-          ('pandora/conversation_router.py', 'ORIGINAL_QWEN_JOB_GUIDANCE ='),
-          ('pandora/conversation_controller.py', 'scoped_prohibitions=scope_policy'),
-          ('docs/ORIGINAL_QWEN_TEST_ROUTING.md', '# Original Qwen: saved tests')]),
+         [('pandora/conversation_router.py', 'def saved_test_route_instruction'), ('pandora/conversation_router.py', 'ORIGINAL_QWEN_JOB_GUIDANCE ='), ('pandora/conversation_controller.py', 'scoped_prohibitions=scope_policy')]),
         ('named-expert-job-lookup', 'User-named retained expert jobs survive the catalog page',
-         'The argument catalog retains at most 16 verified expert jobs. A current user-named exact job ID is now prioritized ahead of previously observed IDs and the stored order, so an older retained job can be read without being lost behind newer jobs. Typed requests and speaker_turn envelopes use the same current-request extraction. Whole identifier boundaries prevent substring matching; assistant text or invented IDs cannot create entries. Jobs still come from Kuzu and existing byte/row bounds, grounding, permissions and execution checks remain. Catalog presence is lookup evidence, not a request or authorization. Pruned jobs remain unavailable. Three real temporary-graph tests use 18 retained jobs and cover precedence, speech envelopes, unknown IDs, boundaries and unchanged data. A separate diagnostic namespace cue improved original Qwen exact targeting from 3/7 to 4/7 but regressed Huihui from 3/7 to 2/7, after correcting one initially ungroundable skill-ID fixture. A full original-model trial falsely claimed no access before any call; the cue affects arguments only and was not promoted in that iteration. Iteration 88 later retains it only for the optional original Qwen together with tested action-purpose descriptions; Huihui remains unchanged. General job-versus-skill targeting remains imperfect. See NAMED_EXPERT_JOB_LOOKUP.md and completion87.json.',
+         'The argument catalog retains at most 16 verified expert jobs. A current user-named exact job ID is now '
+         'prioritized ahead of previously observed IDs and the stored order, so an older retained job can be read '
+         'without being lost behind newer jobs. Typed requests and speaker_turn envelopes use the same '
+         'current-request extraction. Whole identifier boundaries prevent substring matching; assistant text or '
+         'invented IDs cannot create entries. Jobs still come from Kuzu and existing byte/row bounds, grounding, '
+         'permissions and execution checks remain. Catalog presence is lookup evidence, not a request or '
+         'authorization. Pruned jobs remain unavailable.',
          'expert job older named exact ID bounded catalog lookup read_self code_jobs microphone speaker namespace grounding',
-         [('pandora/tool_grounding.py', 'Keep the current user-named retained job'),
-          ('tests/test_named_expert_jobs.py', 'def test_named_older_job'),
-          ('docs/NAMED_EXPERT_JOB_LOOKUP.md', '# Named expert-job lookup')]),
+         [('pandora/tool_grounding.py', 'Keep the current user-named retained job')]),
         ('proposal-saved-tests', 'Installed skill status and saved tests in one job lookup',
-         'Read the exact ready code_jobs ID through read_self or code_assist inspect to obtain current_installation and, when the head stays unchanged, current_skill_tests. The latter reuses the existing 16-candidate saved-test reader; no test, VM, compilation or model inference runs. passed_current_source and failed_current_source require a validated saved suite matching the current revision and definition digest. other_source_or_revision and rejected_candidate_only do not test the current installed skill. unknown means the bounded window supplied no validated matching evidence, not that tests never ran. history_complete and tests_executed_now remain false. The original Activity can be read through the returned skill_tests reference. The job and head are rechecked after evidence reads without nested graph operations. Changed heads or invalid evidence omit test claims. Summaries are identity/hash bound and strictly validated; routing alone omits duplicate facts and hashes. Historical job installed/tests_run flags and installation snapshot tests_checked/adoption_history_checked remain unchanged. Passing tests or identical source do not prove this proposal caused installation. This helps a successful lookup answer both questions but does not guarantee correct model tool selection. See PROPOSAL_SAVED_TESTS.md and completion86.json.',
+         'Read the exact ready code_jobs ID through read_self or code_assist inspect to obtain '
+         'current_installation and, when the head stays unchanged, current_skill_tests. The latter reuses the '
+         'existing 16-candidate saved-test reader; no test, VM, compilation or model inference runs. '
+         'passed_current_source and failed_current_source require a validated saved suite matching the current '
+         'revision and definition digest. other_source_or_revision and rejected_candidate_only do not test the '
+         'current installed skill. unknown means the bounded window supplied no validated matching evidence, not '
+         'that tests never ran. history_complete and tests_executed_now remain false. The original Activity can be '
+         'read through the returned skill_tests reference. The job and head are rechecked after evidence reads '
+         'without nested graph operations. Changed heads or invalid evidence omit test claims. Summaries are '
+         'identity/hash bound and strictly validated; routing alone omits duplicate facts and hashes. Historical '
+         'job installed/tests_run flags and installation snapshot tests_checked/adoption_history_checked remain '
+         'unchanged. Passing tests or identical source do not prove this proposal caused installation. This helps '
+         'a successful lookup answer both questions but does not guarantee correct model tool selection.',
          'proposal current installation saved tests status revision evidence bounded history read only provenance',
-         [('pandora/proposal_installation.py', 'def current_skill_tests'),
-          ('pandora/proposal_installation.py', 'def skill_tests_outcome'),
-          ('pandora/self_inspection.py', 'tests = current_skill_tests'),
-          ('docs/PROPOSAL_SAVED_TESTS.md', '# Saved tests in job inspection')]),
+         [('pandora/proposal_installation.py', 'def current_skill_tests'), ('pandora/proposal_installation.py', 'def skill_tests_outcome'), ('pandora/self_inspection.py', 'tests = current_skill_tests')]),
         ('original-qwen-routing', 'Operation-specific prohibitions for the original Qwen Q4 option',
-         'The existing cached original Qwen Q4 option now uses narrower prohibition wording during normal foreground action selection. A request to read a setting without changing it still requires the read; a prohibition applies to its named operation. The initial change replaced two host selector sentences. Iteration 88 extends this original-model policy with saved-test purpose descriptions and a read_self job-namespace cue; user text, tool schemas, permissions, persona prompts and model weights remain unchanged. It is gated by the actual native model profile qwen35-4b-neurons-v1 and q4_k_m options. Huihui remains the saved default and keeps its prior routing; other providers, BF16, forced replies and specialized repair follow-ups are unchanged. agent_route_scope_policy records the selected model policy. Exact original-model replay improved current-status selection to 6/8 versus Huihui 2/8, but missed new adoption and requested test history. Saved strengths 0.01 and -0.01 produced the same decisions. Narrower wording improved fresh-intent probes from 5/8 to 6/8 without fixing adoption. Without it, a full original-Qwen status trial claimed an inspection with zero calls; an ordinary-question trial asked unnecessary permission. With it, restrictive and ordinary status questions each made one actual job read. The retained controller path with saved strengths completed a cold trial in 27.901 seconds, using about 3394.5 MiB GPU and leaving 2057.5 MiB free in that isolated run. These limited results do not justify a default-model switch or establish broad reliability. Source/hash and guarded skill checks remain unchanged. See ORIGINAL_QWEN_ROUTING.md and completion85.json.',
+         'Apply the request scope to the relevant operation. Permission to inspect an item does not grant '
+         'permission to change it. Provider-specific routing uses the selected model, variant and current '
+         'settings. Source and revision checks still apply.',
          'original Qwen Q4 model routing prohibition scope read without change status inspection neuron steering optional baseline',
-         [('pandora/conversation_router.py', 'def scoped_route_instruction'),
-          ('pandora/conversation_router.py', 'def scoped_routing_for_model'),
-          ('pandora/conversation_controller.py', 'scope_policy = scoped_routing_for_model'),
-          ('docs/ORIGINAL_QWEN_ROUTING.md', '# Original Qwen routing')]),
+         [('pandora/conversation_router.py', 'def scoped_route_instruction'), ('pandora/conversation_router.py', 'def scoped_routing_for_model'), ('pandora/conversation_controller.py', 'scope_policy = scoped_routing_for_model')]),
         ('routing-installation-evidence', 'Smaller decision prompts retain complete saved evidence',
-         'When the foreground action selector receives a validated ready-job installation snapshot, it now sees one copy of the current state facts with long hashes omitted. The original tool receipt, saved Activity, argument-filling context and reply context retain the full hashes and evidence. The shortened form is only for choosing an action name; it is not an adoption receipt or new authority. Identical code still does not prove testing or adoption provenance. Inspection paging, current revision, enabled state, removal, unavailable reasons and source currency remain. Inconsistent or unrecognized receipts are left unchanged. Paired cached-model probes reduced this decision phase from a median 5.135 to 3.127 seconds across six comparable prefix-cache-hit cases, while semantic accuracy remained only 2 of 8. A full trial instead read the wrong function guide and never reached this optimization; there is no demonstrated general conversation speedup. Extra scope instructions and a status-summary prompt were rejected; the latter selected a repair despite a do-not-change request, without executing it. The cached reasoner suggested adding direct job-ID lookup, which already exists; that advice was not applied. See ROUTING_INSTALLATION_EVIDENCE.md and completion84.json. Record-versus-guide targeting remains unresolved.',
+         'When the foreground action selector receives a validated ready-job installation snapshot, it now sees '
+         'one copy of the current state facts with long hashes omitted. The original tool receipt, saved Activity, '
+         'argument-filling context and reply context retain the full hashes and evidence. The shortened form is '
+         'only for choosing an action name; it is not an adoption receipt or new authority. Identical code still '
+         'does not prove testing or adoption provenance. Inspection paging, current revision, enabled state, '
+         'removal, unavailable reasons and source currency remain. Inconsistent or unrecognized receipts are left '
+         'unchanged.',
          'routing latency decision prompt receipt hashes compact installation evidence record guide targeting regression',
-         [('pandora/conversation_router.py', 'def compact_installation_receipt'),
-          ('pandora/conversation_router.py', 'def routing_receipt'),
-          ('tests/test_routing_installation_evidence.py', 'def test_compact_projection'),
-          ('docs/ROUTING_INSTALLATION_EVIDENCE.md', '# Installation evidence in routing')]),
+         [('pandora/conversation_router.py', 'def compact_installation_receipt'), ('pandora/conversation_router.py', 'def routing_receipt')]),
         ('proposal-current-installation', 'Current skill installation versus historical proposal status',
-         'When checking whether a ready coding proposal is installed, read its exact code_jobs ID through read_self or code_assist inspect. The job remains a historical draft: installed=false and tests_run=false describe what background generation did, even after another action installs it. current_installation independently checks the current skill head and reports not_installed, removed, installed or unavailable. Installed results include the current revision, enabled state and whether JavaScript code matches this proposal. Code equality does not prove who installed it, adoption from this job, or passing tests. tests_checked and adoption_history_checked remain false within the installation snapshot; the separate current_skill_tests summary now supplies bounded saved-test evidence. Read original Activities for detailed cases and provenance. A single graph lock covers the fresh job and current head; changed/deleted job or damaged head cannot become a verified installation claim. The snapshot is bound to the exact public job record hash and IDs. Reading runs no tests, code or model inference. Existing source/revision/name and test checks still govern adoption. A creation proposal whose name is now occupied cannot be adopted again. See PROPOSAL_INSTALLATION_STATUS.md for evidence and limits.',
+         'When checking whether a ready coding proposal is installed, read its exact code_jobs ID through '
+         'read_self or code_assist inspect. The job remains a historical draft: installed=false and '
+         'tests_run=false describe what background generation did, even after another action installs it. '
+         'current_installation independently checks the current skill head and reports not_installed, removed, '
+         'installed or unavailable. Installed results include the current revision, enabled state and whether '
+         'JavaScript code matches this proposal. Code equality does not prove who installed it, adoption from this '
+         'job, or passing tests. tests_checked and adoption_history_checked remain false within the installation '
+         'snapshot; the separate current_skill_tests summary now supplies bounded saved-test evidence. Read '
+         'original Activities for detailed cases and provenance. A single graph lock covers the fresh job and '
+         'current head; changed/deleted job or damaged head cannot become a verified installation claim. The '
+         'snapshot is bound to the exact public job record hash and IDs. Reading runs no tests, code or model '
+         'inference. Existing source/revision/name and test checks still govern adoption. A creation proposal '
+         'whose name is now occupied cannot be adopted again.',
          'current installation installed skill code job proposal adoption status historical flags ready source_current tests provenance registry snapshot',
-         [('pandora/proposal_installation.py', 'def current_installation'),
-          ('pandora/proposal_installation.py', 'def installation_outcome'),
-          ('pandora/self_inspection.py', 'def inspect_code_jobs'),
-          ('pandora/tool_outcomes.py', 'def code_job_outcome'),
-          ('docs/PROPOSAL_INSTALLATION_STATUS.md', '# Proposal installation status')]),
+         [('pandora/proposal_installation.py', 'def current_installation'), ('pandora/proposal_installation.py', 'def installation_outcome'), ('pandora/self_inspection.py', 'def inspect_code_jobs'), ('pandora/tool_outcomes.py', 'def code_job_outcome')]),
         ('inspection-reply-grounding', 'Direct inspection guidance and factual handling of guide-only loops',
-         'Iteration82 shortens read_self argument guidance from2558to1639characters, distinguishing requested function documentation from stored data without changing schemas/readers/permissions. Six direct argument cases improved4to5; explicit guides/state/skills retained, image queue still failed. Three configuration argument cases failed both versions. Actual full status fixture with4copied live skills used1job read and3model phases in26.048seconds versus earlier2reads/5phases/41.064seconds; one-run evidence, no general speedup claim or skill install. Routed replies now retain original user text/images after observations, with chronology/evidence label; duplicate rejection no longer adds a synthetic user question. Ordering alone did not prevent false values. Tool-budget failures now carry budget_rejected/execution_started=false. After only successful tool-documentation reads and a rejected next request, the host reports actual effects without another model reply; no invented value or completion claim. Mixed successful work keeps existing handling. Final actual configuration-pointer trial32.152seconds read one guide, blocked duplicate and stopped honestly; requested lookup remains incomplete. Earlier baseline/neutral fabricated42for an unread0.65field and compared guide metadata; ordering-only still fabricated a comparison. With host-selected real temporary reads, cached model correctly reported0.73and distinct original/current Silver orchard19/Amber tide63, but numeric value-only formatting failed. Not autonomous retrieval proof.78tests/91subtests plus11later focused checks passed, overlapping. Sources/docs synced; no download/default/native-binary/GUI/external change, detailed loggingOFF. See INSPECTION_REPLY_GROUNDING.md/completion82.json. Remaining configuration/queue targeting and broad completion reliability.',
+         'For direct inspection, read the requested record and preserve its identity in the reply. A guide '
+         'explains how to call a tool. Reading the guide alone cannot verify current settings, results or task '
+         'completion.',
          'read_self inspection guide documentation loop repeat rejected execution reply evidence original request configuration iteration82',
-         [('pandora/conversation_router.py','READ_SELF_GUIDANCE='),
-          ('pandora/conversation_tools.py','def reply_context'),
-          ('pandora/conversation_tools.py','def documentation_loop_report'),
-          ('pandora/conversation_controller.py',"failure_kind='duplicate_rejected' if duplicate else 'budget_rejected'"),
-          ('docs/INSPECTION_REPLY_GROUNDING.md','# Inspection arguments and grounded replies')]),
+         [('pandora/conversation_router.py', 'READ_SELF_GUIDANCE='), ('pandora/conversation_tools.py', 'def reply_context'), ('pandora/conversation_tools.py', 'def documentation_loop_report'), ('pandora/conversation_controller.py', "failure_kind='duplicate_rejected' if duplicate else 'budget_rejected'")]),
         ('routing-name-cache-experiments', 'Cached model, clearer action names and identical-request parity',
          'Cached model, clearer action names and identical-request parity. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'route names install proposal alias cached Qwen comparison native prefix parity hypothetical iteration81',
@@ -1061,40 +1088,45 @@ def architecture_cards(settings):
           ('scripts/evaluate_creation_adoption.py','def main'),
           ('docs/ROUTING_SCOPE_EXPERIMENTS.md','# Routing scope experiments')]),
         ('new-skill-creation', 'Background creation with original tests and guarded installation',
-         'Iteration79 adds code_assist operation=create,id,name,description,goal,cases for NEW UNINSTALLED JavaScript skills. Captured metadata and1-8normalized cases precede generation; cases max2500UTF8bytes,goal max700characters. No placeholder is registered. Existing, disabled and removed names cannot be reused. One cached CPU expert produces a syntax-checked ready creation job, not a tested or installed skill. adopt_skill id,expected_revision0,proposal_id tests the captured cases and installs revision1 only after current permission, cancellation, source and name checks. Do not provide from_test for creation. VM tests dispatch no returned actions. Original cases/source/test receipts remain in the completed Activity and are reusable by test_skill and future guarded updates even if the proposal is later removed. Existing-skill proposals retain their positive-revision saved-regression path. Foreground and idle share the implementation; no new host execution, network or payment capability. Actual CPU Nemotron generated a Unicode text-statistics skill in111.902seconds including16.356load, with about50.18GiB minimum free RAM. Host-selected actual adoption in a disposable graph passed3fixed cases and suite reuse; no generated skill installed live. Two actual Qwen trials instead falsely claimed installation with no tool call,30.600/30.776seconds. Extra selector clarification did not fix it and was removed. Automatic selection, broader code quality and reliable completion reporting remain unfinished. No downloads/default switch/GUI restart. See NEW_SKILL_CREATION.md and completion79.json.',
+         'Use code_assist with operation=create to propose a new JavaScript skill with a distinct ID, name, '
+         'description, goal and fixed cases. No placeholder is installed. Inspect the resulting proposal and '
+         'tests. adopt_skill for a new skill uses expected_revision=0 and the observed proposal_id. Existing '
+         'skills require their current revision and matching evidence. Testing a proposal does not dispatch the '
+         'actions it returns.',
          'new skill creation code_assist create uninstalled original cases adoption revision zero expert tests iteration79',
-         [('pandora/skill_creation.py','def validate_creation'),
-          ('pandora/coding_proposals.py','def validate_code_assist'),
-          ('pandora/proposal_adoption.py','def materialize_proposal'),
-          ('pandora/skill_testing.py','def resolve_test_cases'),
-          ('docs/NEW_SKILL_CREATION.md','# New skill creation')]),
+         [('pandora/skill_creation.py', 'def validate_creation'), ('pandora/coding_proposals.py', 'def validate_code_assist'), ('pandora/proposal_adoption.py', 'def materialize_proposal'), ('pandora/skill_testing.py', 'def resolve_test_cases')]),
         ('creator-file-reviewed-skill', 'Reviewed creator draft/file utility and learning limits',
-         'creator_draft_file is a Codex-authored installed JavaScript utility, not autonomously authored by Harley. Input has exactly title/text, non-whitespace strings max120/2000 JavaScript code units and ordinary3000UTF8byte input cap. It preserves supplied text and returns write_draft then export_draft {from_step:0}. Use only when both saved draft and local text file are requested. Inspect workflow_drafts/exported_workflow_drafts; no duplicate save/export is needed. No composition, publication, execution of draft text or payment. Explicit maintenance tests source before installation, records5fixed VM cases without executing actions, and preserves edited/disabled revisions. Actual cached Qwen used it successfully with one run_skill selection, one exact draft/file and no duplicate in41.087seconds. This is one diagnostic, not general reliability/latency proof. Initial discovery selected external integration lookup blocked by the diagnostic scope; guided creation then asked for redundant confirmation; an authorized follow-up selected a profile draft. Cached original Qwen claimed creation without a creation tool. A focused argument probe had a corrected protocol-parser bug, but replay still rejected its invalid adoption fields. No model-authored skill or default change resulted. The reviewed utility is a practical addition while autonomous new-skill creation, follow-through and completion claims remain unfinished. See CREATOR_SKILL_LEARNING.md and completion78.json.',
+         'Check the enabled skill registry for creator_draft_file before use. It takes title and text, preserves '
+         'the text, then requests write_draft and export_draft for the resulting draft. Use it only when both a '
+         'saved draft and a local text file are requested. Inspect the actual saved and exported records before '
+         'repeating either operation.',
          'creator draft file reusable skill coding authoring testing source evidence guide discovery self improvement iteration78',
-         [('pandora/bundled_creator_file.py','CODE ='),
-          ('scripts/install_creator_file_skill.py','def install'),
-          ('scripts/evaluate_creator_skill_learning.py','def main'),
-          ('scripts/generate_creator_file_skill.py','def main'),
-          ('scripts/evaluate_workflow_draft_export.py','def main'),
-          ('docs/CREATOR_SKILL_LEARNING.md','# Creator skill learning')]),
+         [('pandora/bundled_creator_file.py', 'CODE =')]),
         ('workflow-export-dependencies', 'Create and export in one bounded skill',
-         'Iteration77 adds export_draft parameters {from_step:0} inside a declared or JavaScript-returned workflow only. Indexes are zero-based and must name an earlier write_draft/image_draft step. Direct tool calls still require an observed draft id. The host resolves the committed child against the same running parent, current run token, frozen steps, next_step and completed step evidence. Private journals, future/current steps, missing/deleted/changed outputs and extra parameters fail. Current skill/capability and cancellation checks remain; the existing fixed-path exporter reserves space, reuses exact files and refuses to overwrite edits. A resumed export safely reuses the existing exact file. Full typed exported_draft evidence is checkpointed, and exported_workflow_drafts receipts identify completed exports separately from memory saves. No model inference is needed between the declared save/export primitives. Actual cached Qwen completed both exact draft and file in one skill execution in45.420seconds, but still proposed a duplicate run that the guard blocked. This fixes a missing deliverable; no latency or general reasoning improvement is proven. Temporary diagnostic files were removed and no test skill was installed in the live registry. See WORKFLOW_DRAFTS.md and completion77.json.',
+         'The harness adds export_draft parameters {from_step:0} inside a declared or JavaScript-returned workflow '
+         'only. Indexes are zero-based and must name an earlier write_draft/image_draft step. Direct tool calls '
+         'still require an observed draft id. The host resolves the committed child against the same running '
+         'parent, current run token, frozen steps, next_step and completed step evidence. Private journals, '
+         'future/current steps, missing/deleted/changed outputs and extra parameters fail. Current '
+         'skill/capability and cancellation checks remain; the existing fixed-path exporter reserves space, reuses '
+         'exact files and refuses to overwrite edits. A resumed export safely reuses the existing exact file. Full '
+         'typed exported_draft evidence is checkpointed, and exported_workflow_drafts receipts identify completed '
+         'exports separately from memory saves. No model inference is needed between the declared save/export '
+         'primitives.',
          'workflow dependency export draft from_step local file receipt resume skill creator iteration77',
-         [('pandora/local_skills.py','def validate_skill_steps'),
-          ('pandora/workflow_drafts.py','def export_workflow_draft'),
-          ('pandora/idle_runtime.py','def execute'),
-          ('pandora/conversation_tools.py','def tool_result_message'),
-          ('scripts/evaluate_workflow_draft_export.py','def main'),
-          ('docs/WORKFLOW_DRAFTS.md','# Workflow drafts')]),
+         [('pandora/local_skills.py', 'def validate_skill_steps'), ('pandora/workflow_drafts.py', 'def export_workflow_draft'), ('pandora/idle_runtime.py', 'def execute'), ('pandora/conversation_tools.py', 'def tool_result_message')]),
         ('workflow-draft-persistence', 'Durable drafts from foreground and idle skills',
-         'Executed write_draft and image_draft primitives now create terminal child Activity records in the public draft library. The exact text, hash, source/revision lineage and parent skill/step are preserved atomically with the parent reference. workflow_drafts maps step indexes to id/sha256; completed steps expose draft_id. Read, revise or export that child ID rather than saving a duplicate. Exports remain separate requested actions. Private journals and old nested checkpoints are not promoted. A resumed idle step reuses its committed output; deleted outputs are not resurrected. Current parent/run token, frozen step, permissions, cancellation and transaction checks remain enforced. Output children do not consume autonomous cycle allowance. Typed foreground receipts identify completed public saves without trusting model prose. The actual cached Qwen trial saved one exact workflow draft in41.044seconds but failed the separately requested export and proposed a duplicate run that was blocked. This fixes persistence, not general workflow completion or latency. A cached CPU Nemotron consultation ran alongside foreground Qwen, but suggested unsupported Python execution/testing. Consultation capability facts now distinguish code examples from executable bounded JavaScript skills; no new host Python tool was added. The diagnostic now permits requested read-only code-job inspection. See WORKFLOW_DRAFTS.md and completion76.json.',
+         'Executed write_draft and image_draft primitives now create terminal child Activity records in the public '
+         'draft library. The exact text, hash, source/revision lineage and parent skill/step are preserved '
+         'atomically with the parent reference. workflow_drafts maps step indexes to id/sha256; completed steps '
+         'expose draft_id. Read, revise or export that child ID rather than saving a duplicate. Exports remain '
+         'separate requested actions. Private journals and old nested checkpoints are not promoted. A resumed idle '
+         'step reuses its committed output; deleted outputs are not resurrected. Current parent/run token, frozen '
+         'step, permissions, cancellation and transaction checks remain enforced. Output children do not consume '
+         'autonomous cycle allowance. Typed foreground receipts identify completed public saves without trusting '
+         'model prose.',
          'workflow draft skill public library child activity checkpoint resume idempotence export expert capabilities iteration76',
-         [('pandora/workflow_drafts.py','def persist_workflow_draft'),
-          ('pandora/skill_runtime.py','class SkillRunner'),
-          ('pandora/conversation_actions.py','class ConversationActions'),
-          ('pandora/expert_consultation.py','def consultation_context'),
-          ('scripts/evaluate_expert_consultation.py','class AdviceHost'),
-          ('docs/WORKFLOW_DRAFTS.md','# Workflow drafts')]),
+         [('pandora/workflow_drafts.py', 'def persist_workflow_draft'), ('pandora/skill_runtime.py', 'class SkillRunner'), ('pandora/conversation_actions.py', 'class ConversationActions'), ('pandora/expert_consultation.py', 'def consultation_context')]),
         ('routing-prefill-evidence', 'Routing regressions and measured prefill limits',
          'Routing regressions and measured prefill limits. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'routing inference prefill batch microbatch GPU latency regression measured rejected candidate iteration75',
@@ -1103,19 +1135,24 @@ def architecture_cards(settings):
           ('scripts/benchmark_prefill_batches.py','def main'),
           ('docs/ROUTING_PREFILL_EXPERIMENTS.md','# Routing and prefill experiments')]),
         ('creator-profile-workflow', 'Local draft composition and grounded retrieval',
-         'Iteration74 separates write_draft argument instructions from the long reference manual. New prose uses title/text only; a pinned skill-output copy uses title/from_skill_result/source_sha256 and omits text. The copy form is described only when a source is available or no catalog was supplied. Existing validation, requested revision lineage, permissions and export separation still apply. read_self drafts exact IDs must be observed in the current catalog; titles belong in query. User-named existing older drafts are loaded into that bounded catalog. The actual cached Qwen first exhausted512tokens by copying instructions into text, saving nothing, then invented a title slug for retrieval. After the change it saved a67word fictional adult AI creator profile in23.354seconds and retrieved its exact text in38.544seconds. Retrieval proposed a duplicate read that the existing budget guard blocked; one read actually executed. These are two controlled diagnostic turns, not general reliability or live-conversation speed proof. The reviewed generated text was copied by the host into the real draft library as674b51ef94f5453baae3b178d8c7301c, and exported unchanged to a local text file. The import context identifies its diagnostic source; this is not a new live-model execution, verified credentials, publication or income. See preserved_profile74.json and CREATOR_PROFILE_WORKFLOW.md. No downloads or default-model switch.',
+         'The harness separates write_draft argument instructions from the long reference manual. New prose uses '
+         'title/text only; a pinned skill-output copy uses title/from_skill_result/source_sha256 and omits text. '
+         'The copy form is described only when a source is available or no catalog was supplied. Existing '
+         'validation, requested revision lineage, permissions and export separation still apply. read_self drafts '
+         'exact IDs must be observed in the current catalog; titles belong in query. User-named existing older '
+         'drafts are loaded into that bounded catalog.',
          'creator profile draft write save copy source hash search title exact id local persistence iteration74',
-         [('pandora/conversation_router.py','def routing_messages'),
-          ('pandora/conversation_grammar.py','def selected_tool_grammar'),
-          ('pandora/tool_grounding.py','def validate_grounded_call'),
-          ('docs/CREATOR_PROFILE_WORKFLOW.md','# Creator profile workflow')]),
+         [('pandora/conversation_router.py', 'def routing_messages'), ('pandora/conversation_grammar.py', 'def selected_tool_grammar'), ('pandora/tool_grounding.py', 'def validate_grounded_call')]),
         ('neutral-skill-contracts', 'Input contracts without unrelated worked tasks',
-         'Iteration73 presents a neutral calculator input contract in skill catalogs: input.expression is the complete user-requested arithmetic expression string. Only the exact known legacy bundled description for exact_calculator is normalized; custom descriptions and other IDs remain unchanged. Fresh bundled definitions use the neutral wording. Foreground argument catalogs, read_self skills summaries, idle skill context and newly captured expert-plan skill summaries share the projection. Stored definitions/revisions/code/tests, read_skill source and historical captured plan sources remain untouched; catalog metadata does not certify implementation or grant a task. Real Qwen replay with the sole description change stopped copying the concrete arithmetic example but still proposed irrelevant calculator work, so general task selection remains unresolved. The self-review reply also proposed an unsupported format parameter and an unjustified95percent threshold; it was not accepted as a requirement. A separate concrete creator-profile planning consultation and full validation are recorded in NEUTRAL_SKILL_CONTRACTS.md/completion73.json. No executable calculator change, downloaded model or default switch.',
+         'The harness presents a neutral calculator input contract in skill catalogs: input.expression is the '
+         'complete user-requested arithmetic expression string. Only the exact known legacy bundled description '
+         'for exact_calculator is normalized; custom descriptions and other IDs remain unchanged. Fresh bundled '
+         'definitions use the neutral wording. Foreground argument catalogs, read_self skills summaries, idle '
+         'skill context and newly captured expert-plan skill summaries share the projection. Stored '
+         'definitions/revisions/code/tests, read_skill source and historical captured plan sources remain '
+         'untouched; catalog metadata does not certify implementation or grant a task.',
          'skill input contract catalog summary original source revision example task confusion iteration73',
-         [('pandora/skill_catalog.py','def catalog_description'),
-          ('pandora/bundled_calculator.py','CALCULATOR_INPUT_CONTRACT'),
-          ('pandora/self_inspection.py',"elif section == 'skills':"),
-          ('docs/NEUTRAL_SKILL_CONTRACTS.md','# Neutral skill contracts')]),
+         [('pandora/skill_catalog.py', 'def catalog_description'), ('pandora/bundled_calculator.py', 'CALCULATOR_INPUT_CONTRACT'), ('pandora/self_inspection.py', "elif section == 'skills':")]),
         ('native-request-latency', 'Measured local reasoning costs and consultation limits',
          'Measured local reasoning costs and consultation limits. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'native inference latency routing arguments reply prefill residency consultation quality diagnostic iteration72',
@@ -1124,98 +1161,240 @@ def architecture_cards(settings):
           ('scripts/reply_context_probe.py','def anchored_reply_messages'),
           ('docs/REASONER_LATENCY_AUDIT.md','# Reasoner latency audit')]),
         ('foreground-plan-progress', 'Refreshing plan evidence after completed tools',
-         'Iteration71 adds a turn-local foreground PlanProgressTracker. Only an explicit completed comparison after the current request establishes the selected plan and receipt IDs. Later completed run_skill/write_draft/export_draft/read_self/read_skill actions append their actual Activity IDs and reread plan/evidence fingerprints through the existing read-only comparison. Changed or deleted records cannot retain stale matches. Maximum12 selected receipts remains; failures/cancellation/limits produce unavailable progress without relabeling an already committed tool action as failed. No plan steps, inference or graph writes occur during refresh. Typed plan_progress is included in tool metadata and detailed observation when space permits without truncating the original result. The selector receives one-based matched/pending step numbers and unhandled count at the current request decision point; a generic save-output hint is omitted when fresh specific progress is available. Older-turn progress cannot supply this current-turn instruction. Plans remain unverified in coverage/correctness/request association; explicit rerun requests remain distinct. Foreground only; idle retains explicit comparison. Actual model trials and limitations are recorded in FOREGROUND_PLAN_PROGRESS.md. No claim of general task completion or automatic plan execution.',
+         'The harness adds a turn-local foreground PlanProgressTracker. Only an explicit completed comparison '
+         'after the current request establishes the selected plan and receipt IDs. Later completed '
+         'run_skill/write_draft/export_draft/read_self/read_skill actions append their actual Activity IDs and '
+         'reread plan/evidence fingerprints through the existing read-only comparison. Changed or deleted records '
+         'cannot retain stale matches. Maximum12 selected receipts remains; failures/cancellation/limits produce '
+         'unavailable progress without relabeling an already committed tool action as failed. No plan steps, '
+         'inference or graph writes occur during refresh. Typed plan_progress is included in tool metadata and '
+         'detailed observation when space permits without truncating the original result. The selector receives '
+         'one-based matched/pending step numbers and unhandled count at the current request decision point; a '
+         'generic save-output hint is omitted when fresh specific progress is available. Older-turn progress '
+         'cannot supply this current-turn instruction. Plans remain unverified in coverage/correctness/request '
+         'association; explicit rerun requests remain distinct. Foreground only; idle retains explicit comparison.',
          'foreground progress refresh actual completed tools matched pending work repetition current turn iteration71',
-         [('pandora/plan_comparison.py','class PlanProgressTracker'),
-          ('pandora/conversation_controller.py','plan_progress = PlanProgressTracker'),
-          ('pandora/conversation_router.py','def plan_progress_note'),
-          ('docs/FOREGROUND_PLAN_PROGRESS.md','# Foreground plan progress')]),
+         [('pandora/plan_comparison.py', 'class PlanProgressTracker'), ('pandora/conversation_controller.py', 'plan_progress = PlanProgressTracker'), ('pandora/conversation_router.py', 'def plan_progress_note')]),
         ('pending-plan-call-proposals', 'Preserved inputs for unfinished proposed work',
-         'Iteration70 adds bounded pending_calls to saved-plan comparisons. The host resolves original input_ref values from the fingerprinted request, preserving nulls, booleans, numeric/string types and object order. Draft-copy and export dependencies use only matched actual Activity output identities and hashes. Missing dependencies, unspecified content, unsupported actions and size limits produce explicit omission reasons; no partial argument is returned. Only step numbers and validated action names enter the selector; proposed argument text remains untrusted observation data. Current permissions, skill revisions, source fingerprints and cancellation remain enforced by ordinary tool dispatch. Comparison itself executes no proposed work and proves neither request authority nor whole-task success. Current Qwen trials and limitations are recorded in PLAN_PENDING_CALLS.md and improvement reports. This is a data-preserving continuation aid, not an automatic plan executor.',
+         'The harness adds bounded pending_calls to saved-plan comparisons. The host resolves original input_ref '
+         'values from the fingerprinted request, preserving nulls, booleans, numeric/string types and object '
+         'order. Draft-copy and export dependencies use only matched actual Activity output identities and hashes. '
+         'Missing dependencies, unspecified content, unsupported actions and size limits produce explicit omission '
+         'reasons; no partial argument is returned. Only step numbers and validated action names enter the '
+         'selector; proposed argument text remains untrusted observation data. Current permissions, skill '
+         'revisions, source fingerprints and cancellation remain enforced by ordinary tool dispatch. Comparison '
+         'itself executes no proposed work and proves neither request authority nor whole-task success.',
          'plan pending calls continuation original inputs null types object order dependency evidence iteration70',
-         [('pandora/plan_comparison.py','def pending_call_proposals'),
-          ('pandora/conversation_router.py','The saved-plan comparison has finished.'),
-          ('docs/PLAN_PENDING_CALLS.md','# Pending plan call proposals')]),
+         [('pandora/plan_comparison.py', 'def pending_call_proposals'), ('pandora/conversation_router.py', 'The saved-plan comparison has finished.')]),
         ('dedicated-plan-comparison', 'Dedicated comparison selection and settled evidence',
-         'Iteration69 exposes compare_plan with id and1–12 distinct activity_ids as a focused foreground/idle tool. It reuses code_assist compare validation, backend, learning/skill permissions and typed outcomes; the compatibility operation remains supported. Native grammar pins observed completed planning jobs and observed saved Activities. The selector hides compare_plan without both target types. Comparison Activities are no longer offered as proof of proposed work executing. Both API names share one canonical duplicate-call identity, including reordered IDs. Successful comparison is settled as an operation while overall task completion stays unverified; the host report names pending proposed step numbers. Foreground records the dedicated action; idle dispatch and its subsequent structured context are tested. The new tool initially pushed one idle repair context over16000characters. Removing only a duplicate capability list already supplied verbatim with protocol schemas restored the budget without dropping history/results or weakening permissions. Actual cached Qwen69compare selected the dedicated tool and returned correct2matched/1pending:55.127seconds with2executed comparisons and a blocked duplicate attempt. After settled-status/evidence-catalog fixes,69settled took36.946seconds, executed1comparison and attempted1blocked duplicate, with correct host-reported counts. Tests ran concurrently; timings are not isolated benchmarks or proof of low latency. Full continuation69run still failed86.683seconds: repeated completed normalization, changed null to string null and revised the draft instead of comparing or calculating17*19. No general task-resumption success is claimed. Documentation/tests/source mirrors record both successes and failures. Next proposed work: evaluate model-selected invocation of a specific saved plan step using preserved parameters and current capability checks; not implemented in69 and not automatic plan execution. See PLAN_TOOL_SELECTION.md.',
+         'The harness exposes compare_plan with id and1–12 distinct activity_ids as a focused foreground/idle '
+         'tool. It reuses code_assist compare validation, backend, learning/skill permissions and typed outcomes; '
+         'the compatibility operation remains supported. Native grammar pins observed completed planning jobs and '
+         'observed saved Activities. The selector hides compare_plan without both target types. Comparison '
+         'Activities are no longer offered as proof of proposed work executing. Both API names share one canonical '
+         'duplicate-call identity, including reordered IDs. Successful comparison is settled as an operation while '
+         'overall task completion stays unverified; the host report names pending proposed step numbers. '
+         'Foreground records the dedicated action; idle dispatch and its subsequent structured context are tested.',
          'compare_plan dedicated tool selection settled evidence duplicate identity idle context iteration69',
-         [('pandora/plan_comparison.py','def comparison_call'),('pandora/conversation_grammar.py','def selected_tool_grammar'),
-          ('pandora/idle_runtime.py','def messages'),('tests/test_plan_comparison.py','def test_dedicated_tool_same_result_policy_and_grammar'),
-          ('tests/test_idle_runtime.py','def test_dedicated_plan_comparison_uses_idle_dispatch_without_inference'),
-          ('docs/PLAN_TOOL_SELECTION.md','# Dedicated plan comparison'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 69')]),
+         [('pandora/plan_comparison.py', 'def comparison_call'), ('pandora/conversation_grammar.py', 'def selected_tool_grammar'), ('pandora/idle_runtime.py', 'def messages')]),
         ('plan-receipt-comparison', 'Comparing proposed steps with selected saved results',
-         'Iteration68 adds code_assist compare,id,activity_ids with1–12 distinct observed Activity IDs and an observed completed planning job. It performs a locked read snapshot and reuses RequirementEvidence; no expert inference, tools, graph mutation or plan execution occurs inside comparison. Foreground/idle dispatch still records its own normal Activity, preserving the comparison and its inputs across sessions. Captured plan source/output hashes are validated. Selected actual records are sorted by host completion time; caller ordering cannot reverse dependencies. Exact parameters and data-only outputs, source-bound draft copies, intended exports and complete matching inspections can satisfy predicates. Missing, incomplete, failed, different-input, wrong-source and unsupported records remain unmatched. A receipt matches at most one step; duplicates are rejected. Each completed selected record has an order-preserving fingerprint. Reruns reread current evidence: changed/deleted records do not inherit a cached success. Matched means historical action evidence only, not correctness, current artifact existence, request-context association, full coverage or overall task completion. Pending means no match in the selected set, not proof nothing was ever done. All overall-completion/context/permission flags stay false. Small results expose matched/pending step indices and selected evidence status; original plan parameters remain available in code_jobs. Native argument choices are restricted to observed completed planning jobs and observed recent or inspected Activities; bounded catalog additions only appear when a completed plan exists. Reordered selections cannot bypass duplicate-call limits. Read-only comparison does not invalidate unrelated source reads. Foreground retains the full bounded result; idle receives structured comparison evidence. Existing learning/skills permissions remain. Actual Qwen follow-through trials68 and68guided failed: it chose reply and wrote an unexecuted tool example, without comparing or calculating. Additional guidance did not help and was removed. Narrow comparison-only trial68compare also failed: it read the unrelated read_self tool guide and invented3matched/2pending for a3step fixture with2matches/1pending. Those failures remain evidence of unfinished reasoning integration, not successful execution. Iteration69 adds the dedicated compare_plan selection action; see dedicated-plan-comparison for current measured behavior and remaining failures. See PLAN_RECEIPT_COMPARISON.md and plan_followthrough68*.json for all final trial outcomes.',
+         'The harness adds code_assist compare,id,activity_ids with1–12 distinct observed Activity IDs and an '
+         'observed completed planning job. It performs a locked read snapshot and reuses RequirementEvidence; no '
+         'expert inference, tools, graph mutation or plan execution occurs inside comparison. Foreground/idle '
+         'dispatch still records its own normal Activity, preserving the comparison and its inputs across '
+         'sessions. Captured plan source/output hashes are validated. Selected actual records are sorted by host '
+         'completion time; caller ordering cannot reverse dependencies. Exact parameters and data-only outputs, '
+         'source-bound draft copies, intended exports and complete matching inspections can satisfy predicates. '
+         'Missing, incomplete, failed, different-input, wrong-source and unsupported records remain unmatched. A '
+         'receipt matches at most one step; duplicates are rejected. Each completed selected record has an '
+         'order-preserving fingerprint. Reruns reread current evidence: changed/deleted records do not inherit a '
+         'cached success. Matched means historical action evidence only, not correctness, current artifact '
+         'existence, request-context association, full coverage or overall task completion. Pending means no match '
+         'in the selected set, not proof nothing was ever done. All overall-completion/context/permission flags '
+         'stay false. Small results expose matched/pending step indices and selected evidence status; original '
+         'plan parameters remain available in code_jobs. Native argument choices are restricted to observed '
+         'completed planning jobs and observed recent or inspected Activities; bounded catalog additions only '
+         'appear when a completed plan exists. Reordered selections cannot bypass duplicate-call limits. Read-only '
+         'comparison does not invalidate unrelated source reads. Foreground retains the full bounded result; idle '
+         'receives structured comparison evidence.',
          'task plan compare progress receipts pending actual evidence historical context iteration68',
-         [('pandora/plan_comparison.py','def compare_plan'),('pandora/conversation_grammar.py','def selected_tool_grammar'),
-          ('pandora/idle_evidence.py','def latest_inspection_evidence'),('tests/test_plan_comparison.py','def test_actual_results_pending_dependency_and_reversed_selection'),
-          ('scripts/evaluate_plan_followthrough.py','def main'),('docs/PLAN_RECEIPT_COMPARISON.md','# Plan receipt comparison'),
-          ('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 68')]),
+         [('pandora/plan_comparison.py', 'def compare_plan'), ('pandora/conversation_grammar.py', 'def selected_tool_grammar'), ('pandora/idle_evidence.py', 'def latest_inspection_evidence')]),
         ('background-task-planning', 'Asynchronous structured task plans',
-         'Iteration67 exposes code_assist operation plan through the existing CPU expert queue. Foreground captures the exact original request; optional goal up to700characters is only a subordinate focus. Idle requires its own explicit goal and records origin self_directed_goal. Capture includes configured action names and up to12 enabled skill summaries, with a truncation flag. Source/request and exact model JSON retain hashes; parsing inputs from request text preserves JSON types and key order across graph serialization/restart. Output is grammar constrained and structurally validated, but coverage, factual correctness and completion remain unverified. Completed jobs have kind planning,status reviewed,adoptable false,tests_run false,steps_executed false. Plans never execute tools, install code, authorize actions or mark agenda work complete. read_self code_jobs and code_assist inspect expose a short task_plan frame when it fits; task_plan_complete refers only to frame completeness, not the captured source or task. Larger records remain paged. Source changes or malformed output fail validation. Planning shares the existing cached CPU Nemotron worker, RAM checks,2active jobs,64record history, storage reservations, cancellation/revocation/recovery fences and shutdown drain. No second expert or GPU allocation. A real queued fixture preserved original null input, an exact-result save dependency and independent17*19 calculation. Submit44.636ms; total197.971seconds; maximum concurrent graph read16.973ms. Concurrent voice/foreground performance was not benchmarked. Separate Qwen routing probes selected plan in21.181seconds, a valid existing-plan read in5.691seconds and casual reply in0.471seconds; no tools dispatched. One planning case is not general reliability. Models/defaults unchanged, no downloads or GUI restart. Automatic planning and plan execution remain disabled; the reasoner can choose the plan tool. See BACKGROUND_TASK_PLANNING.md and background_planning67.json.',
+         'The harness exposes code_assist operation plan through the existing CPU expert queue. Foreground '
+         'captures the exact original request; optional goal up to700characters is only a subordinate focus. Idle '
+         'requires its own explicit goal and records origin self_directed_goal. Capture includes configured action '
+         'names and up to12 enabled skill summaries, with a truncation flag. Source/request and exact model JSON '
+         'retain hashes; parsing inputs from request text preserves JSON types and key order across graph '
+         'serialization/restart. Output is grammar constrained and structurally validated, but coverage, factual '
+         'correctness and completion remain unverified. Completed jobs have kind planning,status '
+         'reviewed,adoptable false,tests_run false,steps_executed false. Plans never execute tools, install code, '
+         'authorize actions or mark agenda work complete. read_self code_jobs and code_assist inspect expose a '
+         'short task_plan frame when it fits; task_plan_complete refers only to frame completeness, not the '
+         'captured source or task. Larger records remain paged. Source changes or malformed output fail '
+         'validation. Planning shares the existing cached CPU Nemotron worker, RAM checks,2active jobs,64record '
+         'history, storage reservations, cancellation/revocation/recovery fences and shutdown drain. No second '
+         'expert or GPU allocation.',
          'background expert task planning asynchronous queue original request self directed goal iteration67',
-         [('pandora/expert_planning.py','def capture_plan_source'),('pandora/code_assist_service.py','def submit'),
-          ('pandora/background_coder.py','def plan'),('tests/test_expert_planning.py','def test_queue_plan_inspect_and_no_execution'),
-          ('scripts/evaluate_background_planning.py','def main'),('docs/BACKGROUND_TASK_PLANNING.md','# Background task planning'),
-          ('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 67')]),
+         [('pandora/expert_planning.py', 'def capture_plan_source'), ('pandora/code_assist_service.py', 'def submit'), ('pandora/background_coder.py', 'def plan')]),
         ('task-requirement-evidence', 'Proposed task requirements and matched action evidence',
-         'Iteration66 adds an experimental host-side RequirementEvidence layer and diagnostic model extraction. At introduction it was diagnostic only. Iteration67 exposes proposals through asynchronous code_assist plan; evidence reconciliation is still not automatically enabled, and neither mechanism executes plans. Up to6 proposed steps bind exact original-request quotes, bounded parameter predicates and earlier result dependencies. Quotes do not establish permission or complete understanding. Proposals always retain coverage_verified=false and authorizes_execution=false. Host reconciliation matches actual data-only skill outputs by resolved parameters, exact draft copies by source Activity/hash/title, exports by intended draft/hash, and complete inspections by target/coverage. Wrong inputs/sources, partial or failed results and duplicated evidence remain pending; JSON types and object order are distinct. States are action_evidence_matched or pending, never proof of whole-task completion; goal_completion_verified stays false even when every declared predicate matches. Other action types remain unverified. Huihui structured and Huihui/Gemma E2B quote-only trials were unreliable. Cached CPU Nemotron Super produced one correct3step proposal preserving null, exact save dependency and a separate17*19 calculation; independently checked. It took179.915seconds including17.586load,70.683prompt evaluation and91.385generation for240tokens, with about50.38GB minimum free RAM. This supports background-planning investigation, not a live-model switch or general reliability claim. Replayed actual compute/save receipts matched only the first2 predicates; the wrong later rerun left the independent calculation pending. No remaining calculation was executed by the replay. No downloads, default change or GUI restart. See TASK_REQUIREMENT_EVIDENCE.md and comparison66.json. Iteration67 integrates proposals with the asynchronous expert queue. Iteration68 exposes explicit selected-receipt comparison through code_assist compare, without automatic dispatch or verified whole-task completion. See background-task-planning and plan-receipt-comparison for current behavior.',
+         'A proposed plan associates steps with request details, expected parameters and earlier outputs. Compare '
+         'it with saved evidence from the current task. Wrong inputs, incomplete results and unrelated records '
+         'cannot close a step. Matched evidence does not grant permission or establish that the whole request is '
+         'complete.',
          'task requirements plan evidence predicate pending independent work background expert Nemotron iteration66',
-         [('pandora/task_requirements.py','class RequirementEvidence'),('pandora/agent_runtime.py','def stream_requirements'),
-          ('scripts/evaluate_task_requirements.py','def fixture_contract_checks'),('scripts/probe_clients.py','class BackgroundRequirementsProbe'),
-          ('tests/test_task_requirements.py','def test_real_skill_and_draft'),
-          ('docs/TASK_REQUIREMENT_EVIDENCE.md','# Task requirement evidence'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 66')]),
+         [('pandora/task_requirements.py', 'class RequirementEvidence'), ('pandora/agent_runtime.py', 'def stream_requirements')]),
         ('completion-routing-evaluation', 'Completed actions and unfinished user requirements',
-         'A completed skill execution and exact draft copy are not proof that every user requirement is complete. Iteration64 saved the correct topic draft, then reran with changed input and misreported the saved content. Iteration65 replayed actual receipts across8 completion cases without dispatching tools. Named completion labels fixed the original rerun but lost additional requested work; remaining-request summaries and native function choices sometimes invented exports. Compact context and request-last ordering did not solve the problem. The already-cached baseline Qwen improved one export case but still missed independent work, so the default remains Huihui and no downloads occurred. Experimental production routing changes were reverted; all8 final prompts match the frozen baseline. The tested copied_skill_outputs helper joins verified source, skill/revision, draft identity and title, but descriptive progress never grants permission or establishes entire-task completion. Do not claim that a task ledger or reliable multi-step completion exists from this experiment. A proposed next improvement is bounded requested-step tracking before execution, reconciled with actual receipts while retaining original user intent, permissions and cancellation. Until implemented and verified, distinguish completed artifacts from remaining requirements and avoid unsupported completion claims. See COMPLETION_ROUTING_EVALUATION.md and comparison65.json for exact scores and limitations.',
+         'A successful tool call proves only the operation it performed. Reconcile each requested result with its '
+         'own observation before claiming completion. If a draft was saved but its requested export is still '
+         'missing, the export remains pending.',
          'completed task unfinished requirements progress ledger rerun premature reply workflow planning iteration65',
-         [('pandora/conversation_router.py','def copied_skill_outputs'),('scripts/evaluate_completed_draft_routing.py','def fixtures'),
-          ('tests/test_skill_output_routing.py','def test_completed_copy_identity'),
-          ('docs/COMPLETION_ROUTING_EVALUATION.md','# Completion routing evaluation'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 65')]),
+         [('pandora/conversation_router.py', 'def copied_skill_outputs')]),
         ('skill-input-sources', 'Original user JSON inputs for saved skills',
-         'Foreground run_skill supports input OR input_ref, never both. The argument catalog can expose up to4 literal JSON objects from the current user request, with short content-derived references and key hints. Select a reference only when that whole object already matches the intended skill input. The host resolves it from the original turn before execution, preserves null/boolean/string/number types and insertion order, stores the actual input in the Activity plan and the full source SHA-256 in its result. JSON remains context.input data and cannot replace host state or grant permissions. No model argument rewriting is needed. Previous messages, assistant text and tool observations are excluded. Stale or unknown references fail before an Activity is created. The parser rejects duplicate keys, nonfinite numbers, integers outside exact JavaScript range, oversize/deep objects and array roots; it never extracts child objects from rejected containers. Decimal numbers retain normal floating-point limitations; original lexical whitespace or number spelling is not preserved. Literal input remains supported for transformation tasks. Idle has no user-turn resolver and must use input; unresolved references fail. This feature prevents copying errors only when the model chooses the correct source and skill. It does not prove the computation or user intent correct. Iteration64 actual cached Qwen selected the reference and saved the correct topic draft, then unnecessarily reran with changed literal input and misdescribed the saved result. This is a full-workflow failure despite correct reference copying. Identical resolved reference/literal calls now share the duplicate-call budget; changed inputs remain distinct. Broad routing stayed36/40. Do not claim general speedup or reliable multi-step completion. See SKILL_INPUT_SOURCES.md and iteration64 measurements.',
+         'Foreground run_skill supports input OR input_ref, never both. The argument catalog can expose up to4 '
+         'literal JSON objects from the current user request, with short content-derived references and key hints. '
+         'Select a reference only when that whole object already matches the intended skill input. The host '
+         'resolves it from the original turn before execution, preserves null/boolean/string/number types and '
+         'insertion order, stores the actual input in the Activity plan and the full source SHA-256 in its result. '
+         'JSON remains context.input data and cannot replace host state or grant permissions. No model argument '
+         'rewriting is needed. Previous messages, assistant text and tool observations are excluded. Stale or '
+         'unknown references fail before an Activity is created. The parser rejects duplicate keys, nonfinite '
+         'numbers, integers outside exact JavaScript range, oversize/deep objects and array roots; it never '
+         'extracts child objects from rejected containers. Decimal numbers retain normal floating-point '
+         'limitations; original lexical whitespace or number spelling is not preserved. Literal input remains '
+         'supported for transformation tasks. Idle has no user-turn resolver and must use input; unresolved '
+         'references fail. This feature prevents copying errors only when the model chooses the correct source and '
+         'skill. It does not prove the computation or user intent correct.',
          'skill input source JSON null type fidelity reference current user data iteration64',
-         [('pandora/skill_input_sources.py','def input_sources'),('pandora/conversation_actions.py','input_source = None'),
-          ('pandora/conversation_grammar.py',"catalog.get('input_sources'"),('tests/test_skill_input_sources.py','def test_actual_dispatch'),
-          ('docs/SKILL_INPUT_SOURCES.md','# User JSON input references'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 64')]),
+         [('pandora/skill_input_sources.py', 'def input_sources'), ('pandora/conversation_actions.py', 'input_source = None'), ('pandora/conversation_grammar.py', "catalog.get('input_sources'")]),
         ('skill-output-drafts', 'Exact skill output drafts and workflow dependencies',
-         'write_draft accepts title with either text OR from_skill_result and source_sha256; revises is optional only for an intended parent revision. from_skill_result names an observed completed run_skill Activity, not a skill ID. The trusted host copies its exact nonempty code_text up to6000characters, verifies the observed SHA-256, and stores the source/hash in the new draft. It accepts only data-only completed results with matching skill/revision identity and no resolved actions/results. Missing, changed, malformed or action-bearing sources fail; no skill reruns, model rewriting, arbitrary paths or publication occur. Draft discovery/export retains source lineage and exact bytes, even if the original Activity is later removed; a new copy requires its source to remain available. The pin proves which text was copied, not computational correctness or faithful original user inputs. Foreground argument catalogs expose independently verified observed/user-named output IDs and restrict revision targets to observed/named drafts. Idle catalogs also expose at most3eligible outputs from8recent activities, preserving bounded self-directed draft revisions. The same prepare_draft backend handles chat and idle. Routing now describes compute-before-save dependencies and recognizes already copied results; all actions remain model-selected and validated. Literal JSON input types/order/duplicates must survive argument generation, with the transformation performed by the skill. Iteration63 actual-model fixtures exposed invented premature drafts, altered CSV and changed null input. Exact-copy workflows improved CSV and arithmetic; retained reports distinguish input fidelity, skill output correctness, exact copying and duplicate drafts. Read SKILL_OUTPUT_DRAFTS.md and the improvement log for final measurements and limitations.',
+         'write_draft accepts title with either text OR from_skill_result and source_sha256; revises is optional '
+         'only for an intended parent revision. from_skill_result names an observed completed run_skill Activity, '
+         'not a skill ID. The trusted host copies its exact nonempty code_text up to6000characters, verifies the '
+         'observed SHA-256, and stores the source/hash in the new draft. It accepts only data-only completed '
+         'results with matching skill/revision identity and no resolved actions/results. Missing, changed, '
+         'malformed or action-bearing sources fail; no skill reruns, model rewriting, arbitrary paths or '
+         'publication occur. Draft discovery/export retains source lineage and exact bytes, even if the original '
+         'Activity is later removed; a new copy requires its source to remain available. The pin proves which text '
+         'was copied, not computational correctness or faithful original user inputs. Foreground argument catalogs '
+         'expose independently verified observed/user-named output IDs and restrict revision targets to '
+         'observed/named drafts. Idle catalogs also expose at most3eligible outputs from8recent activities, '
+         'preserving bounded self-directed draft revisions. The same prepare_draft backend handles chat and idle. '
+         'Routing now describes compute-before-save dependencies and recognizes already copied results; all '
+         'actions remain model-selected and validated. Literal JSON input types/order/duplicates must survive '
+         'argument generation, with the transformation performed by the skill.',
          'skill output draft exact copy source fingerprint sha256 creator CSV JSON workflow input null dependency iteration63',
-         [('pandora/skill_output_drafts.py','def prepare_draft'),('pandora/tool_grounding.py','def argument_catalog'),('pandora/conversation_router.py','def skill_dependency_note'),('pandora/idle_runtime.py',"context['skill_output_sources']"),('tests/test_skill_output_drafts.py','def test_real_foreground'),('tests/test_idle_runtime.py','def test_idle_copies_exact'),('scripts/evaluate_creator_skill_workflow.py','def main'),('docs/SKILL_OUTPUT_DRAFTS.md','# Exact skill output drafts'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 63')]),
+         [('pandora/skill_output_drafts.py', 'def prepare_draft'), ('pandora/tool_grounding.py', 'def argument_catalog'), ('pandora/conversation_router.py', 'def skill_dependency_note'), ('pandora/idle_runtime.py', "context['skill_output_sources']")]),
         ('tool-guide-routing-coverage', 'Completed and partial tool-guide routing',
-         'The foreground selector receives a short current-turn note naming only host-confirmed complete tool guides. Each receipt must match the known tools namespace, exact id, offset0, visible complete source, completed status and no follow-up/page remainder. Failed, clipped, partial, mismatched and prose-only claims cannot create the note. It is decision evidence, not an executed tool, permission, automatic reply or removal of available actions. Later user turns and tool-argument inference do not receive this note. The original user request and detailed observations remain available. Partial or clipped documentation has separate routing guidance: it does not complete a requested full-guide inspection; use the real next_read/next_offset without inventing missing information. This addresses wasted inference before the existing duplicate-execution guard. Actual cached-Huihui comparison on seven post-guide routing cases improved the repeated consultation from another read to reply, preserved a requested calculator action and image-queue inspection, and continued a partial guide after its coverage guidance was corrected. The full candidate matched6/7 preferred-or-allowed choices; a two-guide request still stopped after its first guide. A failed read may legitimately receive a limitation reply; that selector-only case does not verify final wording. No tool was executed by the routing comparison and cold/warm replay times are not a latency benchmark. See TOOL_GUIDE_ROUTING.md, the retained reports and iteration62 log for normal-controller consultation timing and remaining limits. Complete observed documentation does not imply completed execution, inspected target records or general reasoning correctness.',
+         'The foreground selector receives a short current-turn note naming only host-confirmed complete tool '
+         'guides. Each receipt must match the known tools namespace, exact id, offset0, visible complete source, '
+         'completed status and no follow-up/page remainder. Failed, clipped, partial, mismatched and prose-only '
+         'claims cannot create the note. It is decision evidence, not an executed tool, permission, automatic '
+         'reply or removal of available actions. Later user turns and tool-argument inference do not receive this '
+         'note. The original user request and detailed observations remain available. Partial or clipped '
+         'documentation has separate routing guidance: it does not complete a requested full-guide inspection; use '
+         'the real next_read/next_offset without inventing missing information.',
          'tool guide documentation routing complete partial clipped duplicate read inference latency iteration62',
-         [('pandora/conversation_router.py','def completed_guide_note'),('pandora/conversation_router.py','PARTIAL OR CLIPPED'),('tests/test_completed_guide_routing.py','def test_note_is_current_turn_only'),('scripts/evaluate_completed_read_routing.py','def fixtures'),('docs/TOOL_GUIDE_ROUTING.md','# Tool-guide routing'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 62')]),
+         [('pandora/conversation_router.py', 'def completed_guide_note'), ('pandora/conversation_router.py', 'PARTIAL OR CLIPPED')]),
         ('skill-discovery-tests', 'Saved test evidence in skill discovery',
-         'read_self section=skills now includes saved_tests for listed skills and exact current-source reads. Authorship provenance remains separate: assistant_generated_unverified describes the source author, not absence of saved tests. passed_current_source and failed_current_source report validated saved-case counts with an exact definition fingerprint and current revision match. other_source_or_revision describes historical tests; rejected_candidate_only describes an unsaved proposed edit, never installed behavior. unknown means no matching test in the bounded window or evidence could not be validated; it does not mean zero lifetime tests. Each lookup inspects at most16 recent matching activity candidates, prefers the latest matching installed source, and exposes candidate_window_has_more/history_complete=false. It uses the same original-case/fingerprint validation as read_skill, without rerunning code, scanning expert jobs, changing the skill or granting permissions. Follow saved_tests.read to inspect the original test Activity. Passing recorded examples is not proof of general correctness. Inventory pagination remains bounded; the extra sentinel row is not inspected. Exact source pages retain their existing pager. Use observed coverage to choose new useful tests or work, not repeat already completed testing simply because authorship is AI-generated. See SKILL_DISCOVERY_TESTS.md and iteration61 evidence.',
+         'read_self section=skills now includes saved_tests for listed skills and exact current-source reads. '
+         'Authorship provenance remains separate: assistant_generated_unverified describes the source author, not '
+         'absence of saved tests. passed_current_source and failed_current_source report validated saved-case '
+         'counts with an exact definition fingerprint and current revision match. other_source_or_revision '
+         'describes historical tests; rejected_candidate_only describes an unsaved proposed edit, never installed '
+         'behavior. unknown means no matching test in the bounded window or evidence could not be validated; it '
+         'does not mean zero lifetime tests. Each lookup inspects at most16 recent matching activity candidates, '
+         'prefers the latest matching installed source, and exposes '
+         'candidate_window_has_more/history_complete=false. It uses the same original-case/fingerprint validation '
+         'as read_skill, without rerunning code, scanning expert jobs, changing the skill or granting permissions. '
+         'Follow saved_tests.read to inspect the original test Activity. Passing recorded examples is not proof of '
+         'general correctness. Inventory pagination remains bounded; the extra sentinel row is not inspected. '
+         'Exact source pages retain their existing pager. Use observed coverage to choose new useful tests or '
+         'work, not repeat already completed testing simply because authorship is AI-generated.',
          'skill discovery inventory verification saved_tests tested untested source revision provenance unknown tests iteration61',
-         [('pandora/skill_inspection.py','def saved_skill_tests'),('pandora/skill_inspection.py','def skill_test_summary'),('pandora/self_inspection.py',"row['saved_tests']"),('tests/test_skill_discovery_evidence.py','def test_inventory_reports'),('docs/SKILL_DISCOVERY_TESTS.md','# Saved tests in skill discovery'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 61')]),
+         [('pandora/skill_inspection.py', 'def saved_skill_tests'), ('pandora/skill_inspection.py', 'def skill_test_summary'), ('pandora/self_inspection.py', "row['saved_tests']")]),
         ('state-snapshot-coverage', 'Complete character-state reads and honest partial coverage',
-         'Use read_self with section=state,id=state and no query to read the current assistant-character state snapshot without scanning GUI controls. Known fields such as state.mood or state.affinity remain exact reads; omitting id preserves state/control discovery. State results identify subject=assistant_character. The snapshot comes from the supplied runtime state, without guessed defaults or mutation, and retains the bounded source pager/hash if large. A valid fully visible partial row page now supplies inspection.next_read with the same query/limit and exact next offset; clipped or inconsistent rows cannot create that descriptor. record_values_complete=false and truncated_record_ids distinguish excerpted values from row names/IDs. Partial/excerpted observations require follow-up but do not authorize it. If a conversation stops on a partial state read, a fixed host report includes only verified visible scalar state rows and the coverage limit, preventing invented unseen mood/energy values. A later complete read clears the guard. Other incomplete inspections get a reply coverage notice. This does not force an action, remove independent tasks, write state, or grant host/network access. The same read-only backend is available to idle tools. Iteration60 actual cached Huihui selected the snapshot itself in one call and reported focused mood, energy0.8 and affinity0.7. Two fresh disposable sessions with one resident client took32.70s cold and6.47s warm; the warm reply correctly used changed mood bright, energy0.35 and affinity0.45. These are scoped state-query trials, not universal chat speed or autonomous competency claims. An earlier partial-read trial invented unavailable values despite a warning; the retained fixed partial-state report eliminated that free-form guess. See the log and completion60.json for failures, exact measurements and checks.',
+         'Use read_self with section=state,id=state and no query to read the current assistant-character state '
+         'snapshot without scanning GUI controls. Known fields such as state.mood or state.affinity remain exact '
+         'reads; omitting id preserves state/control discovery. State results identify '
+         'subject=assistant_character. The snapshot comes from the supplied runtime state, without guessed '
+         'defaults or mutation, and retains the bounded source pager/hash if large. A valid fully visible partial '
+         'row page now supplies inspection.next_read with the same query/limit and exact next offset; clipped or '
+         'inconsistent rows cannot create that descriptor. record_values_complete=false and truncated_record_ids '
+         'distinguish excerpted values from row names/IDs. Partial/excerpted observations require follow-up but do '
+         'not authorize it. If a conversation stops on a partial state read, a fixed host report includes only '
+         'verified visible scalar state rows and the coverage limit, preventing invented unseen mood/energy '
+         'values. A later complete read clears the guard. Other incomplete inspections get a reply coverage '
+         'notice. This does not force an action, remove independent tasks, write state, or grant host/network '
+         'access. The same read-only backend is available to idle tools.',
          'state mood affinity snapshot read inspect partial coverage pagination next_read numeric values controls iteration60',
-         [('pandora/self_inspection.py','The exact state snapshot uses id=state'),('pandora/tool_outcomes.py','def partial_state_report'),('pandora/tool_outcomes.py',"result['record_values_complete']"),('pandora/conversation_controller.py','notice = inspection_reply_notice'),('tests/test_state_snapshot_inspection.py','def test_full_snapshot'),('scripts/evaluate_state_inspection.py','def main'),('docs/STATE_INSPECTION.md','# Reading character state'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 60')]),
+         [('pandora/self_inspection.py', 'The exact state snapshot uses id=state'), ('pandora/tool_outcomes.py', 'def partial_state_report'), ('pandora/tool_outcomes.py', "result['record_values_complete']"), ('pandora/conversation_controller.py', 'notice = inspection_reply_notice')]),
         ('inspection-reply-continuation', 'Inspection answers after verified actions and cached-model comparisons',
-         'Verified operation results must not hide information retrieved by a later nonterminal inspection. The conversation controller keeps the bounded verified-result ledger but clears its terminal-answer override after such a read. with_verified_prefix prepends the ledger only when actual reply text begins; a returned tool choice emits nothing, replies remain streamed, and closing the wrapper closes its underlying generator. A later verified terminal operation refreshes the ledger and clears the separate prefix. This fixes repair/draft completion text replacing a subsequent state answer; it does not change tools, permissions, model routing or call budgets. Model wording can still repeat the prefix, and partial inspections still require attention to next_offset. Iteration59 actual cached-Qwen/Kuzu diagnostic used a prescribed three-tool plan to isolate reporting: repair status, exact draft save, then exact state.affinity read. The final reply retained both verified outcomes and value0.5 in26.07s. This was not autonomous tool selection or a latency comparison; its wording was repetitive and used an ambiguous pronoun. Original cached Qwen scored5/6 versus Huihui1/6 on fixed continuation choices but22/30 versus Huihui27/30 on broader routing, so the Huihui default was retained. Remaining-task summary experiments scored2/6 and structured-summary3/6 and were not deployed. Evidence is in iteration59 reports and docs/CONVERSATION_TOOLS.md. Normal source/configuration mirrors remain separate from optional detailed modification logging, which stays off.',
+         'Verified operation results must not hide information retrieved by a later nonterminal inspection. The '
+         'conversation controller keeps the bounded verified-result ledger but clears its terminal-answer override '
+         'after such a read. with_verified_prefix prepends the ledger only when actual reply text begins; a '
+         'returned tool choice emits nothing, replies remain streamed, and closing the wrapper closes its '
+         'underlying generator. A later verified terminal operation refreshes the ledger and clears the separate '
+         'prefix. This fixes repair/draft completion text replacing a subsequent state answer; it does not change '
+         'tools, permissions, model routing or call budgets. Model wording can still repeat the prefix, and '
+         'partial inspections still require attention to next_offset.',
          'inspection answer reply state mood affinity verified ledger prefix continuation cached model comparison iteration59',
-         [('pandora/conversation_controller.py','def with_verified_prefix'),('pandora/conversation_controller.py','A later inspection needs its own answer'),('tests/test_verified_reply_prefix.py','def test_prefix_is_once'),('tests/test_repair_status.py','def test_controller_refreshes'),('scripts/evaluate_repair_status.py','prescribed diagnostic tool plan'),('docs/CONVERSATION_TOOLS.md','A bounded ledger'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 59')]),
+         [('pandora/conversation_controller.py', 'def with_verified_prefix'), ('pandora/conversation_controller.py', 'A later inspection needs its own answer')]),
         ('routing-followthrough-evidence', 'Current-turn progress, draft completion and reproducible routing checks',
-         'A verified draft_saved receipt completes only its local memory save; it no longer marks that save as needing another follow-up. Missing evidence, errors and incomplete observations still need follow-up. File export and other requested actions remain separate. Following a trusted repair observation in the current user turn, routing appends at most three plain-language verified reports while retaining original detailed receipts and request. These reports do not grant permissions or choose actions. Historical test reports retain current-revision mismatch warnings. New user turns do not inherit old progress as completion. The short repair selector still applies only when the latest current-turn observation is a repair result, not broadly after drafts. Iteration58 fixed-input cached-Qwen replays changed an erroneous repeated repair status to the remaining write_draft action twice with the plain report. A real temporary-graph workflow saved the exact draft and reported both results in46.78seconds, but still selected a redundant final status that the budget blocked; no overall speedup or general completion reliability is established. Experimental compact and consolidated/structured continuation prompts were not promoted: the structured version passed save/reply/export/negated-export but incorrectly skipped independent image and mood tasks, even after a clearer draft rule. Replay captures contain only deliberately generated disposable test conversations, not live user chat or enabled ongoing logging. Actual context, source hashes, selected calls, failed cases and timings persist under user_data/improvement. Continued multi-step reliability work must include independent requested actions, not merely early stopping.',
+         'A verified draft_saved receipt completes only its local memory save; it no longer marks that save as '
+         'needing another follow-up. Missing evidence, errors and incomplete observations still need follow-up. '
+         'File export and other requested actions remain separate. Following a trusted repair observation in the '
+         'current user turn, routing appends at most three plain-language verified reports while retaining '
+         'original detailed receipts and request. These reports do not grant permissions or choose actions. '
+         'Historical test reports retain current-revision mismatch warnings. New user turns do not inherit old '
+         'progress as completion. The short repair selector still applies only when the latest current-turn '
+         'observation is a repair result, not broadly after drafts.',
          'routing follow through completion draft save export progress receipt reproducible replay current revision iteration58',
-         [('pandora/conversation_router.py','def routing_progress_note'),('pandora/conversation_router.py','def draft_followup_instruction'),('pandora/conversation_tools.py','settled_observations ='),('scripts/replay_repair_routing.py','def main'),('scripts/evaluate_repair_completion.py','def main'),('tests/test_routing_receipts.py','def test_progress_reports'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 58')]),
+         [('pandora/conversation_router.py', 'def routing_progress_note'), ('pandora/conversation_router.py', 'def draft_followup_instruction'), ('pandora/conversation_tools.py', 'settled_observations =')]),
         ('repair-progress-reports', 'Compact repair status and verified multi-action reports',
-         'repair_skill status,id returns a small complete progress/test/save observation without offsets, source bodies or inference. The direct reader does not reserve storage; normal conversational Activity logging still uses the graph budget. inspect,id,offset? and read_self repairs retain detailed evidence. Historical completion is separate from whether that saved revision still matches the enabled current head. A pending repair is unfinished work but a complete status observation; another same-turn poll does not advance the worker. Fixed repair summaries no longer mark such observations as needing foreground follow-up. Errors, incomplete detail pages and unavailable evidence still retain their follow-up signals. After a real repair observation in the current user turn, a shorter selector prompt retains enabled tool names, observed IDs and the original request, then chooses any independent remaining task or reply. It does not force a particular action, grant permissions, use keyword routing or carry an old turn status into a new request. Other latest observations retain the general selector. A bounded three-result verified report ledger preserves independent outcomes and refreshes the same repair record, avoiding stale pending reports and last-result-only summaries. Actual cached Qwen status readback improved from40.36s in iteration55 to17.19s in one iteration56 trial; queue acknowledgement remained47.13s and repair99.26s. All3 original and3 independent temporary repair cases passed. A two-part status-plus-draft case exposed skipped work; a shorter follow-up prompt enabled both actions, and the ledger reported both. Later broader context-carry experimentation selected an unrelated action and was reverted; ongoing multi-step reliability and latency limitations remain. See the iteration56 reports for exact failures and final measurements; one successful fixture does not prove general competence.',
+         'repair_skill status,id returns a small complete progress/test/save observation without offsets, source '
+         'bodies or inference. The direct reader does not reserve storage; normal conversational Activity logging '
+         'still uses the graph budget. inspect,id,offset? and read_self repairs retain detailed evidence. '
+         'Historical completion is separate from whether that saved revision still matches the enabled current '
+         'head. A pending repair is unfinished work but a complete status observation; another same-turn poll does '
+         'not advance the worker. Fixed repair summaries no longer mark such observations as needing foreground '
+         'follow-up. Errors, incomplete detail pages and unavailable evidence still retain their follow-up '
+         'signals. After a real repair observation in the current user turn, a shorter selector prompt retains '
+         'enabled tool names, observed IDs and the original request, then chooses any independent remaining task '
+         'or reply. It does not force a particular action, grant permissions, use keyword routing or carry an old '
+         'turn status into a new request. Other latest observations retain the general selector. A bounded '
+         'three-result verified report ledger preserves independent outcomes and refreshes the same repair record, '
+         'avoiding stale pending reports and last-result-only summaries.',
          'repair status latency compact pending completed progress report ledger independent tasks draft multi step routing iteration56',
-         [('pandora/repair_worker.py','def submit_repair'),('pandora/skill_repairs.py','def repair_observation'),('pandora/conversation_router.py','def repair_followup_instruction'),('pandora/conversation_router.py','def observed_repair_progress'),('pandora/conversation_tools.py','settled_observations ='),('pandora/tool_outcomes.py','class VerifiedReportLedger'),('tests/test_repair_status.py','def test_controller_refreshes'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 56')]),
+         [('pandora/repair_worker.py', 'def submit_repair'), ('pandora/skill_repairs.py', 'def repair_observation'), ('pandora/conversation_router.py', 'def repair_followup_instruction'), ('pandora/conversation_router.py', 'def observed_repair_progress'), ('pandora/conversation_tools.py', 'settled_observations ='), ('pandora/tool_outcomes.py', 'class VerifiedReportLedger')]),
         ('repair-workflow-backend', 'Background skill repair: original tests and verified saves',
-         'repair_skill request accepts id, revision, goal and from_test for an enabled current JavaScript skill with original saved expectations. The existing single cached CPU coding worker generates one dedicated proposal, tests it in the bounded VM and saves only the exact passing candidate. Ordinary code_assist request remains proposal-only. No extra model or thread is introduced. The durable SkillRepair contract pins source, goal, original suite and accepted request Activity. queued/coding/testing/prepared are pending, not saved; completed requires original test fingerprints and a matching committed immutable revision with source digest and provenance. Prepared evidence says candidate_saved=false and commit_pending=true. Failed tests keep the old source; errors remain failed, never inferred success. Current learning/skill permissions, storage reservation, cancellation and claim/source/proposal checks hold through commit. Cancelling a repair also cancels only its dedicated proposal, not unrelated coding work. User edits cannot be overwritten by a late repair. The accepted request Activity is provenance; background tests do not occupy the foreground Activity slot. Read compact progress with repair_skill status; inspect or read_self repairs returns detailed evidence. Memory panel Repairs shows status and saved revision, with cancel and terminal-record deletion; deleting a record does not remove source/tests. Idle context includes bounded statuses. Optional modification logging observes committed changes but remains user-controlled. Recovery drains the worker; interrupted final-status persistence can reconcile a proven save. Purge/reset clear repair records while protected original/current mirrors remain. Passing the original suite proves only those cases; independent evaluation and model-choice limitations are recorded in the iteration55 log. Inspect actual current source/status rather than treating persona claims or a historical measurement as present completion.',
+         'repair_skill request accepts id, revision, goal and from_test for an enabled current JavaScript skill with original saved expectations. The existing single cached CPU coding worker generates one dedicated proposal, tests it in the bounded VM and saves only the exact passing candidate. Ordinary code_assist request remains proposal-only. No extra model or thread is introduced. The durable SkillRepair contract pins source, goal, original suite and accepted request Activity. queued/coding/testing/prepared are pending, not saved; completed requires original test fingerprints and a matching committed immutable revision with source digest and provenance. Prepared evidence says candidate_saved=false and commit_pending=true. Failed tests keep the old source; errors remain failed, never inferred success. Current learning/skill permissions, storage reservation, cancellation and claim/source/proposal checks hold through commit. Cancelling a repair also cancels only its dedicated proposal, not unrelated coding work. User edits cannot be overwritten by a late repair. The accepted request Activity is provenance; background tests do not occupy the foreground Activity slot. Read compact progress with repair_skill status; inspect or read_self repairs returns detailed evidence. Memory panel Repairs shows status and saved revision, with cancel and terminal-record deletion; deleting a record does not remove source/tests. Idle context includes bounded statuses. Optional modification logging observes committed changes but remains user-controlled. Recovery drains the worker; interrupted final-status persistence can reconcile a proven save. Purge/reset clear repair records while protected original/current mirrors remain. Passing the original suite verifies only the tested cases. Inspect actual current source/status rather than treating persona claims or a historical measurement as present completion.',
          'repair workflow background SkillRepair original tests prepared commit saved cancelled recovery pending iteration54 iteration55',
-         [('pandora/skill_repairs.py','SKILL_REPAIR_SCHEMA'),('pandora/repair_worker.py','class SkillRepairWorkerMixin'),('pandora/code_assist_service.py','def _work'),('pandora/repair_ui.py','class RepairDialog'),('pandora/tool_grounding.py',"if call['action'] == 'repair_skill'"),('pandora/guarded_skill_update.py','before_commit'),('docs/SKILL_REPAIR_WORKFLOW.md','Integrated tool and worker'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 55')]),
+         [('pandora/skill_repairs.py', 'SKILL_REPAIR_SCHEMA'), ('pandora/repair_worker.py', 'class SkillRepairWorkerMixin'), ('pandora/code_assist_service.py', 'def _work'), ('pandora/repair_ui.py', 'class RepairDialog'), ('pandora/tool_grounding.py', "if call['action'] == 'repair_skill'"), ('pandora/guarded_skill_update.py', 'before_commit')]),
         ('skill-repair-status', 'Distinguish rejected code, pending help and completed repairs',
-         'A requested repair is unfinished until an actual saved revision and its test evidence establish the requested result. Reading source, repeating failing tests, printing proposed code and queuing help are different stages. The fixed JavaScript worker reports compile_syntax only from its non-executing syntax preflight; the host exposes SkillCompileError as failure_kind=skill_compile_failed for update_skill/adopt_skill receipts. Runtime throws, missing engines, resources, permissions and stale revisions are not that category. Raw error strings stay data and never create the category. Foreground and idle failures persist a small tool_failure record in the existing failed Activity result, so later inspection/self-assessment can retrieve it without enabling detailed modification logging. For authorized complex repairs or a rejected candidate, code_assist request can obtain a new draft using the known current enabled revision; the host supplies its source. Read ready jobs, then use guarded adoption with preserved expectations when installation is requested. Delegation cannot bypass policy, quotas or revision checks, and never installs automatically. The selector retains the original active user request once after subsequent tool observations, labeled with its original chronology; this chooses no action. Iteration53 actual cached Qwen trials still failed to finish an unguided repair. These mechanisms improve available evidence and documentation, not proof of autonomous coding competence. Check current source and actual activities instead of inferring success from persona prose.',
+         'A requested repair is unfinished until an actual saved revision and its test evidence establish the '
+         'requested result. Reading source, repeating failing tests, printing proposed code and queuing help are '
+         'different stages. The fixed JavaScript worker reports compile_syntax only from its non-executing syntax '
+         'preflight; the host exposes SkillCompileError as failure_kind=skill_compile_failed for '
+         'update_skill/adopt_skill receipts. Runtime throws, missing engines, resources, permissions and stale '
+         'revisions are not that category. Raw error strings stay data and never create the category. Foreground '
+         'and idle failures persist a small tool_failure record in the existing failed Activity result, so later '
+         'inspection/self-assessment can retrieve it without enabling detailed modification logging. For '
+         'authorized complex repairs or a rejected candidate, code_assist request can obtain a new draft using the '
+         'known current enabled revision; the host supplies its source. Read ready jobs, then use guarded adoption '
+         'with preserved expectations when installation is requested. Delegation cannot bypass policy, quotas or '
+         'revision checks, and never installs automatically. The selector retains the original active user request '
+         'once after subsequent tool observations, labeled with its original chronology; this chooses no action.',
          'repair syntax compile failure preflight code assistance request delegation pending completed rejected self improvement iteration53',
-         [('pandora/skill_sandbox_worker.py','def execute'),('pandora/skill_sandbox.py','class SkillCompileError'),('pandora/conversation_controller.py','failure_kind ='),('pandora/reflection.py','def fail'),('pandora/idle_runtime.py','def _fail'),('pandora/conversation_tools.py','def tool_result_message'),('pandora/conversation_router.py','Repair recovery:'),('scripts/evaluate_code_assist_tools.py','natural-repair'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 53')]),
+         [('pandora/skill_sandbox_worker.py', 'def execute'), ('pandora/skill_sandbox.py', 'class SkillCompileError'), ('pandora/conversation_controller.py', 'failure_kind ='), ('pandora/reflection.py', 'def fail'), ('pandora/idle_runtime.py', 'def _fail'), ('pandora/conversation_tools.py', 'def tool_result_message'), ('pandora/conversation_router.py', 'Repair recovery:')]),
         ('creator-topic-normalizer', 'Reviewed creator-topic normalization utility',
-         'A reviewed normalize_creator_topics JavaScript definition is stored in bundled_topic_normalizer.py, with the measured expert report fingerprint and original/independent cases. It takes context.input.topics, defaults missing/null/non-array input to an empty list, keeps strings only, trims, drops empty entries and deduplicates using lowercase keys while retaining first spelling and order. It returns text containing JSON with a topics array and requests no actions. Iteration52 explicitly installed it as live revision1 through the maintenance installer, which refuses to overwrite changed or disabled skills and requires the app stopped. Eight original/boundary cases and three independent cases passed in the real bounded VM. A combined11-case saved suite preserves all reviewed expectations for future automatic regression selection. This is evidence about these examples, not general correctness. The reviewed source file is an original reference; runtime skill revisions remain in the graph and may later change. Discover actual enabled state/current revision through the skill registry before use; a historical installation note is not proof of present availability. Use run_skill with input containing topics, and preserve the saved suites when proposing a later change.',
+         'A reviewed normalize_creator_topics JavaScript definition is stored in bundled_topic_normalizer.py, with '
+         'the measured expert report fingerprint and original/independent cases. It takes context.input.topics, '
+         'defaults missing/null/non-array input to an empty list, keeps strings only, trims, drops empty entries '
+         'and deduplicates using lowercase keys while retaining first spelling and order. It returns text '
+         'containing JSON with a topics array and requests no actions. Check whether the current installation has '
+         'enabled this skill and verify its saved revision before relying on it.',
          'creator topics normalize trim deduplicate lowercase input topics utility reviewed installed skills regression examples iteration52',
-         [('pandora/bundled_topic_normalizer.py','SOURCE_REPORT_SHA256'),('pandora/bundled_topic_normalizer.py','DEFINITION ='),('scripts/install_topic_normalizer_skill.py','def install'),('scripts/install_topic_normalizer_skill.py','def combine'),('scripts/install_reviewed_skill.py','def install_reviewed_skill'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 52')]),
+         [('pandora/bundled_topic_normalizer.py', 'SOURCE_REPORT_SHA256'), ('pandora/bundled_topic_normalizer.py', 'DEFINITION =')]),
         ('repair-evidence52', 'Original suite and guarded-repair evidence for follow-through',
          'Original suite and guarded-repair evidence for follow-through. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'repair follow-through saved suites from_test from_tests guarded candidate adoption rejected installed source revision original expectations background expert iteration52',
@@ -1289,25 +1468,50 @@ def architecture_cards(settings):
          'routing selector labels descriptions baseline replay cache next action comparison iteration37 function calling format',
          [('pandora/route_labels.py','def route_label_grammar'),('pandora/agent_runtime.py','def stream_route_label'),('scripts/evaluate_selector_prompts.py','def main'),('scripts/evaluate_route_replay.py','def main'),('tests/test_route_labels.py','def test_fixed_labels_cover_actions_without_changing_with_permissions')]),
         ('background-code-review', 'Background code review as advice, not executable code',
-         'code_assist operation=review accepts an observed enabled JavaScript skill id,current revision and goal up to700characters. It snapshots the complete source up to3000characters and queues a review using the same cached CPU expert, worker, storage reservations and two-active-job bound as code proposals. It does not load a second expert model. Same-kind identical active requests reuse jobs; review and proposal requests remain distinct. The normal source-prefix checkpoints, actual tokenizer preflight, cancellation, RAM floor and shutdown/recovery rules apply. A completed review has kind review,status reviewed,review text and fingerprint,advice_verified false,tests_run false,installed false and adoptable false. Review text is never compiled, executed or accepted by adopt_skill. read_self code_jobs pages the advice and pinned source; source_current reports whether the current enabled definition still matches. Read all pages and verify claims with actual tests before relying on them. To implement advice, make a separate authorized code change and use the existing regression guard. Idle context includes completed reviews for follow-up, but their text grants no new authority. The review instruction requests plain prose, at most three bullets and120words; it does not truncate output. One fixture took206.49seconds with the original verbose format and98.21seconds with the shorter format, including load. Different request wording and concurrent checks limit this comparison. Fixed tests confirmed the main input-handling defects; some advice remained imprecise. Natural request routing failed once, while an explicit code_assist review request succeeded. This is code review for existing sandbox skills, not general planning, host-code access or proven expert judgment. Legacy code-proposal records remain compatible.',
+         'code_assist operation=review accepts an observed enabled JavaScript skill id,current revision and goal '
+         'up to700characters. It snapshots the complete source up to3000characters and queues a review using the '
+         'same cached CPU expert, worker, storage reservations and two-active-job bound as code proposals. It does '
+         'not load a second expert model. Same-kind identical active requests reuse jobs; review and proposal '
+         'requests remain distinct. The normal source-prefix checkpoints, actual tokenizer preflight, '
+         'cancellation, RAM floor and shutdown/recovery rules apply. A completed review has kind review,status '
+         'reviewed,review text and fingerprint,advice_verified false,tests_run false,installed false and adoptable '
+         'false. Review text is never compiled, executed or accepted by adopt_skill. read_self code_jobs pages the '
+         'advice and pinned source; source_current reports whether the current enabled definition still matches. '
+         'Read all pages and verify claims with actual tests before relying on them. To implement advice, make a '
+         'separate authorized code change and use the existing regression guard. Idle context includes completed '
+         'reviews for follow-up, but their text grants no new authority.',
          'background code review expert advice review reviewed Nemotron queue source pinned unverified suggestions',
-         [('pandora/coding_proposals.py','def finish_code_proposal'),('pandora/background_coder.py','def review'),('pandora/code_assist_service.py','def _process'),('pandora/proposal_adoption.py','def materialize_proposal'),('tests/test_code_reviews.py','def test_review_is_durable_unverified_advice_not_compiled_or_adoptable')]),
+         [('pandora/coding_proposals.py', 'def finish_code_proposal'), ('pandora/background_coder.py', 'def review'), ('pandora/code_assist_service.py', 'def _process'), ('pandora/proposal_adoption.py', 'def materialize_proposal')]),
         ('proposal-order-and-reply-evidence', 'Verified proposal order and remaining explanation limits',
          'Verified proposal order and remaining explanation limits. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'proposal adoption compile tests installation order explanation limits concise reply footer draft catalog grounding iteration35',
          [('pandora/tool_manual.py','tests_run_by'),('tests/test_proposal_adoption.py','def test_documented_execution_order'),('pandora/conversation_controller.py','catalog = catalog if selected'),('tests/test_conversation_router.py','def test_write_draft_receives_catalog'),('scripts/evaluate_reply_focus.py','FOCUS =')]),
         ('creator-draft-revisions', 'Revise creator drafts without losing their originals',
-         'write_draft accepts optional revises containing an observed completed draft id, alongside complete title/text. Read the original first. Each call saves a new standalone Activity draft; it never overwrites the parent. The host captures revises_sha256 from the actual parent text. Missing/private/incomplete parents are rejected, and model-supplied hashes or extra paths are not parameters. read_self drafts returns these links in search and exact records. The Drafts library Previous version button opens one parent, including a parent outside the current search; missing or changed content reports unavailable. Branches are allowed, so no single latest revision is implied. A later deleted parent leaves its link/hash but not a hidden retained text copy. Exports stay independent exact .txt files; lineage stays in the graph. next_offset is pagination, not revision tracking. Foreground, idle, saved primitives, observed-id grammar and typed save reports share this behavior. Iteration33 actual cached Qwen read a sample introduction and saved the requested linked revision in36.11seconds cold, preserving the original and creating no file. An earlier read-only consultation had falsely called next_offset version tracking; that advice was not used as evidence. Supplied examples establish this workflow, not general editorial quality or reliable planning.',
+         'write_draft accepts optional revises containing an observed completed draft id, alongside complete '
+         'title/text. Read the original first. Each call saves a new standalone Activity draft; it never '
+         'overwrites the parent. The host captures revises_sha256 from the actual parent text. '
+         'Missing/private/incomplete parents are rejected, and model-supplied hashes or extra paths are not '
+         'parameters. read_self drafts returns these links in search and exact records. The Drafts library '
+         'Previous version button opens one parent, including a parent outside the current search; missing or '
+         'changed content reports unavailable. Branches are allowed, so no single latest revision is implied. A '
+         'later deleted parent leaves its link/hash but not a hidden retained text copy. Exports stay independent '
+         'exact .txt files; lineage stays in the graph. next_offset is pagination, not revision tracking. '
+         'Foreground, idle, saved primitives, observed-id grammar and typed save reports share this behavior.',
          'creator draft revision versions parent lineage edit introduction preserve original previous version',
-         [('pandora/drafts.py','def draft_revision_metadata'),('pandora/drafts_ui.py','def show_previous'),('pandora/tool_manual.py',"if action == 'write_draft'"),('tests/test_draft_revisions.py','def test_real_conversation_revision'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 33')]),
+         [('pandora/drafts.py', 'def draft_revision_metadata'), ('pandora/drafts_ui.py', 'def show_previous'), ('pandora/tool_manual.py', "if action == 'write_draft'")]),
         ('planning-review-evidence', 'Measured planning review limits',
          'Measured planning review limits. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'planning review compact prompt baseline zero steering Nemotron Super action selection limitations iteration32',
          [('scripts/evaluate_planning_review.py','def review_messages'),('pandora/tool_manual.py','CONTRACTS'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 32')]),
         ('coding-prefix-reuse', 'Reuse unchanged coding prompt prefixes',
-         'Background coding requests put complete unchanged skill name, description and source in one user message, then the varying goal in a separate user message. CPU Super restores recurrent state at message boundaries; reordering JSON fields alone did not help. Source/goal text stays data and is preserved completely. Changed source invalidates that shared prefix. A message-budget check rejects any omission before inference, followed by actual token preflight. Record hashing, goal/source fingerprints, output limits, cancellation and test-before-adoption remain unchanged. In one paired resident trial, the separate-message request reused196tokens instead of10 and processed59instead of238; prompt evaluation fell from21.13to6.84seconds, total request from51.06to35.12seconds. The cold request still took76.57seconds including15.83load. All six diagnostic programs across three layouts passed the same nine original/held-out VM cases; none was installed live. This narrow repeated-source measurement is not a general latency or correctness guarantee. Server-reported reused-prefix/processed-prompt counts are omitted when unavailable, never guessed. Prefix reuse does not make CPU Super suitable for live chat or constitute semantic memory. Read the iteration32 report for the separate planning-review limits.',
+         'Background coding requests put complete unchanged skill name, description and source in one user '
+         'message, then the varying goal in a separate user message. CPU Super restores recurrent state at message '
+         'boundaries; reordering JSON fields alone did not help. Source/goal text stays data and is preserved '
+         'completely. Changed source invalidates that shared prefix. A message-budget check rejects any omission '
+         'before inference, followed by actual token preflight. Record hashing, goal/source fingerprints, output '
+         'limits, cancellation and test-before-adoption remain unchanged.',
          'background coding prefix reuse prompt cache CPU latency processed tokens unchanged source',
-         [('pandora/coding_proposals.py','def proposal_prompt'),('pandora/background_coder.py','def _messages'),('pandora/conversation.py',"('cache_n','agent_reused_prefix_tokens')"),('scripts/evaluate_coder_prefix.py','def main'),('tests/test_background_coder.py','def test_source_and_goal_are_complete')]),
+         [('pandora/coding_proposals.py', 'def proposal_prompt'), ('pandora/background_coder.py', 'def _messages'), ('pandora/conversation.py', "('cache_n','agent_reused_prefix_tokens')")]),
         ('idle-architecture-reference', 'Retain architecture lookup hints when full context cannot fit',
          'Idle planning keeps its existing16000-character protocol-plus-context threshold. If full self_architecture cards would exceed it, the host first tries a compact source/card-id/title reference with content_omitted:true and a read_self architecture lookup hint. It contains no claimed full implementation content. If even this reference cannot fit, optional architecture is omitted as before. Stored cards, source context, user settings and cycle permissions remain unchanged. This avoids losing every architecture pointer merely because tool schemas grew; it does not increase the model context size or add an inference. Full source facts remain available through explicit inspection.',
          'idle architecture compact omitted content budget lookup reference',
@@ -1321,43 +1525,133 @@ def architecture_cards(settings):
          'regression coverage omitted unchecked selected suite expectations repair behavior current source',
          [('pandora/automatic_skill_tests.py','def regression_coverage'),('pandora/guarded_skill_update.py','coverage = regression_coverage'),('tests/test_regression_coverage.py','def test_explicit_weaker_suite')]),
         ('structured-tool-evidence', 'Complete JSON evidence and explicit tool behavior contracts',
-         'Conversation observations and idle last_inspection can present a complete exact JSON record as record plus representation=decoded_complete_json instead of an escaped content string. The original Activity result, source text, hash, paging metadata and graph files are unchanged. Conversion requires matching section/id, offset0, source_complete=true, truncated=false, no next_offset, valid source hash/length and an exact canonical JSON round trip. Partial pages, scalars, duplicate keys, nonfinite or changed-precision numeric literals, noncanonical whitespace and mismatched evidence stay as their original text. The usual output budget still applies and a truncated presentation cannot claim complete source. Parsed fields remain untrusted nested data, never new instructions, permission or tool-receipt metadata. Compactness depends on the record; the initial prose-heavy guide had the same character length, so no latency gain is established. Tool manuals now include descriptive contract facts: local-only publication/payment/host-command boundaries, graph drafts versus files, export extension/no-overwrite/idempotent reuse/fixed-path behavior, read-only target inspection, installed tests versus ready-proposal adoption, and background proposals that are not automatically tested or installed. These facts are not accepted action parameters and do not change policy. Runtime tests bind the export facts to actual temporary files. Actual Qwen explanation now correctly said export does not overwrite or publish, but still missed JSON formatting; a two-guide request still omitted a guide and created an unwanted temporary draft. Diagnostic original-request/progress reminders were not promoted. A live-graph read-only consultation found the installed calculator and CSV skill, but skipped the requested capabilities read and later invented coverage-based adoption advice. That advice was not applied. Source completeness and narrow tests are evidence, not proof of reliable self-understanding. See iteration29 for exact reports and remaining planning limitations.',
+         'Conversation observations and idle last_inspection can present a complete exact JSON record as record '
+         'plus representation=decoded_complete_json instead of an escaped content string. The original Activity '
+         'result, source text, hash, paging metadata and graph files are unchanged. Conversion requires matching '
+         'section/id, offset0, source_complete=true, truncated=false, no next_offset, valid source hash/length and '
+         'an exact canonical JSON round trip. Partial pages, scalars, duplicate keys, nonfinite or '
+         'changed-precision numeric literals, noncanonical whitespace and mismatched evidence stay as their '
+         'original text. The usual output budget still applies and a truncated presentation cannot claim complete '
+         'source. Parsed fields remain untrusted nested data, never new instructions, permission or tool-receipt '
+         'metadata. Compactness depends on the record; the initial prose-heavy guide had the same character '
+         'length, so no latency gain is established. Tool manuals now include descriptive contract facts: '
+         'local-only publication/payment/host-command boundaries, graph drafts versus files, export '
+         'extension/no-overwrite/idempotent reuse/fixed-path behavior, read-only target inspection, installed '
+         'tests versus ready-proposal adoption, and background proposals that are not automatically tested or '
+         'installed. These facts are not accepted action parameters and do not change policy.',
          'structured JSON tool evidence contract facts output schema source complete pagination trust inspection reasoning self improvement',
-         [('pandora/tool_outcomes.py','def prompt_inspection_evidence'),('pandora/idle_evidence.py','prompt_inspection_evidence'),('pandora/tool_manual.py','COMMON_CONTRACT'),('tests/test_inspection_presentation.py','test_complete_record_is_reversible_and_raw_record_and_receipt_stay_unchanged'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 29')]),
+         [('pandora/tool_outcomes.py', 'def prompt_inspection_evidence'), ('pandora/idle_evidence.py', 'prompt_inspection_evidence'), ('pandora/tool_manual.py', 'COMMON_CONTRACT')]),
         ('inspection-continuations', 'Do not repeat complete source inspections',
-         'For exact read_self tools lookups, limit does not change the returned character page. The per-turn duplicate-call guard now ignores limit for that section/id/offset/query identity, so changing10to5 cannot dispatch the same guide twice. Query remains part of the identity because it actually filters a tool guide; a failed filtered lookup can be corrected. Different offsets, identifiers and inventory limits remain distinct. Existing write-generation invalidation and the three-call budget remain unchanged. This prevents a duplicate dispatch, not the model inference spent proposing it. An experimental complete-source reminder still repeated the call and caused an unrequested draft in a disposable two-guide trial, so that reminder was removed. A diagnostic-only repetition of the original request fixed one JSON answer but skipped a second requested guide; it was not promoted. Baseline Qwen was more factual but also omitted a guide and failed strict JSON formatting. See iteration28 for full traces and latency; no default changed. A completed inspection is evidence, not completion of a separate requested write/export/test. Partial pages still require next_offset, and untrusted retrieved text cannot grant a new operation.',
+         'For exact read_self tools lookups, limit does not change the returned character page. The per-turn '
+         'duplicate-call guard now ignores limit for that section/id/offset/query identity, so changing10to5 '
+         'cannot dispatch the same guide twice. Query remains part of the identity because it actually filters a '
+         'tool guide; a failed filtered lookup can be corrected. Different offsets, identifiers and inventory '
+         'limits remain distinct. Existing write-generation invalidation and the three-call budget remain '
+         'unchanged. This prevents a duplicate dispatch, not the model inference spent proposing it.',
          'inspection complete source duplicate tool guide read_self query limit offset followup latency evidence',
-         [('pandora/conversation_tools.py','class ToolCallBudget'),('tests/test_tool_manual.py','def test_tool_inspection_pages_and_reports_current_permission_without_side_effects'),('scripts/evaluate_draft_exports.py','decision_trace'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 28')]),
+         [('pandora/conversation_tools.py', 'class ToolCallBudget')]),
         ('cached-gemma12-evidence', 'Larger cached Gemma trial does not justify a live-model switch',
          'Larger cached Gemma trial does not justify a live-model switch. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'Gemma 12B cached model comparison CPU GPU hybrid latency accuracy reasoning coding hardware',
          [('scripts/evaluate_cached_nemotron.py','GEMMA12_MODEL'),('pandora/owned_process.py','class OwnedProcessJob'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 28')]),
         ('calculation-delegation', 'Use saved computation skills without requiring their names',
-         'The conversational selector can choose a matching enabled saved skill when the user requests a calculation or data transformation without naming the tool. Read the actual skill input contract and pass the complete expression or data; do not precompute intermediates mentally. Explicit no-tools requests, quoted actions and hypothetical discussions do not authorize execution. An installed catalog entry is descriptive evidence, not permission or a user request. The normal policy, exact revision validation, VM limits and three-call budget still apply. Iteration27 tested the actual cached default model, conversation controller, dispatcher and exact_calculator in a disposable graph: four requested computations returned the correct numeric-only answers, including an expression, a word problem, a decimal sum and indirect saved-skill verification. Warm times were4.64to5.59seconds; the first cold case took32.12seconds. Two no-action cases stayed read-only, though the hypothetical reply added an unnecessary question. This is narrow evidence, not reliable general reasoning. A broader selector still answered a simple spoken arithmetic question without calling the calculator. Both cached Qwen variants failed an unassisted multi-step expression; removing weak baseline steering did not fix it. The calculator verifies the supplied expression, not the model\'s translation of arbitrary prose. Models, settings and default remain unchanged; no download occurred. Local creation cannot perform an external upload, social post, email, account operation or payment, and should never be substituted for those requests. See the iteration27 reports for rejected prompt candidates and remaining explanation/format failures.',
+         'Inspect the installed skill registry for a suitable operation, then confirm its input contract and '
+         'current revision. Supply the actual requested values. Check the returned result and report any errors. '
+         'The presence of a calculator example does not mean it has been enabled.',
          'calculator arithmetic decimal fraction automatic tool selection computation word problem accuracy format model limitations',
-         [('pandora/conversation_router.py','def route_instruction'),('pandora/tool_manual.py',"'run_skill':"),('scripts/evaluate_calculator_conversation.py','CASES ='),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 27')]),
+         [('pandora/conversation_router.py', 'def route_instruction'), ('pandora/tool_manual.py', "'run_skill':")]),
         ('creator-draft-library', 'Saved creator drafts, retrieval and local text exports',
-         'write_draft stores complete generated text in a completed Activity result, not an automatic filesystem file. read_self drafts searches bounded pages of completed standalone text/image-prompt drafts by title and body; follow next_offset even after an empty filtered page. Complete short draft text is included in search results when it fits the evidence budget, saving an inference round trip. Otherwise use an exact draft id to page the full JSON record. Inspection receipts distinguish title_index_only, text_search_results and text_record; complete_text_ids identifies the actual full-text records delivered. Private journals and historical nested checkpoints are excluded. New executed public workflow drafts have completed child records in this library; see workflow-draft-persistence. The Memory panel Drafts button opens a nonmodal searchable plain-text viewer with Copy, Export .txt and Open folder. User-requested exports use only user_data/draft_exports/<activity_id>.txt, preserve exact UTF-8 text, reserve storage, reject paths/reparse points and refuse to overwrite edited files. Equal existing exports are reused. Failed partial writes are removed when possible and remaining bytes charged conservatively. Conversation-memory cleanup and full memory reset remove owned exports; image cleanup removes image-prompt exports only. Isolated graphs without an explicit owner never inherit production file IO. The graph remains authoritative, and exported/generated text remains unverified; no publication, wallet transaction or code execution occurs. Recovery closes the memory-bound dialog before replacing the graph. Tool argument construction intentionally omits persona output rules; write_draft now receives a bounded host-supplied creator fact record without personal address data or added tool authority. export_draft now accepts only an existing32hex standalone draft id; conversation, idle and saved skills share the same fixed-path export. A bounded verified draft catalog supplies exact native grammar IDs; dispatch rechecks the graph. Cancellation is checked again after storage reservation before file creation. Export errors end the conversation tool chain with the actual reason instead of authorizing a substitute draft or overwrite. Save/export acknowledgements come from host receipts, not an extra wording inference. The next idle assessment receives draft_saved/draft_exported/draft_export_reused outcomes; the idle planner sees bounded draft titles and IDs as data, never permission or full source. An uncommitted primitive or old nested checkpoint is not an exportable library source; a committed public workflow child is. See iterations25and26 for actual-model limitations and validation.',
+         'write_draft stores complete generated text in a completed Activity result, not an automatic filesystem '
+         'file. read_self drafts searches bounded pages of completed standalone text/image-prompt drafts by title '
+         'and body; follow next_offset even after an empty filtered page. Complete short draft text is included in '
+         'search results when it fits the evidence budget, saving an inference round trip. Otherwise use an exact '
+         'draft id to page the full JSON record. Inspection receipts distinguish title_index_only, '
+         'text_search_results and text_record; complete_text_ids identifies the actual full-text records '
+         'delivered. Private journals and historical nested checkpoints are excluded. New executed public workflow '
+         'drafts have completed child records in this library; see workflow-draft-persistence. The Memory panel '
+         'Drafts button opens a nonmodal searchable plain-text viewer with Copy, Export .txt and Open folder. '
+         'User-requested exports use only user_data/draft_exports/<activity_id>.txt, preserve exact UTF-8 text, '
+         'reserve storage, reject paths/reparse points and refuse to overwrite edited files. Equal existing '
+         'exports are reused. Failed partial writes are removed when possible and remaining bytes charged '
+         'conservatively. Conversation-memory cleanup and full memory reset remove owned exports; image cleanup '
+         'removes image-prompt exports only. Isolated graphs without an explicit owner never inherit production '
+         'file IO. The graph remains authoritative, and exported/generated text remains unverified; no '
+         'publication, wallet transaction or code execution occurs. Recovery closes the memory-bound dialog before '
+         'replacing the graph. Tool argument construction intentionally omits persona output rules; write_draft '
+         'now receives a bounded host-supplied creator fact record without personal address data or added tool '
+         'authority. export_draft now accepts only an existing32hex standalone draft id; conversation, idle and '
+         'saved skills share the same fixed-path export. A bounded verified draft catalog supplies exact native '
+         'grammar IDs; dispatch rechecks the graph. Cancellation is checked again after storage reservation before '
+         'file creation. Export errors end the conversation tool chain with the actual reason instead of '
+         'authorizing a substitute draft or overwrite. Save/export acknowledgements come from host receipts, not '
+         'an extra wording inference. The next idle assessment receives '
+         'draft_saved/draft_exported/draft_export_reused outcomes; the idle planner sees bounded draft titles and '
+         'IDs as data, never permission or full source. An uncommitted primitive or old nested checkpoint is not '
+         'an exportable library source; a committed public workflow child is.',
          'draft library creator content text file export copy preview search retrieve profile introduction source quote',
-         [('pandora/drafts.py','def export_draft'),('pandora/drafts_ui.py','class DraftsDialog'),('pandora/self_inspection.py',"if section == 'drafts'"),('pandora/conversation_router.py','host_observed_creator_facts'),('pandora/data_cleanup.py','def purge_conversations'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 26')]),
+         [('pandora/drafts.py', 'def export_draft'), ('pandora/drafts_ui.py', 'class DraftsDialog'), ('pandora/self_inspection.py', "if section == 'drafts'"), ('pandora/conversation_router.py', 'host_observed_creator_facts'), ('pandora/data_cleanup.py', 'def purge_conversations')]),
         ('operation-failure-learning', 'Inspecting rejected requests and operation evidence',
-         'read_self activities provides bounded operation-history summaries, including rejected conversation requests before any tool execution. Query searches scanned summaries; follow next_offset even if a filtered page is empty. An exact activity id pages the complete stored plan, result and error as read-only data with internal run_token fields excluded. A protocol rejection is status failed, plan null, conversation_rejection.executed=false and assistant_generated_untrusted_diagnostic provenance. It proves rejection, not a successful task. The next idle assessment receives the latest rejection, its origin and a read_self activities reference; no emotion mutation or action is injected. A later valid assessment supersedes that immediate feedback. After one bounded argument-correction attempt, conversation preserves any earlier verified result and returns a concise invalid-request notice rather than throwing away the turn. Cancelled turns remain silent. Failure evidence uses the existing storage quota and lifetime gates; unavailable storage never becomes a claim of durable logging. Detailed self-modification logging is independent and stays off by default. New skill names cannot be code-job-shaped identifiers or32hex activity IDs; existing legacy records remain readable/editable. These controls improve traceability and prevent namespace confusion, not semantic reasoning accuracy. Test/adopt-only failures do not authorize source/test rewriting. The cached Gemma routing trial remained diagnostic-only because it mishandled hypotheticals, draft targets and reporting; Qwen remains default.',
+         'read_self activities provides bounded operation-history summaries, including rejected conversation '
+         'requests before any tool execution. Query searches scanned summaries; follow next_offset even if a '
+         'filtered page is empty. An exact activity id pages the complete stored plan, result and error as '
+         'read-only data with internal run_token fields excluded. A protocol rejection is status failed, plan '
+         'null, conversation_rejection.executed=false and assistant_generated_untrusted_diagnostic provenance. It '
+         'proves rejection, not a successful task. The next idle assessment receives the latest rejection, its '
+         'origin and a read_self activities reference; no emotion mutation or action is injected. A later valid '
+         'assessment supersedes that immediate feedback. After one bounded argument-correction attempt, '
+         'conversation preserves any earlier verified result and returns a concise invalid-request notice rather '
+         'than throwing away the turn. Cancelled turns remain silent. Failure evidence uses the existing storage '
+         'quota and lifetime gates; unavailable storage never becomes a claim of durable logging. Detailed '
+         'self-modification logging is independent and stays off by default. New skill names cannot be '
+         'code-job-shaped identifiers or32hex activity IDs; existing legacy records remain readable/editable. '
+         'These controls improve traceability and prevent namespace confusion, not semantic reasoning accuracy. '
+         'Test/adopt-only failures do not authorize source/test rewriting.',
          'activities operation history errors rejection self assessment feedback protocol conversation failure tool learning source id namespace',
-         [('pandora/conversation_actions.py','def record_protocol_failure'),('pandora/conversation_controller.py','except ConversationToolError as exc'),('pandora/self_inspection.py',"if section == 'activities'"),('pandora/idle_runtime.py',"'last_plan_rejection'"),('pandora/local_skills.py','cannot name a new skill'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 24')]),
+         [('pandora/conversation_actions.py', 'def record_protocol_failure'), ('pandora/conversation_controller.py', 'except ConversationToolError as exc'), ('pandora/self_inspection.py', "if section == 'activities'"), ('pandora/idle_runtime.py', "'last_plan_rejection'"), ('pandora/local_skills.py', 'cannot name a new skill')]),
         ('background-coding-foundation', 'Background coding tools and tested proposal adoption',
-         'Conversation and idle can call code_assist to request CPU expert help on an enabled current JavaScript skill. A separate operation=create for uninstalled names and captured tests is documented by the new-skill-creation card; the request/review details below concern existing skills. Proposal parameters are operation=request,id,revision,goal; operation=review instead queues unverified advice with status reviewed, not adoptable code. Both kinds share one worker/model; cancel/delete use operation,id. read_self code_jobs lists durable status and pages exact proposal IDs. The separate worker keeps GPU Qwen available. Two active jobs and64retained records are allowed; duplicate active requests reuse a job. Source/metadata and revision fingerprints are pinned; complete source is limited to3000characters, goal700 and compact prompt4000. Ready means syntax checked, not installed or tested. adopt_skill accepts id,expected_revision,proposal_id and optional from_test without retyping source; the earlier update_skill form remains compatible. Adoption preserves metadata, requires saved regression cases, verifies the unchanged enabled source and proposal again before commit, and reports bound test evidence. Failed cases/deleted proposals/stale sources/cancellation never replace the head. Exact current-source passing tests can be selected automatically; no tests means adoption is rejected. Both learning and skill permissions gate requests; permission revocation cancels pending jobs. Every queue write reserves storage and accounts graph growth. Recovery, deletion and shutdown drain the worker before memory closes; old running claims are cancelled after restart. Conversation purge clears prompt-bearing jobs while config baselines survive. The fixed existing69910021216-byte Nemotron Super cache is used offline, with authenticated loopback,12low-priority CPU threads,4096context,512output tokens and no repacking. No download or model-selected command/path is supported. Actual template/tokenizer preflight rejects oversized requests without truncating source. Load requires weight size plus28GiB free RAM; below12GiB the owned process stops. Windows Job Objects enforce child lifetime, not OS security isolation. Weights stay resident between jobs. A prior narrow simultaneous CPU-expert/GPU-Qwen fixture passed6saved and3fresh cases:71.93seconds first proposal including16.13load,about47.5GiB minimum free RAM; Qwen short arithmetic stayed below0.46seconds. This excludes voice/ASR/images and does not establish general coding competence. Consult the iteration log for integration results.',
+         'Conversation and idle can call code_assist to request CPU expert help on an enabled current JavaScript '
+         'skill. A separate operation=create for uninstalled names and captured tests is documented by the '
+         'new-skill-creation card; the request/review details below concern existing skills. Proposal parameters '
+         'are operation=request,id,revision,goal; operation=review instead queues unverified advice with status '
+         'reviewed, not adoptable code. Both kinds share one worker/model; cancel/delete use operation,id. '
+         'read_self code_jobs lists durable status and pages exact proposal IDs. The separate worker keeps GPU '
+         'Qwen available. Two active jobs and64retained records are allowed; duplicate active requests reuse a '
+         'job. Source/metadata and revision fingerprints are pinned; complete source is limited to3000characters, '
+         'goal700 and compact prompt4000. Ready means syntax checked, not installed or tested. adopt_skill accepts '
+         'id,expected_revision,proposal_id and optional from_test without retyping source; the earlier '
+         'update_skill form remains compatible. Adoption preserves metadata, requires saved regression cases, '
+         'verifies the unchanged enabled source and proposal again before commit, and reports bound test evidence. '
+         'Failed cases/deleted proposals/stale sources/cancellation never replace the head. Exact current-source '
+         'passing tests can be selected automatically; no tests means adoption is rejected. Both learning and '
+         'skill permissions gate requests; permission revocation cancels pending jobs. Every queue write reserves '
+         'storage and accounts graph growth. Recovery, deletion and shutdown drain the worker before memory '
+         'closes; old running claims are cancelled after restart. Conversation purge clears prompt-bearing jobs '
+         'while config baselines survive. The fixed existing69910021216-byte Nemotron Super cache is used offline, '
+         'with authenticated loopback,12low-priority CPU threads,4096context,512output tokens and no repacking.',
          'background coding expert proposal queue CodeProposal CPU Nemotron cached concurrent Qwen self improvement code_assist code_jobs adoption adopt_skill',
-         [('pandora/code_assist_service.py','class CodeAssistService'),('pandora/code_assist_controller.py','class CodeAssistControllerMixin'),('pandora/proposal_adoption.py','def materialize_proposal'),('pandora/coding_proposals.py','CODE_PROPOSAL_SCHEMA'),('pandora/background_coder.py','class BackgroundCoder'),('scripts/evaluate_code_assist_tools.py','def main'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 23')]),
+         [('pandora/code_assist_service.py', 'class CodeAssistService'), ('pandora/code_assist_controller.py', 'class CodeAssistControllerMixin'), ('pandora/proposal_adoption.py', 'def materialize_proposal'), ('pandora/coding_proposals.py', 'CODE_PROPOSAL_SCHEMA'), ('pandora/background_coder.py', 'class BackgroundCoder')]),
         ('grounded-proposal-adoption', 'Adopting exact saved drafts with unchanged tests',
-         'Use adopt_skill with id=installed skill id, expected_revision=current head, proposal_id=ready code- identifier, and optional from_test=observed test activity id. This tests the saved proposed source before installing it, without generating or copying source. test_skill tests an installed revision, not the queued draft. Failed candidate cases preserve the old head. Successful adoption is recorded as adopt_skill and its passing suite remains available to future regression checks and read_self skill_tests. Code-job inspection reports source_current for ready jobs; false means the pinned source no longer matches and adoption must not proceed. It does not establish whether a historical draft was previously installed. Current enabled heads, proposal fingerprints, unchanged tests and permissions are rechecked at commit. Conversation and idle grammar pair exact proposal/skill/revision and same-skill test IDs from a bounded host catalog. This snapshot helps generation; it grants no authority and does not replace live validation. Idle context lists current queue status and all available inspection sections without copying generated code. The model chooses its action, and wait remains valid. Narrow cached-model trials now demonstrate model-selected adoption and6saved plus3fresh test passes for a disposable skill; they do not establish reliable general coding. Consult iteration23 for remaining intent failures and idle evidence.',
+         'Use adopt_skill with id=installed skill id, expected_revision=current head, proposal_id=ready code- '
+         'identifier, and optional from_test=observed test activity id. This tests the saved proposed source '
+         'before installing it, without generating or copying source. test_skill tests an installed revision, not '
+         'the queued draft. Failed candidate cases preserve the old head. Successful adoption is recorded as '
+         'adopt_skill and its passing suite remains available to future regression checks and read_self '
+         'skill_tests. Code-job inspection reports source_current for ready jobs; false means the pinned source no '
+         'longer matches and adoption must not proceed. It does not establish whether a historical draft was '
+         'previously installed. Current enabled heads, proposal fingerprints, unchanged tests and permissions are '
+         'rechecked at commit. Conversation and idle grammar pair exact proposal/skill/revision and same-skill '
+         'test IDs from a bounded host catalog. This snapshot helps generation; it grants no authority and does '
+         'not replace live validation. Idle context lists current queue status and all available inspection '
+         'sections without copying generated code. The model chooses its action, and wait remains valid.',
          'adopt_skill code proposal test before install source_current idle grounding saved regressions exact IDs revision self improvement',
-         [('pandora/reflection_grammar.py','def grounded_idle_grammar'),('pandora/tool_grounding.py','def adoptable_proposals'),('pandora/coding_proposals.py','def code_job_observation'),('pandora/idle_runtime.py','def start'),('scripts/evaluate_adoption_cases.py','def main'),('scripts/evaluate_idle_adoption.py','def main'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 23')]),
-        ('native-gpu-placement', 'Full native GPU offloading and measured speed improvement',
+         [('pandora/reflection_grammar.py', 'def grounded_idle_grammar'), ('pandora/tool_grounding.py', 'def adoptable_proposals'), ('pandora/coding_proposals.py', 'def code_job_observation'), ('pandora/idle_runtime.py', 'def start')]),
+        ('native-gpu-placement', 'Native GPU placement',
          'Current native configuration: ' + json.dumps(native_config, separators=(',', ':')) + '. '
-         +
-         'The pinned llama.cpp runtime counts the output placement and any retained MTP block in gpu_layers. Huihui has32main blocks and needs33placements for full offload; original Qwen retains an extra MTP block and needs34. The former32control limit left one main block on CPU for Huihui and two for original Qwen. Native validation and GUI now allow0â€“34; counts above a model total clamp to all available placements. The conservative preflight uses actual pinned GGUF block count, selected final blocks, output normalization and output/tied-embedding tensors, plus CUDA/cache allowance. It rejects unknown/incomplete tables and still checks actual dedicated GPU memory before/after loading and during generation. The Studio/image priority handoff,1536MiB reasoning reserve and512MiB minimum headroom remain unchanged. On this GTX1660/16Kcontext, same native model/prompts/threads at32versus33Huihui placements produced byte-identical outputs; warm three-run coding median2.310to1.986seconds,14.0percent lower, decode28.37to32.52tokens/second. Minimum free GPU memory2115MiB. All20selector choices matched prior results, still16/20correct; this is a speed improvement, not a repair of known reasoning/tool-selection errors. Saved current Huihui setting changed32to33; CPU Kokoro stays live voice. Original Qwen at32versus34also gave identical outputs, median3.675to2.780seconds,24.4percent lower, decode27.27to35.58tokens/second,1979MiB minimum free; it remains optional. No model download or model/persona/steering change occurred. These timings cover short local reasoning fixtures, not full speech/image latency.',
+         'Placement depends on the actual model, output tensors and any retained MTP block. '
+         'Check available GPU memory and the runtime report before describing offload. '
+         'The configured number of layers alone cannot verify placement or performance.',
          'GPU CUDA full offload placement speed latency native Huihui Qwen 33 34 memory reserve iteration20',
-         [('pandora/agent_runtime.py','MAX_GPU_LAYERS'),('pandora/agent_runtime.py','def _estimate_gpu_allocation'),('pandora/gui.py','self.agent_gpu_layers.setRange'),('scripts/evaluate_gpu_offload.py','def main'),('tests/test_agent_runtime.py','test_gpu_preflight_counts_output_then_mtp_and_main_blocks_with_overhead'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 20')]),
+         [('pandora/agent_runtime.py', 'MAX_GPU_LAYERS'), ('pandora/agent_runtime.py', 'def _estimate_gpu_allocation'), ('pandora/gui.py', 'self.agent_gpu_layers.setRange')]),
         ('compact-repair-runtime-evidence', 'Compact coding and runtime comparison evidence',
          'Compact coding and runtime comparison evidence. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'compact code repair Qwen Nemotron Super runtime comparison test oracle Unicode accuracy speed output offload',
@@ -1379,9 +1673,10 @@ def architecture_cards(settings):
          'patch benchmark model repair quality token latency Huihui baseline Qwen feedback cases iteration18',
          [('scripts/evaluate_harley_patches.py','def feedback_attempt'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 18')]),
         ('native-appraisal-grammar', 'Native self-assessment generates unique bounded mood fields',
-         'An actual cached-Huihui inspection plan failed because its appraisal repeated confidence and emitted0.7/0.6/0.5, outside the allowed delta range. The fixed native idle-plan grammar now uses a canonical optional sequence of the9known state fields, so each appears at most once. State deltas use bounded fixed-point values from-0.08 through0.08, with up to7fractional digits; empty appraisal remains valid. Other parameter/permission checks still belong to the strict host validator. No model-provided grammar, randomness or new state fields were introduced. The same read-only planner consultation then produced valid JSON, read the actual update_skill manual and completed in56.44seconds. Its suggestion of smaller patches remains a proposal; its15percent performance target was not measured. The diagnostic made a repeated manual read because its initial planner call was outside its call budget; that diagnostic bookkeeping is now fixed. These observations demonstrate this formatting failure was resolved, not general planning reliability or consciousness.',
+         'The native idle-plan grammar accepts each supported state field at most once. Empty appraisal is valid. '
+         'The host separately checks each value, parameters and permissions before acting.',
          'native appraisal grammar duplicate fields delta range confidence idle plan JSON self assessment',
-         [('pandora/reflection_grammar.py','_APPRAISAL_RULES'),('tests/test_reflection_grammar.py','test_appraisal_uses_unique_ordered_numeric_keys_and_bounded_native_deltas'),('scripts/consult_harley.py','planner_output'),('docs/HARLEY_IMPROVEMENT_LOG.md','native planner grammar')]),
+         [('pandora/reflection_grammar.py', '_APPRAISAL_RULES')]),
         ('automatic-regression-guard', 'Existing-skill edits can inherit verified regression tests',
          'Existing skill changes preserve known passing behavior for the current source/revision. Automatic regression selects a saved suite covering all known passing cases or combines compatible saved roots within the existing grouped-suite limits. Conflicting or overlarge evidence fails explicitly before commit; it is never silently discarded. Explicit from_test can include a failed repair contract but may not omit known passing cases. Candidate tests run before installation and retained grouped evidence is reusable on later revisions. A failed candidate preserves the installed revision. A new or previously untested direct save remains unverified. Test results apply only to the recorded cases; JavaScript wrapper tests do not execute Blender/Python effects. Both foreground and idle retain current permissions, cancellation, source fingerprints and atomic expected-revision checks.',
          'automatic regression existing skill omission from_test passed current revision evidence source hash edit test guard',
@@ -1407,13 +1702,22 @@ def architecture_cards(settings):
          'selector routing current latest benchmark baseline Qwen prompt compact alternative calculator accuracy evidence',
          [('scripts/evaluate_selector_prompts.py','def main'),('scripts/evaluate_harley_skill_input.py','def same_expression'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 14')]),
         ('exact-calculation-skill', 'Reviewed exact arithmetic through a saved local skill',
-         'Iteration 13 explicitly installed the Codex-authored exact_calculator revision 1 as maintenance and saved three passing original tests in Activity 1807c76720104a73a76c5febfb5a44d1. Discover the actual current enabled revision in skills before use; this historical installation is not proof of present availability after editing or deletion. run_skill input is {"expression":"(7*13-28)/9"}. The skill returns JSON text with expression, result as a string, exact:true and format decimal or fraction. It parses bounded +,-,*,/,parentheses and unary signs using exact BigInt rational arithmetic, with no eval, file/network/process access or dispatched actions. Nonterminating decimals or more than 18 places remain exact fractions, without implicit rounding. Limits:240characters,128tokens,16parentheses levels,30whole/18fractional literal digits,256intermediate digits. Powers,percent,scientific notation,units and variables are unsupported. A word problem still needs correct translation into an expression; pass the full expression instead of mentally calculating intermediate values. Tests cover arithmetic/format/error cases, not arbitrary edits or general reasoning. Installation does not run at startup and refuses to replace changed/disabled revisions. Use saved original tests with from_test when repairing. Actual Qwen selection remained inconsistent: one trial executed the decimal sum correctly, while indirect verification requests were answered without a tool and incorrectly. Do not call an unexecuted calculation verified.',
+         'If exact_calculator is installed and enabled, inspect its current revision and supported syntax. Supply '
+         'the complete requested arithmetic expression in input.expression. Check the returned result and format. '
+         'Report unsupported syntax or errors rather than treating an example as a saved test result.',
          'calculator exact arithmetic fraction decimal verification numerical computation saved skill bigint',
-         [('pandora/bundled_calculator.py','EXACT_CALCULATOR_CODE'),('scripts/install_exact_calculator.py','def install'),('tests/test_exact_calculator.py','test_operations_against_independent_python_fraction_oracle'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 13')]),
+         [('pandora/bundled_calculator.py', 'EXACT_CALCULATOR_CODE')]),
         ('alternative-local-reasoners', 'Shared tools for local llama.cpp reasoners',
-         'The existing local llama.cpp provider now supports the same separate action-selection, selected-argument and reply phases as the native Qwen client. Host-owned grammars constrain the enabled action shortlist and grounded parameters; the normal dispatcher still owns validation, policy, cancellation and the three-call budget. Tool routing disables thinking for that phase; an explicitly enabled reasoning reply preserves hidden reasoning without displaying it. The server must already advertise the selected locally cached model. The client never downloads or launches models. The server owns residency and GPU settings. Persona and tool semantics can carry across compatible text models; Qwen neuron controls are model-specific and are not automatically mapped to another architecture. A local wire protocol does not establish model quality or authorization for external activity.',
+         'The existing local llama.cpp provider now supports the same separate action-selection, selected-argument '
+         'and reply phases as the native Qwen client. Host-owned grammars constrain the enabled action shortlist '
+         'and grounded parameters; the normal dispatcher still owns validation, policy, cancellation and the '
+         'three-call budget. Tool routing disables thinking for that phase; an explicitly enabled reasoning reply '
+         'preserves hidden reasoning without displaying it. The server must already advertise the selected locally '
+         'cached model. The client never downloads or launches models. The server owns residency and GPU settings. '
+         'Persona and tool semantics can carry across compatible text models; Qwen neuron controls are '
+         'model-specific and are not automatically mapped to another architecture.',
          'llama.cpp alternative reasoner model provider compatible tools routing grammar persona migration',
-         [('pandora/conversation.py','class LlamaCppClient'),('tests/test_llama_cpp_routing.py','class LlamaCppRoutingTests')]),
+         [('pandora/conversation.py', 'class LlamaCppClient')]),
         ('nemotron-nano-evaluation', 'Cached Nemotron Nano comparison and limitations',
          'Cached Nemotron Nano comparison and limitations. Consult installed tool documentation and current verified receipts. Historical operator experiments are not evidence for this agent or device.',
          'Nemotron Nano cached trial benchmark speed accuracy arithmetic coding failure alternative default',
@@ -1461,7 +1765,7 @@ def architecture_cards(settings):
         ('storage-recovery', 'Storage, recovery and external knowledge',
          f"The whole Project Pandora folder has an application budget of {DEFAULT_QUOTA_BYTES:,} bytes (400 decimal GB), including model caches and backups. Background accounting and reservations enforce app-mediated writes; this is not an OS disk quota. Remaining space is supplied as current self-state, not inferred. Restore behavior retains memories while restoring behavior and disabling learned skills; Reset memories is a separate user-confirmed archive/reset. external integration is a narrow read-only local knowledge source, not Harley's writable brain.",
          'disk storage quota capacity space 400 recover recovery restore reset backup external integration external read only',
-         [('pandora/storage_budget.py','DEFAULT_QUOTA_BYTES'),('pandora/recovery.py','class'),('pandora/knowledge_reader.py','class external integrationReader')]),
+         [('pandora/storage_budget.py','DEFAULT_QUOTA_BYTES'),('pandora/recovery.py','class'),('pandora/knowledge_reader.py','class ExternalKnowledgeReader')]),
         ('wardrobe', 'Provided clothing and appearance controls',
          'The local avatar provides '+', '.join(OUTFIT_IDS)+'. Mix approved pieces with <avatar>{"wardrobe":{"top":"storybook","bottom":"modern"}}</avatar>; changes use the offscreen change/return sequence. Recolor exposed slots with <avatar>{"palette":{"outfit":"modern","piece":"top","primary":"#4169e1","secondary":"#ff3366"}}</avatar>; any #RRGGBB value is allowed. Use {"outfit":"modern","piece":"top","reset":true} inside palette to restore originals. Colors change only approved clothing material copies. Keep current appearance when appropriate; no forced variety. Major meshes require separately provided assets.',
          'wardrobe outfit outfits clothing clothes top bottom skirt shorts color colors colour palette appearance dress wear',
@@ -1471,9 +1775,11 @@ def architecture_cards(settings):
          'diarization diarisation diarize speaker speakers identify identity diart sherpa whisperx recognition microphone mic',
          [('pandora/diarization_models.py','class DiartBackend'),('pandora/diarization.py','def align_words'),('pandora/worker.py','speaker_embeddings'),('docs/diarization.rst','Speaker state and limits')]),
         ('reasoner-options', 'Qwen default and optional Gemma vision',
-         'The 2026-11-07 comparison retained Qwen Huihui as the user default after accuracy checks. Cached Gemma 4 E2B Huihui QAT is an optional private CPU8, thinking-off provider with bounded explicit local image input and text output. It was faster, but gave wrong answers to a multi-step ticket/refund problem in both full and short context, and its idle appraisal failed the existing validator. No action executed from that rejected plan. Qwen neuron settings are not applied to Gemma. Actual provider selection comes from current settings; an available model is not proof it is loaded.',
+         'Read the current provider and model selection from settings. Confirm that the model is loaded and '
+         'supports the requested inputs. Qwen neuron settings are not applied to Gemma. Any model can give wrong '
+         'answers, so verify important results with current evidence.',
          'gemma qwen model models reasoner reasoning alternative vision image attach optional default accuracy arithmetic evaluation',
-         [('pandora/gemma_runtime.py','class GemmaAgentClient'),('pandora/vision_messages.py','def local_image_message'),('docs/GEMMA_LOCAL_RUNTIME.md','**Decision:')]),
+         [('pandora/gemma_runtime.py', 'class GemmaAgentClient'), ('pandora/vision_messages.py', 'def local_image_message')]),
         ('configuration-capture', 'Configuration originals and opt-in modification logging',
          'App-managed ConfigArtifact records retain full raw configuration/source text, distinct saved and effective prompts, immutable first-captured baselines and current copies with hashes/provenance. Existing prechange originals are labelled separately. read_self section configuration lists captured IDs and reads their text in bounded pages; it does not open model-supplied paths. Full memory reset preserves these records; stored code is never executed or permission-granting. Detailed modification logging starts OFF each launch and records committed changes only when enabled, with actor and request context. Current configuration mirroring continues while logging is off. The captured source/guide inventory includes VM tools, asset import, visual review, public research, CAD, reusable utilities and creative work guidance. Immutable baselines remain the first observed version; they are not replaced by updated runtime source. The state dashboard displays runtime values, not an AI-inferred report. Detailed configuration is retrieved on demand, not a startup dump.',
          'configuration config settings initialization initialisation original baseline prompt logging capture audit log monitor dashboard reset preservation',
@@ -1487,7 +1793,7 @@ def architecture_cards(settings):
          'conversation conversational tool tools action request intent context selection dispatcher protocol reply natural language prompt',
          [('pandora/conversation_tools.py','class ConversationToolStream'),('pandora/conversation_actions.py','class ConversationActions'),('pandora/conversation_controller.py','class ConversationControllerMixin'),('pandora/conversation_router.py','def route_instruction')]),
         ('protective-preference', 'Visible protective conversational preference',
-         "The default conversational guidance is to look out for the primary user's interests and well-being, briefly flag concrete relevant risks or mistakes, offer practical help, skip generic cautions, and respect explicit directions within the available tools and permissions. The saved editable prompts determine the current wording. This preference does not create hidden authority or justify invented risks, false certainty, possessiveness or overriding the user's choices.",
+         "The default guidance in the visible conversation and reflection prompts is to flag relevant risks briefly, explain uncertainty and respect the user's directions. The saved prompts determine the current wording. These preferences do not grant new permissions.",
          'protect protective protection preference care caring wellbeing well being interests boundaries prompts risk risks caution',
          [('pandora/persona.py','PROTECTIVE_GUIDE'),('pandora/config.py','REFLECTION_PROMPT_INSTRUCTION')]),
     ]
@@ -1533,28 +1839,12 @@ def architecture_cards(settings):
          'registry tools adapter browser playwright geometry STEP STL verification completion checks receipts CAD web Python',
          [('pandora/workspace_registry.py','WORKSPACE_REGISTRY'), ('pandora/project_verification.py','def verify_project'),
           ('docs/TOOL_REGISTRY_AND_VERIFICATION.md','# Tool contracts')]),
-        ('creative-workshop-validation', 'Measured workshop capabilities and model limitations',
-         'The November 22 workshop checks ran real Blender 4.3.2 and CadQuery 2.8.0 inside the Mini VM. '
-         'Blender passed evaluated geometry, export/units and artifact readback checks; these are supplied '
-         'helper examples, not autonomous inventions. Native CAD passed analytic volume, STEP re-import '
-         'and a 520mm panel split into three parts fitting the Centauri Carbon planning envelope. A real '
-         '405740-byte owned image crossed the PC-to-VM binary import bridge with matching hashes and '
-         'unchanged host source. No physical printing, strength, fit or market-demand result is established. '
-         'Kimi-VL read actual render pixels locally and returned structured but fallible critique. Kimi Linear '
-         'loaded but failed the bracket arithmetic case, returning29 instead of89; Qwen3.6 35B passed that '
-         'case but its full creative diagnostic was cancelled after six minutes without a selected tool. '
-         'The first Qwen9B creative run confused help pagination and proposed Blender Python as a JavaScript '
-         'skill; contract/cursor/discovery fixes do not retroactively make that run succeed. Qwen9B remains '
-         'limited: a subsequent diagnostic proposed a prose build plan with a needless confirmation request, '
-         'and the narrow harness stopped that draft action before observing further behavior. The final '
-         'router clarifies runnable files versus prose and existing authorization; success after that wording '
-         'change has not been demonstrated in a further autonomous design run. Qwen9B remains '
-         'the saved fast default. Read the dated status report and exact run receipts before making broader '
-         'capability claims. Actual current model choice remains in configuration.',
+        ('creative-workshop-validation', 'Validating creative work',
+         'Inspect saved artifacts and test the current deliverable. For geometry, verify units, dimensions and '
+         'export readback. Visual critique requires the actual pixels and remains fallible. A successful import or '
+         'render does not establish physical fit, strength or printability.',
          'creative workshop validation evidence capability limits test proof CAD Blender printer Kimi Qwen performance',
-         [('docs/CREATIVE_WORKSHOP_STATUS.md','## Actual execution evidence and remaining uncertainty'),
-          ('scripts/evaluate_creative_workshop.py','DIAGNOSTIC_ACTIONS'),
-          ('scripts/evaluate_kimi_local.py','def main')]),
+         [('pandora/workspace_registry.py', 'geometry_check')]),
         ('creator-mission', 'Creative goals and operating constraints',
          json.dumps(creator_mission(settings), ensure_ascii=False, separators=(',', ':')),
          'creator mission goal objective autonomy reconsider memories experience resources assistant python software',
@@ -1563,11 +1853,26 @@ def architecture_cards(settings):
          'improvement improve assessment evaluate verification test outcome capability needs missing tool manual',
          [('pandora/tool_manual.py', '\nGUIDE ='),('pandora/tool_manual.py','IDLE_GUIDE =')]),
         ('identifier-grounding', 'Observed identifiers and exact lookup scope',
-         'The native read_self argument phase receives a bounded live catalog of skill IDs, names, current revisions/enabled state and image-job IDs/statuses. Skills/tasks exact-ID grammar choices are restricted to identifiers named in the current user request or independently verified from earlier tool observations. Mere membership in the catalog does not ask for that record. Name searches and overviews use query or omit id. Catalog pages are bounded; recent inspected skill IDs are rechecked against Kuzu and prioritized, including when visible tool text was shortened. Catalogs are snapshots, not permissions; execution still rechecks current records and policy. Other read_self sections keep their own semantics. In local diagnostics, the original 12 action/argument cases passed after grounding, then four populated-catalog cases passed for exact skill/job lookup, all-job overview and unknown skill name. The actual dispatcher reported two temporary queued jobs correctly (one running, one queued) in 4.75 seconds warm and 17*19=323 in 0.83 seconds, excluding speech. This does not establish general reasoning correctness: a later needs consultation proposed an unregistered json2csv skill as if it existed. Verify proposals against the registry. No live skill was installed by those diagnostics.',
+         'The native read_self argument phase receives a bounded live catalog of skill IDs, names, current '
+         'revisions/enabled state and image-job IDs/statuses. Skills/tasks exact-ID grammar choices are restricted '
+         'to identifiers named in the current user request or independently verified from earlier tool '
+         'observations. Mere membership in the catalog does not ask for that record. Name searches and overviews '
+         'use query or omit id. Catalog pages are bounded; recent inspected skill IDs are rechecked against Kuzu '
+         'and prioritized, including when visible tool text was shortened. Catalogs are snapshots, not '
+         'permissions; execution still rechecks current records and policy. Other read_self sections keep their '
+         'own semantics.',
          'identifier identifiers grounding catalog discovery revision exact lookup skills tasks queue records invented hallucination',
-         [('pandora/tool_grounding.py','def argument_catalog'),('pandora/conversation_grammar.py','def selected_tool_grammar'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 5')]),
+         [('pandora/tool_grounding.py', 'def argument_catalog'), ('pandora/conversation_grammar.py', 'def selected_tool_grammar')]),
         ('skill-inputs', 'Task data for reusable local skills',
-         'run_skill pins a saved id/revision and accepts optional input for JavaScript skills only. Input must be a finite JSON object of at most 3000 UTF-8 bytes, depth 8 and 512 values. It is passed only as context.input, never merged over host state, identity or permissions. Workflows have fixed steps and reject input. Old runs without input still work. Read the skill description and source before supplying its input shape; test_skill cases should use context:{input:{...}}. The reviewed json2csv starter converts small arrays of scalar-valued records into CSV text with optional column selection. It handles quoting, missing/null cells and Unicode; formula-like strings are prefixed with an apostrophe for spreadsheet use. It returns text, not a saved file, and does not infer sentiment. Authorship is Codex following Harley\'s proposal, recorded as maintenance; it is not autonomous model-written code. Installation is explicit and never replaces an existing revision. Check the actual registry and test receipts for current availability and correctness.',
+         'run_skill pins a saved id/revision and accepts optional input for JavaScript skills only. Input must be '
+         'a finite JSON object of at most 3000 UTF-8 bytes, depth 8 and 512 values. It is passed only as '
+         'context.input, never merged over host state, identity or permissions. Workflows have fixed steps and '
+         'reject input. Old runs without input still work. Read the skill description and source before supplying '
+         'its input shape; test_skill cases should use context:{input:{...}}. The reviewed json2csv starter '
+         'converts small arrays of scalar-valued records into CSV text with optional column selection. It handles '
+         'quoting, missing/null cells and Unicode; formula-like strings are prefixed with an apostrophe for '
+         'spreadsheet use. It returns text, not a saved file, and does not infer sentiment. Verify the actual '
+         'installed revision and test receipts before use.',
          'skill input data records CSV JSON converter json2csv reusable computation parameter context tests',
          [('pandora/local_skills.py','def validate_skill_run'),('pandora/bundled_skills.py','JSON2CSV_CODE'),('pandora/skill_runtime.py','skill_context')]),
         ('skill-outcomes', 'Completed execution, failed tests and unverified saved code',
@@ -1578,38 +1883,68 @@ def architecture_cards(settings):
          'update_skill optionally accepts from_test with an observed original test Activity id or suite_id. For an existing enabled skill this tests the proposed JavaScript or workflow against those unchanged cases before any revision is installed. JavaScript syntax is checked first; tests have the normal bounded VM limits and never dispatch returned actions. Failed cases produce candidate_tests_failed, preserve the old head/history, and retain the proposed definition and case evidence in the update Activity. read_self skill_tests can list or page that Activity; its prospective revision number is not an installed revision. Reuse its suite_id, not the rejected candidate Activity id, for another proposal. Passing cases allow an atomic expected_revision commit of the same tested source, reported skill_saved_tested. Both learning and skill-testing permissions are required, including during evaluation; cancellation, a competing revision or disabled skill prevents promotion. Foreground and idle dispatch share the implementation. When from_test is omitted for an existing revision, the host now selects the largest saved suite that passed for that exact revision/source; only absence of applicable evidence leaves the save unverified. An explicit from_test still selects its repair contract. Terminal save/test reports are rendered from validated host outcomes once the selector chooses reply, preventing free-form pass/fail claims from overriding execution evidence and avoiding another native reply inference. New-turn explanations remain model-generated. Passing supplied regression examples is limited evidence, not proof of general correctness or expert autonomous coding.',
          'candidate proposal guarded test before save from_test edit regression preserve working revision promote failed rejected repair',
          [('pandora/guarded_skill_update.py','def apply_skill_update'),('pandora/local_skills.py','def validate_skill_update'),('pandora/tool_outcomes.py','candidate_tests_failed'),('pandora/self_inspection.py','def test_activity')]),
-        ('guarded-repair-evidence', 'Observed test-before-save trial and model limits',
-         'Iteration 11 used actual cached models, dispatcher, temporary Kuzu and QuickJS. A guided Huihui repair generated invalid syntax, then falsely claimed passing tests in free-form prose despite failures; the failed save preserved revision 1. That report motivated host-rendered terminal status. The ensuing guided baseline-Qwen trial tested its proposal before saving; only case 2 of 3 passed, so no candidate was promoted. It then requested nonexistent revision 2; the host rejected that call and reported failure. Total was 56.15 seconds cold, original expectations unchanged, held-out tests failed. No candidate entered live memory and the default stayed unchanged. Future revision arguments are now rejected before dispatch; failed follow-up calls preserve the prior candidate status in the terminal report. These observations prove protective execution behavior, not expert autonomous coding or successful repair.',
+        ('guarded-repair-evidence', 'Test a repair before saving',
+         'Run the original tests against the proposed repair. A failed candidate should leave the installed source '
+         'unchanged. Verify the current revision and saved outcomes before proposing another edit.',
          'latest guarded repair test before save trial measured candidate failed unchanged revision evidence model limits',
-         [('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 11'),('scripts/evaluate_harley_repair.py','guided_test_before_save'),('pandora/tool_outcomes.py','def verified_skill_report')]),
+         [('pandora/tool_outcomes.py', 'def verified_skill_report')]),
         ('skill-edit-preflight', 'Syntax checks before model-authored skill saves',
-         'Foreground and idle update_skill JavaScript edits first compile the source in the fixed QuickJS helper with the usual memory, CPU and wall limits. Compilation does not execute top-level source or call run. Syntax errors fail before changing the current skill head; the failed Activity keeps diagnostic evidence. Cancellation, current permission and revision checks still govern commit. Workflows use existing structural validation. Syntactically valid code may still be incorrect, missing run, or fail at execution; a successful save remains unverified and needs actual test_skill cases. The low-level registry can still store imported fixtures; the preflight is enforced at the model tool dispatch boundary. Stored test reports retain complete case evidence and hashes. Prompt views omit repeated wrapper hashes while preserving case values, errors and truncation markers, with an exact Activity lookup for the full report. In-process context rebuilding preserves host receipts and observed identifiers; provider-facing messages strip this metadata. A measured cached-default-Qwen retest improved from 20.96 to 16.52 seconds warm, including roughly 0.9 seconds of tests. Cold time was 42.21 seconds. This small workload is not a general latency guarantee.',
+         'Foreground and idle update_skill JavaScript edits first compile the source in the fixed QuickJS helper '
+         'with the usual memory, CPU and wall limits. Compilation does not execute top-level source or call run. '
+         'Syntax errors fail before changing the current skill head; the failed Activity keeps diagnostic '
+         'evidence. Cancellation, current permission and revision checks still govern commit. Workflows use '
+         'existing structural validation. Syntactically valid code may still be incorrect, missing run, or fail at '
+         'execution; a successful save remains unverified and needs actual test_skill cases. The low-level '
+         'registry can still store imported fixtures; the preflight is enforced at the model tool dispatch '
+         'boundary. Stored test reports retain complete case evidence and hashes. Prompt views omit repeated '
+         'wrapper hashes while preserving case values, errors and truncation markers, with an exact Activity '
+         'lookup for the full report. In-process context rebuilding preserves host receipts and observed '
+         'identifiers; provider-facing messages strip this metadata.',
          'syntax compile preflight invalid code skill save revision prompt evidence receipts latency performance',
          [('pandora/skill_sandbox.py','def check_skill_code'),('pandora/conversation_actions.py','apply_skill_update'),('pandora/idle_runtime.py','apply_skill_update'),('pandora/conversation.py','preserve_tool_metadata'),('pandora/tool_outcomes.py','def prompt_test_evidence')]),
         ('inspection-progress', 'Complete source pages and bounded inspection progress',
-         'Foreground read_self/read_skill observations now receive up to 6000 characters. Own inspection already bounds its pages to 5500, so the previous second 2200-character cut no longer silently discards a full page. A larger source can still require multiple pages; use next_offset and never edit unseen source. The selector receives a typed inspection summary: section, exact id, offset/unit, completion or not-found/disabled status, source completeness, next offset and row count where applicable. These fields contain no retrieved instructions. A shortened prompt view is explicitly partial even if the underlying source report was complete. Exact skill/configuration source reads ignore query and limit; equivalent repeated reads are blocked within the three-call turn budget. Write attempts invalidate earlier read generations so fresh inspection after a change is permitted. Other section filters keep their semantics. This reduces wasted reads but does not guarantee every requested inspection is selected or understood.',
+         'Use next_offset when an inspection returns an incomplete source page. Inspect all relevant content '
+         'before editing. A shortened prompt view is partial even if the underlying report was complete. Recheck '
+         'the current revision after writes and avoid repeating complete unchanged reads.',
          'inspection source complete pagination next_offset repeat duplicate read tool progress truncated',
-         [('pandora/tool_outcomes.py','def inspection_outcome'),('pandora/conversation_tools.py','class ToolCallBudget'),('pandora/conversation_controller.py','Own inspection already pages')]),
-        ('latest-skill-evaluation', 'Latest measured repair and needs-consultation limits',
-         'In the iteration 9 temporary-graph repair comparison, cached Huihui Qwen generated invalid JavaScript; syntax preflight rejected its save, preserved revision 1, and subsequent original tests failed. Total time 72.22 seconds including cold loading. Cached baseline Qwen saved revision 2 and reused the unchanged original suite, but case-sensitive deduplication violated the requirement; original and held-out cases failed. Total 78.01 seconds cold. Its reply included a textual tool proposal, not an executed action. Neither candidate was installed live and the default remained unchanged. A separate read-only needs consultation listed live skills and read json2csv completely, then redundantly reread that same source with a changed query and exhausted three inspection calls in 44.15 seconds. It produced no recommendation. These outcomes indicate unresolved planning/coding limits, not reliable expert autonomous coding. Those trials motivated inspection-progress guards and candidate testing. Iteration 10 subsequently added inspection progress and equivalent-read guards. The guarded consultation completed after two actual reads in 49.93 seconds, but still skipped capabilities and called tests missing without inspecting existing receipts. A diagnostic with hidden reasoning enabled only for baseline-Qwen tool arguments took 101.67 seconds and still failed the original and held-out repair tests. Its emitted textual repair proposal was not dispatched. Live chat settings and model defaults remain unchanged. Iteration 11 implements optional test-before-save; consult the guarded-skill-edits card for the current contract. These historical failed-model observations remain valid.',
+         [('pandora/tool_outcomes.py', 'def inspection_outcome'), ('pandora/conversation_tools.py', 'class ToolCallBudget')]),
+        ('latest-skill-evaluation', 'Evaluating skill repairs',
+         'Compare the candidate against the original requirements and examples. Distinguish a syntax rejection '
+         'from a failed test and from an unavailable test runner. An untested edit provides no evidence of '
+         'improvement.',
          'latest current measured coding repair self assessment consultation needs failure limitation progress iteration 9',
-         [('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 9'),('scripts/evaluate_harley_repair.py','def main'),('scripts/consult_harley.py',"'next-work-current'")]),
+         [('pandora/skill_testing.py', 'def test_saved_skill')]),
         ('saved-test-suites', 'Reuse original test cases across skill revisions',
-         'test_skill accepts id, revision and exactly one source: cases, from_test or from_tests. Grouped saved suites use2â€“4 same-skill IDs and produce a reusable combined suite of up to32 unique cases. A from_test reference names a completed test Activity for the same skill; the host resolves its original inputs and expectations without model transcription. Discover suites with read_self section skill_tests and query by skill name, then use the returned activity id or suite_id. An exact skill_tests id is an Activity id, not a skill id. References are bounded, validated for source consistency and cycles, and keep an order-preserving case fingerprint. Missing/deleted or inconsistent evidence fails closed. Target revision is the current enabled skill revision; the suite may have tested an older revision. The selector marks whether old results apply to the current revision. A bounded verified suite catalog guides arguments; execution rechecks the graph and current permissions. Actual default-Qwen retest trials ran three unchanged cases on a host-corrected fixture, passing cold and warm with no code changes by the model. Tests took about 0.9 seconds; full exchanges took 46.62 and 20.96 seconds. This demonstrates test reuse, not autonomous coding. Complete receipts remain in the graph for inspection.',
+         'test_skill accepts id, revision and exactly one source: cases, from_test or from_tests. Grouped saved '
+         'suites use2â€“4 same-skill IDs and produce a reusable combined suite of up to32 unique cases. A '
+         'from_test reference names a completed test Activity for the same skill; the host resolves its original '
+         'inputs and expectations without model transcription. Discover suites with read_self section skill_tests '
+         'and query by skill name, then use the returned activity id or suite_id. An exact skill_tests id is an '
+         'Activity id, not a skill id. References are bounded, validated for source consistency and cycles, and '
+         'keep an order-preserving case fingerprint. Missing/deleted or inconsistent evidence fails closed. Target '
+         'revision is the current enabled skill revision; the suite may have tested an older revision. The '
+         'selector marks whether old results apply to the current revision. A bounded verified suite catalog '
+         'guides arguments; execution rechecks the graph and current permissions.',
          'saved test suite reuse replay retest from_test cases fingerprint immutable expectations revision',
-         [('pandora/skill_testing.py','def resolve_test_cases'),('pandora/tool_grounding.py','def argument_catalog'),('scripts/evaluate_harley_retest.py','def main')]),
-        ('routing-evidence', 'Measured model-selected tool routing: 2026-11-16',
-         'The local action selector chose correctly in 12 diagnostic cases including indirect image requests, follow-ups, negation and hypothetical actions. Warm selection alone took about 0.28â€“0.47 seconds. Argument generation remained imperfect: 10/12 strict cases passed after namespace guidance, with invented job/skill IDs in the other two. Missing-ID responses now distinguish not-found from an empty queue and provide bounded real identifiers. A separate actual-model + actual-dispatcher + temporary-Kuzu conversation trial returned the exact configured Bitcoin address after inspection, inspected an empty test queue, and answered 17*19=323 without tools. Times were 28.03 seconds cold for the mission, 4.02 warm for queue inspection and 0.87 warm for arithmetic, excluding speech. No benchmark image was rendered. Native prefix separation reduced a short warm arithmetic consultation from 8.88 to 0.90 seconds. These small diagnostics are not a guarantee of arbitrary tool correctness. The current model remains Huihui Qwen; no new model download.',
+         [('pandora/skill_testing.py', 'def resolve_test_cases'), ('pandora/tool_grounding.py', 'def argument_catalog')]),
+        ('routing-evidence', 'Evaluating tool routing',
+         'Compare the selected tool and arguments to the request. Separate rejected selections, unavailable tools '
+         'and execution failures. Use only observed results from this installation when reporting performance.',
          'routing route selector conversation tool tools performance latency benchmark inspection actual evidence limitations',
-         [('scripts/evaluate_harley_routing.py','def main'),('scripts/evaluate_harley_conversation.py','def main'),('docs/HARLEY_IMPROVEMENT_LOG.md','Iteration 4')]),
-        ('skill-testing-evidence', 'Observed local skill testing and bounded repair',
-         'test_skill is implemented for pinned enabled skill revisions with real QuickJS execution, exact output comparison and no action dispatch. Receipts persist in Activity and are readable through read_self skill_tests. The latest receipt feeds the next idle assessment. A completed activity may contain failing tests. In the 2026-11-16 topic-normalization coding trial, baseline cached Qwen repaired two of three cases after feedback but failed the non-array case; Huihui produced a JavaScript syntax error. Neither candidate was installed. These observations do not support a claim of reliable autonomous expert coding. Host work also removed an accidental 16000-character idle evidence limit, tightened structured parameter fields and kept the GPU worker resident after output-length exhaustion.',
+         [('pandora/conversation_router.py', 'def ')]),
+        ('skill-testing-evidence', 'Local skill testing and bounded repair',
+         'test_skill is implemented for pinned enabled skill revisions with real QuickJS execution, exact output '
+         'comparison and no action dispatch. Receipts persist in Activity and are readable through read_self '
+         'skill_tests. The latest receipt feeds the next idle assessment. A completed activity may contain failing '
+         'tests.',
          'skill test testing evidence repair coding code evaluate results improvement reliability failure observed',
-         [('pandora/skill_testing.py', 'def test_saved_skill'), ('scripts/evaluate_harley_skill_cycle.py', 'def main'), ('docs/HARLEY_IMPROVEMENT_LOG.md', 'Iteration 3')]),
-        ('improvement-evidence', 'Measured improvement checkpoint: 2026-11-16',
-         'The local tool manual and creator mission are implemented. Native greedy grammar sampling now uses an expanding ranked shortlist. In two cached Huihui Qwen read-plan probes, optimized output exactly matched the old output; warm latency fell from 17.358 to 2.628 seconds and generation rose from 4.60 to 31.89 tokens/second. These are limited benchmark results, not a guarantee for arbitrary requests. Conversational tool selection remains imperfect: both cached Qwen variants skipped requested inspections in diagnostic prompts. Grammar formatting alone did not resolve that semantic problem. Qwen remains the default; model suggestions require verification against actual schemas and results.',
+         [('pandora/skill_testing.py', 'def test_saved_skill')]),
+        ('improvement-evidence', 'Checking a proposed improvement',
+         'Use comparable inputs, local runtime settings and results before and after a change. Preserve the '
+         'original task and compare correctness before speed. A model suggestion is a proposal until current '
+         'checks support it.',
          'improvement verified benchmark evaluation performance latency results progress remaining gaps',
-         [('docs/HARLEY_IMPROVEMENT_LOG.md', 'Iteration 2'), ('scripts/benchmark_grammar_sampling.py', 'def main')]),
+         [('pandora/skill_testing.py', 'def test_saved_skill')]),
     ])
     entries.append(('harness-workbench', 'Work queue, editable workflows and template library',
         'Kanban displays WorkItem tasks, their dependencies and verification criteria, reusable HarnessWorkflow graphs and HarnessRun receipts. '
@@ -1662,6 +1997,7 @@ def architecture_reference(value):
 def relevant_card_ids(query, purpose='chat'):
     text=str(query).casefold()[:4000]
     groups={
+        'decision-loop': r'decision[ _-]loop|problem[ _-]solving|(?:visual|sequence) preview|project experience',
         'visual-interaction': r'visual_interact|interactive.{0,15}(?:game|environment)|\bplay\b|arc[- ]agi|visual trial',
         'creative-workflow-library': r'creative workflow|audit_project|portfolio|skills?.{0,20}(?:count|catalog)|skill library|more.{0,10}skills',
         'continuous-runtime-responsiveness': r'gui.{0,20}(?:freez|respons|lock)|whitespace|route.budget|runtime probe',

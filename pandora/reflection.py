@@ -450,7 +450,7 @@ class ReflectionEngine:
             'read_skill:{"id":"saved skill id","revision":1} (source plus bounded related_evidence; never revise truncated source. Saved tests apply only to their exact revision/source; advice is unverified). '
             'run_skill:{"id":"registered enabled skill","revision":1,"input":{}} (input optional, JS only, 3000 UTF-8 bytes, available as context.input; exact saved revision; steps obey policy/budgets). '
             'test_skill:{"id":"enabled saved skill","revision":1,"from_test":"observed completed test activity id"} reuses exact original cases; OR replace from_test with cases:[{"context":{},"expected":{"text":"expected output"}}] for 1..8 new tests. Returned actions never execute. '
-            'update_agenda:{"text":"complete goal; prefer concise wording around 2000 chars"} (longer goals accepted; empty text resets it); '
+            'update_agenda:{"text":"concise, complete goal"} (empty text resets it); '
             + question_schema +
             'adjust_self:{persona?:{exposed_trait:0..100},voice?:{exposed_slider:0..100},appearance?:{physics:0..100,speed:0.25..2,blend:0.05..2,height:180..720}} (1–6 exposed numeric controls only, preserve identity/brief default/capabilities). '
             'speak:{"text":"1..400 chars"} (local voice, only when Speak enabled); walk:{"x":-2..2,"z":-2..2,"duration":0.25..8}; '
@@ -601,7 +601,13 @@ class ReflectionEngine:
             if activity['plan']['action'] == 'mini_task':
                 from .mini_task import task_outcome
                 outcome = task_outcome(activity['plan'], result)
-                summary = ('VM workspace operation completed; correctness is not yet verified.'
+                summary = ('Previewed the proposed sequence. No steps ran.'
+                           if outcome and outcome['status'] == 'sequence_preview' else
+                           'Inspection received. The observed run failed.'
+                           if outcome and outcome['status'] == 'inspection_completed' else
+                           'VM run in progress. Awaiting verification.'
+                           if outcome and outcome['status'] == 'execution_running' else
+                           'VM workspace operation completed; correctness is not yet verified.'
                            if outcome and outcome['status'] == 'execution_completed'
                            else 'VM workspace operation failed; inspect its recorded receipt.')
             if activity['plan']['action'] in {'update_skill', 'adopt_skill'}:
@@ -675,6 +681,11 @@ class ReflectionEngine:
             # Failure can close a timed-out run; token validation is transactional.
             evidence = {}
             from .skill_sandbox import SkillCompileError
+            from .decision_context import NoEffectError, precondition_receipt
+            if isinstance(error, NoEffectError):
+                failure = precondition_receipt(self.memory.get_activity(identifier) or {}, error)
+                if failure:
+                    evidence['result'] = {'tool_failure': failure}
             if isinstance(error, SkillCompileError):
                 activity = self.memory.get_activity(identifier)
                 if ((activity or {}).get('plan') or {}).get('action') in {'update_skill', 'adopt_skill'}:

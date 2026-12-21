@@ -16,7 +16,7 @@ import sys
 import time
 
 from .cache import CacheMissing, ModelCache, SPECS
-from .config import DATA, SHARED_DATA
+from .config import DATA, SHARED_DATA, STRATA_VISION_TOKEN_DEFAULT
 
 VERSION = 'v0.2.26'
 ENGINE_VERSION = '0.1.74'
@@ -38,8 +38,7 @@ DEFAULT_PROMPT_CACHE_EVERY = 1024
 # RAM budget for parked conversations when prompt reuse is enabled. Reuse is an
 # owner opt-in (AI Agent tab); when off, the engine's own off switches are passed.
 CONVERSATION_CACHE_MIB = 8192
-VISION_MIN_TOKENS = 256
-VISION_MAX_TOKENS = 300
+VISION_MIN_TOKENS = VISION_MAX_TOKENS = STRATA_VISION_TOKEN_DEFAULT
 
 
 def prompt_cache_every(env=None):
@@ -243,6 +242,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
                  gpu=True, threads=8, threads_batch=12, projector=None, alias=MODEL_ID,
                  gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None,
                  vision_gpu_device='cpu', prompt_cache=True,
+                 vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
                  helper_gpu_device='cpu', helper_cache_mib=3072):
     """Prepare an authenticated offline server; caller cleans run_directory."""
     from .alternative_runtime import RuntimeLaunch, RuntimeUnsupported, _local_file
@@ -299,21 +299,21 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         '--prefill', '256', '--max-context', str(context), '--kv', 'int8', '--spec', '2',
         '--ple-io', 'ram', '--pool-workers', str(threads), '--vram-reserve-mib', str(gpu_reserve_mib),
         *prompt_cache_args(prompt_cache, checkpoint_every)]
-    from .strata_vision import build_vision_config
+    from .strata_vision import build_vision_config, vision_reserve_mib
     vision = build_vision_config(executable, derived / 'trunk40.gguf', expected_projector,
         threads_batch=threads_batch, vision_gpu_device=vision_gpu_device,
-        reasoning_gpu_device=selected_gpu, allow_shared=True)
+        reasoning_gpu_device=selected_gpu, allow_shared=True,
+        vision_min_tokens=vision_min_tokens, vision_max_tokens=vision_max_tokens)
+    reader_mib = vision_reserve_mib(vision_max_tokens)
     if plan['helper'] and vision.get('gpu') and vision['env']['CUDA_VISIBLE_DEVICES'].lower() == plan['helper'].lower():
-        from .strata_vision import VISION_GPU_REQUIRED_MIB
         plan = helper_plan(selected_gpu, plan['helper'], helper_cache_mib, derived,
-                           vision_reserve_mib=VISION_GPU_REQUIRED_MIB)
+                           vision_reserve_mib=reader_mib)
     if vision.get('gpu') and vision['env']['CUDA_VISIBLE_DEVICES'].lower() == selected_gpu.lower():
-        from .strata_vision import VISION_GPU_REQUIRED_MIB
         # A fixed reservation is compatible with helper caches. Do not enable
         # elastic caches or allow the helper to turn this into a layer split.
-        args[args.index('--vram-reserve-mib') + 1] = str(gpu_reserve_mib + VISION_GPU_REQUIRED_MIB)
+        args[args.index('--vram-reserve-mib') + 1] = str(gpu_reserve_mib + reader_mib)
         plan['shared_vision'] = True
-        plan['primary_reserve_mib'] = gpu_reserve_mib + VISION_GPU_REQUIRED_MIB
+        plan['primary_reserve_mib'] = gpu_reserve_mib + reader_mib
     if plan['helper']:
         args += ['--expert-cache-device1', str(plan['helper_slots']), '--remote-expert-opt']
     config = {'exe': str(executable), 'cwd': str(executable.parent), 'args': args,
@@ -321,6 +321,8 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         'backend': 'cuda', 'threads': threads, 'parallel': 1,
         'log': str(run_directory / 'engine.log'), 'lib_dirs': [str(executable.parent)],
         'mcp_servers': {}, 'fit_max_tokens': False,
+        # On EOS inside thinking with no answer, Strata closes it and continues once.
+        'reasoning_close_retry': True,
         'env': {'CUDA_VISIBLE_DEVICES': visible, 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID', 'STRATA_ROUTE_TAIL_SKIP': '0'},
         'pandora_gpu_plan': plan,
         # The reader's default minimum of 8 turns a 64x64 input into only

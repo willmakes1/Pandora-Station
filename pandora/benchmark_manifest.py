@@ -26,12 +26,14 @@ PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinki
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
     'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',
+    'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens',
+    'working_memory_details', 'working_memory_conclusions',
     'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_strata_vision_devices',
     'agent_steering_profile', 'agent_steering_l14', 'agent_steering_l13',
     'reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device',
     'speech_models_enabled', 'share_reasoning_voice_gpu', 'live_tts_model', 'tts_model',
     'device', 'image_compute_mode', 'image_model', 'sampling_revision', 'context_budget_revision',
-    'visual_trial_workflow')
+    'visual_trial_workflow', 'visual_citation_chars')
 SETTINGS_KEYS = PROFILE_KEYS + (
     'conversation_tools_enabled', 'autonomous_decisions', 'conversation_max_tool_calls',
     'fast_spoken_replies', 'coding_specialist_enabled', 'coding_specialist_model',
@@ -52,11 +54,20 @@ PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice
     'creator_mission')
 PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
 RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device', 'prompt_cache',
+                       'vision_min_tokens', 'vision_max_tokens',
                        'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib')
+# Both the broader benchmark record and the visual trial identity cover the
+# same decision path. Project-only changes must not alter visual trial identity.
+VISUAL_DECISION_SOURCES = (
+    'problem_solving.py', 'prompt_layout.py', 'visual_decision.py', 'visual_workflow.py', 'visual_interaction.py',
+    'visual_evidence.py', 'visual_experience_adapter.py', 'visual_memory_projection.py', 'visual_changes.py',
+    'visual_memory_commit.py', 'visual_predictions.py', 'visual_prediction_ledger.py',
+    'visual_repetition.py', 'visual_response_schema.py')
 SOURCE_FILES = ('benchmark_manifest.py', 'visual_trials.py', 'visual_trials_controller.py',
     'strata_vision.py', 'strata_vision_server.py', 'strata_gpu_plan.py', 'gpu_resource_leases.py', 'image_runtime.py',
     'system_resources.py', 'native_runtime_diagnostics.py', 'inference_failures.py', 'visual_level_stats.py',
-    'visual_decision.py', 'visual_workflow.py', 'visual_interaction.py', 'visual_evidence.py', 'visual_memory_commit.py', 'structured_json.py', 'schema_correction.py', 'schema_presentation.py', 'vision_messages.py', 'action_sequences.py', 'workspace_sequences.py',
+    *VISUAL_DECISION_SOURCES, 'trial_models.py', 'project_decision.py', 'project_experience.py',
+    'structured_json.py', 'schema_correction.py', 'schema_presentation.py', 'vision_messages.py', 'action_sequences.py', 'workspace_sequences.py',
     'workspace_registry.py', 'mini_task_contract.py', 'conversation.py', 'cached_llama.py',
     'qwen_reasoned_tools.py', 'qwen4_tools.py', 'alternative_runtime.py', 'strata_runtime.py', 'strata_qwen36.py', 'model_runtimes.py', 'strata_tools.py', 'owned_process.py',
     'conversation_grammar.py', 'agent_runtime.py', 'model_context.py',
@@ -413,7 +424,9 @@ def _runtime(context):
                 if engine == 'strata':
                     from .config import DATA, SHARED_DATA
                     from .strata_runtime import (SOURCE_COMMIT, ENGINE_VERSION, ARCHIVE_SHA256, CONVERSATION_CACHE_MIB,
-                                                 prompt_cache_every, PROMPT_CACHE_EVERY_ENV, VISION_MIN_TOKENS, VISION_MAX_TOKENS)
+                                                 prompt_cache_every, PROMPT_CACHE_EVERY_ENV)
+                    from .strata_vision import qwen4_vision_tokens
+                    vision_min, vision_max = qwen4_vision_tokens(settings, options)
                     prompt_cache = _strata_prompt_cache(settings, options)
                     derived = SHARED_DATA / 'models' / 'strata-qwen4-derived'
                     row['runtime_attestation'].update(source_commit=SOURCE_COMMIT,
@@ -433,12 +446,11 @@ def _runtime(context):
                         prompt_cache_every_source=('prompt_cache_off' if not prompt_cache
                                                    else 'startup_environment' if PROMPT_CACHE_EVERY_ENV in os.environ
                                                    else 'pandora_default'),
-                        vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
+                        vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                         seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
             elif model == 'qwen36-35b-a3b-q4' and options.get('runtime_engine') == 'strata':
-                from .strata_runtime import (VERSION as STRATA_VERSION, ENGINE_VERSION, SOURCE_COMMIT,
-                                             VISION_MIN_TOKENS, VISION_MAX_TOKENS)
-                from .strata_qwen36 import runtime_files as q36_runtime_files
+                from .strata_runtime import VERSION as STRATA_VERSION, ENGINE_VERSION, SOURCE_COMMIT
+                from .strata_qwen36 import runtime_files as q36_runtime_files, VISION_MIN_TOKENS, VISION_MAX_TOKENS
                 row.update(implementation='strata', runtime_engine='strata',
                     runtime_version={'status': 'available', 'version': STRATA_VERSION},
                     executable=_file_identity(q36_runtime_files(), hash_small=True),

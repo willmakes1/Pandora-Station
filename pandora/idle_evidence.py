@@ -22,20 +22,47 @@ def eligible_planning_context(memory, context):
     from .work_eligibility import eligibility_context
     from .goal_review import _goal_candidate_context, review_context
     current = eligibility_context(memory)
+    decision = context.get('decision_context')
+    if decision and (context.get('work_eligibility') != current or
+            decision.get('agenda_id') != memory.current_agenda().get('id')):
+        context = dict(context)
+        context.pop('decision_context')
     brief = context.get('project_brief') or {}
     execution = brief.get('code_execution') or {}
-    if execution:
+    review = brief.get('decision_review') or {}
+    pending = context.get('decision_context') or {}
+    if execution or review or pending.get('prior_inspections'):
+        from .inspection_continuity import drop_purposes
         from .work_eligibility import assert_goal_eligible
         try:
             complete = (eligibility_context(memory, limit=None)
                 if current.get('restricted_count', 0) > len(current.get('restricted_work', ())) else current)
-            assert_goal_eligible({'work_item_id': execution.get('task_id')}, complete)
+            task = (execution or review).get('task_id') or pending.get('work_item_id')
+            assert_goal_eligible({'work_item_id': task}, complete)
             read_brief = getattr(memory, 'work_brief', None)
+            saved_brief = None
             if callable(read_brief):
-                saved_brief = read_brief(ident=execution.get('task_id'))
+                saved_brief = read_brief(ident=task)
                 if not saved_brief or saved_brief.get('status') != 'in_progress':
                     raise ValueError('Saved execution context is no longer active work.')
+            if pending.get('prior_inspections') and (
+                    not saved_brief or pending.get('work_item_id') != task or brief.get('task_id') != task
+                    or saved_brief.get('revision') != pending.get('task_revision')
+                    or context.get('user_updates') or context.get('accepted_project_handoff')
+                    or (context.get('question_state') or {}).get('parked_agenda_id')):
+                context = drop_purposes(context)
             reset = current.get('reset_at')
+            if review:
+                from .work_eligibility import _before
+                if (not saved_brief or review.get('task_id') != task or brief.get('task_id') != task
+                        or review.get('revision') != saved_brief.get('revision')
+                        or context.get('user_updates') or context.get('accepted_project_handoff')
+                        or (context.get('question_state') or {}).get('parked_agenda_id')
+                        or _before(review.get('observed_at', ''), reset)
+                        or context.get('work_eligibility', current) != current
+                        or context.get('working_agenda_id') and context.get('working_agenda_id') != memory.current_agenda().get('id')):
+                    brief = {key: value for key, value in brief.items() if key != 'decision_review'}
+                    context = dict(context, project_brief=brief)
             if reset:
                 from .work_eligibility import _before
                 observations = list(execution.get('projects', ()))
@@ -44,8 +71,8 @@ def eligible_planning_context(memory, context):
                 if any(_before(row.get('observed_at', ''), reset) for row in observations):
                     raise ValueError('Saved execution context predates the user reset.')
         except ValueError:
-            brief = {key: value for key, value in brief.items() if key != 'code_execution'}
-            context = dict(context, project_brief=brief)
+            brief = {key: value for key, value in brief.items() if key not in ('code_execution', 'decision_review')}
+            context = dict(drop_purposes(context), project_brief=brief)
     if not current.get('reset_at') and not current.get('restricted_work'):
         return context
     state = context.get('goal_reconsideration') or {}
@@ -55,6 +82,8 @@ def eligible_planning_context(memory, context):
         # Resume snapshots may predate a new hold/reset. Recheck host metadata,
         # rather than treating a saved prompt's allow-list as current authority.
         history = memory.list_activities(limit=64)
+        from .decision_context import scoped_history
+        history = scoped_history(agenda, history, brief)
         eligibility = (eligibility_context(memory, limit=None)
             if current.get('restricted_count', 0) > len(current.get('restricted_work', ())) else current)
         state = review_context(agenda, projected, history[:8], memory.goal_changes(),
@@ -508,7 +537,7 @@ def _agenda_anchor(memory, agenda, history):
     return anchor
 
 
-def recent_agenda_progress(memory, agenda, history):
+def recent_agenda_progress(memory, agenda, history, *, brief=None):
     anchor = _agenda_anchor(memory, agenda, history)
     if anchor is None:
         return None
@@ -529,7 +558,8 @@ def recent_agenda_progress(memory, agenda, history):
                               'status': 'agenda_text_unchanged'})
             current, anchor = older, previous
     if not history or history[-1]['updated_epoch'] > anchor['updated_epoch']:
-        history = memory.list_activities(limit=32)
+        from .decision_context import scoped_history
+        history = scoped_history(agenda, memory.list_activities(limit=32), brief)
     records = []
     source_reads = {}
     for activity in history:
@@ -666,7 +696,7 @@ def _historical_workspace_diagnostic(result, inspection):
     """Retain only the bounded host projection, never a source/coverage claim."""
     summary = result.get('workspace_outcome')
     required = {'activity_id', 'source', 'scope', 'status', 'ok', 'correctness_verified'}
-    optional = {'operation', 'exit_code', 'diagnostic', 'diagnostic_scope', 'diagnostic_truncated'}
+    optional = {'operation', 'exit_code', 'diagnostic', 'diagnostic_scope', 'diagnostic_truncated', 'run_failed'}
     if (inspection.get('section') != 'activities' or not isinstance(summary, dict)
             or not required <= set(summary) or set(summary) - required - optional
             or not inspection.get('id') or summary['activity_id'] != inspection['id']
@@ -675,7 +705,9 @@ def _historical_workspace_diagnostic(result, inspection):
             or summary['scope'] != 'untrusted_historical_operation_diagnostic'
             or summary['correctness_verified'] is not False
             or not isinstance(summary['status'], str) or not 1 <= len(summary['status']) <= 80
-            or summary['ok'] is not (summary['status'] == 'execution_completed')
+            or summary['ok'] is not (summary['status'] in {'execution_completed', 'inspection_completed'})
+            or (summary['status'] == 'inspection_completed') != ('run_failed' in summary)
+            or 'run_failed' in summary and (summary['run_failed'] is not True or summary.get('operation') != 'project')
             or 'operation' in summary and (not isinstance(summary['operation'], str) or len(summary['operation']) > 120)
             or 'exit_code' in summary and type(summary['exit_code']) is not int
             or 'diagnostic' in summary and (not isinstance(summary['diagnostic'], str)

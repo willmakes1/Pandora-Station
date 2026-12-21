@@ -33,7 +33,8 @@ _PHASES = (
      'ranking with sensitivity. Read research.analytics for contracts. Show evidence quality, uncertainty, costs and limitations separately. No calculation places a trade.',
      ['Calculations use declared assumptions and fresh inputs.', 'Missing or stale inputs are reported separately.']),
     ('verify', 'Verify and report', 'research',
-     'Verify the saved ranking against dependency revisions and freshness, then publish the local report. '
+     'Check latest_ranking coverage first. For empty or stale results revisit missing inputs or document the shortfall. '
+     'Verify the exact saved ranking ID against dependency revisions and freshness before publishing the local report. '
      'Report fewer supported results when necessary; do not fill a requested count with unsupported entries. '
      'Use existing document tools for styled outputs and reopen them. A correct calculation does not verify a forecast.',
      ['Saved outputs match verified source revisions.', 'Limitations, source links and coverage are visible.']),

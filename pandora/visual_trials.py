@@ -486,7 +486,8 @@ class TrialRunner:
             # even when an action prefix was journaled before step() returned.
             evidence = {key: deepcopy(step.get(key, receipt.get(key))) for key in
                 ('evidence_decision_id', 'belief_revisions', 'batch_feedback',
-                 'prediction', 'outcome_review', 'prediction_execution', 'prediction_review', 'deferred_memory')
+                 'prediction', 'outcome_review', 'prediction_execution', 'prediction_review', 'deferred_memory',
+                 'decision_support', 'next_reasoning', 'preview', 'path_check', 'preflight', 'spatial_summary')
                 if step.get(key, receipt.get(key)) is not None}
             self._event({'type': 'checkpoint', **identity, 'decision_id': decision_id,
                 'execution': {key: sequence[key] for key in
@@ -505,12 +506,14 @@ class TrialRunner:
 
     def _evaluation_protocol(self):
         return {'evidence_protocol': 'public-evidence-bundles-beliefs-v6',
-            'working_memory': 'current_focus_and_dependencies; automatic_review_references_separate',
+            'working_memory': 'focus_and_premises; relevant_conflicts; background_by_revision',
+            'observed_paths': 'exact_prefix_before_dispatch; same_controls_and_epoch_only; advisory',
+            'spatial_feedback': 'native_endpoint_regions_and_batch_counts; no_semantic_labels',
             'memory_commit_policy': 'atomic_default; explicit_independent_validated_actions_may_defer_invalid_optional_memory; no_deferred_dependencies_or_replay',
             'prediction_policy': 'optional_model_expectation_and_outcome_review; executed_prefix_evidence; no_host_truth_assignment',
             'reference_policy': 'atomic_aliases_and_exact_lookup; model_authored_lifetimes; scoped_dependency_review',
             'text_preferences': 'advisory; complete_public_notes_and_responses_retained',
-            'reasoning_policy': 'configured_after_actions_or_conflicts; routine_unchanged_memory_continuations; agent_deep_escalation',
+            'reasoning_policy': 'configured_for_conflicts; lighter_verified_paths_and_requested_checked_followups; routine_unchanged_memory_continuations; agent_deep_escalation',
             'evaluation_mode': ('competition' if self.config.competition_mode else
                 'competition_rehearsal' if self.config.competition_rehearsal else
                 'continual_learning' if self.config.carry_notes else 'fresh_attempts'),
@@ -897,12 +900,13 @@ class TrialRunner:
 
     @staticmethod
     def _harness_identity():
-        names = ('visual_trials.py', 'visual_interaction.py', 'visual_decision.py', 'visual_workflow.py', 'visual_evidence.py', 'visual_memory_commit.py',
+        from .benchmark_manifest import VISUAL_DECISION_SOURCES
+        names = ('visual_trials.py', *VISUAL_DECISION_SOURCES,
                  'visual_experience.py', 'expert_library.py',
                  'strata_vision.py', 'strata_vision_server.py', 'gpu_resource_leases.py',
                  'vision_messages.py', 'strata_tools.py', 'strata_runtime.py', 'strata_qwen36.py',
                  'model_runtimes.py', 'structured_json.py', 'structured_response.py', 'schema_correction.py', 'schema_presentation.py', 'trial_models.py',
-                 'model_capabilities.py', 'arc_environment.py',
+                 'local_model_registry.py', 'vision_defaults.py', 'arc_environment.py',
                  'arc_competition.py', 'arc_competition_worker.py',
                  'arc_environment_worker.py', 'arc_scoring.py', 'conversation.py',
                  'cached_llama.py', 'qwen_reasoned_tools.py', 'action_sequences.py', 'visual_level_stats.py')

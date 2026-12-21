@@ -9,7 +9,8 @@ fi
 # Finder has a minimal PATH. Do not replace the user's other search locations.
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 PANDORA_PYTHON=""
-for candidate in .venv/bin/python /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12 python3.12 python3.11 python3; do
+for candidate in .venv/bin/python python3.12 /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 \
+                 python3.11 /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 python3; do
   if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; raise SystemExit(sys.version_info[:2] not in ((3,11),(3,12)))' 2>/dev/null; then
     PANDORA_PYTHON="$candidate"
     break

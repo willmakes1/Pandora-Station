@@ -1,5 +1,7 @@
 # Pandora Station v1.1.0
 
+> **Archived release.** These notes describe an earlier version. [Install v2.0.0](Release-v2.0.0.md#downloads) · [Release history](Release-v2.0.0.md#release-history)
+
 A clearer workspace and more reliable private-agent recovery. Your existing agents, models and saved work remain separate from the public application package.
 
 ## What's new
@@ -14,19 +16,13 @@ The starter profile is neutral and inactive until you use it. Optional speech, o
 
 ## Downloads
 
+For current packages and setup instructions, use the [v2.0.0 download guide](Release-v2.0.0.md#downloads).
+
 ### Research maintenance patch — December 14, 2026
 
 Saved research now opens in compact, source-linked views, with useful fields together instead of repeated full-document reads. The agent retains a revision-aware inspection checkpoint and can choose a cheaper continuation for the next page. Progress distinguishes collected records from saved assessments and rankings; tool selection also distinguishes research records from sandbox files.
 
-Existing research, model settings and permissions are preserved. Schema, source and revision checks remain enforced. The named packages below include this patch; the original `v1.1.0` tag remains unchanged. Source clones from `main` receive the patched code.
-
-| Package | Use |
-| --- | --- |
-| [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Windows-v1.1.0.zip) · [SHA-256](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Windows-v1.1.0.zip.sha256) | Windows x64 + WSL2; extract and run `Pandora.cmd`. |
-| [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-macOS-v1.1.0.zip) · [SHA-256](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-macOS-v1.1.0.zip.sha256) | macOS 13+, native Python 3.12; `bash Pandora.command setup`. |
-| [Source package](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Source-v1.1.0.zip) · [SHA-256](https://github.com/willmakes1/Pandora-Station/releases/download/v1.1.0/Pandora-Station-Source-v1.1.0.zip.sha256) | Reviewed source, guides, assets and platform setup scripts. |
-
-No private agent data, projects, model weights, managed credentials, personal email configuration or owner integrations are included. Software and model downloads require separate approval. Earlier [v1.0.0 downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v1.0.0) remain available.
+Existing research, model settings and permissions are preserved. Schema, source and revision checks remain enforced. This maintenance update followed the original tag.
 
 ## Upgrade or restore
 

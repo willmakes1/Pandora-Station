@@ -333,7 +333,9 @@ def _assessment_batch(state, records, now, check):
         if previous and key not in current:
             raise ValueError('Assessment ID is retired or belongs to another candidate. Check the saved assessment IDs.')
         if current and key not in current:
-            raise ValueError('Revise the existing assessment ID for this candidate: ' + ', '.join(sorted(current)[:8]))
+            from .decision_context import NoEffectError
+            raise NoEffectError('Revise the existing assessment ID for this candidate: ' + ', '.join(sorted(current)[:8]),
+                                code='existing_assessment', fields=('id',), options=tuple(sorted(current)[:8]))
         expected = current - {key}
         if (not isinstance(others, list) or len(others) != len(expected)
                 or any(not isinstance(x, str) for x in others) or set(others) != expected):
@@ -669,7 +671,9 @@ def capture_research_records(task_id, expected_revision, evidence, candidates, *
     with _LOCK:
         state = _load(path)
         if type(expected_revision) is not int or expected_revision != state['revision']:
-            raise ValueError('Research revision changed; supply current expected_revision.')
+            from .decision_context import NoEffectError
+            raise NoEffectError('Research revision changed; supply current expected_revision.',
+                                code='stale_revision', fields=('expected_revision',), options=(state['revision'],))
         changed_evidence, created, existing, refreshed = 0, 0, 0, 0
         refresh_skipped = {}
         source_cache = {}
@@ -707,6 +711,25 @@ def capture_research_records(task_id, expected_revision, evidence, candidates, *
     return result
 
 
+def _require_output(state, kind, identifier):
+    row = _latest(state, kind, _id(identifier))
+    if row is not None:
+        return row
+    from .research_progress import saved_result_ids
+    ids = saved_result_ids(state, kind)
+    # Never substitute a similarly named record or switch kinds on the user's behalf.
+    label = 'Ranking' if kind == 'rankings' else 'Analysis'
+    guidance = (f'Use an exact {kind} ID. Recent IDs: {json.dumps(ids)}. '
+                f'List all with mode=read kind={kind} view=index.' if ids else
+                f'No saved {kind} in this workspace. Verification requires an existing result.')
+    other = 'analyses' if kind == 'rankings' else 'rankings'
+    if identifier in state['records'].get(other, {}):
+        guidance += f' That ID exists under {other}.'
+    from .decision_context import NoEffectError
+    raise NoEffectError(f'{label} record is missing. {guidance}', code='missing_result',
+                        fields=('kind', 'id'), options=ids)
+
+
 def research_request_schema():
     """Inner JSON payload schema for tools and the editable Kanban payload form."""
     ident = {'type': 'string', 'pattern': r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'}
@@ -731,8 +754,9 @@ def research_request_schema():
                    metadata={'type': 'object'})
     evidence['anyOf'] = [{'required': ['library_ref']}, {'required': ['content', 'source_url']}, {'required': ['content', 'locator']}]
     from .research_status import review_schema
-    candidate = obj(('id', 'title'), id=ident, title=text, contract_type=text,
-                    outcome=dict(text, description='Explicit yes/no selection for binary_contract_ev_v1; otherwise unsupported.'),
+    candidate = obj(('id', 'title'), id=ident, title=text,
+                    contract_type=dict(text, description='Binary policies require an evidence-supported binary contract.'),
+                    outcome=dict(text, description='Selected yes/no side for binary policies. A forecast alone selects no side.'),
                     eligibility=dict(text, description='Only explicit eligible is rankable; unknown/ineligible are skipped.'),
                     skip_reason=text, price=obj(('value', 'evidence_id', 'observed_at'), value=number, evidence_id=ident, observed_at=timestamp),
                     rules=obj(('evidence_ids',), evidence_ids=references, summary=text), fee_per_contract=number,
@@ -808,8 +832,10 @@ def research_request_schema():
          focus={'type': 'array', 'maxItems': 100, 'uniqueItems': True, 'items': reference},
          known={'type': 'array', 'maxItems': 100, 'uniqueItems': True, 'items': known},
           budget_chars=context_page_schema(), **page)
-    mode('verify', ('task_id', 'id'), task_id=ident, id=ident, kind={'enum': ['rankings', 'analyses']})
-    mode('publish', ('task_id', 'id'), task_id=ident, id=ident)
+    mode('verify', ('task_id', 'id'), task_id=ident,
+         id=dict(ident, description='Exact saved result ID from recent_result_ids for this kind. Read its index if unknown.'),
+         kind={'enum': ['rankings', 'analyses'], 'description': 'Defaults to rankings. Use analyses for saved checks.'})
+    mode('publish', ('task_id', 'id'), task_id=ident, id=dict(ident, description='Exact saved ranking ID.'))
     from .research_analytics import request_variants
     variants.extend(request_variants())
     for variant in variants:
@@ -894,13 +920,18 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
         else:
             state = _load(path)
         if mode == 'read' and 'expected_revision' in request and (type(request['expected_revision']) is not int or request['expected_revision'] != state['revision']):
-            raise ValueError('Research workspace revision changed; restart the collection read before continuing.')
+            from .decision_context import NoEffectError
+            raise NoEffectError('Research workspace revision changed; restart the collection read before continuing.',
+                                code='stale_revision', fields=('expected_revision',), options=(state['revision'],))
         if mode == 'context':
             from .research_context import context_packet
-            return context_packet(state, request, now=current, memory=memory, data_root=data_root, check=checked)
+            return context_packet(state, request, now=current, memory=memory, data_root=data_root, check=checked,
+                                  index_key=(str(path), state['sha256']))
         if mode in {'create', 'upsert', 'assess', 'rank'} or mode in BUILDERS:
             if type(request.get('expected_revision')) is not int or request['expected_revision'] != state['revision']:
-                raise ValueError('Research revision changed; supply current expected_revision (zero for creation).')
+                from .decision_context import NoEffectError
+                raise NoEffectError('Research revision changed; supply current expected_revision (zero for creation).',
+                                    code='stale_revision', fields=('expected_revision',), options=(state['revision'],))
         if mode == 'read':
             if request.get('view') == 'summary' and (request.get('kind') != 'analyses'
                     or 'id' not in request or set(request) & {'content_offset', 'content_limit', 'columns', 'budget_chars'}):
@@ -915,6 +946,8 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
             result = dict(_receipt(state), task=state['task'])
             kind = request.get('kind')
             if kind is None:
+                from .research_progress import result_directory
+                result['recent_result_ids'] = result_directory(state)
                 return result
             if kind not in KINDS:
                 raise ValueError('Unknown research record kind.')
@@ -957,6 +990,10 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 rows.append({'id': identifier, 'revision': row['revision'], 'sha256': row['sha256'],
                              'title': payload.get('title', identifier), 'created_at': row['created_at'],
                              'status': payload.get('status', ''), 'stale_reasons': _freshness(state, row, current, memory=memory, data_root=data_root)})
+                if kind == 'assessments':
+                    rows[-1]['candidate_id'] = payload['candidate_id']
+                elif kind == 'rankings':
+                    rows[-1]['ranked_count'] = len(payload['rows'])
             result.update(selected, rows=rows, workspace_revision=state['revision'], kind=kind,
                           offset=request.get('offset', 0), limit=request.get('limit', 20), returned_count=len(rows))
             if selected['next_offset'] is not None:
@@ -1030,16 +1067,12 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
             saved_analytics = _append(state, kind, value, dependencies, current.isoformat())
         if mode == 'verify' and request.get('kind') == 'analyses':
             from .research_analytics import verify_analysis
-            row = _latest(state, 'analyses', _id(request.get('id')))
-            if row is None:
-                raise ValueError('Analysis record is missing.')
+            row = _require_output(state, 'analyses', request.get('id'))
             return verify_analysis(state, row, now=current, check=checked, memory=memory, data_root=data_root)
         if mode == 'verify' and request.get('kind', 'rankings') != 'rankings':
             raise ValueError('Verification supports rankings or analyses.')
         if mode in {'verify', 'publish'}:
-            ranking = _latest(state, 'rankings', _id(request.get('id')))
-            if ranking is None:
-                raise ValueError('Ranking record is missing.')
+            ranking = _require_output(state, 'rankings', request.get('id'))
             saved = ranking['payload']
             snapshot = _ranking_snapshot(state, ranking)
             recomputed, _ = _calculate(snapshot, saved['policy'], _timestamp(saved['as_of']), memory, data_root, check_library=False)
@@ -1068,6 +1101,8 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
             if 'budget_check' in saved:
                 verification['budget_check'] = deepcopy(saved['budget_check'])
             if mode == 'verify':
+                from .research_progress import ranking_gaps
+                verification['saved_exclusion_counts'] = ranking_gaps(saved)
                 return verification
             if stale or not same:
                 raise ValueError('Ranking is stale or not reproducible; refresh its inputs and rank again before publication.')
@@ -1088,8 +1123,9 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 result.update(saved=True, record_kind=kind, record_id=value['id'], record_revision=saved_analytics['revision'],
                               read_request={'mode': 'read', 'task_id': task_id, 'kind': kind, 'id': value['id']})
         if mode == 'rank':
+            from .research_progress import ranking_gaps
             result.update(_page(value['rows'], request.get('offset', 0), request.get('limit', 20)))
-            result.update({'ranking_id': value['id'], 'coverage': value['coverage'],
+            result.update({'ranking_id': value['id'], 'coverage': value['coverage'], 'saved_exclusion_counts': ranking_gaps(value),
                            'skipped': _page(value['skipped'], request.get('offset', 0), request.get('limit', 20)), 'policy': value['policy']})
             if 'budget_check' in value:
                 result['budget_check'] = deepcopy(value['budget_check'])

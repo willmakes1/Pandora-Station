@@ -171,7 +171,7 @@ WORKSPACE_REGISTRY.update({
  'harness': {'required': ('payload',), 'optional': (), 'host_only': True,
              'purpose': 'share versioned Kanban tasks and workflow graphs with the user; inspect, edit, fork, archive or restore history; ordinary tool permissions and pinned execution checkpoints remain in force'},
  'action_sequence': {'required': ('payload',), 'optional': (), 'host_only': True,
-                     'purpose': 'execute chosen existing workspace operations in order without model calls between them; durable checkpoints, status and continuation preserve completed steps; no fixed operation-count limit'},
+                     'purpose': 'preview steps against saved observations or execute chosen workspace operations in order without model calls between them. Durable checkpoints, status and continuation preserve completed steps with no fixed operation-count limit.'},
  'visual_interact': {'required': ('command',), 'optional': ('environment','goal','interaction_id'), 'host_only': True,
                      'purpose': 'observe, choose one or several actions and inspect at a chosen sequence boundary in a fixed offline visual environment; catalog/start/step/status/close, no host desktop control'},
  'avatar_behaviors': {'required': (), 'optional': (), 'host_only': True, 'purpose': 'discover actual active animation clips, facial shape keys/bones and editable motion/expression/emotion presets; includes authoring guide'},
@@ -288,7 +288,7 @@ def operation_schema(operation):
         return {'type': 'object', 'properties': {
             'operation': {'enum': ['action_sequence']},
             'payload': {'type': 'string', 'minLength': 2,
-                        'description': 'JSON object: start with steps, optional per-step receipt bindings and checkpoints/label, or status/continue with id. See tool_help for the payload contract.'}},
+                        'description': 'Use a JSON object with mode preview or start, steps and optional bindings, checkpoints and label. Preview executes nothing. Use status or continue with id. See tool_help for the payload contract.'}},
             'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation == 'visual_interact':
         return {'type':'object', 'properties':{

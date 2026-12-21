@@ -99,12 +99,17 @@ def created_project_binding(call, result, existing=None):
             'prompt_only': False, 'pixels_inspected': False, 'correctness_verified': False}
 
 
-def routing_note(binding):
+def routing_note(binding, *, selection=False):
     if binding is None:
         return ''
     heading = ('Project created by an actual tool in this conversation turn (metadata only): '
                if binding.get('source') == 'pandora.created_project_this_turn' else
                'Host-observed image IDs explicitly named in the current user request (metadata only): ')
+    if selection:
+        return ('\n' + heading + json.dumps(binding, ensure_ascii=False, separators=(',', ':')) +
+                '\nPreserve the project and its observed references. Use project image tools for requested '
+                'generation. No tool has run from this metadata. A draft does not generate an image and a '
+                'queued concept does not complete a build. Respect requests for discussion only.')
     return ('\n' + heading
             + json.dumps(binding, ensure_ascii=False, separators=(',', ':'))
             + '\nPreserve these project/reference relationships if acting on that request. '

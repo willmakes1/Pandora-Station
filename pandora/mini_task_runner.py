@@ -202,7 +202,7 @@ def main():
         # existing denial of exec/fork/network and cannot invoke LibreOffice.
         packages = f'/opt/pandora-documents/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
         sys.path.append(packages)
-    if blender or cad or documents:
+    if blender or cad or documents or Path('/skills/harley_cv.py').is_file():
         sys.path.insert(0, "/skills")
     sys.path.insert(0, "/work")
     # Match normal `python folder/script.py` imports. Bytecode would be a

@@ -98,6 +98,25 @@ def _plan_rejection_feedback(row):
         'truncated': bool(saved.get('truncated', False))}
     if isinstance(saved.get('response_validation'), dict):
         feedback['response_validation'] = saved['response_validation']
+        detail = saved['response_validation']
+        if detail.get('category') == 'invalid_json':
+            feedback['recovery'] = (
+                'Multiple outputs or trailing data rejected. Return only the single object for this step. '
+                'Stop at its closing brace.' if detail.get('syntax_issue') == 'extra_data' else
+                'Return one JSON object starting with { and ending with }. Omit prose and tool markup.')
+            if detail.get('protocol_mismatch') == 'empty_public_output':
+                feedback['recovery'] = ('No public answer arrived. Nothing ran. Choose a smaller checkable step '
+                                        'or another method and return the complete requested object.')
+    target = saved.get('rejected_selection')
+    if (isinstance(target, dict) and row.get('status') == 'failed' and not row.get('plan')
+            and saved.get('provenance') == 'assistant_generated_untrusted_diagnostic'
+            and ('planner_rejection' in result or saved.get('executed') is False)):
+        feedback['rejected_selection'] = target
+        feedback['task_id'] = row.get('harness_work_item_id') or row.get('harness_agenda_id', '')
+        feedback['recovery'] = (
+            'The same call failed validation again. Nothing ran. Change method or split the work '
+            'into smaller steps before retrying.' if target.get('retried') else
+            'Nothing ran. Correct the format for one small complete step or choose another method.')
     from .goal_review import preexecution_argument_rejection
     if preexecution_argument_rejection(row):
         feedback['argument_validation'] = dict(saved['argument_validation'])
@@ -137,6 +156,7 @@ class IdleCoordinator(QObject):
         self.activity = None
         self._planned_user_update_ids = {}
         self._deferred_user_update_context = None
+        self._selection_recovery = None
         self._work_status_epoch = None
         self._work_status_last_success = ''
         self.phase = ''
@@ -166,6 +186,27 @@ class IdleCoordinator(QObject):
         self.storage.start()
         self.timer.start()
         QApplication.instance().installEventFilter(self)
+
+    def request_fresh_selection(self, focus):
+        """Prefer fresh planning once, at the next ordinary eligible tick.
+
+        Never schedule a callback, lower a budget, bypass a hold, or replay
+        the original request. Only the immutable agenda binding is retained.
+        """
+        c = self.controller
+        if (self.closed or not self.timer.isActive() or self.pending or self.working()
+                or getattr(c, '_closed', False) or getattr(c, '_recovery', None) is not None
+                or getattr(c, '_deactivation', None) is not None
+                or getattr(c, '_visual_trial_token', None) is not None
+                or getattr(c, '_group_mode', 'awake') != 'awake' or getattr(c, '_group_review_required', False)
+                or focus.epoch != getattr(c, 'chat_epoch', None) or c.settings.get('operator_activity_hold')):
+            return False
+        settings = c.current()
+        if (not settings.get('reflection_enabled') or settings.get('operator_activity_hold')
+                or not settings.get('agent_model') or not settings.get('conversation_tools_enabled', True)):
+            return False
+        self._selection_recovery = focus
+        return True
 
     def storage_state(self):
         value = self.storage.snapshot()
@@ -250,7 +291,8 @@ class IdleCoordinator(QObject):
         except ValueError:
             return False
         context = activity.get('context') or {}
-        previous_agenda = context.get('working_agenda_id') or ((context.get('goal_reconsideration') or {}).get('current_goal') or {}).get('id')
+        previous_agenda = (activity.get('harness_agenda_id') or context.get('working_agenda_id')
+                           or ((context.get('goal_reconsideration') or {}).get('current_goal') or {}).get('id'))
         current_agenda = self.controller.memory.current_agenda() or {}
         same_objective = False
         previous_objective = (context.get('goal_reconsideration') or {}).get('objective_id')
@@ -258,7 +300,8 @@ class IdleCoordinator(QObject):
         if previous_objective and callable(changes):
             from .goal_review import _objective_identity
             same_objective = previous_objective == _objective_identity(current_agenda, changes())
-        if previous_agenda and previous_agenda != current_agenda.get('id') and not same_objective:
+        if (not same_objective and previous_agenda != current_agenda.get('id')
+                and (previous_agenda or current_agenda.get('text', '').strip())):
             # Automatic resume must not run a displaced project's saved plan.
             # Keep it paused; the explicit Resume control remains available.
             return False
@@ -405,6 +448,7 @@ class IdleCoordinator(QObject):
             self.interrupt('User input paused this activity.')
 
     def interrupt(self, reason='Paused by user.', *, clear_pending=False):
+        self._selection_recovery = None
         had_work = self.working()
         if clear_pending: self.pending.clear()
         self.cancel.set()
@@ -429,6 +473,7 @@ class IdleCoordinator(QObject):
         self.status_text = 'Paused Â· saved progress'
         if had_work:
             self._show_work_status({'state': 'paused', 'summary': 'Background work paused.',
+                'hold_reason': self.controller.settings.get('operator_activity_hold', ''),
                 'next_step': reason + ' Review Activity before resuming.', 'action': 'activity'})
         if not self.worker or not self.worker.is_alive():
             try: self._settle_storage()
@@ -476,6 +521,13 @@ class IdleCoordinator(QObject):
                 message['speaker_provisional'] = bool(identity.get('provisional'))
             messages.append(message)
         inspection_history = c.memory.list_activities(limit=64)
+        from .decision_context import scoped_history, decision_memory, knowledge_topic
+        from .project_brief import conversation_context as project_brief_context
+        agenda = c.memory.current_agenda()
+        original_agenda = agenda
+        project_brief = project_brief_context(c.memory, agenda.get('text', ''), history=inspection_history)
+        inspection_history = scoped_history(agenda, inspection_history, project_brief)
+        history_ids = {r['id'] for r in inspection_history}
         activity_history = inspection_history[:8]
         previous = activity_history[:2]
         from .reflection import allowed_actions
@@ -489,7 +541,8 @@ class IdleCoordinator(QObject):
                                       **({'error_reason': str(r.get('reason', ''))[:600],
                                           'error_provenance': 'untrusted_operation_diagnostic'} if r['status'] == 'failed' else {})} for r in previous],
                 'recent_reflections': [{'activity_id': r['activity_id'], 'action': r['action'], 'summary': r['summary'][:250], 'provenance': r['provenance']}
-                                       for r in c.memory.latest_reflections(limit=2)],
+                                       for r in c.memory.latest_reflections(limit=2)
+                                       if not agenda.get('text') or r['activity_id'] in history_ids],
                 'knowledge_read_only': self.engine.policy.allow_knowledge,
                 'capabilities': allowed_actions(self.engine.policy),
                 'self_inspection': {'action': 'read_self',
@@ -635,10 +688,6 @@ class IdleCoordinator(QObject):
         from .self_knowledge import ARCHITECTURE_VERSION
         context['goal_constraints'] = {'architecture_revision': ARCHITECTURE_VERSION,
             'model': settings.get('agent_model'), 'provider': settings.get('agent_provider')}
-        agenda = c.memory.current_agenda()
-        original_agenda = agenda
-        from .project_brief import conversation_context as project_brief_context
-        project_brief = project_brief_context(c.memory, agenda.get('text', ''), history=inspection_history)
         if project_brief:
             context['project_brief'] = project_brief
         owner_request = c.memory.agenda_owner_request(agenda['id']) if agenda.get('id') else None
@@ -706,12 +755,18 @@ class IdleCoordinator(QObject):
                 context['saved_read_progress'] = read_progress
             from .research_continuity import active_research_context
             try:
-                research = active_research_context(c.memory, agenda_id=agenda['id'], history=inspection_history)
+                research = active_research_context(c.memory, agenda_id=agenda['id'], history=inspection_history,
+                                                   inspection_result=context.get('inspection_result'))
                 if research:
                     context['active_research'] = research
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 context['active_research'] = {'error': str(exc)[:240],
                     'guidance': 'Inspect existing research; do not create a replacement to conceal a local read error.'}
+        support = (project_brief or {}).get('decision_review') or {}
+        if support and (agenda.get('id') != original_agenda.get('id') or
+                support.get('workspace') and support['workspace'] != (context.get('active_research') or {}).get('task_id')):
+            project_brief = {key: value for key, value in project_brief.items() if key != 'decision_review'}
+            context['project_brief'] = project_brief
         if settings.get('memory_context_enabled', True):
             from .drafts import saved_output_context
             saved_outputs = saved_output_context(c.memory, agenda_id=agenda.get('id', ''),
@@ -726,7 +781,7 @@ class IdleCoordinator(QObject):
                 if follow:
                     context['draft_followthrough'] = follow
             from .idle_evidence import recent_agenda_progress
-            progress = recent_agenda_progress(c.memory, agenda, activity_history)
+            progress = recent_agenda_progress(c.memory, agenda, activity_history, brief=project_brief)
             if progress:
                 context['agenda_progress'] = progress
             # Only link a receipt to this agenda when its creation is an
@@ -741,15 +796,42 @@ class IdleCoordinator(QObject):
             context['known_entities'] = [{k: r[k] for k in ('id', 'type', 'name') if k in r}
                                          for r in c.memory.list_knowledge_entities(limit=12)]
             query = next((r['content'] for r in reversed(messages) if r['role'] == 'user'), '')
-            context['knowledge_claims'] = c.memory.search_knowledge(query, limit=2, max_chars=1000, **speaker_scope) if query else []
+            from .limits_policy import working_memory_budget
+            recall_budget = None
+            if agenda.get('text') and agenda.get('id') == original_agenda.get('id'):
+                from .prompt_layout import planner_json
+                available = conversation_budget(settings)['max_chars'] - len(planner_json(context))
+                recall_budget = working_memory_budget(settings, available_chars=available)
+                decision = decision_memory(agenda, context, inspection_history, working_memory=recall_budget)
+                if decision:
+                    if decision.get('work_item_id') and any(
+                            item['operation'] == 'action_sequence' for item in decision.get('operations_newest_first', ())):
+                        from .workflow_suggestions import active_draft, draft_reference
+                        draft = active_draft(c.memory, settings=settings, policy=self.engine.policy,
+                            rows=inspection_history, task_id=decision['work_item_id'])
+                        if draft:
+                            decision['optional_workflow'] = draft_reference(draft)
+                    context['decision_context'] = decision
+                if query:
+                    query = knowledge_topic(agenda, context) or query
+            def scoped_claims(topic, scope):
+                if recall_budget is None or not scope:
+                    # No bound objective or speaker scope. Keep exploratory recall narrow.
+                    budget = recall_budget or working_memory_budget(settings)
+                    return c.memory.search_knowledge(topic, limit=min(2, budget.details), max_chars=1000, **scope)
+                from .memory import working_claims
+                return working_claims(c.memory, topic, recall_budget,
+                    max_chars=max(1000, recall_budget.estimated_chars // 3), **scope)
+
+            context['knowledge_claims'] = scoped_claims(query, speaker_scope) if query else []
             if not query:
                 from .idle_recall import attach_recall, cold_start_recall
-                topic = agenda.get('text', '').strip() or context['creator_mission']['objective']
+                topic = knowledge_topic(agenda, context) or context['creator_mission']['objective']
                 speaker_id = context.get('current_speaker', {}).get('id', '')
                 records = cold_start_recall(c.memory, topic=topic, session_id=c.memory_session_id,
                                             speaker_id=speaker_id, eligibility=work_eligibility)
                 scope = {'speaker_id': speaker_id} if speaker_id else {'speaker_id': '', 'session_id': c.memory_session_id}
-                claims = c.memory.search_knowledge(topic, limit=2, max_chars=1000, **scope)
+                claims = scoped_claims(topic, scope)
                 attach_recall(context, records, claims, state=self.engine.state.snapshot(), agenda=agenda)
         if hasattr(c.memory, 'search_expert_library'):
             from .expert_library import task_library_context
@@ -798,7 +880,10 @@ class IdleCoordinator(QObject):
         for row in (*context.get('user_updates', ()), *records(target), *newly_included):
             if isinstance(row, dict) and row.get('id'):
                 merged[row['id']] = {'id': row['id'], 'text': row['text'], 'source': 'explicit_user_update'}
-        return dict(context, user_updates=list(merged.values())) if merged else context
+        if merged:
+            from .inspection_continuity import drop_purposes
+            return dict(drop_purposes(context), user_updates=list(merged.values()))
+        return context
 
     def _needs_user_update_plan(self, activity):
         context = activity.get('context') or {}
@@ -838,10 +923,17 @@ class IdleCoordinator(QObject):
 
     def _with_context_budget(self, context, operation):
         """Apply the engine's actual limit before a checkpoint or provider request."""
-        from itertools import chain
+        from .decision_context import reduce_recall
         from .idle_evidence import context_reductions
+        def candidates():
+            yield context
+            reduced = reduce_recall(context)
+            if reduced is not context:
+                yield reduced
+            yield from context_reductions(reduced)
+
         error = None
-        for candidate in chain((context,), context_reductions(context)):
+        for candidate in candidates():
             for key in ('user_updates', 'user_update_target'):
                 if context.get(key):
                     candidate = dict(candidate, **{key: context[key]})
@@ -1133,6 +1225,7 @@ class IdleCoordinator(QObject):
     def _tick_ready(self):
         if self.closed: return
         if self.controller.settings.get('operator_activity_hold'):
+            self._selection_recovery = None
             held_status = activity_hold_label(self.controller.settings['operator_activity_hold'], detailed=True)
             changed = self.status_text != held_status
             self.status_text = held_status
@@ -1141,9 +1234,12 @@ class IdleCoordinator(QObject):
             return
         if (getattr(self.controller, '_group_mode', 'awake') in {'sleep', 'paused', 'stopped'} or
                 getattr(self.controller, '_group_review_required', False)):
+            self._selection_recovery = None
             return
         try:
             if not self.update_policy(): return
+            if not self.engine.policy.enabled:
+                self._selection_recovery = None
             if self.status_text == INVENTORY_WAIT_STATUS:
                 # This is an in-memory ledger snapshot, not another folder scan.
                 # Clear only startup waiting before busy/cooldown short circuits;
@@ -1229,6 +1325,7 @@ class IdleCoordinator(QObject):
             self.status_text = activity_hold_label(self.controller.settings['operator_activity_hold'], detailed=True)
             if manual:
                 self._show_work_status({'state': 'paused', 'summary': 'Background work is held for review.',
+                    'hold_reason': self.controller.settings.get('operator_activity_hold', ''),
                     'next_step': self.status_text, 'action': 'activity'}, begin=True)
             return False
         if (getattr(self.controller, '_group_mode', 'awake') in {'sleep', 'paused', 'stopped'} or
@@ -1248,6 +1345,16 @@ class IdleCoordinator(QObject):
         try:
             self._maintain_storage_state()
             context = self.context()
+            recovery = self._selection_recovery
+            fresh = (recovery is not None and not manual and trusted_plan is None
+                     and self.engine.policy.enabled and not context.get('accepted_project_handoff')
+                     and context.get('working_agenda_id', recovery.agenda_id) == recovery.agenda_id
+                     and (context.get('question_state') or {}).get('parked_agenda_id') != recovery.agenda_id
+                     and recovery.current(self.controller.memory, getattr(self.controller, 'chat_epoch', None)))
+            if fresh:
+                # A failed initial selector has no executable plan. Do not
+                # let an old paused activity displace this focused agenda.
+                resume_id = None
             deferred = self._deferred_user_update_context
             use_deferred = bool(deferred and trusted_plan is None and not resume_id
                     and self._same_user_update_task(deferred, context)
@@ -1263,6 +1370,7 @@ class IdleCoordinator(QObject):
                 context, activity = self._with_context_budget(context, lambda bounded: self.engine.begin(bounded, manual=manual))
                 if use_deferred:
                     self._deferred_user_update_context = None
+            self._selection_recovery = None
         except (ValueError, RuntimeError, OSError) as exc:
             self._settle_storage()
             if manual:
@@ -1272,7 +1380,8 @@ class IdleCoordinator(QObject):
                     'next_step': 'Review the current status and settings in Activity.', 'action': 'activity'}, begin=True)
             self.status_text = str(exc); self.refresh(); return False
         self.activity = activity; self.cancel = threading.Event(); self.phase = 'planning'
-        self._show_work_status({'state': 'working', 'summary': 'Choosing the next background step.',
+        self._show_work_status({'state': 'working', 'summary': ('Reconsidering the saved task.' if fresh else
+                                'Choosing the next background step.'),
             'action': 'kanban'}, begin=True)
         self.status_text = 'Reflecting locally'; self.refresh()
         try: self._decay_state_for_cycle()
@@ -1389,7 +1498,9 @@ class IdleCoordinator(QObject):
                 compacted = append_user_updates(compacted, missing, json_context=True)
             return compacted
 
+        first_stage = True
         def observe(phase, submitted):
+            nonlocal first_stage
             if cancel.is_set():
                 return
             # Every planning stage calls this before starting its stream,
@@ -1399,8 +1510,19 @@ class IdleCoordinator(QObject):
                 raise UserUpdatePending()
             active_client = planning_client.get('client')
             if active_client is not None:
-                active_client.generation_progress_context = {'phase': 'idle_' + phase,
+                from .project_decision import needs_review
+                metadata = {'phase': 'idle_' + phase,
                     'task_id': activity.get('harness_work_item_id') or activity.get('harness_agenda_id', '')}
+                if needs_review(context):
+                    metadata['decision_review'] = True
+                elif first_stage and phase in {'agenda_resume', 'agenda_decision'}:
+                    # Goal reviews and failed combined decisions can leave the
+                    # same receipts in place. Their fallback needs main effort.
+                    from .routing_effort import routine_selection
+                    if routine_selection(context=context):
+                        metadata['routine_route'] = True
+                first_stage = False
+                active_client.generation_progress_context = metadata
             self.controller.emit('idle_prompt_preview', activity_id=activity['id'], messages=submitted)
             if self.prompt_capture_dir is not None:
                 captured = {'activity_id': activity['id'], 'captured_at': time.time(),
@@ -1482,6 +1604,7 @@ class IdleCoordinator(QObject):
                     targeted_plan = None
                     if not focused and not cancel.is_set():
                         from .idle_agenda import PinnedDraftRead, agenda_step
+                        from .agenda_decision import PreparedOperation
                         from .idle_read_continuation import PinnedPageRead
                         from .goal_review import GoalDecision
                         def record_goal(assessment):
@@ -1505,6 +1628,11 @@ class IdleCoordinator(QObject):
                         elif isinstance(selected, PinnedPageRead):
                             targeted_plan = selected.bind(self.controller.memory, cycle_actions)
                             cycle_actions = [targeted_plan['action']]
+                        elif isinstance(selected, PreparedOperation):
+                            from .operation_routes import PinnedOperationActions
+                            targeted_plan = selected.plan
+                            cycle_actions = PinnedOperationActions(selected.operation, payload_mode=selected.payload_mode)
+                            phase = 'agenda_decision'
                         elif selected is not None:
                             cycle_messages, cycle_actions = selected
                             phase = 'agenda_arguments'
@@ -1542,6 +1670,12 @@ class IdleCoordinator(QObject):
                             operation = getattr(cycle_actions, 'operation', None)
                             if operation:
                                 client.generation_progress_context['operation'] = operation
+                                mode = getattr(cycle_actions, 'payload_mode', None)
+                                if mode:
+                                    client.generation_progress_context['payload_mode'] = mode
+                            from .routing_effort import same_rejected_selection
+                            if same_rejected_selection(context, client.generation_progress_context):
+                                client.generation_progress_context['argument_recovery'] = True
                         output_stream = grounded(settings['agent_model'], model_messages, cancel, catalog=planning_catalog, actions=cycle_actions)
                     else:
                         output_stream = (json.dumps(targeted_plan, ensure_ascii=False),)
@@ -1673,15 +1807,19 @@ class IdleCoordinator(QObject):
                         if isinstance(detail, dict):
                             result['planner_rejection']['response_validation'] = detail
                         argument_error = _argument_preflight_diagnostic(exc)
-                        if argument_error is not None:
+                        rejected = getattr(exc, 'rejected_selection', None)
+                        if argument_error is not None or rejected:
                             # Verify durable state, not a stale worker snapshot:
                             # an accepted/executing call must keep normal failure
                             # review even if a validator later raises this type.
                             current = self.controller.memory.get_activity(activity['id'])
                             if (current and current.get('run_token') == activity['run_token']
                                     and current.get('status') == 'running' and not current.get('plan')):
-                                result['planner_rejection']['argument_validation'] = dict(
-                                    argument_error, plan_accepted=False, action_executed=False)
+                                if argument_error is not None:
+                                    result['planner_rejection']['argument_validation'] = dict(
+                                        argument_error, plan_accepted=False, action_executed=False)
+                                if rejected:
+                                    result['planner_rejection']['rejected_selection'] = dict(rejected)
                         if edit_operation is not None:
                             result['selected_edit_operation'] = edit_operation
                         self.controller.memory.transition_activity(activity['id'], now=time.time(),

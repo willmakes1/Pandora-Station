@@ -29,7 +29,7 @@ apt-get update
 blender_package=blender=4.0.2+dfsg-1ubuntu8
 if [ "$backend" = lima ]; then blender_package=blender; fi
 apt-get install -y --no-install-recommends \
-    ca-certificates python3 python3-venv python3-numpy python3-pil python3-scipy \
+    ca-certificates python3 python3-venv python3-numpy python3-pil python3-scipy python3-opencv \
     bubblewrap libseccomp2 apparmor apparmor-profiles e2fsprogs util-linux passwd \
     "$blender_package" libopenblas0-pthread \
     libopengl0 libwebkit2gtk-4.1-0 libsm6 fonts-dejavu-core xz-utils

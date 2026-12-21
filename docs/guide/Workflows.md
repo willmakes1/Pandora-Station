@@ -15,7 +15,7 @@ Keep the request short, but include the input, deliverable, constraints and comp
 
 > Use the attached CSV to create an editable workbook with a data sheet, summary formulas and a chart. Preserve the source data and mark missing values. Recalculate and inspect the saved workbook, then make a two-page PDF summary and check its rendered pages. Return the saved paths and any unresolved issues. Work offline.
 
-Use **File** in the prompt view to attach project inputs. Install the sandbox and relevant runtimes before requesting execution. A compatible local model handles the reasoning; document, code and design tools do the corresponding work.
+Use **Attach → File…** in the prompt view to attach project inputs. Install the sandbox and relevant runtimes before requesting execution. A compatible local model handles the reasoning; document, code and design tools do the corresponding work.
 
 | Useful detail | Example |
 | --- | --- |
@@ -68,13 +68,7 @@ While normal agent work is running, **Queue update** adds a clarification for a 
 
 The **Phase…** action on a task records its current goal, compact summary, references, open questions and next step. It can link to an Active saved workflow. Saving that handoff does not immediately start the workflow or replace the current agenda.
 
-The header's right side retains the latest work-status summary: Working,
-Paused, Needs attention or Turn finished, with the last successful step and
-next action when reported. **Turn finished** means the response ended, not that
-the project passed its checks. Its shortcut opens the relevant view; it does
-not automatically retry a failed tool or resume work. Hover over the compact
-summary for full details, including the last successful step. Routine
-notifications remain in the bottom status bar.
+Watch the main stream for current model output and system notices. In **Kanban**, the work summary can show the last successful step and what comes next. **Turn finished** means the response ended. Check the saved output before calling the project complete.
 
 ## 3. Check the actual result
 
@@ -92,7 +86,7 @@ If progress stalls, open the last receipt before creating another project. A blo
 
 ## 4. Present the work
 
-**Status Page** in the main header opens the local project website. Supported saved records and publication entries supply its content, so the agent does not need to hand-edit HTML for every update. **Images** collects supported project images.
+**Status Page** below the conversation opens the local project website. Supported saved records and publication entries supply its content, so the agent does not need to hand-edit HTML for every update. **Images** collects supported project images.
 
 The sites can display images, documents, tables, charts and 3D artifacts. The completed-work collection starts empty for a new agent. These local pages do not publish files to the internet or verify their quality. The shared theme is selected in **Settings → Workspace**; Blueprint is the default.
 

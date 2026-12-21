@@ -2,6 +2,7 @@
 from contextvars import ContextVar
 from contextlib import closing
 from functools import wraps
+from statistics import median
 import hashlib
 import json
 import math
@@ -13,7 +14,7 @@ import uuid
 
 DIRECTORY = None
 DETAIL_LIMIT = 10000
-_DEPTH = ContextVar('pandora_tool_timing_depth', default=0)
+_IN_SEQUENCE = ContextVar('pandora_timing_in_sequence', default=False)
 _METRICS = ('seconds', 'load_seconds', 'prefill_seconds', 'generation_seconds',
             'wait_seconds', 'prompt_tokens', 'output_tokens', 'reused_tokens')
 
@@ -48,9 +49,12 @@ def record(event, *, directory=None):
             number = _number(event.get(field))
             if number is not None:
                 row[field] = number
-        for field in ('validation_failed', 'container', 'replayed'):
+        for field in ('validation_failed', 'container', 'replayed', 'sequence_step', 'passed'):
             if type(event.get(field)) is bool:
                 row[field] = event[field]
+        mode = event.get('mode')
+        if mode and _known_mode(row['operation'], mode):
+            row['mode'] = mode
         if re.fullmatch('[0-9a-f]{64}', str(event.get('inspection_key', ''))):
             row['inspection_key'] = event['inspection_key']
         path = _path(directory)
@@ -102,37 +106,158 @@ def record_generation(row, *, directory=None):
     return record(event, directory=directory)
 
 
-def snapshot(*, directory=None, task_id=None, limit=200):
+def _analysis(events):
+    """Separate measured execution, explicit checks and sequence wrappers."""
+    stages, tools, seen = {}, {}, set()
+    info = dict(retained=len(events), generations=0, calls=0, failures=0, rejected=0,
+                checks=0, passed=0, inspections=0, repeats=0, sequence_steps=0,
+                linked_calls=0, starts=0, sequence_requests=0, sequence_failures=0)
+    for event in reversed(events):
+        op, mode = event.get('operation'), event.get('mode')
+        failed = event.get('state') in {'failed', 'rejected'}
+        if event.get('container'):
+            if op == 'action_sequence' and mode in {'start', 'continue'} and not event.get('replayed'):
+                info['sequence_requests'] += 1
+                info['starts'] += int(mode == 'start')
+                info['sequence_failures'] += int(failed)
+            continue
+        generation = event['kind'] == 'generation'
+        if generation:
+            info['generations'] += 1
+            key = event.get('phase') or op or 'generation'
+        else:
+            info['calls'] += 1
+            info['failures'] += int(failed)
+            key = '.'.join(filter(None, (op or 'tool', mode)))
+            if 'sequence_step' in event and not event.get('replayed'):
+                info['linked_calls'] += 1
+                info['sequence_steps'] += int(event['sequence_step'])
+        group = (stages if generation else tools).setdefault(key, dict(
+            key=key, count=0, failed=0, rejected=0, checks=0, passed=0,
+            inspections=0, repeats=0, durations=[], seconds=0))
+        group['count'] += 1
+        group['failed'] += int(failed)
+        if event.get('validation_failed'):
+            group['rejected'] += 1
+            info['rejected'] += 1
+        if 'seconds' in event:
+            group['durations'].append(event['seconds'])
+            group['seconds'] += event['seconds']
+        if generation or failed or event.get('replayed'):
+            continue
+        if 'passed' in event:
+            for target in (group, info):
+                target['checks'] += 1
+                target['passed'] += int(event['passed'])
+        if event.get('inspection_key'):
+            signature = (event.get('task_id'), event['inspection_key'])
+            for target in (group, info):
+                target['inspections'] += 1
+                target['repeats'] += int(signature in seen)
+            seen.add(signature)
+    for label, groups in (('phases', stages), ('tools', tools)):
+        info[label] = sorted(groups.values(), key=lambda r: (-r['seconds'], -r['count'], r['key']))
+        for group in info[label]:
+            durations = group.pop('durations')
+            group['samples'] = len(durations)
+            group['median'] = median(durations) if durations else None
+    return info
+
+
+def snapshot(*, directory=None, task_id=None, limit=200, analyze=False):
     """Read local receipts on demand; never open the agent graph or run a model."""
     path = _path(directory)
     if not path.is_file() or path.is_symlink():
-        return {'events': [], 'totals': [], 'tasks': [], 'content_recorded': False}
+        empty = {'events': [], 'totals': [], 'tasks': [], 'content_recorded': False}
+        if analyze:
+            empty['analysis'] = _analysis([])
+        return empty
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.25)) as db:
         where, args = (' WHERE task=?', [task_id]) if task_id else ('', [])
-        events = [json.loads(r[0]) for r in db.execute('SELECT data FROM events' + where + ' ORDER BY at DESC LIMIT ?', (*args, max(1, min(1000, int(limit)))))]
-        totals = []
-        tasks = set()
-        for bucket, data in db.execute('SELECT bucket,data FROM totals'):
-            day, task, kind, model, provider = json.loads(bucket)
-            if task:
-                tasks.add(task)
-            if not task_id or task == task_id:
-                totals.append(dict(json.loads(data), day=day, task_id=task, kind=kind, model=model, provider=provider))
+        page = max(1, min(1000, int(limit)))
+        db.execute('BEGIN')
+        rows = db.execute('SELECT data FROM events' + where + ' ORDER BY at DESC LIMIT ?',
+                          (*args, DETAIL_LIMIT if analyze else page)).fetchall()
+        saved = db.execute('SELECT bucket,data FROM totals').fetchall()
+    # Release the read lock before parsing, grouping or rendering receipts.
+    retained = [json.loads(r[0]) for r in rows]
+    events = retained[:page]
+    totals = []
+    tasks = set()
+    for bucket, data in saved:
+        day, task, kind, model, provider = json.loads(bucket)
+        if task:
+            tasks.add(task)
+        if not task_id or task == task_id:
+            totals.append(dict(json.loads(data), day=day, task_id=task, kind=kind, model=model, provider=provider))
     repeats = {}
     for event in events:
         if event.get('inspection_key'):
             key = (event['task_id'], event['inspection_key'])
             repeats[key] = repeats.get(key, 0) + 1
-    return {'events': events, 'totals': totals, 'tasks': sorted(tasks), 'content_recorded': False,
+    result = {'events': events, 'totals': totals, 'tasks': sorted(tasks), 'content_recorded': False,
             'repeated_inspections': sum(max(0, n - 1) for n in repeats.values()),
             'note': 'Repeated inspection signatures are candidates for review, not proof of wasted work. Timings can overlap; do not sum load/prefill/decode into wall time.'}
+    if analyze:
+        result['analysis'] = _analysis(retained)
+    return result
+
+
+def _known_mode(op, mode):
+    if op == 'action_sequence':
+        return mode in ('start', 'status', 'continue', 'preview')
+    if op == 'library':
+        return mode in ('search', 'read', 'import', 'retract')
+    from .operation_routes import PAYLOAD_MODE_ROUTES
+    return isinstance(mode, str) and PAYLOAD_MODE_ROUTES.get(f'vm_{op}_{mode}') == (op, mode)
+
+
+def _tool_metadata(event, params, result):
+    """Keep only registered operation modes, boolean checks and opaque read signatures."""
+    op = event['operation']
+    mode = None
+    if op in {'research', 'market_research', 'library', 'harness', 'project', 'action_sequence'}:
+        try:
+            payload = json.loads(params.get('payload', '{}'))
+        except (ValueError, TypeError, RecursionError):
+            payload = None
+        if isinstance(payload, dict) and _known_mode(op, payload.get('mode')):
+            mode = event['mode'] = payload['mode']
+            params = dict(params, payload=payload)
+            if op == 'harness':
+                event['container'] = mode in {'run', 'continue'}
+    if not isinstance(result, dict):
+        return
+    inner = result.get('result')
+    inner = inner if isinstance(inner, dict) else {}
+    if inner.get('replayed') is True or inner.get('deduplicated') is True:
+        event['replayed'] = True
+    if event['state'] == 'failed' or event['replayed']:
+        return
+    if op in {'verify_project', 'geometry_check', 'browser_test'} and type(result.get('passed')) is bool:
+        event['passed'] = result['passed']
+    elif op == 'research' and mode == 'verify':
+        # A reproducible empty ranking is not a verified result.
+        checks = (inner.get('inputs_current'), inner.get('arithmetic_reproducible'))
+        count = (inner.get('coverage') or {}).get('ranked_count')
+        if all(type(value) is bool for value in checks) and type(count) is int and count > 0:
+            event['passed'] = all(checks)
+    if (op in {'read', 'read_lines', 'inspect_artifact', 'blender_inspect', 'list', 'list_artifacts'}
+            or op == 'project' and mode in {'list', 'inspect', 'logs', 'status'}
+            or op == 'research' and mode in {'read', 'context'}
+            or op == 'harness' and mode in {'list', 'brief', 'history', 'discover'}
+            or op == 'library' and mode in {'read', 'search'}):
+        pins = ('source_sha256', 'sha256', 'data_before', 'before_manifest', 'session_id', 'revision', 'workspace_revision')
+        signature = [params, *[{k: row[k] for k in pins if k in row} for row in (result, inner)]]
+        event['inspection_key'] = hashlib.sha256(json.dumps(signature, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def tracked_tool(method):
     @wraps(method)
     def run(params, *args, **kwargs):
         started = time.monotonic()
-        token = _DEPTH.set(_DEPTH.get() + 1)
+        sequence_step = _IN_SEQUENCE.get()
+        token = _IN_SEQUENCE.set(sequence_step or (isinstance(params, dict) and params.get('operation') == 'action_sequence'))
         result, failed = None, True
         task = ''
         try:
@@ -151,7 +276,7 @@ def tracked_tool(method):
             failed = isinstance(result, dict) and result.get('ok') is False
             return result
         finally:
-            _DEPTH.reset(token)
+            _IN_SEQUENCE.reset(token)
             try:
                 from .generation_diagnostics import _PRIVATE_GENERATION
                 if not _PRIVATE_GENERATION.get():
@@ -162,11 +287,9 @@ def tracked_tool(method):
                     event = {'id': 'tool_' + uuid.uuid4().hex, 'kind': 'tool', 'operation': op,
                              'task_id': task, 'at': time.time(), 'seconds': time.monotonic() - started,
                              'state': 'failed' if failed else 'complete',
-                             'container': op in {'action_sequence', 'harness'},
+                             'sequence_step': sequence_step, 'container': op in {'action_sequence', 'harness'},
                              'replayed': isinstance(result, dict) and result.get('replayed') is True}
-                    if op in {'read', 'read_lines', 'inspect_artifact', 'blender_inspect', 'list', 'list_artifacts'} and isinstance(result, dict):
-                        signature = [params, {k: result.get(k) for k in ('source_sha256', 'sha256', 'data_before', 'before_manifest', 'session_id')}]
-                        event['inspection_key'] = hashlib.sha256(json.dumps(signature, sort_keys=True, default=str).encode()).hexdigest()
+                    _tool_metadata(event, params, result)
                     record(event)
             except Exception:
                 pass

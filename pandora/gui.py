@@ -14,9 +14,9 @@ from copy import deepcopy
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSignalBlocker, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QLinearGradient, QRadialGradient, QPixmap, QDesktopServices, QShortcut, QKeySequence
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QLinearGradient, QRadialGradient, QPixmap, QDesktopServices, QShortcut, QKeySequence
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu,
     QLineEdit, QMainWindow, QPushButton, QScrollArea, QSizePolicy,
     QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit,
     QVBoxLayout, QWidget, QHeaderView, QAbstractItemView, QSlider,
@@ -73,6 +73,52 @@ class HeaderStatus(QLabel):
         painter.setPen(self.palette().color(self.foregroundRole()))
         text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.contentsRect().width())
         painter.drawText(self.contentsRect(), self.alignment(), text)
+
+
+class StudioToolbar(QWidget):
+    """A single row that follows the divider without pushing the stream aside."""
+
+    def __init__(self):
+        super().__init__()
+        self.setAccessibleName('Workspace tools')
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(6)
+        self.setStyleSheet('QPushButton[headerAction="true"] { padding: 5px 7px; }')
+        self.tools = []
+        self._presentation = None
+
+    def add_tool(self, control, icon):
+        from .project_navigation import glyph
+        control.setProperty('headerAction', True)
+        control.setAccessibleName(control.accessibleName() or control.text())
+        control.setProperty('toolbarTitle', control.text())
+        control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        control.setMinimumWidth(34)
+        self.tools.append((control, glyph(icon)))
+        self.row.addWidget(control, 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.refresh()
+
+    def refresh(self):
+        # Switch the whole row together, retaining tooltips and accessible names.
+        titles = [control.property('toolbarTitle') for control, _ in self.tools]
+        widths = [control.fontMetrics().horizontalAdvance(title) + 20
+                  for (control, _), title in zip(self.tools, titles)]
+        room = self.width() - self.row.spacing() * (len(self.tools) - 1)
+        labels = room >= sum(widths)
+        icons = not labels or room >= sum(widths) + sum(c.iconSize().width() + 5 for c, _ in self.tools)
+        presentation = (titles, widths, labels, icons)
+        if self._presentation == presentation:
+            return
+        self._presentation = presentation
+        for i, (control, icon) in enumerate(self.tools):
+            control.setText(titles[i] if labels else '')
+            control.setIcon(icon if icons else QIcon())
+            width = widths[i] + (control.iconSize().width() + 5 if icons else 0)
+            self.row.setStretch(i, width if labels else 1)
 
 
 def panel(subtle: bool = False) -> tuple[QFrame, QVBoxLayout]:
@@ -440,6 +486,7 @@ class AcousticCanvas(QWidget):
 
 
 class MainWindow(QMainWindow):
+    retry_chat_requested = pyqtSignal()
     send_attachments_requested = pyqtSignal(str, object)
     think_about_file_requested = pyqtSignal(list)
     send_images_requested = pyqtSignal(str, object)
@@ -476,6 +523,7 @@ class MainWindow(QMainWindow):
     installation_setup_requested = pyqtSignal()
     agent_profiles_requested = pyqtSignal()
     save_workspace_requested = pyqtSignal(dict)
+    visual_monitor_requested = pyqtSignal()
     train_voice_requested = pyqtSignal(list, dict)
     training_cancel_requested = pyqtSignal()
     trained_voice_requested = pyqtSignal(str)
@@ -655,7 +703,7 @@ class MainWindow(QMainWindow):
         rail_layout.addSpacing(22)
         self.page_ids = ('harley', 'samples', 'models', 'persona', 'agent', 'images', 'memory', 'kanban', 'settings')
         self.nav_buttons = [None] * len(self.page_ids)
-        self.sidebar_order = ('harley', 'kanban', 'persona', 'agent', 'models', 'memory', 'images', 'samples', 'settings')
+        self.sidebar_order = ('harley', 'kanban', 'persona', 'agent', 'models', 'memory', 'images', 'settings')
         navigation = {
             'harley': ('◉   Agent', 'Conversation, avatar and live activity.'),
             'kanban': ('▥   Kanban', 'Basic: tasks, workflows and run records. Advanced: node editor, Harness controls, prompts and schemas. Import/export remains available above both views.'),
@@ -664,7 +712,6 @@ class MainWindow(QMainWindow):
             'models': ('▦   Models', 'Cached models and optional downloads.'),
             'memory': ('▤   Memory', 'Knowledge, skills, recovery and project cleanup.'),
             'images': ('▧   Images', 'Generate images and browse saved work.'),
-            'samples': ('♫   Voice samples', 'Optional reference audio and voice training.'),
             'settings': ('⚙   Settings', 'Activity, web access, email, knowledge connections, agent profiles and workspace preferences.'),
         }
         for key in self.sidebar_order:
@@ -692,26 +739,29 @@ class MainWindow(QMainWindow):
         content.setSpacing(0)
         header = QFrame()
         header.setObjectName("header")
-        header_layout = QHBoxLayout(header)
-        self.header_layout = header_layout
-        header_layout.setContentsMargins(27, 11, 27, 11)
+        header_rows = QVBoxLayout(header)
+        header_rows.setContentsMargins(27, 11, 27, 11)
+        header_rows.setSpacing(3)
+        header_layout = QHBoxLayout()
+        header_rows.addLayout(header_layout)
         header_layout.setSpacing(12)
         header_layout.addStretch(1)
-        from .work_status_ui import WorkStatusStrip
+        from .work_status_ui import TrialHoldStrip, WorkStatusStrip
         self.work_status_strip = WorkStatusStrip(compact=True)
         self.work_status_strip.actionRequested.connect(self._work_status_action)
         header_layout.addWidget(self.work_status_strip, 1)
+        self.trial_hold_strip = TrialHoldStrip()
         content.addWidget(header)
         self.pages = QStackedWidget()
         self.pages.addWidget(self._studio())
-        header_layout.insertWidget(0, self.harley_toolbar)
-        header_layout.setStretch(1, 0)
         self.pages.addWidget(self._samples_page())
         self.pages.addWidget(self._models_page())
         self.pages.addWidget(self._lab_page())
         self.pages.addWidget(self._agent_page())
         self.pages.addWidget(self._images_page())
-        self.memory_panel = MemoryPanel(DEFAULTS, external_settings=True)
+        self.user_updates_button = button('Queued updates…', self.user_updates_requested.emit, 'quiet')
+        self.user_updates_button.setToolTip('Review pending prompts and updates, or dismiss ones you no longer need.')
+        self.memory_panel = MemoryPanel(DEFAULTS, external_settings=True, updates_button=self.user_updates_button)
         self.memory_buffer_pool_mib = self.memory_panel.buffer_pool_mib
         self.memory_panel.action_requested.connect(self.memory_action_requested.emit)
         self.memory_panel.save_requested.connect(lambda: self.save_memory_requested.emit(self.settings()))
@@ -721,25 +771,51 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.kanban_panel)
         self.pages.addWidget(self._settings_page())
         content.addWidget(self.pages, 1)
-        footer = QHBoxLayout()
+        footer_host = QWidget()
+        footer = QHBoxLayout(footer_host)
         footer.setContentsMargins(27, 9, 27, 12)
         self.status_label = HeaderStatus("Ready")
         self.status_label.setObjectName('status')
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setToolTip("Choose a cached local model to begin.")
-        footer.addWidget(self.status_label, 1)
         self._status_activity = None
         self.status_activity_timer = QTimer(self)
         self.status_activity_timer.setInterval(1000)
         self.status_activity_timer.timeout.connect(self._refresh_status_activity)
-        content.addLayout(footer)
+        content.addWidget(footer_host)
         outer.addLayout(content, 1)
+
+        in_studio = None
+
+        def place_status(index):
+            nonlocal in_studio
+            # The strip still receives work events for Kanban and Code. Hide its
+            # parent here so a new snapshot cannot reopen the studio header.
+            studio = index == 0
+            if studio == in_studio:
+                return
+            in_studio = studio
+            header.setVisible(not studio)
+            footer_host.setVisible(not studio)
+            held = not self.trial_hold_strip.isHidden()
+            if studio:
+                self.studio_column.insertWidget(1, self.trial_hold_strip)
+                self.studio_notices.insertWidget(0, self.status_label, 2)
+            else:
+                header_rows.addWidget(self.trial_hold_strip, alignment=Qt.AlignmentFlag.AlignRight)
+                footer.addWidget(self.status_label, 1)
+            self.trial_hold_strip.setVisible(held)
+            self.status_label.show()
+
+        self.pages.currentChanged.connect(place_status)
+        place_status(self.pages.currentIndex())
         self._navigate(0)
 
     def _settings_page(self):
         from .settings_workspace_ui import SettingsWorkspace
         self.settings_workspace = SettingsWorkspace(self.memory_panel.reflection,
             self.agent_web_controls, self.project_websites_card)
+        self.visual_monitor_auto = self.settings_workspace.visual_monitor_auto
         self.settings_workspace.save_requested.connect(lambda: self.save_workspace_requested.emit(self.settings()))
         self.settings_workspace.profiles_requested.connect(self.agent_profiles_requested.emit)
         self.settings_workspace.setup_requested.connect(self.installation_setup_requested.emit)
@@ -769,13 +845,12 @@ class MainWindow(QMainWindow):
         if legacy_avatar:
             index = 0
         self.pages.setCurrentIndex(index)
-        self.harley_toolbar.setVisible(index == 0)
-        # Status remains at the right edge on the other pages as well.
-        self.header_layout.setStretch(1, 1 if index != 0 else 0)
         if legacy_avatar or (index == 0 and self.isVisible()):
             self._ensure_avatar()
+        # Voice samples keeps its original full-size page under the agent workspace.
+        active = self.page_ids.index('harley') if self.page_ids[index] == 'samples' else index
         for i, item in enumerate(self.nav_buttons):
-            item.setChecked(i == index)
+            item.setChecked(i == active)
         if index == 5:
             self.saved_images_requested.emit()
 
@@ -839,12 +914,10 @@ class MainWindow(QMainWindow):
     def _studio(self):
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(27, 12, 27, 7)
+        layout.setContentsMargins(18, 12, 14, 12)
         layout.setSpacing(12)
-        self.harley_toolbar = QWidget()
-        self.harley_controls = QHBoxLayout(self.harley_toolbar)
-        self.harley_controls.setContentsMargins(0, 0, 0, 0)
-        self.harley_controls.setSpacing(7)
+        self.harley_toolbar = StudioToolbar()
+        self.harley_controls = self.harley_toolbar.row
         self.activate_harley_button = button("Activate", self.activate_harley_requested.emit, "primary")
         self.activate_harley_button.setToolTip(
             "Open the agent on the desktop, prepare cached conversation models, and enable idle self-assessment. "
@@ -860,36 +933,39 @@ class MainWindow(QMainWindow):
         self.joint_work_button.setEnabled(False)
         self.joint_work_button.hide()
         self.vm_files_button = button("VM Files", self.open_vm_files, "quiet")
-        self.vm_files_button.setToolTip("Browse the agent’s saved VM files, save copies, or preview HTML in your browser.")
-        self.harley_controls.addWidget(self.vm_files_button)
+        self.vm_files_button.setToolTip("Browse saved files or open VM Apps for installed tools and running projects.")
+        self.harley_toolbar.add_tool(self.vm_files_button, 'folder')
         self.code_workspace_button = button('Code', self.open_code_workspace, 'quiet')
-        self.code_workspace_button.setToolTip('Edit shared project files and run apps or games in the VM. Preview the running revision without interrupting the agent.')
-        self.harley_controls.addWidget(self.code_workspace_button)
+        self.code_workspace_button.setToolTip('Follow agent edits, inspect source and tests, or join a live VM preview.')
+        self.harley_toolbar.add_tool(self.code_workspace_button, 'code')
+        self.visual_monitor_button = button('Monitor', self.visual_monitor_requested.emit, 'quiet')
+        self.visual_monitor_button.setAccessibleName('Visual Monitor')
+        self.visual_monitor_button.setToolTip('Visual Monitor · Watch a live preview or browse project images and earlier runs.')
+        self.harley_toolbar.add_tool(self.visual_monitor_button, 'monitor')
         from .website_catalog import SITES
         self.status_page_button = button('Status Page', lambda: self.open_project_site('status'), 'quiet')
         self.status_page_button.setToolTip(SITES['status']['purpose'] +
             '\nOpen the local project site; use its Profile link for finished work. Nothing is published online.')
-        self.harley_controls.addWidget(self.status_page_button)
+        self.harley_toolbar.add_tool(self.status_page_button, 'status_page')
         self.site_buttons = {'status': self.status_page_button}
         self.visual_trials_button = button("Trials", self.visual_trials_requested.emit, "quiet")
         self.visual_trials_button.setToolTip("Watch local visual-agent trials and compare cached models. Projects stay paused until you resume them.")
-        self.harley_controls.addWidget(self.visual_trials_button)
+        self.harley_toolbar.add_tool(self.visual_trials_button, 'trials')
         self.improve_button = button('Improve', kind='quiet')
         self.improve_button.setToolTip('Review saved improvement experiments, reusable lessons and measured time. Opening this panel does not start work.')
-        self.harley_controls.addWidget(self.improve_button)
+        self.improve_button.setParent(self.harley_toolbar)
+        self.improve_button.hide()
         self.deactivate_harley_button = button("Deactivate", self.deactivate_harley_requested.emit, "quiet")
         self.deactivate_harley_button.setToolTip("Save this session, stop the microphone and idle activity, unload local models, and close Pandora.")
         self.deactivate_harley_button.setParent(self.harley_toolbar)
         self.deactivate_harley_button.hide()
-        self.desktop_control_button = button('Agent Browser', kind='quiet')
+        self.desktop_control_button = button('Browser', kind='quiet')
         self.desktop_control_button.setCheckable(True)
         self.desktop_control_button.setToolTip('Open the dedicated Agent Browser monitor. Ctrl+Shift+B opens the same controls. Web access and autonomous interaction require their separate settings; Shift+Esc pauses browser actions.')
         self.desktop_control_button.toggled.connect(self.desktop_control_requested.emit)
-        self.harley_controls.addWidget(self.desktop_control_button)
+        self.harley_toolbar.add_tool(self.desktop_control_button, 'browser')
         self.activation_status = HeaderStatus("Desktop hidden")
-        self.harley_controls.addWidget(self.activation_status, 1)
-        for control in self.harley_toolbar.findChildren(QPushButton):
-            control.setProperty("headerAction", True)
+        self.activation_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.studio_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.studio_splitter.setChildrenCollapsible(False)
         self.studio_splitter.setHandleWidth(8)
@@ -924,10 +1000,8 @@ class MainWindow(QMainWindow):
         title_row.addWidget(self.metrics_label, 1)
         self.questions_button = button("Questions", self.questions_requested.emit, "quiet")
         self.questions_button.setToolTip("View the agent’s pending questions and answer one.")
-        title_row.addWidget(self.questions_button)
-        clear_chat_button = button("Clear", self.clear_requested.emit, "quiet")
-        clear_chat_button.setToolTip("Clear visible chat only. Memory, reasoning, queued tasks and ongoing work continue.")
-        title_row.addWidget(clear_chat_button)
+        self.questions_button.setParent(conversation)
+        self.questions_button.hide()
         conversation_layout.addLayout(title_row)
         self.generation_label = HeaderStatus('')
         self.generation_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1038,18 +1112,11 @@ class MainWindow(QMainWindow):
         self.prompt.setFixedHeight(72)
         self.prompt.textChanged.connect(self._sync_send_button)
         conversation_layout.addWidget(self.prompt)
-        self.user_update_status = label('', 'muted')
+        self.user_update_status = HeaderStatus('')
         self.user_update_status.setAccessibleName('Queued update status')
         self.user_update_status.setTextFormat(Qt.TextFormat.PlainText)
         self.user_update_status.hide()
-        update_row = QHBoxLayout()
-        update_row.addWidget(self.user_update_status, 1)
-        self.user_updates_button = button('Updates', self.user_updates_requested.emit, 'quiet')
-        self.user_updates_button.setProperty('headerAction', True)
-        self.user_updates_button.setToolTip('Review queued updates and dismiss updates that are no longer needed.')
-        update_row.addStretch()
-        update_row.addWidget(self.user_updates_button)
-        conversation_layout.addLayout(update_row)
+        conversation_layout.addWidget(self.user_update_status)
         controls = QHBoxLayout()
         self.record_button = button("Record", self.record_requested.emit, "quiet")
         self.record_button.setToolTip('Record one microphone turn for transcription. Review the text, then Send.')
@@ -1059,14 +1126,18 @@ class MainWindow(QMainWindow):
         self.send_button.setToolTip('Send this message and its attachments to the agent.')
         self._chat_image_paths = []
         self._chat_file_paths = []
-        self.attach_file_button = button('File', self._attach_chat_files, 'quiet')
-        self.attach_file_button.setToolTip('Attach CAD files, documents or archives. Originals stay local and can be imported into the sandbox.')
-        self.attach_image_button = button('Image', self._attach_chat_images, 'quiet')
-        self.attach_image_button.setAccessibleName('Attach image')
-        self.attach_image_button.setToolTip('Local vision: up to two PNG, JPEG or WebP images. Images stay on this computer.')
-        self.think_about_file_button = button('Private file', self._think_about_file, 'quiet')
-        self.think_about_file_button.setAccessibleName('Think About File')
-        self.think_about_file_button.setToolTip('Analyze files in a temporary private session. This does not attach them to ordinary chat or import them into the VM.')
+        self.attach_button = button('Attach', kind='quiet')
+        self.attach_button.setToolTip('Attach an image or file, or analyze a file privately.')
+        attachments = QMenu(self.attach_button)
+        attachments.setToolTipsVisible(True)
+        self.attach_button.setMenu(attachments)
+        self.attach_image_action = attachments.addAction('Image…', self._attach_chat_images)
+        self.attach_image_action.setToolTip('Attach up to two PNG, JPEG or WebP images for local vision.')
+        self.attach_file_action = attachments.addAction('File…', self._attach_chat_files)
+        self.attach_file_action.setToolTip('Attach documents, CAD files or archives for use in the workspace.')
+        attachments.addSeparator()
+        self.think_about_file_action = attachments.addAction('Analyze file privately…', self._think_about_file)
+        self.think_about_file_action.setToolTip('Analyze files in a temporary private session. This does not attach them to ordinary chat or import them into the VM.')
         self.clear_attachment_button = button('×', self._clear_chat_images, 'quiet')
         self.clear_attachment_button.setToolTip('Remove attachments from this prompt')
         self.clear_attachment_button.setAccessibleName('Remove prompt attachments')
@@ -1076,14 +1147,35 @@ class MainWindow(QMainWindow):
         self.prompt_voice_toggle.setToolTip('Show or hide hands-free, playback and speech-model options. '
             'Closing this panel does not stop listening; microphone status stays above the conversation.')
         self.prompt_voice_toggle.toggled.connect(self.prompt_voice_panel.setVisible)
+        self.chat_menu_button = button('Chat', kind='quiet')
+        self.chat_menu_button.setToolTip('Clear visible chat or review recent response issues.')
+        chat_menu = QMenu(self.chat_menu_button)
+        chat_menu.setToolTipsVisible(True)
+        self.chat_menu_button.setMenu(chat_menu)
+        retry = chat_menu.addAction('Retry response', self.work_status_strip.action.click)
+        details = chat_menu.addAction('Rejection details…', self.work_status_strip.details.click)
+        chat_menu.addSeparator()
+        self.clear_chat_action = chat_menu.addAction('Clear visible chat', self.clear_requested.emit)
+        self.clear_chat_action.setToolTip('Clears this display only. Memory, queued tasks and ongoing work continue.')
+
+        def show_chat_actions():
+            strip = self.work_status_strip
+            retry.setVisible(strip.snapshot.get('action') == 'retry' and not strip.action.isHidden())
+            details.setVisible(not strip.details.isHidden())
+
+        chat_menu.aboutToShow.connect(show_chat_actions)
+        for menu_button in (self.attach_button, self.chat_menu_button):
+            menu_button.setStyleSheet(
+                'QPushButton::menu-indicator { subcontrol-origin: padding; '
+                'subcontrol-position: center right; right: 5px; width: 9px; height: 9px; }')
         self.prompt_actions = QWidget()
         action_flow = ActionFlow(self.prompt_actions)
-        for control in (self.attach_image_button, self.attach_file_button, self.think_about_file_button,
-                        self.clear_attachment_button, self.record_button, self.prompt_voice_toggle):
+        for control in (self.attach_button, self.clear_attachment_button, self.record_button,
+                        self.prompt_voice_toggle, self.chat_menu_button):
             control.setProperty('headerAction', True)
             action_flow.addWidget(control)
         for control in (self.live_session_button, self.interrupt_voice_button, self.stop_button,
-                        self.send_button, self.questions_button, clear_chat_button):
+                        self.send_button):
             control.setProperty('headerAction', True)
         controls.addWidget(self.prompt_actions, 1)
         controls.addWidget(self.stop_button)
@@ -1110,8 +1202,14 @@ class MainWindow(QMainWindow):
         inspector.setMinimumWidth(295)
         inspector_body, inspector_layout = panel()
         inspector_layout.setSpacing(10)
-        self.voice_badge = label("Audition · VoxCPM2", "tag")
-        inspector_layout.addWidget(self.voice_badge)
+        voice_header = QHBoxLayout()
+        self.voice_badge = label("Audition · VoxCPM2", "tag", True)
+        voice_header.addWidget(self.voice_badge, 1)
+        self.voice_samples_button = button("♫   Voice samples", lambda: self._navigate("samples"), "quiet")
+        self.voice_samples_button.setAccessibleName("Voice samples")
+        self.nav_buttons[self.page_ids.index("samples")] = self.voice_samples_button
+        voice_header.addWidget(self.voice_samples_button)
+        inspector_layout.addLayout(voice_header)
         self.canvas = AcousticCanvas()
         self.canvas.setFixedHeight(120)
         inspector_layout.addWidget(self.canvas)
@@ -1192,7 +1290,19 @@ class MainWindow(QMainWindow):
         self.conversation_splitter.setStretchFactor(0, 1)
         self.conversation_splitter.setStretchFactor(1, 2)
         self.conversation_splitter.setSizes([240, 500])
-        self.studio_splitter.addWidget(self.conversation_splitter)
+        left = QWidget()
+        self.studio_column = QVBoxLayout(left)
+        self.studio_column.setContentsMargins(0, 0, 0, 0)
+        self.studio_column.setSpacing(8)
+        self.studio_column.addWidget(self.conversation_splitter, 1)
+        self.studio_column.addWidget(self.harley_toolbar)
+        notices = QWidget()
+        self.studio_notices = QHBoxLayout(notices)
+        self.studio_notices.setContentsMargins(3, 0, 3, 0)
+        self.studio_notices.addWidget(self.activation_status, 1)
+        notices.setFixedHeight(self.activation_status.fontMetrics().height() + 3)
+        self.studio_column.addWidget(notices)
+        self.studio_splitter.addWidget(left)
         from .generation_rain import GenerationRain
         self.generation_rain = GenerationRain(floating=False)
         self.studio_splitter.addWidget(self.generation_rain)
@@ -1207,13 +1317,35 @@ class MainWindow(QMainWindow):
 
     def set_work_status(self, snapshot):
         """Retain work outcome until the next explicit lifecycle summary."""
-        self.work_status_strip.set_snapshot(snapshot)
+        previous_task = self.work_status_strip.snapshot.get('task_id')
+        if self.work_status_strip.set_snapshot(snapshot):
+            self._sync_code_status()
+            task = self.work_status_strip.snapshot.get('task_id')
+            if task and task != previous_task and self.kanban_panel.isVisible():
+                self.kanban_panel.requested.emit('task_changed', {})
+
+    def _sync_code_status(self):
+        dialog = getattr(self, 'code_workspace_dialog', None)
+        if dialog is None:
+            return
+        from PyQt6 import sip
+        if sip.isdeleted(dialog):
+            return
+        status = self.work_status_strip.snapshot
+        state = {'working': 'working', 'retrying': 'retrying', 'error': 'blocked',
+                 'paused': 'paused', 'waiting': 'waiting'}.get(status.get('state'), 'idle')
+        detail = ' '.join(filter(None, (status.get('summary'), status.get('next_step'))))
+        dialog.agent_status(state, detail)
+        dialog.set_retry_available(status.get('action') == 'retry')
 
     def _work_status_action(self, action):
-        # Navigation only: never submit a prompt, restart a tool or grant access.
-        if action == 'activity':
+        if action == 'retry':
+            self.retry_chat_requested.emit()
+        elif action == 'activity':
             self.open_settings('activity')
         elif action == 'kanban':
+            if hasattr(self, 'kanban_panel'):
+                self.kanban_panel.open_task(self.work_status_strip.snapshot.get('task_id', ''))
             self._settings_location('kanban')
         elif action == 'prompt':
             self._navigate(0)
@@ -1223,6 +1355,10 @@ class MainWindow(QMainWindow):
     def activity_overview_visible(self):
         return self.isVisible() and not self.isMinimized() and self.activity_overview.isVisible()
 
+    def _show_voice_controls(self):
+        self._navigate("harley")
+        self.harley_details.setCurrentWidget(self.inspector_scroll)
+
     def _samples_page(self):
         from .settings_sections import SettingsSections
         page = QWidget()
@@ -1230,6 +1366,9 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(27, 24, 27, 7)
         layout.setSpacing(18)
         heading = QHBoxLayout()
+        self.samples_return_button = button("← Voice", self._show_voice_controls, "quiet")
+        self.samples_return_button.setToolTip("Return to the Voice tab without starting playback or training.")
+        heading.addWidget(self.samples_return_button)
         heading.addWidget(section("Voice samples"), 1)
         self.save_samples_button = button("Save settings", lambda: self.save_requested.emit(self.settings()), "primary")
         self.save_samples_button.setToolTip("Save the voice source label and checked training selection with your user settings. Imported clips are saved by the import operation; saving settings does not start training.")
@@ -1528,7 +1667,7 @@ class MainWindow(QMainWindow):
         basic_columns.addLayout(live_fields, 1)
         basic_layout.addLayout(basic_columns)
         basic_actions = QHBoxLayout()
-        voice_controls = button("Voice controls", lambda: (self._navigate(0), self.harley_details.setCurrentWidget(self.inspector_scroll)), "quiet")
+        voice_controls = button("Voice controls", self._show_voice_controls, "quiet")
         voice_controls.setToolTip("Open the agent's Voice panel for voice selection and auditions. Enable optional speech from the main workspace or Models → Setup.")
         basic_actions.addWidget(voice_controls)
         basic_actions.addStretch()
@@ -1818,8 +1957,7 @@ class MainWindow(QMainWindow):
         voice_layout.addWidget(label("Voice controls", "section"))
         voice_actions = QHBoxLayout()
         def show_voice():
-            self._navigate("harley")
-            self.harley_details.setCurrentWidget(self.inspector_scroll)
+            self._show_voice_controls()
             self.inspector_scroll.ensureWidgetVisible(self.voice_description, 16, 24)
             self.voice_description.setFocus(Qt.FocusReason.OtherFocusReason)
         self.persona_voice_button = button("Voice selection and direction", show_voice, "quiet")
@@ -2175,7 +2313,7 @@ class MainWindow(QMainWindow):
         self.agent_lookup_reasoning_budget = QSpinBox()
         for key, tip in (
                 ('agent_route_reasoning_budget', 'Thinking ceiling for choosing the next action or tool. Uses the smaller of this value, the overall thinking budget and available output space. A ceiling, not a target.'),
-                ('agent_lookup_reasoning_budget', 'Thinking ceiling for an already-selected lookup, routine continuation or tool confirmation. Uses the smaller of this value, the overall thinking budget and available output space.')):
+                ('agent_lookup_reasoning_budget', 'Thinking ceiling for lookups, continuations, tool confirmations and corrections to rejected inputs. The overall thinking budget and available output space also apply.')):
             field = getattr(self, key)
             field.setRange(64, 131072); field.setSingleStep(256); field.setValue(DEFAULTS[key])
             field.setProperty('nextTurnPreference', True); field.setToolTip(tip + ' Applies on the next turn; does not reload model weights.')
@@ -2184,7 +2322,7 @@ class MainWindow(QMainWindow):
             self.agent_routine_reasoning_effort.addItem(title, value)
         self.agent_routine_reasoning_effort.setCurrentIndex(self.agent_routine_reasoning_effort.findData(DEFAULTS['agent_routine_reasoning_effort']))
         self.agent_routine_reasoning_effort.setProperty('nextTurnPreference', True)
-        self.agent_routine_reasoning_effort.setToolTip('Request-local effort for routine lookups, continuations and tool confirmations when thinking is enabled. Low allows reasoning instead of forcing it off. Supported models receive the effort hint; this does not reload weights. Explicit task thinking choices and syntax-only formatting repairs keep their own policy.')
+        self.agent_routine_reasoning_effort.setToolTip('Effort for lookups, continuations, corrections to rejected tool inputs, confirmations and verified visual replays. Inherit keeps main effort. Low also allows lighter follow-ups after expected visual changes. No model reload.')
         context_column.addWidget(label('Context window · tokens', 'muted'))
         context_column.addWidget(self.agent_context)
         for title, field in (("Maximum generated tokens", self.agent_max_tokens), ("Thinking tokens · per decision", self.agent_reasoning_budget),
@@ -2201,6 +2339,8 @@ class MainWindow(QMainWindow):
         self.limits_panel = LimitsPanel()
         self.limits_panel.generationRequested.connect(lambda: self.agent_sections.reveal(self.agent_context))
         self.workspace_read_chars = self.limits_panel.rows['workspace_read_chars'][1]
+        self.agent_strata_vision_min_tokens = self.limits_panel.vision_min_tokens
+        self.agent_strata_vision_max_tokens = self.limits_panel.vision_max_tokens
         limits_layout.addWidget(self.limits_panel)
         self.agent_sections.add_card(limits_card, advanced=True)
         behavior, behavior_layout = panel()
@@ -2941,7 +3081,7 @@ class MainWindow(QMainWindow):
         omni = provider == OMNI_PROVIDER
         self._sync_omni_voice_controls(omni)
         self._sync_vision_observer_controls()
-        self.attach_image_button.setEnabled(self._chat_supports_images() and not self._busy)
+        self.attach_image_action.setEnabled(self._chat_supports_images() and not self._busy)
         self.enable_thinking.setEnabled(not gemma)
         self.agent_reasoning_level.setEnabled(not gemma)
         self.agent_reasoning_level.setVisible(not gemma)
@@ -3288,8 +3428,8 @@ class MainWindow(QMainWindow):
         self.agent_observer_context.setEnabled(manual is not None and bool(model))
         self.agent_observer_note.setText(str(resolved.get('description', '')) +
             ' Choices are saved for this reasoning model and apply to future visual requests. Running trials keep their recorded settings.')
-        if hasattr(self, 'attach_image_button'):
-            self.attach_image_button.setEnabled(not self._busy and self._chat_supports_images())
+        if hasattr(self, 'attach_image_action'):
+            self.attach_image_action.setEnabled(not self._busy and self._chat_supports_images())
 
     def _remember_vision_observer(self, *_args):
         key = self._vision_observer_model_key
@@ -3625,7 +3765,9 @@ class MainWindow(QMainWindow):
     def set_desktop_control(self, active):
         blocker = QSignalBlocker(self.desktop_control_button)
         self.desktop_control_button.setChecked(bool(active))
-        self.desktop_control_button.setText('Stop control' if active else 'Agent Browser')
+        self.desktop_control_button.setProperty('toolbarTitle', 'Stop control' if active else 'Browser')
+        self.desktop_control_button.setAccessibleName('Stop control' if active else 'Agent Browser')
+        self.harley_toolbar.refresh()
         del blocker
         self._sync_send_button()
 
@@ -3639,10 +3781,7 @@ class MainWindow(QMainWindow):
         except (ValueError, OSError) as exc:
             self.set_status(str(exc)); return
         self._chat_image_paths = list(paths)
-        self.attach_image_button.setText(f'{len(paths)} image'+('s' if len(paths)>1 else ''))
-        self.attach_image_button.setToolTip('\n'.join(Path(path).name for path in paths))
-        self.clear_attachment_button.show()
-        self._sync_send_button()
+        self._sync_attachments()
 
     def _attach_chat_files(self):
         from .prompt_files import PICKER_FILTER
@@ -3650,9 +3789,14 @@ class MainWindow(QMainWindow):
         if not paths:
             return
         self._chat_file_paths = list(dict.fromkeys(self._chat_file_paths + paths))
-        self.attach_file_button.setText(f'{len(self._chat_file_paths)} file' + ('s' if len(self._chat_file_paths) != 1 else ''))
-        self.attach_file_button.setToolTip('\n'.join(Path(p).name for p in self._chat_file_paths))
-        self.clear_attachment_button.show()
+        self._sync_attachments()
+
+    def _sync_attachments(self):
+        paths = self._chat_image_paths + self._chat_file_paths
+        self.attach_button.setText(f'Attach ({len(paths)})' if paths else 'Attach')
+        self.attach_button.setToolTip('\n'.join(Path(path).name for path in paths)
+                                      or 'Attach an image or file, or analyze a file privately.')
+        self.clear_attachment_button.setVisible(bool(paths))
         self._sync_send_button()
 
     def _think_about_file(self):
@@ -3664,12 +3808,7 @@ class MainWindow(QMainWindow):
     def _clear_chat_images(self):
         self._chat_image_paths = []
         self._chat_file_paths = []
-        self.attach_file_button.setText('File')
-        self.attach_file_button.setToolTip('Attach CAD files, documents or archives. Originals stay local.')
-        self.attach_image_button.setText('Image')
-        self.attach_image_button.setToolTip('Local vision: up to two PNG, JPEG or WebP images.')
-        self.clear_attachment_button.hide()
-        self._sync_send_button()
+        self._sync_attachments()
 
     def _preview(self):
         text = self.preview_text.text().strip()
@@ -3818,8 +3957,7 @@ class MainWindow(QMainWindow):
         )
         self.reference_status.setText("Reference ready")
         self.reference_status.setToolTip(f"{sample_name} · {portrayal}")
-        self._navigate(0)
-        self.harley_details.setCurrentWidget(self.inspector_scroll)
+        self._show_voice_controls()
         self.preview_button.setFocus(Qt.FocusReason.OtherFocusReason)
         QTimer.singleShot(0, lambda: self.inspector_scroll.ensureWidgetVisible(self.preview_button, 0, 24))
 
@@ -4165,20 +4303,48 @@ class MainWindow(QMainWindow):
         dialog = getattr(self, 'code_workspace_dialog', None)
         if dialog is None:
             self.code_workspace_dialog = dialog = ProjectWorkspaceDialog(self)
+        if dialog.isMinimized():
+            dialog.setWindowState(dialog.windowState() & ~Qt.WindowState.WindowMinimized)
         dialog.show()
+        self._sync_code_status()
         dialog.raise_()
         dialog.activateWindow()
+        return dialog
+
+    def open_code_prompt(self, draft=''):
+        """Return to the ordinary Prompt tab. Never submit on behalf of the operator."""
+        from PyQt6.QtWidgets import QMessageBox
+        if draft and self.prompt.toPlainText().strip():
+            if QMessageBox.question(self.code_workspace_dialog, 'Keep current draft?',
+                    'Append the code request to your existing draft in Prompt?',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+                return
+            draft = self.prompt.toPlainText().rstrip() + '\n\n' + draft
+        if draft:
+            self.prompt.setPlainText(draft)
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        dialog = getattr(self, 'code_workspace_dialog', None)
+        if dialog and dialog.isVisible() and dialog.frameGeometry().intersects(self.frameGeometry()):
+            dialog.showMinimized()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._work_status_action('prompt')
 
     def set_busy(self, busy: bool):
         if not busy:
             self._flush_chat_stream()
         self._busy = busy
+        self.trial_hold_strip.set_busy(busy)
         self._sync_image_controls()
         self.memory_panel.set_busy(busy)
         self._sync_send_button()
-        self.attach_image_button.setEnabled(not busy and self._chat_supports_images())
-        self.attach_file_button.setEnabled(not busy)
-        self.think_about_file_button.setEnabled(not busy)
+        self.attach_button.setEnabled(not busy)
+        self.attach_image_action.setEnabled(not busy and self._chat_supports_images())
+        self.attach_file_action.setEnabled(not busy)
+        self.think_about_file_action.setEnabled(not busy)
         self.clear_attachment_button.setEnabled(not busy or bool(self._user_update_target))
         self.preview_button.setEnabled(not busy)
         self.warmup_button.setEnabled(not busy)
@@ -4351,6 +4517,7 @@ class MainWindow(QMainWindow):
             **self.agent_web_controls.settings(),
             "website_theme": self.website_theme.currentData() or "blueprint",
             "website_auto_update": self.website_auto_update.isChecked(),
+            "visual_monitor_auto": self.visual_monitor_auto.isChecked(),
             "avatar_enabled": self.avatar_enabled.isChecked(),
             "avatar_instruction": self.avatar_instruction.toPlainText(),
             "persona_name": self.persona_name.text().strip(),
@@ -4411,6 +4578,8 @@ class MainWindow(QMainWindow):
                 **({self._strata_vision_model: self.agent_strata_vision_gpu_device.currentData() or 'cpu'} if self._strata_vision_model else {})),
             "agent_strata_helper_gpu_device": self.agent_strata_helper_gpu_device.currentData() or 'cpu',
             "agent_strata_helper_cache_mib": self.agent_strata_helper_cache_mib.value(),
+            "agent_strata_vision_min_tokens": self.agent_strata_vision_min_tokens.value(),
+            "agent_strata_vision_max_tokens": self.agent_strata_vision_max_tokens.value(),
             "agent_strata_prompt_cache": self.agent_strata_prompt_cache.isChecked(),
             "agent_qwen4_mtp": self.agent_qwen4_mtp.isChecked() and self._agent_qwen4_engine_setting == 'llama_cpp_qwen4',
             "fast_spoken_replies": self.fast_spoken_replies.isChecked(),
@@ -4429,6 +4598,7 @@ class MainWindow(QMainWindow):
             "agent_context": self.agent_context.value(),
             "workspace_read_chars": self.limits_panel.legacy_workspace_value(),
             "character_limits": self.limits_panel.values(),
+            **self.limits_panel.memory_values(),
             "memory_buffer_pool_mib": self.memory_buffer_pool_mib.value(),
             "agent_steering_profile": self.agent_steering_profile.currentData(),
             "agent_steering_l14": self.agent_steering_sliders["agent_steering_l14"].value() / 100,
@@ -4489,6 +4659,8 @@ class MainWindow(QMainWindow):
             self.website_theme.setCurrentIndex(self.website_theme.findData(normalize_website_theme(settings['website_theme'])))
         if 'website_auto_update' in settings:
             self.website_auto_update.setChecked(bool(settings['website_auto_update']))
+        if 'visual_monitor_auto' in settings:
+            self.visual_monitor_auto.setChecked(settings['visual_monitor_auto'] is True)
         if isinstance(settings.get('visual_observer_overrides'), dict):
             from .vision_defaults import copy_overrides
             self._vision_observer_overrides = copy_overrides(settings['visual_observer_overrides'])
@@ -4560,6 +4732,10 @@ class MainWindow(QMainWindow):
             self.agent_strata_prompt_cache.setChecked(bool(settings['agent_strata_prompt_cache']))
         if 'agent_strata_helper_cache_mib' in settings:
             self.agent_strata_helper_cache_mib.setValue(int(settings['agent_strata_helper_cache_mib']))
+        if 'agent_strata_vision_min_tokens' in settings or 'agent_strata_vision_max_tokens' in settings:
+            self.limits_panel.set_vision_tokens(
+                settings.get('agent_strata_vision_min_tokens', self.agent_strata_vision_min_tokens.value()),
+                settings.get('agent_strata_vision_max_tokens', self.agent_strata_vision_max_tokens.value()))
         if 'fast_spoken_replies' in settings:
             self.fast_spoken_replies.setChecked(bool(settings['fast_spoken_replies']))
         if "coding_specialist_enabled" in settings:
@@ -4583,7 +4759,8 @@ class MainWindow(QMainWindow):
         for key in ("agent_max_tokens", "agent_context", "agent_reasoning_budget", "agent_route_reasoning_budget", "agent_lookup_reasoning_budget", "agent_native_threads", "agent_native_batch_threads", "agent_gpu_layers", "memory_buffer_pool_mib"):
             if key in settings:
                 getattr(self, key).setValue(int(settings[key]))
-        if 'character_limits' in settings or 'workspace_read_chars' in settings:
+        if ('character_limits' in settings or 'workspace_read_chars' in settings
+                or self.limits_panel.memory_fields.keys() & settings.keys()):
             self.limits_panel.set_settings({'workspace_read_chars': self.limits_panel.legacy_workspace_value(),
                 'character_limits': self.limits_panel.values()} | settings)
         if "agent_steering_profile" in settings:

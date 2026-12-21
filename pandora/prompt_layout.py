@@ -20,10 +20,20 @@ _SUFFIX = ('agenda', 'current_goal', 'my_agenda', 'saved_agenda', 'items',
 # Sections that most planning cycles replace go last, so the unchanged
 # middle stays part of the reusable prefix. Their values are untouched.
 _CONTEXT_SUFFIX = ('design_followthrough', 'visual_projects', 'workspace_inspections', 'workspace_inspection_index', 'workspace_runs',
-                   'workspace_scene_revisions',
+                   'workspace_scene_revisions', 'project_brief', 'active_research', 'decision_context', 'user_updates',
                    'storage_budget', 'recent_reflections', 'recent_activities', 'workspace_receipts',
                    'activity_outcome', 'inspection_result', 'agenda_progress', 'goal_reconsideration', 'routine_read',
                    'last_plan_rejection', 'working_record')
+
+PROMPT_REFERENCE_FIELDS = frozenset(('_context_ref', '_prompt_ref', '_prompt_parts'))
+
+
+def has_prompt_reference(value):
+    """Never point to a container whose contents already need resolving."""
+    if isinstance(value, dict):
+        return not PROMPT_REFERENCE_FIELDS.isdisjoint(value) or any(
+            has_prompt_reference(item) for item in value.values())
+    return isinstance(value, list) and any(has_prompt_reference(item) for item in value)
 
 
 def _ordered(value, keys, last=()):
@@ -50,9 +60,11 @@ def visual_json(data):
     conclusion or action sequence is shortened or given a different meaning.
     This works for any image/action workflow, independent of the environment.
     """
-    return json.dumps(_ordered(data, ('goal', 'action_schema', 'response_shape',
-                                     'response_limits', 'current_dimensions')),
-                      ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    # A sub-packet can also be a sequence (evidence records or controls).
+    if isinstance(data, dict):
+        data = _ordered(data, ('goal', 'action_schema', 'response_shape',
+                               'response_guidance', 'current_dimensions'))
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
 
 def append_shared_agenda_data(shared, additional):
@@ -65,18 +77,15 @@ def append_shared_agenda_data(shared, additional):
     def encoded(value):
         return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
 
-    def has_reference(value):
-        if isinstance(value, dict):
-            return '_context_ref' in value or '_prompt_ref' in value or any(has_reference(v) for v in value.values())
-        return isinstance(value, list) and any(has_reference(v) for v in value)
-
     def pointer(parts):
         return '/' + '/'.join(str(p).replace('~', '~0').replace('/', '~1') for p in parts)
 
     originals = {}
     def index(value, path):
         if isinstance(value, dict):
-            if not has_reference(value):
+            if not PROMPT_REFERENCE_FIELDS.isdisjoint(value):
+                return
+            if not has_prompt_reference(value):
                 text = encoded(value)
                 if len(text) >= 600:
                     originals.setdefault(text, pointer(path))
@@ -90,9 +99,9 @@ def append_shared_agenda_data(shared, additional):
 
     def reuse(value):
         if isinstance(value, dict):
-            if '_context_ref' in value or '_prompt_ref' in value:
+            if not PROMPT_REFERENCE_FIELDS.isdisjoint(value):
                 return deepcopy(value)
-            reference = originals.get(encoded(value)) if not has_reference(value) else None
+            reference = originals.get(encoded(value)) if not has_prompt_reference(value) else None
             if reference:
                 return {'_prompt_ref': reference}
             return {key: reuse(item) for key, item in value.items()}

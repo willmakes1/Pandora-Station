@@ -108,7 +108,7 @@ def _unambiguous_preamble(prefix):
     return True
 
 
-def _framed_object(raw):
+def _framed_object(raw, *, extra_start=None):
     """Recognize one explicit object frame, never search for plausible answers.
 
     New frames require an already strict object: they do not combine with
@@ -116,15 +116,17 @@ def _framed_object(raw):
     markup or a standalone JSON value. Anything after a fence remains ambiguous.
     """
     text = raw.strip(' \t\r\n')
-    if text.startswith('{') and text.endswith('}'):
-        candidate = text[:-1].rstrip(' \t\r\n')
-        try:
+    if extra_start is not None and text.startswith('{'):
+        # Only the decoder's exact end of a complete document is a boundary.
+        # Permit one spare closer of each kind, with JSON whitespace only.
+        # Repeated delimiters, new values and combined repairs stay rejected.
+        suffix = raw[extra_start:].translate(str.maketrans('', '', ' \t\r\n'))
+        if suffix in ('}', ']', ']}', '}]'):
+            candidate = raw[:extra_start].strip(' \t\r\n')
             value = _strict_loads(candidate)
-        except (ValueError, RecursionError):
-            pass
-        else:
-            if isinstance(value, dict):
-                return candidate, value, 'surplus_closing_brace'
+            kind = {'}': 'surplus_closing_brace', ']': 'surplus_closing_bracket'}.get(
+                suffix, 'surplus_closing_delimiters')
+            return candidate, value, kind
 
     # An explicit JSON fence must be the sole block and the final output.
     # Whole-response fences (including unlabelled ones) keep the legacy path.
@@ -183,7 +185,7 @@ def _without_trailing_commas(text):
 def parse_structured_json(raw):
     """Decode one document with bounded, value-preserving framing repairs.
 
-    A strict object may have one surplus closing brace or a final explicit JSON
+    A strict object may have one spare closer of each kind or a final explicit JSON
     fence after plain prose. Neither frame combines with punctuation repair.
     Existing repairs remain an enclosing JSON/unlabelled fence, one redundant
     enclosing brace pair and trailing commas outside strings. Strict input is
@@ -198,6 +200,7 @@ def parse_structured_json(raw):
         value = _strict_loads(raw)
     except json.JSONDecodeError as exc:
         audit['diagnostic'] = _syntax_diagnostic(exc)
+        extra_start = exc.pos if exc.msg == 'Extra data' else None
     except (ValueError, RecursionError) as exc:
         audit['diagnostic'] = _syntax_diagnostic(exc)
         raise StructuredJSONError(audit) from None
@@ -205,7 +208,7 @@ def parse_structured_json(raw):
         audit.update(normalized_sha256=audit['original_sha256'], syntax_status='strict')
         return StructuredJSONResult(value, audit)
 
-    framed = _framed_object(raw)
+    framed = _framed_object(raw, extra_start=extra_start)
     if framed is not None:
         candidate, value, kind = framed
         audit.update(normalized_sha256=_sha256(candidate), syntax_status='repaired', repair_kinds=[kind])

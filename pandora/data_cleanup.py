@@ -90,6 +90,9 @@ def purge_images(memory, *, data_root=None, source='user'):
                 _rows(conn, f'MATCH (n:{table} {{activity_id:$id}}) DETACH DELETE n', {'id': row['id']})
             _rows(conn, 'MATCH (a:Activity {id:$id}) DETACH DELETE a', {'id': row['id']})
             removed += 1
+    if (root / 'visual_history').exists():
+        from .visual_history import History
+        History(root).forget_generated(designs=True)
     return {'files': len(set(files)), 'bytes': deleted_bytes, 'image_activities': removed, 'trashed_images': len(trash)}
 
 
@@ -220,6 +223,9 @@ def purge_image(memory, identifier, *, data_root=None, source='user'):
             _rows(conn, 'MATCH (o:TrashOperation {id:$id}) DETACH DELETE o', {'id': row['operation_id']})
         _rows(conn, "MATCH (t:TrashEntry {kind:'artifact',item_id:$id}) DETACH DELETE t", {'id': identifier})
     memory.checkpoint()
+    if (root / 'visual_history').exists():
+        from .visual_history import History
+        History(root).forget_generated(identifier)
     if errors:
         raise OSError('Image removed; some associated files could not be deleted: ' + '; '.join(errors))
     return {'id': identifier, 'files': deleted_files, 'bytes': deleted_bytes, 'image_activities': removed}
