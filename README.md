@@ -1,12 +1,12 @@
 # Pandora Station
 
-Run a local AI agent on your desktop. Ask it to build something, follow the files as they change, and try the result while the project is still in progress.
+Pandora Station is a desktop workspace for running AI agents on your own hardware. Ask **Harley**, the built-in agent, to write code, analyze a spreadsheet, or build a game. Follow the work as it happens and steer the project from the same window.
 
 **[Download v2.0.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.0)** · [Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What's new](docs/guide/Release-v2.0.0.md)
 
-![Mothlight in Visual Monitor. A tiny moth flies among lights and purple creatures under a starry sky. The counter shows one of twenty.](assets/docs/mothlight.png)
+![Pandora Station’s main window with Harley, the prompt panel and the live activity stream](assets/docs/station.png)
 
-*HarleyQwen built **Mothlight** in Godot. Guide a moth through a night garden and collect 20 lights. This early playable build appears here as a screenshot. A fresh install starts with an empty workspace.*
+Try asking Harley to *“Compare these two sales reports, chart the biggest changes, and flag anything you can’t explain.”* Attach the files in **Prompt**, then follow the tool calls in **Stream**.
 
 ## Get started
 
@@ -21,6 +21,10 @@ Open **Models → Setup** to review hardware recommendations and download sizes.
 **Harley** is the starter agent. Rename it in **Persona Lab** or create another profile under **Manage agents**. [Back up an existing agent](docs/guide/Agent-Profiles.md) before upgrading.
 
 ## From prompt to playable
+
+![Mothlight in Visual Monitor. A tiny moth flies among lights and purple creatures under a starry sky. The counter shows one of twenty.](assets/docs/mothlight.png)
+
+*HarleyQwen built **Mothlight** in Godot. Guide a moth through a night garden and collect 20 lights. This early playable build appears here as a screenshot. A fresh install starts with an empty workspace.*
 
 Open **Code** to follow edits, read console output and run a saved build in the Linux workspace. **Monitor** lets you watch a supported app, take control or compare snapshots. [Set up the runtimes and try a game](docs/guide/Code-Workspace.md).
 
