@@ -185,18 +185,26 @@ def brief_for_model(brief):
     plan = brief.get('plan') or {}
     if plan.get('alternatives') and not ((review or {}).get('signals') or (plan.get('next') or {}).get('review')):
         result['plan'] = {k: v for k, v in plan.items() if k != 'alternatives'}
-    if isinstance(review, dict) and review.get('unchanged_reads') and not review.get('signals'):
+    if (isinstance(review, dict) and review.get('unchanged_reads')
+            and not review.get('signals') and not review.get('unchanged_run_reads')
+            and not review.get('covered_files') and not review.get('rechecked')):
         # Keep passive read tracking out of routine inferences. It still
         # helps the host collapse redundant operation history.
         result.pop('decision_review')
     elif isinstance(review, dict):
         shown = {k: v for k, v in review.items() if k not in (
             'observed_at', 'period', 'effort', 'task_id', 'revision', 'workspace', 'operation')}
-        if review.get('unchanged_reads'):
+        if review.get('unchanged_reads') and not review.get('signals'):
+            shown.pop('unchanged_reads', None)
+        elif review.get('unchanged_reads'):
             shown['unchanged_reads'] = [
                 {k: v for k, v in item.items() if k != 'reads' and
                  (not item.get('whole_file') or k not in ('offset', 'characters'))}
                 for item in review['unchanged_reads'] if isinstance(item, dict)]
+        if review.get('covered_files'):
+            shown['covered_files'] = [
+                {k: item[k] for k in ('path', 'activity_id', 'already_covered') if item.get(k)}
+                for item in review['covered_files'] if isinstance(item, dict)]
         result['decision_review'] = shown
     execution = brief.get('code_execution')
     if isinstance(execution, dict) and isinstance(execution.get('projects'), list):

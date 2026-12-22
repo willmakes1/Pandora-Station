@@ -88,7 +88,8 @@ def _upload(params, service, *, cancel, check, config_path):
         return service.upload(params['element_id'], paths, cancel, check=check)
 
 
-def execute_browser_tool(params, *, activity_id, cancel, controller, authorize=None, config_path=None):
+def execute_browser_tool(params, *, activity_id, cancel, controller, authorize=None, config_path=None,
+                         visual_channel=None):
     from .agent_browser import get_browser_service
     from .agent_web_policy import require_access
     operation = params['operation']
@@ -117,6 +118,11 @@ def execute_browser_tool(params, *, activity_id, cancel, controller, authorize=N
                 secret['username'], secret['password'], origin, cancel, check=check)
         finally:
             secret = None
+    elif interaction and params.get('kind') == 'controller':
+        if not callable(visual_channel):
+            raise PermissionError('A controller needs the authorized local workspace.')
+        result = service.control_surface(params['element_id'], params['controller'], visual_channel,
+                                         cancel, check=check)
     elif interaction and params.get('kind') == 'upload':
         result = _upload(params, service, cancel=cancel, check=check, config_path=config_path)
     else:

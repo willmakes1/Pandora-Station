@@ -614,14 +614,14 @@ class ConversationControllerMixin:
                 work_status.stop('Image generation is queued.' if receipt else 'Image generation could not be queued.',
                     state='waiting' if receipt else 'error', next_step='Check the Images panel for its result.', action='prompt')
                 yield ('That image is queued. You can keep talking.' if receipt else
-                       'I couldnâ€™t add that image to the queue; check the image panel.')
+                       'I couldn’t add that image to the queue; check the image panel.')
                 return
             if (result and call['action'] == 'ask_user'
                     and result.get('result', {}).get('status') != 'decision_needed'):
                 question = result['result']
                 work_status.stop('Work is waiting for your answer.', state='waiting',
                                  next_step='Answer the pending question in Questions.', action='activity')
-                yield ('Iâ€™m waiting for your answer in Questions.' if question.get('already_asked')
+                yield ('I’m waiting for your answer in Questions.' if question.get('already_asked')
                        else question['text'])
                 return
             reconsiderations.observe(evidence.get('_tool_receipt'), result)
@@ -676,7 +676,7 @@ class ConversationControllerMixin:
                 elif budget.remaining and inspection.get('next_read'):
                     guide_call = inspection['next_read']
                 else:
-                    yield f'I couldnâ€™t read the complete {guide} tool guide.'
+                    yield f'I couldn’t read the complete {guide} tool guide.'
                     return
             from .tool_outcomes import verified_skill_report, verified_configuration_report, inspection_reply_notice, partial_state_report
             inspection_failure = (verified_configuration_report(evidence['_tool_receipt'])
@@ -751,18 +751,20 @@ class ConversationControllerMixin:
                                                         project_image_binding=project_image_binding))
         from .conversation_tools import reply_context
         working = reply_context(messages) if not actions else messages
+        # The compatibility client retains one system message when bounding
+        # history. Keep its charter and output contract ahead of per-turn notes.
+        note = completion.note() if completion is not None else ''
         if project_image_binding is not None:
             from .project_image_request import routing_note
-            note = routing_note(project_image_binding)
+            note += routing_note(project_image_binding)
+        if turn_review:
+            note += '\nObserved tool feedback ' + json.dumps(turn_review)
+        if note:
             working = list(working)
             if working and working[0].get('role') == 'system':
-                working[0] = dict(working[0], content=working[0]['content'] + note)
+                working[0] = dict(working[0], content=working[0]['content'] + '\n' + note)
             else:
                 working.insert(0, {'role': 'system', 'content': note})
-        if completion is not None:
-            working = [{'role': 'system', 'content': completion.note()}, *working]
-        if turn_review:
-            working = [{'role': 'system', 'content': 'Observed tool feedback ' + json.dumps(turn_review)}, *working]
         for attempt in range(2):
             parser, emitted = ConversationToolStream(actions), False
             method = client.stream_chat

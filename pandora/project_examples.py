@@ -132,7 +132,7 @@ _DATA_OPERATIONS = {'inspect_artifact', 'review_artifact', 'read_artifact', 'ble
 def _workspace_paths(value, *, include_outputs=False):
     """Read structured path fields, never interpret prose as filesystem scope."""
     result = set()
-    def visit(item):
+    def visit(item, *, project_payload=False):
         if isinstance(item, dict):
             if item.get('kind') == 'operation' and isinstance(item.get('bindings'), dict):
                 # Input/receipt-bound placeholders are supplied by the recipient,
@@ -140,6 +140,35 @@ def _workspace_paths(value, *, include_outputs=False):
                 item = dict(item, parameters={k: v for k, v in item.get('parameters', {}).items()
                     if k not in item['bindings']})
             operation = item.get('operation')
+            if operation in ('browser_action', 'browser_test'):
+                from .project_contract import relative_path
+                # Browser inputs use independent roots. Never include a browser
+                # profile, session or the whole /work tree to recover one file.
+                for name, area in (('controller', 'work'), ('replay', 'data')):
+                    spec = item.get(name)
+                    if isinstance(spec, dict) and isinstance(spec.get('path'), str) and spec['path']:
+                        result.add('/' + area + '/' + relative_path(spec['path']))
+                if operation == 'browser_test' and item.get('path') and 'area' not in item:
+                    item = dict(item, area='work')
+                if include_outputs and isinstance(item.get('test'), dict):
+                    replay = item['test'].get('replay')
+                    if isinstance(replay, dict) and isinstance(replay.get('path'), str):
+                        result.add('/data/' + relative_path(replay['path']))
+            # A root-level project still owns its explicitly named sources.
+            # The enclosing directory is a shared workspace, not a project.
+            if ((project_payload or operation == 'project' or 'project_path' in item)
+                    and item.get('project_path', '') in ('', '/work', '/work/')):
+                source = None
+                if item.get('mode') in ('save', 'inspect'):
+                    source = item.get('path')
+                elif item.get('mode') == 'launch' and item.get('runtime') != 'editor':
+                    from .project_preflight import DEFAULT_ENTRIES
+                    runtime = item.get('runtime')
+                    if isinstance(runtime, str):
+                        source = ('CMakeLists.txt' if runtime == 'cmake' else
+                                  item.get('entry', DEFAULT_ENTRIES.get(runtime)))
+                if isinstance(source, str) and source and not source.startswith('/'):
+                    result.add('/work/' + source)
             for key, child in item.items():
                 if key == 'bindings': continue
                 if key == 'artifact_paths' and isinstance(child, list):
@@ -162,8 +191,8 @@ def _workspace_paths(value, *, include_outputs=False):
                             result.add('/data/' + child)
                     elif key in _OUTPUT_KEYS and child and not child.startswith('/'):
                         result.add('/data/' + child)
-                if key == 'payload' and isinstance(child, str):
-                    try: visit(json.loads(child))
+                if key == 'payload' and isinstance(child, (str, dict)):
+                    try: visit(json.loads(child) if isinstance(child, str) else child, project_payload=operation == 'project')
                     except (ValueError, TypeError): pass
                 elif isinstance(child, (dict, list)):
                     visit(child)
@@ -264,6 +293,10 @@ def export_inventory(memory, settings, project_id):
         rows.append(value)
         if value['default_selected'] and row['kind'] in {'workflow', 'skill'}:
             vm_paths.update(_workspace_paths(row['value']))
+    # A list/status receipt may describe an entire volume. Only the user's
+    # explicit Sandbox selection can include a complete /work or /data tree.
+    broad = {path for path in vm_paths if str(PurePosixPath(path)) in ('/work', '/data')}
+    vm_paths.difference_update(broad)
     problems = []
     if vm_paths:
         paths = _dependency_roots(vm_paths)
@@ -306,6 +339,7 @@ def export_inventory(memory, settings, project_id):
     return {'snapshot': snapshot, 'project': records, 'project_id': project_id, 'name': selected['title'],
         'start_prompt': prompt, 'definitions': rows, 'definition_snapshot': definitions['snapshot'],
         'files': files, 'requirements': requirements, 'problems': problems,
+        'workspace_roots_skipped': sorted(broad),
         'warnings': [*problems, 'Selected content is copied unchanged. Review before sharing.',
             'The shared capability library is included for tools selected dynamically. Optional omissions are recorded.',
             'An isolated copy is retained. Sandbox dependencies also restore to their original paths only when absent or byte-identical. Existing different files are never overwritten.']}
@@ -384,6 +418,7 @@ def preview_import(memory, settings, path):
         'definitions': definitions['items'], 'requirements': {'project': manifest['project'].get('requirements', {}),
             'definitions': definitions['requirements']}, 'can_import': definitions['can_import'] and not errors,
         'definition_preview': definitions, 'conflicts': conflicts,
+        'incompatible': definitions['incompatible'],
         'package_sha256': packet['package_sha256'], 'snapshot': definitions['snapshot'],
         'warnings': [*definitions['warnings'], *errors,
             'An isolated copy is retained. Original sandbox paths must be free or contain identical files. Import never resumes the source agenda.',

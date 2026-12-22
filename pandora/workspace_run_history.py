@@ -75,6 +75,18 @@ def _host_receipt(activity):
     return plan['parameters'], result
 
 
+def rejected_review(plan, result):
+    """Only a matching, read-only host report can leave the work unassessed."""
+    if (not isinstance(result, dict) or result.get('review_error') != 'report_format'
+            or result.get('operation') != 'review_artifact' or result.get('ok') is not False
+            or result.get('execution_scope') != 'read_only_visual_review'
+            or result.get('workspace_changed') is not False or result.get('execution_started')
+            or result.get('exit_code') is not None or result.get('uncertain')):
+        return False
+    params, _ = _host_receipt({'plan': plan, 'result': result}) or ({}, {})
+    return bool(params.get('path') and params['path'] == result.get('path'))
+
+
 def _terminal_problem_excerpts(result):
     """Keep caught exception/failure text even when a script exits zero.
 

@@ -270,7 +270,7 @@ def _native_frame(plan, result, project_path):
     run = (observed or {}).get('run') or {}
     if (not run.get('frame') or run['state'] != 'running' or observed['project_path'] != project_path
             or run['runtime'] == 'editor' or result.get('error') or result.get('failure')):
-        raise ValueError('Use a successful project observe/interact activity for this running native app.')
+        raise ValueError('Use a successful project observe, interact, test or replay activity for this running native app.')
     return run
 
 

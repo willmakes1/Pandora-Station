@@ -65,7 +65,7 @@ def record_workspace_ready(app_root, paths, instance_id):
     profile = store.get(paths['profile_id'])
     if module._unlinked(profile['data_root']) != module._unlinked(paths['data_root']):
         raise ValueError('Workspace setup profile location changed.')
-    if profile.get('legacy') or profile.get('sandbox_state') == 'restore_pending':
+    if profile.get('legacy') or profile.get('sandbox_state') in {'restore_pending', 'setup_incomplete'}:
         return
     value = {**profile, 'format': module.FORMAT, 'version': module.VERSION,
              'sandbox_state': 'ready', 'sandbox_instance': instance_id}
@@ -76,4 +76,22 @@ def record_workspace_ready(app_root, paths, instance_id):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app-root', type=Path, required=True)
-    print(json.dumps(resolve_paths(parser.parse_args().app_root)))
+    parser.add_argument('--profile-id')
+    parser.add_argument('--verify-wsl-owner')
+    parser.add_argument('--record-ready')
+    args = parser.parse_args()
+    paths = resolve_paths(args.app_root)
+    if args.verify_wsl_owner or args.record_ready:
+        if args.profile_id != paths['profile_id'] or not args.verify_wsl_owner:
+            parser.error('The selected workspace profile must match the installation.')
+        verify_workspace_owner(args.app_root, paths, 'wsl2', args.verify_wsl_owner)
+        if args.record_ready:
+            import uuid
+            receipt = json.loads((Path(paths['data_root']) / 'install/workspace.json').read_text('utf-8-sig'))
+            if (receipt.get('state') != 'verified' or receipt.get('distro') != args.verify_wsl_owner
+                    or receipt.get('instance_id') != str(uuid.UUID(args.record_ready))
+                    or receipt.get('profile_id', 'legacy') != paths['profile_id']):
+                parser.error('The verified workspace receipt does not match this agent.')
+            record_workspace_ready(args.app_root, paths, args.record_ready)
+    else:
+        print(json.dumps(paths))

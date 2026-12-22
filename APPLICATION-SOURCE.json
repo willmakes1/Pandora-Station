@@ -156,7 +156,7 @@
     {
       "source": "pandora/__init__.py",
       "target": "app/pandora/__init__.py",
-      "sha256": "0bfde324dbc7eaa32c0eabb4eed82847f306677caa57bb52dffe402182184e91",
+      "sha256": "6b9ce4bc87af883866ff90e138d6a37986dc9c2977211a0556765d244394d66a",
       "identical": true
     },
     {
@@ -168,7 +168,7 @@
     {
       "source": "pandora/activity_context.py",
       "target": "app/pandora/activity_context.py",
-      "sha256": "166d1d4ce56d3479833990143c2b3ff3a1dda0791249c0bdcac009f41072653d",
+      "sha256": "af9c3e66946fadd62c688e13cf0379faba1679a837625c0adb822a727754315f",
       "identical": true
     },
     {
@@ -180,7 +180,7 @@
     {
       "source": "pandora/activity_overview.py",
       "target": "app/pandora/activity_overview.py",
-      "sha256": "10fbd70e699fb485a0c96d19c6c485ee190cfec2a76a4eb6d25bc036ae824586",
+      "sha256": "9cb6cf1df2872b87ebb8870673d38e67828f4caaaff999cdc872322d29cd0c76",
       "identical": true
     },
     {
@@ -192,7 +192,7 @@
     {
       "source": "pandora/agenda_decision.py",
       "target": "app/pandora/agenda_decision.py",
-      "sha256": "d054ca2115bd2a55844f27783db03a182ec677551ec54c1a6e054b8cb9f16292",
+      "sha256": "58fc5ffbb6bcf1e55637d33b40f3373bd40fd90ab10cf509b89b5108440d0e67",
       "identical": true
     },
     {
@@ -210,25 +210,25 @@
     {
       "source": "pandora/agent_archive.py",
       "target": "app/pandora/agent_archive.py",
-      "sha256": "e798dae0e9263cdda04988dd91632dc7fcc97284a6edb92d389b6386a6add307",
+      "sha256": "d5d6c4812d8e583b632d84e25d2baeab86485104c689adbc5e129486d969127d",
       "identical": true
     },
     {
       "source": "pandora/agent_browser.py",
       "target": "app/pandora/agent_browser.py",
-      "sha256": "07103293613f2a95265771edd22a9aed2ecbd384287415d41957068b224eaf7e",
+      "sha256": "62922e92a5561ebee908a93ba35233f76724305aeedc0980fc0c007c3e00552a",
       "identical": true
     },
     {
       "source": "pandora/agent_profiles.py",
       "target": "app/pandora/agent_profiles.py",
-      "sha256": "34545c8df6da4878167848ae0fea139bf1e69653a1b873dd1bac5eacba1085c3",
+      "sha256": "c79800e8bb9854b28da64641eae6a20e354fbbbcb51ef27d8c30e1b38d14820a",
       "identical": true
     },
     {
       "source": "pandora/agent_profiles_ui.py",
       "target": "app/pandora/agent_profiles_ui.py",
-      "sha256": "0ee20dc6c30f240df6872adcd92f6563eff480eaec08126a810deb59b67da2cc",
+      "sha256": "49008db05af533a5d177612e0b4f9e52f679ff5a6825315db24687209f729bfc",
       "identical": true
     },
     {
@@ -258,13 +258,13 @@
     {
       "source": "pandora/alternative_runtime.py",
       "target": "app/pandora/alternative_runtime.py",
-      "sha256": "aaa93330d20a85176b97fa6ba23dd33e5e662c063e832a3f272a19f9827330eb",
+      "sha256": "1c082fa78350e19a755e72f12ae8e65513579036206ccc4d83034227c097bc12",
       "identical": true
     },
     {
       "source": "pandora/app.py",
       "target": "app/pandora/app.py",
-      "sha256": "2731556bce3c1dc906f6af17bda63e9012067d0c59d73f3b9b359b80f1dc8735",
+      "sha256": "9f5671cbbdc412fe45be0a4c6986425bf1f611447fe819def2a6d9862545dedb",
       "identical": true
     },
     {
@@ -312,7 +312,7 @@
     {
       "source": "pandora/artifact_review.py",
       "target": "app/pandora/artifact_review.py",
-      "sha256": "f936e836fb85672ab3e67c54d69094fb14950b69a3ff48e8a1b7477aa6dfdd29",
+      "sha256": "10f37ef0a7ede4c71d3b0bfcfafcc3277ba1b4cca690768397e864398adb55bc",
       "identical": true
     },
     {
@@ -390,7 +390,7 @@
     {
       "source": "pandora/avatar_view.py",
       "target": "app/pandora/avatar_view.py",
-      "sha256": "f786f954181efde04e83a2589f2a72f58d19c881a5c359c378dce9a2dcde6411",
+      "sha256": "97e408ba29c55e8802964d5a6b781b1b0b1537577fd620560acf0a66f0f2015b",
       "identical": true
     },
     {
@@ -438,7 +438,13 @@
     {
       "source": "pandora/browser_checks.py",
       "target": "app/pandora/browser_checks.py",
-      "sha256": "d67818df05c0ecb6f04e72f4e1a7588a0126af9855ccf725d836c8ca59950716",
+      "sha256": "c6c8d8c4c699d9b8ed034a9575bb1d3a877a54e28db49330d6e98e8f51b0ac00",
+      "identical": true
+    },
+    {
+      "source": "pandora/browser_controller.py",
+      "target": "app/pandora/browser_controller.py",
+      "sha256": "a36e2b6edb70405fa86904179f9b2b9eb2ff56bce21aa2327458abb8c585c1e7",
       "identical": true
     },
     {
@@ -450,7 +456,7 @@
     {
       "source": "pandora/browser_tools.py",
       "target": "app/pandora/browser_tools.py",
-      "sha256": "2b1f8c475994ce908b9728a9561b75a8625a1c64fd584cc738f1414b7e616760",
+      "sha256": "f8cd7a6c9aefbc2bb64b88c83fd29e09fd28c87915267ca68a6eaf7f79667a32",
       "identical": true
     },
     {
@@ -486,7 +492,7 @@
     {
       "source": "pandora/cached_llama.py",
       "target": "app/pandora/cached_llama.py",
-      "sha256": "a56ec468a2546b554e598184558e686618b19e3ad93d8579ca75a9784caaf7c9",
+      "sha256": "ae6ec95945ba002047cf940c0c8856b9b49ea759a5907f6e61abec4c6be69b33",
       "identical": true
     },
     {
@@ -540,7 +546,7 @@
     {
       "source": "pandora/code_activity.py",
       "target": "app/pandora/code_activity.py",
-      "sha256": "056d4235fc069193273e6ee61730dcc57f6a3d788da66eb7a6ed07f59a80499f",
+      "sha256": "56bb7433aa129f71e044d0dfb13aff39534e71497f79908bd3e208952900a2a1",
       "identical": true
     },
     {
@@ -558,13 +564,13 @@
     {
       "source": "pandora/code_checkpoints.py",
       "target": "app/pandora/code_checkpoints.py",
-      "sha256": "39f915fcd299f8b326e6291c39969a039c22bf3f80b9bbb3648aca257204478f",
+      "sha256": "210e0286884988795f3ab4430636b84fa25bd9e0169a813422406bb85d9a8cbd",
       "identical": true
     },
     {
       "source": "pandora/code_execution_context.py",
       "target": "app/pandora/code_execution_context.py",
-      "sha256": "b1f9e78b23d561776f7a435c4e7bb833f59c0ac1b04a53ca8ae935d548511222",
+      "sha256": "6afe88699e7e36c58b3f1a4b0f877d1faaf3a887123ed44af08de001db339aef",
       "identical": true
     },
     {
@@ -612,13 +618,13 @@
     {
       "source": "pandora/config_artifacts.py",
       "target": "app/pandora/config_artifacts.py",
-      "sha256": "74698b2463481cfe45f35992e937ea008ff32bcc3f9821183e8771aa00e1a265",
+      "sha256": "52bfbb4d45c861867d279615cac5be21b3e5dd51cbfca5aba2bd9576e4e08b51",
       "identical": true
     },
     {
       "source": "pandora/config_mirror.py",
       "target": "app/pandora/config_mirror.py",
-      "sha256": "e1d05c159119837feb06d7745a198bfaf986aaff855f473128a769d9b43cb0b0",
+      "sha256": "32d7aaffecc0d0b051ec637e6faeb26498dfc1c75a91c7ca6ce076048aa12663",
       "identical": true
     },
     {
@@ -660,7 +666,7 @@
     {
       "source": "pandora/conversation.py",
       "target": "app/pandora/conversation.py",
-      "sha256": "78f55336e8c8b71e83f4ece84be8513746492db5d7d7dfb9cbaae2a7727350cb",
+      "sha256": "3da62ee6a2fe22dcf4e40e1a8ca33e5f9574b7ecb64d79d831bb8bda6be60990",
       "identical": true
     },
     {
@@ -672,7 +678,7 @@
     {
       "source": "pandora/conversation_controller.py",
       "target": "app/pandora/conversation_controller.py",
-      "sha256": "f3a528b746de3f7ef0bae388aec9a9b69c1905926ad8494e5a8fccf502757da1",
+      "sha256": "37aa3f4700d791071651a1eee86c1295a9621417f6a3168f53598b2897cda397",
       "identical": true
     },
     {
@@ -696,19 +702,19 @@
     {
       "source": "pandora/conversation_tools.py",
       "target": "app/pandora/conversation_tools.py",
-      "sha256": "6bfb6fd4a1e6a6e8f32ca024242f67490cc9edc2dec1b89b0b92dc430c2b823c",
+      "sha256": "65e3a214d346a262d5e435f84659b3aa8b4d9bfe203a5c18cc2cac18ceb9b39f",
       "identical": true
     },
     {
       "source": "pandora/creative_workflows.py",
       "target": "app/pandora/creative_workflows.py",
-      "sha256": "a24805d40d00da4ce4ffb0f726ec06a66fce36b1f235ad4fa1b47a326d1a13a6",
+      "sha256": "8a79718749c74f751d93170ff01ac5896ef796d971ab85ced415f473282d0087",
       "identical": true
     },
     {
       "source": "pandora/creator_mission.py",
       "target": "app/pandora/creator_mission.py",
-      "sha256": "9cd133f595bbc319e7cff3f893368c590feec64adeb9fcb4a7f90b654867a0f4",
+      "sha256": "0dff1d7d50717903ca3c145ad28e285391cb5a1a977321e30e05bf6d89fe0237",
       "identical": true
     },
     {
@@ -720,7 +726,7 @@
     {
       "source": "pandora/cv_guides.py",
       "target": "app/pandora/cv_guides.py",
-      "sha256": "166a19ee3ecd4191b2f885ed57508552eb8e0392bbfbda9bfebfc9bde5b3a394",
+      "sha256": "251e3e839aead57b1ed4dda3e2c372b790089f5e16a034ff8538d14ddcd9ca15",
       "identical": true
     },
     {
@@ -738,13 +744,13 @@
     {
       "source": "pandora/decision_context.py",
       "target": "app/pandora/decision_context.py",
-      "sha256": "daa8135599dc2065e565453bf9fd72dc4a1ce531d287c9ef59fd0d227a29b881",
+      "sha256": "e47ca76314ce36026733f547b61635b594a4e60a61369fb3300d95250b26e008",
       "identical": true
     },
     {
       "source": "pandora/deliverable_observations.py",
       "target": "app/pandora/deliverable_observations.py",
-      "sha256": "40933551f9601e349de352ca10b57b9765620d6a94a882b4cc84e15615376a18",
+      "sha256": "9efa3c134d81d52a11e55fd4f941e2a11596f84bd39cb4e4aba960b8921b8657",
       "identical": true
     },
     {
@@ -1050,7 +1056,7 @@
     {
       "source": "pandora/generation_rain.py",
       "target": "app/pandora/generation_rain.py",
-      "sha256": "72330bc29436535cd43efd1c781f15dab7557db195c4d253e0123e059a7ccb28",
+      "sha256": "5f7c799672a2adc43e9d2d2b1c86fd6ab19fcdb1f17af8bfe09e067b6d0a2131",
       "identical": true
     },
     {
@@ -1068,7 +1074,7 @@
     {
       "source": "pandora/generation_stream.py",
       "target": "app/pandora/generation_stream.py",
-      "sha256": "d69cd5f335b93a4383f2c55f7d253c945e8b106f805fa21415fd34eabc2f8553",
+      "sha256": "1ca09b80c1703fbadf76f104e3939f3e2c0a4fd93df99ee743b4811e903cf94b",
       "identical": true
     },
     {
@@ -1086,7 +1092,7 @@
     {
       "source": "pandora/goal_review.py",
       "target": "app/pandora/goal_review.py",
-      "sha256": "338725f9fcdb3870481cfd4d155c6cf1842070ce3cfbf652a9a8ce81167f616a",
+      "sha256": "b5a3d40ffd5036c7cfdacfc1b92c129c05e2180aec89a6792b9cb1c8dcd28404",
       "identical": true
     },
     {
@@ -1116,7 +1122,7 @@
     {
       "source": "pandora/gui.py",
       "target": "app/pandora/gui.py",
-      "sha256": "ee5e1e7f6bcd4a12dbd0c83762c405770930adb8a9b60bcb891bbd8b4803e6cb",
+      "sha256": "1aba39d2cfc299a205b4c9d493a4010fadc47521a2296f3a7470a4b221b94e28",
       "identical": true
     },
     {
@@ -1146,7 +1152,7 @@
     {
       "source": "pandora/harley_cv.py",
       "target": "app/pandora/harley_cv.py",
-      "sha256": "0bb6a2eaa547a4d704baa37bda29e99f7543ee089d78fa75fb4482d7f4792cbd",
+      "sha256": "1b0ea468f30fafeaf988db2367a48a0b14bc6b2201686acf513a89babc7e9ef1",
       "identical": true
     },
     {
@@ -1170,7 +1176,7 @@
     {
       "source": "pandora/harness_bindings.py",
       "target": "app/pandora/harness_bindings.py",
-      "sha256": "7852f80389070be514a68fd30de71844eedb52a06e79d120c3101be5f76a63c3",
+      "sha256": "90a12facc1678e9c2f29aa871e4d3dec8412530d600e105df9ed04ee0edb0f5a",
       "identical": true
     },
     {
@@ -1200,13 +1206,13 @@
     {
       "source": "pandora/harness_packages.py",
       "target": "app/pandora/harness_packages.py",
-      "sha256": "6740da63fdb812331a7e63d216357b6b906a7c2e9e64dc85b1d4ffc834bb8b5a",
+      "sha256": "fdd9be5b3fdfb491bc6049882c39ce901eb6eda25323784dfa90c73eb903375b",
       "identical": true
     },
     {
       "source": "pandora/harness_packages_ui.py",
       "target": "app/pandora/harness_packages_ui.py",
-      "sha256": "020c372531f658312dc66f4e35bbf74414adaed56c045abd21ce457e424fae6d",
+      "sha256": "485093696a0cb63d2b55f7863c2dd8616334d946e1ce6096a6383ee953103fb3",
       "identical": true
     },
     {
@@ -1218,7 +1224,7 @@
     {
       "source": "pandora/harness_profiles.py",
       "target": "app/pandora/harness_profiles.py",
-      "sha256": "baf8f67b79e50bc544820e6fa14ae5d61fc5b797745be3464affff2302ea0f8b",
+      "sha256": "db246ff309df87dc14c7bb9e651044139a38d519fd9539e46cad8213e51460fe",
       "identical": true
     },
     {
@@ -1236,7 +1242,7 @@
     {
       "source": "pandora/harness_store.py",
       "target": "app/pandora/harness_store.py",
-      "sha256": "198636b3a449e72e919da665ee3f3c2a8816e402dae2ce6a2afd3ffced60fc85",
+      "sha256": "a5866d8f61293dff98a369aa93eed17869909d05c380865eb9d1d3e0f0fa055e",
       "identical": true
     },
     {
@@ -1254,7 +1260,7 @@
     {
       "source": "pandora/harness_workflows.py",
       "target": "app/pandora/harness_workflows.py",
-      "sha256": "ce9ca37c2111f8a4f9e0bd5cae9f1e7794afff211891195869bcf6074f60a782",
+      "sha256": "49af5e308392efb5a25e4b5473f0535e7cb1b10079c1801c5555b60cafa5586f",
       "identical": true
     },
     {
@@ -1278,7 +1284,7 @@
     {
       "source": "pandora/idle_agenda.py",
       "target": "app/pandora/idle_agenda.py",
-      "sha256": "4fc2053e19a76ef312f4803a849d1605138f1806a38bc92e2b295a2f0470e12b",
+      "sha256": "79045956687817c057299af53771ac1125e56a7cedc1685b3fef1db4c965b980",
       "identical": true
     },
     {
@@ -1302,7 +1308,7 @@
     {
       "source": "pandora/idle_evidence.py",
       "target": "app/pandora/idle_evidence.py",
-      "sha256": "b5feb01b48bd17a766853873baaa7bb92986389b2ebf80308562aa12ad201a4c",
+      "sha256": "4766b53e28363b43c849672eb4f9a8f4d5c590b7a6c7b0721d2c758d60745da5",
       "identical": true
     },
     {
@@ -1320,7 +1326,7 @@
     {
       "source": "pandora/idle_runtime.py",
       "target": "app/pandora/idle_runtime.py",
-      "sha256": "685c584bfb05864caab31d04c5a68491f6c75ccfcc58723b73f6668fd6d03064",
+      "sha256": "39dddab4893649af548bba48edc3942abc5b9baaceadd8e9f167a60068bf26d2",
       "identical": true
     },
     {
@@ -1380,13 +1386,13 @@
     {
       "source": "pandora/inspection_continuity.py",
       "target": "app/pandora/inspection_continuity.py",
-      "sha256": "21a216a3ab777d23f30e9e50738bb3fe25115859c4c7c3fcdba75cc800c30c37",
+      "sha256": "7d9426c8a66ee1bca1652dbc969977630022bb8e5ef9048a6bcc0685a5bccce2",
       "identical": true
     },
     {
       "source": "pandora/inspection_history.py",
       "target": "app/pandora/inspection_history.py",
-      "sha256": "093ca2c8ecf4de6d0f2defb8e65ff7399f79c0770145de79011946ffe5898b2f",
+      "sha256": "6e8e1789167000b4c5ad8a7547b5486a964595c54991eff5c3bc28b8650afd93",
       "identical": true
     },
     {
@@ -1422,7 +1428,7 @@
     {
       "source": "pandora/kanban_controller.py",
       "target": "app/pandora/kanban_controller.py",
-      "sha256": "baa415647ecff0abbaa197a77f73d91423bf9762c71d30e59fee4d1bc0bd4832",
+      "sha256": "38a89983a3e2afdb2edc497454a7c50f9c3cddb3df3a053beb256121ae22f231",
       "identical": true
     },
     {
@@ -1530,19 +1536,19 @@
     {
       "source": "pandora/mini_harley_worker.py",
       "target": "app/pandora/mini_harley_worker.py",
-      "sha256": "ea9a56ab88142041ef710fe601a90943bcc02ea8873d62dfd5bf954530cf259d",
+      "sha256": "0afc942672fd16dd45862e86d3f547c4c1ddfecb461798dc2fc08814f7e35c42",
       "identical": true
     },
     {
       "source": "pandora/mini_task.py",
       "target": "app/pandora/mini_task.py",
-      "sha256": "9b90ac794134a4af05c42e7489a4d058fe686daeb6b15f00ce26eb7dab83c626",
+      "sha256": "240462fce5ebf1dc0061d6a617d04ffb7b1b743d81bc4783d4b2e307aeda2fe7",
       "identical": true
     },
     {
       "source": "pandora/mini_task_contract.py",
       "target": "app/pandora/mini_task_contract.py",
-      "sha256": "3e8f5775997a1d342020345cf62c806bd46ad19d0d6b1a315ec05925ef0fdb85",
+      "sha256": "a3549cb0d548bce4f359a766e3da2d67a93b76f9d47f0fd405ae304f38d21ef5",
       "identical": true
     },
     {
@@ -1674,7 +1680,7 @@
     {
       "source": "pandora/operation_routes.py",
       "target": "app/pandora/operation_routes.py",
-      "sha256": "7f106fddcded5482b440d6813210101c4777dce26b1c3e43f2836209aef82e90",
+      "sha256": "f52bfd16a422876df9a8bd6984f122cfed740ce1ee22e469362f13b24c98010a",
       "identical": true
     },
     {
@@ -1686,7 +1692,7 @@
     {
       "source": "pandora/output_capabilities.py",
       "target": "app/pandora/output_capabilities.py",
-      "sha256": "411cb737e190ec4a73789057032ff1204c9f0285dc9045984ef9740e6f621b11",
+      "sha256": "3c870145ca6fb845f9d74231958f781159f233a4019d5ebc9fb1ae8ae0d2ff2a",
       "identical": true
     },
     {
@@ -1746,7 +1752,7 @@
     {
       "source": "pandora/peer_work.py",
       "target": "app/pandora/peer_work.py",
-      "sha256": "6f49b2a2aa17d27045932aa1c92b46741e6df7fd45e3512915e125a681ee85a4",
+      "sha256": "594df9ce444473bcada881e01a856f91cae7e306c6595271344909d87ec46eee",
       "identical": true
     },
     {
@@ -1872,7 +1878,7 @@
     {
       "source": "pandora/profile_workspace.py",
       "target": "app/pandora/profile_workspace.py",
-      "sha256": "866aa38638859aa2d206da82bd72baa0e08553cffff4b4430d83111c56c4c439",
+      "sha256": "e1162b46b7948d1592f5cec51fbcb623f2c367769d8b4dbf3c9157c68d63b583",
       "identical": true
     },
     {
@@ -1890,7 +1896,7 @@
     {
       "source": "pandora/project_brief.py",
       "target": "app/pandora/project_brief.py",
-      "sha256": "68cc416bd81b75a1f10e2ec38b35704c28eb5ccc0af7b85c57e915954ba9c5f9",
+      "sha256": "c628001bfe7b2a1b7aef516b6fb04fbe045011ba81df30141eae3ebf0673e0d5",
       "identical": true
     },
     {
@@ -1920,13 +1926,19 @@
     {
       "source": "pandora/project_contract.py",
       "target": "app/pandora/project_contract.py",
-      "sha256": "68e53e57bd59fe4161fba131f178059e53c49eecfa2e6cf118cbf5465d5d8b14",
+      "sha256": "c1081526a26f31852d828a432832f63e524df54867b08a237856e52b9835d591",
+      "identical": true
+    },
+    {
+      "source": "pandora/project_controller.py",
+      "target": "app/pandora/project_controller.py",
+      "sha256": "1bd0c628be0b2f39229ff70f387f156f722760a4fe0a4f380858f74f6e06ef4d",
       "identical": true
     },
     {
       "source": "pandora/project_decision.py",
       "target": "app/pandora/project_decision.py",
-      "sha256": "1c1b96bc52523649f0e0986ed5edcece2363af2165a727c91df5299509d6d63d",
+      "sha256": "9a58bdab94d98fd2f9e132955d3632c12708aa57c31158c8ed3aafff403cd468",
       "identical": true
     },
     {
@@ -1938,7 +1950,7 @@
     {
       "source": "pandora/project_display.py",
       "target": "app/pandora/project_display.py",
-      "sha256": "d86fb33ae57b05b3eb0936d033344ca70439ef2531cd3aa03228b8cf78c8423a",
+      "sha256": "ea5b77ba3ed94c3bc7db628dc32e24ed2edd9a4345d2ef9212e8e37fc3439214",
       "identical": true
     },
     {
@@ -1974,19 +1986,25 @@
     {
       "source": "pandora/project_examples.py",
       "target": "app/pandora/project_examples.py",
-      "sha256": "11251329d32578e206609e41d3bb51520969f5876097250a50473faa44fdc8bd",
+      "sha256": "ba8029ae2cd2f1c408d660a9ee8c3646d8eba05d0f7086259ebd818299f16a2c",
       "identical": true
     },
     {
       "source": "pandora/project_examples_ui.py",
       "target": "app/pandora/project_examples_ui.py",
-      "sha256": "51dadf4a76ef29c856c717eee47828c2dcb5221dc6b2b9169669d6c2a5f1eec6",
+      "sha256": "e6a1819eaeb282e2c9c9505cb6442320ab8425814fd0565a47ce0dc160711d9e",
+      "identical": true
+    },
+    {
+      "source": "pandora/project_exercise.py",
+      "target": "app/pandora/project_exercise.py",
+      "sha256": "213cc194fb0e5748975b182158d0655fe2fb30f79c8dc3901177a4931a0e12a5",
       "identical": true
     },
     {
       "source": "pandora/project_experience.py",
       "target": "app/pandora/project_experience.py",
-      "sha256": "f3c01f7c4243f0c46e9aa3ea3e7412029397b8013d7c561aaff776c37c520109",
+      "sha256": "8060451797a63c7dcaf0145b14a91f21f1f9dcc9d57a98e50da57a775d119dcb",
       "identical": true
     },
     {
@@ -2016,7 +2034,7 @@
     {
       "source": "pandora/project_live_view.py",
       "target": "app/pandora/project_live_view.py",
-      "sha256": "c8eec8b3438e1fc1811308132376576f3d14b34be6b631fc8d169b065c780b68",
+      "sha256": "ba42ecad8aa9be6200931ae42a28730c7e204e8e534364a3961273163dec75c3",
       "identical": true
     },
     {
@@ -2034,7 +2052,7 @@
     {
       "source": "pandora/project_preflight.py",
       "target": "app/pandora/project_preflight.py",
-      "sha256": "ab3e7193fca199ad7eceec70b00fe805664a2c347af7a4caba952b7f7acc2ea5",
+      "sha256": "84cb510346fbd76fe90d99e6fbe4388167ee155db793fadaceedf5caa90bffaa",
       "identical": true
     },
     {
@@ -2046,13 +2064,19 @@
     {
       "source": "pandora/project_runner.py",
       "target": "app/pandora/project_runner.py",
-      "sha256": "67a984f94992781eda9fa11bec28ea55838848fdff5bf27cc575e802c2ca88a2",
+      "sha256": "8ebd2d04bca560b50aba762b9be7beb95086135399497fb11b636e9110f2c015",
       "identical": true
     },
     {
       "source": "pandora/project_runtime.py",
       "target": "app/pandora/project_runtime.py",
-      "sha256": "fe9087ad3fe88d3ea5db1203e724ae842de14a4c7cc9c6e724bc86698fc83c7b",
+      "sha256": "1d7815c68ee9df6d0cfbd28d7a8580f0e94af0056d89c6f97014ddb6912267f9",
+      "identical": true
+    },
+    {
+      "source": "pandora/project_test_evidence.py",
+      "target": "app/pandora/project_test_evidence.py",
+      "sha256": "69345714cb80fa046bc3f4674e1d9bbbaddfb44c56c2ce555ebb7e171a39767e",
       "identical": true
     },
     {
@@ -2064,7 +2088,7 @@
     {
       "source": "pandora/project_verification.py",
       "target": "app/pandora/project_verification.py",
-      "sha256": "2976f2c905545a60e9af09ba397dfd2016d474a43103185a79dde9785833c93e",
+      "sha256": "14045ef44b43978783190f1d942cba44ae75de63343d0b689df9961bb6126ab2",
       "identical": true
     },
     {
@@ -2166,7 +2190,7 @@
     {
       "source": "pandora/reflection.py",
       "target": "app/pandora/reflection.py",
-      "sha256": "d3d932e44670633a1582906ce91e3b480869575672b073cd587a301fcf6cf2f7",
+      "sha256": "8c94f4a6684d54e5d2711f58910067a18962bcae128cb533b1e89805f3ac0b49",
       "identical": true
     },
     {
@@ -2304,7 +2328,7 @@
     {
       "source": "pandora/research_workflows.py",
       "target": "app/pandora/research_workflows.py",
-      "sha256": "552e65da491a8a49ff263a6977ba3cb97ba5179746ac30ddb8cb6cbb005e7083",
+      "sha256": "3127bfac7dfd65ad854f4e4591d34d2605d4fd52ae505fde40f256bf793caa0c",
       "identical": true
     },
     {
@@ -2328,7 +2352,7 @@
     {
       "source": "pandora/route_labels.py",
       "target": "app/pandora/route_labels.py",
-      "sha256": "5a0a004030b53f2ecc902f3e71b2020ad3429ad69e3e3e48b558487c80007b45",
+      "sha256": "9cc3269dd1c4a527b51202763ce0d324baa677de78ef46a4c35d2c81133adf8d",
       "identical": true
     },
     {
@@ -2370,7 +2394,7 @@
     {
       "source": "pandora/sandbox_runtime_sync.py",
       "target": "app/pandora/sandbox_runtime_sync.py",
-      "sha256": "a0f855a51d69dc0a4c89d4aa62042a110927276a5f01b3b25a6cb593eb1706d6",
+      "sha256": "99afa94ffe113f4f1e051d8a82615fcf0f8bacc24d4ec9ae0ae8e9b25fafad56",
       "identical": true
     },
     {
@@ -2406,13 +2430,13 @@
     {
       "source": "pandora/self_inspection.py",
       "target": "app/pandora/self_inspection.py",
-      "sha256": "b4c6bcd40c355c3bdc8af7f490da561cf23bfc7a34d448409c816ef5bcd18772",
+      "sha256": "57af81fa1915a4a2a009024c5ad3e0d2dece57253a9419b40d6f5499b0535de0",
       "identical": true
     },
     {
       "source": "pandora/self_knowledge.py",
       "target": "app/pandora/self_knowledge.py",
-      "sha256": "4e044c5c3884142a594e22ae6a379e54f1151fbc5d63f895f6dca30542da71dd",
+      "sha256": "8f84c2566278c678d053955f934d56d267d272dcc86870fbf1ea44d6a687f080",
       "identical": true
     },
     {
@@ -2472,13 +2496,13 @@
     {
       "source": "pandora/skill_output_drafts.py",
       "target": "app/pandora/skill_output_drafts.py",
-      "sha256": "b72210c06913f7434e1512ed86d31d6b6b850ed03aac6a5af6b7023c208ad0f5",
+      "sha256": "1f24797f8dcfbc3ae3d40696eec8abaf44af5b992b91d96d9fa306b71f412084",
       "identical": true
     },
     {
       "source": "pandora/skill_patches.py",
       "target": "app/pandora/skill_patches.py",
-      "sha256": "c18d09f9fd5d003e13370514c0ee28afe070d73a35047dbab962792c07355622",
+      "sha256": "7069a88615c69e7e743918d9ab851c1c2e8d1e9f596af88aaa5ad3ca678796e9",
       "identical": true
     },
     {
@@ -2490,13 +2514,13 @@
     {
       "source": "pandora/skill_runtime.py",
       "target": "app/pandora/skill_runtime.py",
-      "sha256": "0e5570f1e896b57d8fb462d5fb847525e7d9dcc0c944dcb64a8addb066d6cda3",
+      "sha256": "0d4b1e29f7b3436a70d135d471dc719a1b60ea0b5c3181c8fcdd1bebd7746047",
       "identical": true
     },
     {
       "source": "pandora/skill_sandbox.py",
       "target": "app/pandora/skill_sandbox.py",
-      "sha256": "700dcd098859058bcad8c550f90a21e8f8122f7135fe0b9b2edc550ae95ec1e0",
+      "sha256": "2004d37dfff960e60510008768be012e5ec45e8c9d962a18c4c15342dd2f9fd9",
       "identical": true
     },
     {
@@ -2556,7 +2580,7 @@
     {
       "source": "pandora/source_assembly.py",
       "target": "app/pandora/source_assembly.py",
-      "sha256": "6446054e556d2dbf8ba621bbae4c95e489e9b337b32a07bf8ec37dce106a2c26",
+      "sha256": "f2fb685021a2062f9f0a8947bb2a5fa0693460999c592382de7874a631c1ca23",
       "identical": true
     },
     {
@@ -2668,6 +2692,24 @@
       "identical": true
     },
     {
+      "source": "pandora/team_panel.py",
+      "target": "app/pandora/team_panel.py",
+      "sha256": "57bd29c0ae57311975faca41df5b0e3996dc3942ba40cee172c3b5a6481b1303",
+      "identical": true
+    },
+    {
+      "source": "pandora/team_session.py",
+      "target": "app/pandora/team_session.py",
+      "sha256": "dd291ee98fbda6a2bfdedf3c2cd0fb0a067a6193efba1632341b15ef2ca0ed8c",
+      "identical": true
+    },
+    {
+      "source": "pandora/team_worker.py",
+      "target": "app/pandora/team_worker.py",
+      "sha256": "c3724a2377d7ef560ffbdb560711ed1cfe6398dcf971f5a4fcca374bba55bd4f",
+      "identical": true
+    },
+    {
       "source": "pandora/tool_documentation.py",
       "target": "app/pandora/tool_documentation.py",
       "sha256": "437aca29d5ff1b0e6440c010cf9da64d6531031ea562e095c8c63c8fb3f8619d",
@@ -2688,13 +2730,13 @@
     {
       "source": "pandora/tool_manual.py",
       "target": "app/pandora/tool_manual.py",
-      "sha256": "3eb246dfda5ca0912df9078d8788098df286f989c821ea696586a5c41164d5be",
+      "sha256": "783a2f6ae7fac07a02cbba23e7fa017b02d55deac976de5872ca9e4a813f05b2",
       "identical": true
     },
     {
       "source": "pandora/tool_outcomes.py",
       "target": "app/pandora/tool_outcomes.py",
-      "sha256": "172427da93aeb842147006fcea562b8a263f39dc2af0ba47b9e18aca033e379f",
+      "sha256": "5b655f5f14792bec833d75410fc6c1f7cd6f0658931e633e399e97c6d0a57276",
       "identical": true
     },
     {
@@ -2814,13 +2856,13 @@
     {
       "source": "pandora/visual_gallery.py",
       "target": "app/pandora/visual_gallery.py",
-      "sha256": "5399f2ac1759756621dca74a77c4cf082f3517a1deaf7c53258e6c6000062621",
+      "sha256": "e7939679730efcfce9b329d137f6344b5021507a3d5b16514a96a714a832fb66",
       "identical": true
     },
     {
       "source": "pandora/visual_history.py",
       "target": "app/pandora/visual_history.py",
-      "sha256": "54995bb90cc76ee0308fe17840fe5e5852a02e29aa263f83d8f3181c4e4388b2",
+      "sha256": "06e1325ce1e41607353391b7737a5179b053082bcd847bdd42e035635368f4d8",
       "identical": true
     },
     {
@@ -2862,7 +2904,7 @@
     {
       "source": "pandora/visual_outputs.py",
       "target": "app/pandora/visual_outputs.py",
-      "sha256": "ad5a760b4a9ac7a9c70f6363cbbb0133e593e6ebb0e03ef251b787c6b1e34ede",
+      "sha256": "f4aa6ffc7ed47abc256aa9db73705fc73c8fc0ae075f612a9a2f9e3c0f957819",
       "identical": true
     },
     {
@@ -3072,7 +3114,7 @@
     {
       "source": "pandora/workflow_inputs.py",
       "target": "app/pandora/workflow_inputs.py",
-      "sha256": "265384c0e92775885393f7b44722eee382c4d7780400bdd9b6a9dc9be5b8c022",
+      "sha256": "1059b48496e06d91e22a331d60b72ef14a8a914603ee4d39403bc08bb73892d4",
       "identical": true
     },
     {
@@ -3102,13 +3144,13 @@
     {
       "source": "pandora/working_record.py",
       "target": "app/pandora/working_record.py",
-      "sha256": "067d845969da954060de7fb73718db484a59f7e7fcda2893338fa19aed867911",
+      "sha256": "766004c7e1119bef8e8b8652a76808a23bcbe802f7ff07a5abbff48747e7a67d",
       "identical": true
     },
     {
       "source": "pandora/workspace_activity_evidence.py",
       "target": "app/pandora/workspace_activity_evidence.py",
-      "sha256": "484527d4036e790307fc520fed5e963e8447846606dc3fcbdb8d434a3e6300db",
+      "sha256": "939442f135926341c934fe0f8333bb3f955db2164343a38125e26e239e3887f1",
       "identical": true
     },
     {
@@ -3132,13 +3174,13 @@
     {
       "source": "pandora/workspace_progress.py",
       "target": "app/pandora/workspace_progress.py",
-      "sha256": "a6229d4534c92092442e5f90b4a8282a9843638ad8398052a70f9c8164fb00a9",
+      "sha256": "856c3cf43e276dfc98a7f62d17e43527fc16419177c04ef9062c9cc59947fcc8",
       "identical": true
     },
     {
       "source": "pandora/workspace_registry.py",
       "target": "app/pandora/workspace_registry.py",
-      "sha256": "a11162cd314552811c868be63ad25522a9dccf6ea2fe9cc0a6a550adfdd389bc",
+      "sha256": "a4ed97b7ae78b3b58a469f59660e1090287c3b44bac9b6099cce37ffa4cc439e",
       "identical": true
     },
     {
@@ -3150,7 +3192,7 @@
     {
       "source": "pandora/workspace_run_history.py",
       "target": "app/pandora/workspace_run_history.py",
-      "sha256": "dce2db0d834d4becb12f3584e7473fedf6a77ef9221fcc51835fd3ed7a57378d",
+      "sha256": "f7bf84de600a991adf8abc467cc647567404cc6f116519f4658f4b29c457ce65",
       "identical": true
     },
     {
@@ -3162,7 +3204,7 @@
     {
       "source": "pandora/workspace_snapshot.py",
       "target": "app/pandora/workspace_snapshot.py",
-      "sha256": "c60d3822baa21196efdaa0a9b82d2c2175462a6e40a3cea11997244224f90d42",
+      "sha256": "03149fc580ee4f6ae5bbb1fce74e814c92d74dbb107f827638d31634b284d7ae",
       "identical": true
     },
     {
@@ -3353,7 +3395,7 @@
       {
         "source": "docs/examples/research-phases.pandora-harness.json",
         "target": "app/docs/examples/research-phases.pandora-harness.json",
-        "sha256": "67f894f1e4a153aff3f467cac4cf6a4806c452183bfefed998ca723e797cd8ce"
+        "sha256": "e19877ae1294f9bc965bf5d1aed808d2cb2af828368080d361737b53ef7ef03c"
       },
       {
         "source": "docs/examples/orbit-garden.pandora-project.zip",

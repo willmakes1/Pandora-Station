@@ -146,8 +146,21 @@ def project_result_for_prompt(data):
         return projected
 
     value = dict(data)
+    # An inspected file carries its own identity. Do not let the incidental
+    # inventory displace it. A list operation still presents the inventory.
+    if isinstance(data.get('file'), dict) and isinstance(data['file'].get('content'), str):
+        project = data.get('project')
+        if isinstance(project, dict) and isinstance(project.get('files'), list) and len(project['files']) > 1:
+            value['project'] = dict(project)
+            value['project']['files_omitted'] = len(value['project'].pop('files'))
     if 'run' in value:
         value['run'] = project_run(value['run'])
+        test = value.get('test')
+        if isinstance(test, dict) and isinstance(test.get('frames'), list) and test.get('controller_sha256'):
+            # Overlay data belongs in Visual Monitor. Keep the paths for on-demand review.
+            value['test'] = dict(test, frames=[
+                {k: frame[k] for k in ('step', 'path') if k in frame}
+                for frame in test['frames'] if isinstance(frame, dict)])
     if isinstance(value.get('active_runs'), list):
         value['active_runs'] = [project_run(run) for run in value['active_runs']]
     return value

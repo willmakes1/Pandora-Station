@@ -158,6 +158,9 @@ def _disruption(row):
     if not isinstance(result, dict):
         return None
     if result.get('ok') is False or type(result.get('exit_code')) is int and result['exit_code'] != 0:
+        from .workspace_run_history import rejected_review
+        if row.get('status') == 'completed' and rejected_review(row.get('plan'), result):
+            return None  # A missing judgment doesn't change an already assessed goal.
         return 'failed_operation'
     from .workspace_activity_evidence import workspace_activity_evidence
     receipt = workspace_activity_evidence(row)

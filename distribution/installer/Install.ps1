@@ -44,7 +44,9 @@ function Assert-Packet {
 }
 
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
-    & $Program @Arguments
+    # Setup only calls Python here. Packet-side helpers must not leave cache
+    # files behind, since a subsequent Repair verifies the entire extraction.
+    & $Program -B @Arguments
     if ($LASTEXITCODE -ne 0) { throw "A setup step failed (exit $LASTEXITCODE): $Program" }
 }
 
@@ -145,7 +147,7 @@ Assert-NoLinkedAncestor $AppRoot
 $markerPath = Join-Path $InstallRoot 'pandora-install.json'
 Assert-NoLinkedAncestor $markerPath
 if (Test-Path -LiteralPath $markerPath) {
-    $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+    $marker = Get-Content -LiteralPath $markerPath -Encoding UTF8 -Raw | ConvertFrom-Json
     if ($marker.product -ne 'PandoraStation' -or $marker.install_root -ne $InstallRoot) { throw 'Installation marker does not match this directory.' }
     if (-not $Repair) { throw 'An installation exists. Close it and choose Repair in Pandora.cmd, or choose another -InstallRoot.' }
     if (-not $DistroName) { $DistroName = $marker.distro }
@@ -186,7 +188,7 @@ $receipt = @{product='PandoraStation'; version=1; install_root=$InstallRoot; dis
 Write-InstallReceipt $receipt $markerPath
 Copy-ReviewedTree (Join-Path $PacketRoot 'app') $AppRoot
 # Keep scripts needed to repair the sandbox and prepare optional engines after model approval.
-$InstalledScripts = Join-Path $InstallRoot 'installer'
+$InstalledScripts = Join-Path $AppRoot 'distribution\installer'
 Copy-ReviewedTree $PSScriptRoot $InstalledScripts
 $PythonRoot = Join-Path $InstallRoot 'python'
 Assert-NoLinkedAncestor $PythonRoot

@@ -64,6 +64,7 @@ class AgentProfilesDialog(QDialog):
         self.privacy_notice.setToolTip('For selected capabilities, use Kanban → Share → Export Harness. Review selected content before sharing; project files are not scrubbed for secrets.')
         layout.addWidget(self.privacy_notice)
         self.status = QLabel(''); self.status.setObjectName('status')
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True); self.status.setMinimumHeight(18); layout.addWidget(self.status)
         self.progress = QProgressBar(); self.progress.setRange(0, 0); self.progress.hide(); layout.addWidget(self.progress)
         footer = QHBoxLayout()
@@ -116,9 +117,9 @@ class AgentProfilesDialog(QDialog):
         self.sandbox_button.setEnabled(not self.busy and not p.get('legacy')
             and p['id'] != self.current_id and p.get('sandbox_state') != 'ready')
         state = p.get('sandbox_state', 'not_configured')
-        imported = bool(p.get('imported_application_version') is not None or
+        imported = bool(state == 'restore_pending' or p.get('imported_application_version') is not None or
                         (not p.get('legacy') and (Path(p['data_root']).parent / 'restore_manifest.json').is_file()))
-        pending_restore = imported and state in {'restore_pending', 'setup_incomplete'}
+        pending_restore = state in {'restore_pending', 'setup_incomplete'}
         self.select_button.setEnabled(not self.busy and not pending_restore)
         self.select_button.setToolTip('Finish Set up sandbox before selecting this imported profile.' if pending_restore else
             'Open this agent the next time Pandora starts. The running agent continues unchanged.')
@@ -136,8 +137,9 @@ class AgentProfilesDialog(QDialog):
             guidance = 'Next: Set up sandbox, then Use next launch.'
         elif not p.get('legacy') and state != 'ready':
             guidance = 'Set up sandbox before Use next launch if you need code or file tools.'
-        elif p.get('restore_review_required'):
-            guidance = 'Next: Use next launch, then open Settings → Activity to review and resume.'
+        elif imported and p.get('restore_review_required'):
+            guidance = ('Open Settings → Activity to review and resume.' if p['id'] == self.current_id
+                        else 'Next: Use next launch, then open Settings → Activity to review and resume.')
         self.details.setHtml(
             '<h2 style="font-size:22px; font-weight:600; margin-bottom:10px;">' + escape(p['name']) + '</h2>'
             + ('' if imported else '<p style="color:#A7B5F8;">' + escape(sandbox_state) + '</p>')
@@ -166,9 +168,7 @@ class AgentProfilesDialog(QDialog):
             try:
                 # Re-read metadata so a stale selection cannot bypass pending restore.
                 fresh = self.store.get(p['id'])
-                if fresh.get('sandbox_state') in {'restore_pending', 'setup_incomplete'} and (
-                        fresh.get('imported_application_version') is not None or
-                        (not fresh.get('legacy') and (Path(fresh['data_root']).parent / 'restore_manifest.json').is_file())):
+                if fresh.get('sandbox_state') in {'restore_pending', 'setup_incomplete'}:
                     self.refresh(p['id'])
                     self.status.setText('Finish Set up sandbox before Use next launch. No profile selection changed.')
                     return

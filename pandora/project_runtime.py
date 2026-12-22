@@ -282,6 +282,9 @@ def _build_id(payload, entry, executable):
         engine = [executable]
     identity = [payload['expected_revision'], payload['runtime'], entry, payload['args'],
                 payload['native'], sorted(payload['assets'], key=lambda a: a['target']), engine]
+    if payload['native']:
+        # A running pre-controller helper cannot negotiate raw frame sessions.
+        identity.append('native-input-epoch-v1')
     return _sha(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode())
 
 
@@ -449,7 +452,7 @@ def _launch(executor, session, payload, files, project, request_id=None):
     return _public_run(record)
 
 
-def execute_project(executor, session, payload, *, request_id=None):
+def execute_project(executor, session, payload, *, request_id=None, test_check=None):
     """Trusted worker RPC entry. CAS saves fence ordinary executor requests."""
     session = identifier(session)
     payload = validate_project(payload)
@@ -465,7 +468,19 @@ def execute_project(executor, session, payload, *, request_id=None):
             raise FileNotFoundError('Unknown shared workspace.')
     if mode in ('changes', 'apply'):
         return _checkout_changes(executor, session, payload, agent=bool(request_id))
-    if mode in ('observe', 'interact'):
+    if mode in ('test', 'replay', 'interact'):
+        if __package__:
+            from . import project_exercise
+        else:
+            import project_exercise
+        if mode != 'interact':
+            if not request_id or not callable(test_check):
+                raise PermissionError('Visual tests need a live, authorized work request.')
+            return project_exercise.execute(executor, session, payload, request_id, test_check)
+        directory, _ = _native_run(executor, session, payload['run_id'])
+        with project_exercise.input_lease(directory):
+            return _visual_request(executor, session, payload, request_id)
+    if mode == 'observe':
         return _visual_request(executor, session, payload, request_id)
     if mode in ('status', 'logs', 'stop'):
         directory, record = _read_run(executor, session, payload['run_id'])
@@ -607,6 +622,10 @@ def _control_request(transport, command='snapshot', *, timeout=15):
         if length > MAX_EXPORT_BYTES:
             raise ValueError('Project checkout export exceeds its limit.')
         result = json.loads(receive(connection, length))
+        if request.get('command') == 'sample' and result.get('ok'):
+            if result.get('pixel_bytes') != 1280 * 800 * 4:
+                raise ValueError('Invalid controller frame size.')
+            result['pixels'] = receive(connection, result.pop('pixel_bytes'))
     if isinstance(result, dict) and 'error' in result and 'executed' not in result:
         raise ValueError(result['error'])
     return result
@@ -633,8 +652,12 @@ def transfer_input(executor, session, run_id, owner):
 def _save_frame(data, result):
     """Content-addressed VM evidence. Do not follow workspace-created links or overwrite files."""
     raw = base64.b64decode(result['png_base64'], validate=True)
+    return _save_png(data, raw, result['sha256'])
+
+
+def _save_png(data, raw, expected):
     digest = _sha(raw)
-    if (len(raw) > 5 * 1024**2 or digest != result['sha256'] or not raw.startswith(b'\x89PNG\r\n\x1a\n')
+    if (len(raw) > 5 * 1024**2 or digest != expected or not raw.startswith(b'\x89PNG\r\n\x1a\n')
             or struct.unpack('!II', raw[16:24]) != (1280, 800)):
         raise ValueError('Invalid native frame.')
     folder = _private_directory(Path(data) / 'preview-frames')

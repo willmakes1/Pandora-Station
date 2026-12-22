@@ -80,7 +80,8 @@ def assemble_source(call, current, prior_pages=()):
         if interval not in ranges: ranges.append(interval)
     if len(source) != latest['full_content_chars'] or _digest(source) != latest['sha256']:
         return current
-    assembled = dict(latest, content=source, offset=0, source_complete=True, truncated=False, next_offset=None,
+    assembled = dict(latest, content=source, offset=0, source_complete=True, truncated=False,
+                     characters_returned=len(source), has_more=False, next_offset=None, next_read=None,
                      source_assembly={'requested_offset': params['offset'], 'observed_ranges': ranges,
                                       'verification': 'complete_source_sha256'})
     try: size = len(json.dumps(assembled, ensure_ascii=False, allow_nan=False, separators=(',', ':')))

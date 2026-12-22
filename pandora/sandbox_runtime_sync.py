@@ -18,6 +18,7 @@ import threading
 
 FILES = ('limits_policy.py', 'mini_harley_worker.py', 'workspace_registry.py', 'contract_validation.py',
          'project_contract.py', 'project_preflight.py', 'project_runtime.py', 'project_runner.py', 'project_display.py', 'project_transport.py',
+         'project_exercise.py', 'project_controller.py',
          'lesson_contract.py', 'fabrication_contract.py', 'slicer_backend.py',
          'mini_task_contract.py', 'mini_task_executor.py', 'mini_task_runner.py', 'harley_cv.py', 'workspace_edits.py',
          'blender_api_probe.py', 'cad_api_probe.py',
@@ -47,6 +48,7 @@ if instance:
 base = pathlib.Path('/opt/mini-harley')
 allowed = {'limits_policy.py','mini_harley_worker.py','workspace_registry.py','contract_validation.py',
  'project_contract.py','project_preflight.py','project_runtime.py','project_runner.py','project_display.py','project_transport.py',
+ 'project_exercise.py','project_controller.py',
  'lesson_contract.py','fabrication_contract.py','slicer_backend.py',
  'mini_task_contract.py','mini_task_executor.py','mini_task_runner.py','harley_cv.py','workspace_edits.py',
  'blender_api_probe.py','cad_api_probe.py',

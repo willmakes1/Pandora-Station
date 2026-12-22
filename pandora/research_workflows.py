@@ -70,6 +70,56 @@ def phase_starters(identifier=''):
     return deepcopy(result)
 
 
+def _interactive_starter():
+    """Only user or agent run inputs can select an action. A receipt can select images."""
+    frame = 'preview-frames/' + '0' * 64 + '.png'
+    final = '/result/frame/path'
+    first = '/result/test/frames/0/path'
+    title = 'Interactive Testing'
+
+    def review(ident, label, y, compare=False):
+        params = {'operation': 'review_artifact', 'goal': 'Check the expected visible result.', 'path': frame}
+        links = {'goal': {'source': 'inputs', 'pointer': '/goal'},
+                 'path': {'source': 'receipt', 'node': 'session', 'pointer': final}}
+        if compare:
+            params['before_path'] = frame
+            links['before_path'] = {'source': 'receipt', 'node': 'session', 'pointer': first}
+        return {'id': ident, 'kind': 'operation', 'title': label, 'position': [840, y],
+                'parameters': params, 'bindings': links}
+
+    nodes = [
+        {'id': 'session', 'kind': 'operation', 'title': 'Exercise preview', 'position': [0, 0],
+         'description': 'Set the run input to observe, interact, test a saved controller or replay a trace.',
+         'parameters': {'operation': 'project', 'payload': '{"mode":"observe","run_id":"00000000-0000-0000-0000-000000000000"}'},
+         'bindings': {'visual_request': {'source': 'inputs', 'pointer': '/request'}}},
+        {'id': 'frame', 'kind': 'branch', 'title': 'Frame available?', 'position': [280, 0],
+         'condition': {'source': 'session', 'pointer': final, 'operator': 'exists'}},
+        {'id': 'baseline', 'kind': 'branch', 'title': 'Baseline available?', 'position': [560, -90],
+         'condition': {'source': 'session', 'pointer': first, 'operator': 'exists'}},
+        review('compare', 'Compare frames', -180, True),
+        review('look', 'Inspect final frame', 0),
+        {'id': 'missing', 'kind': 'checkpoint', 'title': 'Check missing frame', 'position': [560, 120],
+         'description': 'No visual evidence. Check run state and input ownership before any retry.'},
+        {'id': 'review', 'kind': 'checkpoint', 'title': 'Assess result', 'position': [1120, -90],
+         'description': 'Check the goal against the images and receipt. Distinguish test issues from app defects.'},
+    ]
+    edges = [{'source': source, 'port': port, 'target': target} for source, port, target in (
+        ('session', 'next', 'frame'), ('frame', 'true', 'baseline'), ('frame', 'false', 'missing'),
+        ('baseline', 'true', 'compare'), ('baseline', 'false', 'look'),
+        ('compare', 'next', 'review'), ('look', 'next', 'review'))]
+    phase = {'id': 'work_interactive', 'title': title,
+             'guidance': 'Supply a visible goal and a request with a ready native run_id. Choose observe for one frame '
+                         'or interact with actions for a short check. For repeated feedback, see code.interactive_testing '
+                         'and cv.live_test. Use test with a saved controller path and file expected_sha256. To replay, '
+                         'prepare comparable starting conditions and provide from_run_id and test_id. Only send input '
+                         'while the agent owns control. Observe after uncertainty. No automatic retry.',
+             'completion_criteria': ['The tested build and starting conditions are identified.',
+                                     'Evidence supports the observed result or explains what remains uncertain.']}
+    return {'id': phase['id'], 'title': title,
+            'description': 'Check a native app with a snapshot, timed input, a Python controller or replay.',
+            'graph': {'phase': phase, 'start': 'session', 'nodes': nodes, 'edges': edges}}
+
+
 def general_starters(identifier=''):
     """Reusable work recipes, saved only when deliberately selected/imported.
 
@@ -145,6 +195,8 @@ def general_starters(identifier=''):
             'graph': {'phase': {'id': ident, 'title': title, 'guidance': guidance, 'completion_criteria': criteria},
                       'start': nodes[0]['id'], 'nodes': nodes,
                       'edges': [{'source': a['id'], 'target': b['id'], 'port': 'next'} for a, b in zip(nodes, nodes[1:])]}})
+    if not identifier or identifier == 'work_interactive':
+        result.append(_interactive_starter())
     return result
 
 

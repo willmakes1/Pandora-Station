@@ -25,6 +25,8 @@ _DIM = QColor('#64768f')
 _NOTICE = QColor('#ffbf74')
 _SOURCES = {'reasoning': ('Think', QColor('#c3a6ff')),
             'output': ('Model', _BLUE),
+            'team': ('Team', QColor('#53dac8')),
+            'peer': ('Peer', QColor('#b0baff')),
             'system': ('System', _NOTICE)}
 
 
@@ -47,6 +49,7 @@ class GenerationRain(QWidget):
         self._source = deque()
         self._source_characters = 0
         self._status = {}
+        self._team_active = False
         self._last_key = None
         self._hover = self._paused = self._collapsed = False
         self._observed_window = None
@@ -301,6 +304,10 @@ class GenerationRain(QWidget):
             return _BLUE
         return _WHITE
 
+    def set_team_active(self, active):
+        self._team_active = bool(active)
+        self.update()
+
     def _display_state(self):
         if self._collapsed:
             return 'HIDDEN', _DIM
@@ -311,6 +318,8 @@ class GenerationRain(QWidget):
             return ('REJECTED' if activity == 'validation' else 'FAILED'), _NOTICE
         if state == 'running':
             return {'reasoning': 'REASONING', 'waiting': 'WAITING'}.get(activity, 'GENERATING'), _BLUE
+        if self._team_active:
+            return 'TEAM ACTIVE', _SOURCES['team'][1]
         return 'IDLE', _DIM
 
     def _visible_rows(self):

@@ -11,7 +11,9 @@ except ImportError:
 
 PROFILES = ('web', 'python', 'pygame', 'node', 'godot', 'cpp', 'cmake', 'editor')
 MODES = ('capabilities', 'list', 'inspect', 'save', 'launch', 'status', 'logs', 'stop', 'changes', 'apply',
-         'observe', 'interact')
+         'observe', 'interact', 'test', 'replay')
+TEST_MODES = ('test', 'replay')
+MAX_TEST_STEPS = 3600
 MAX_SOURCE_BYTES = 16 * 1024**2
 MAX_LOG_PAGE = 65536
 
@@ -52,6 +54,24 @@ def identifier(value):
     if str(uuid.UUID(value)) != value:
         raise ValueError('Expected a canonical UUID.')
     return value
+
+
+def controller_options(options):
+    """Shared, file-only controller contract. Source and command strings are never arguments."""
+    if not isinstance(options, dict) or set(options) - {'path', 'expected_sha256', 'seed', 'fps', 'steps'}:
+        raise ValueError('Expected a saved controller path, hash and optional seed, fps and steps.')
+    result = dict(options)
+    path = _field(relative_path, result.get('path'), 'path')
+    if not path.endswith('.py') or path.rsplit('/', 1)[-1] == '.py':
+        raise ValueError('Use a saved Python controller relative to the working folder.')
+    _field(_hash, result.get('expected_sha256'), 'expected_sha256')
+    for field, default, low, high in (('steps', 120, 1, MAX_TEST_STEPS), ('seed', 0, 0, 2**32-1),
+                                      ('fps', 15, 1, 30)):
+        value = result.setdefault(field, default)
+        if type(value) is not int or not low <= value <= high:
+            raise ArgumentValidationError(f'{field} must be an integer in {low}..{high}.',
+                validator='project_request', path='parameters.payload.' + field)
+    return result
 
 
 def _hash(value, *, new=False):
@@ -97,6 +117,8 @@ def _validate_project(payload):
         'status': {'run_id'}, 'logs': {'run_id', 'offset', 'limit'}, 'stop': {'run_id'},
         'changes': {'run_id'}, 'apply': {'run_id', 'paths', 'expected_changes_revision'},
         'observe': {'run_id'}, 'interact': {'run_id', 'actions'},
+        'test': {'run_id', 'path', 'expected_sha256', 'steps', 'seed', 'fps'},
+        'replay': {'run_id', 'from_run_id', 'test_id'},
     }
     unknown = set(result) - common - fields[mode]
     if unknown:
@@ -140,8 +162,13 @@ def _validate_project(payload):
             if asset['target'] in targets:
                 raise ValueError('Asset targets must be distinct.')
             targets.add(asset['target'])
-    if mode in ('status', 'logs', 'stop', 'changes', 'apply', 'observe', 'interact'):
+    if mode in ('status', 'logs', 'stop', 'changes', 'apply', 'observe', 'interact', *TEST_MODES):
         _field(identifier, result.get('run_id'), 'run_id')
+    if mode == 'test':
+        result.update(controller_options({k:v for k,v in result.items() if k not in ('run_id','mode')}))
+    if mode == 'replay':
+        for field in ('from_run_id', 'test_id'):
+            _field(identifier, result.get(field), field)
     if mode == 'interact':
         if __package__:
             from .project_display import validate_actions
@@ -205,6 +232,12 @@ def schema():
             'path': {**relative, 'description': 'Inspected asset path relative to /data; do not include the /data prefix.'},
             'target': {**relative, 'description': 'Destination relative to the isolated project root; never an absolute path.'},
             'expected_sha256': {**digest, 'description': 'Observed hash of the /data asset; new is invalid for an imported asset.'}}}}
+    properties.update(
+        steps={'type': 'integer', 'minimum': 1, 'maximum': MAX_TEST_STEPS, 'default': 120},
+        fps={'type': 'integer', 'minimum': 1, 'maximum': 30, 'default': 15},
+        seed={'type': 'integer', 'minimum': 0, 'maximum': 2**32-1, 'default': 0},
+        from_run_id={**properties['run_id'], 'description': 'Original recorded run in this project.'},
+        test_id={**properties['run_id'], 'description': 'Original test.id. Replay requires comparable starting state.'})
     point = {'x': {'type': 'integer', 'minimum': 0, 'maximum': 1279},
              'y': {'type': 'integer', 'minimum': 0, 'maximum': 799}}
     duration = {'type': 'integer', 'minimum': 0, 'maximum': 6000}
@@ -228,10 +261,17 @@ def schema():
         'launch': (['runtime', 'expected_revision'], ['project_path', 'entry', 'args', 'native', 'max_seconds', 'assets']),
         'status': (['run_id'], []), 'logs': (['run_id'], ['offset', 'limit']),
         'observe': (['run_id'], []), 'interact': (['run_id','actions'], []),
+        'test': (['run_id', 'path', 'expected_sha256'], ['steps', 'seed', 'fps']),
+        'replay': (['run_id', 'from_run_id', 'test_id'], []),
         'stop': (['run_id'], []), 'changes': (['run_id'], []),
         'apply': (['run_id', 'paths', 'expected_changes_revision'], [])}
+    test_fields = {
+        'path': {**relative, 'pattern': '^' + path_pattern + r'\.py' + end,
+                 'description': 'Saved .py in the run project. Define step(frame,state) returning actions or stop. See cv.live_test.'},
+        'expected_sha256': {**digest, 'description': 'Saved controller file.sha256, never the target build revision.'}}
     return {'oneOf': [{'type': 'object', 'additionalProperties': False, 'required': ['mode', *required],
-        'properties': {'mode': {'const': mode}, **{key: properties[key] for key in required + optional}}}
+        'properties': {'mode': {'const': mode}, **{key: test_fields.get(key, properties[key]) if mode == 'test'
+                                                    else properties[key] for key in required + optional}}}
         for mode, (required, optional) in modes.items()]}
 
 

@@ -5,6 +5,7 @@ work item; neither a checklist nor a receipt expands permissions or proves all
 of a project's semantics. Reads never create or reactivate a project.
 """
 from copy import deepcopy
+from datetime import datetime
 import hashlib
 import json
 
@@ -53,7 +54,59 @@ def goal_digest(row):
     return hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def validate_fields(row, fields, old, *, source, lookup):
+def _plan(row):
+    brief = row.get('brief') or {}
+    return brief.get('milestone'), brief.get('next_step')
+
+
+def _editor(row):
+    editor = row.get('last_editor', row.get('source'))
+    if editor in ('agent', 'user') and row.get('source', editor) == editor:
+        return editor
+
+
+def _valid_plan_stamp(stamp):
+    editor, saved_at = stamp
+    if not editor or not isinstance(saved_at, str):
+        return False
+    try:
+        return datetime.fromisoformat(saved_at.replace('Z', '+00:00')).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def plan_stamp(row, revision, *, cached=None):
+    """Trace the exact plan back to its edit. A task's last editor may only have paused it."""
+    fallback = ('user', row.get('brief_saved_at', '')) if row.get('brief_author') == 'user' else ('unknown', '')
+    plan, scope = _plan(row), goal_digest(row)
+    current = row
+    while True:
+        number = current['revision']
+        if cached and cached[:2] == (number, current.get('updated_at')):
+            return cached[2]
+        if (type(number) is not int or number < 1 or current.get('restored_from_revision')
+                or current.get('brief_goal_sha256') != scope
+                or goal_digest(current) != scope):
+            return fallback
+        prior = revision(number - 1) if number > 1 else {}
+        if prior is None or not isinstance(prior.get('brief', {}), dict):
+            return fallback
+        stamp = current.get('brief_author'), current.get('brief_saved_at')
+        if _plan(prior) != plan:
+            editor = _editor(current)
+            if stamp == (None, None):
+                stamp = editor, current.get('updated_at')
+            return stamp if stamp[0] == editor and _valid_plan_stamp(stamp) else fallback
+        previous = prior.get('brief_author'), prior.get('brief_saved_at')
+        # The first rollout copied the preceding card editor and time onto
+        # unchanged, unstamped plans. Only cross that exact transition.
+        if stamp != previous and not (previous == (None, None) and _valid_plan_stamp(stamp)
+                and stamp == (_editor(prior), prior.get('updated_at'))):
+            return fallback
+        current = prior
+
+
+def validate_fields(row, fields, old, *, source, lookup, restoring=False):
     """Validate authored content and stamp its scope; never accept claimed proof."""
     from jsonschema import Draft202012Validator
     for key, schema in (('brief', brief_schema()), ('checks', checks_schema())):
@@ -65,6 +118,17 @@ def validate_fields(row, fields, old, *, source, lookup):
             raise ValueError(f'{key}/{pointer}: {error.message}')
         row[key] = deepcopy(fields[key])
         row[key + '_goal_sha256'] = goal_digest(row)
+    # Checklist and status edits must not make an older plan look new.
+    # The author and timestamp come from the host, never from tool input.
+    plan = _plan(row)
+    if not any(plan):
+        row.pop('brief_saved_at', None)
+        row.pop('brief_author', None)
+    elif restoring or plan != _plan(old or {}):
+        from .memory import _now
+        # A user choosing an earlier plan is explicit even when it matches.
+        # An agent restoring past text cannot claim it as its own.
+        row.update(brief_saved_at=_now(), brief_author='unknown' if restoring and source == 'agent' else source)
     if 'checks' not in fields:
         return
     identifiers = [entry['id'] for entry in row['checks']]
@@ -89,6 +153,23 @@ def validate_fields(row, fields, old, *, source, lookup):
             receipt = lookup(identifier)
             if not receipt or receipt.get('harness_work_item_id') != row['id']:
                 raise ValueError('Checklist evidence must reference observed activities bound to this task: ' + identifier)
+
+
+def fresh_receipt(row):
+    """A completed, non-replayed host call. Callers still check scope and typed evidence."""
+    from .workspace_run_history import _host_receipt
+    call = _host_receipt(row)
+    if not call or not isinstance(row.get('id'), str) or not row['id'] or row.get('status') != 'completed':
+        return None
+    _, receipt = call
+    data = receipt.get('result')
+    data = data if isinstance(data, dict) else {}
+    if (receipt.get('ok') is not True or data.get('ok') is False
+            or any(r.get(k) for r in (receipt, data) for k in (
+                'uncertain', 'replayed', 'reused', 'no_new_evidence', 'error', 'failure', 'truncated'))
+            or isinstance(data.get('run'), dict) and data['run'].get('replayed')):
+        return None
+    return call
 
 
 def evidence_observation(activity, task_id):
@@ -130,7 +211,7 @@ def evidence_observation(activity, task_id):
             return {'status': 'failed_or_mismatched', 'operation': operation, 'usable': False}
         mode, run = observed['mode'], observed.get('run') or {}
         inspected = (mode == 'inspect' and observed.get('source_inspected') is True
-            or mode in {'status', 'logs', 'observe', 'interact'} and run.get('status_observed') is True
+            or mode in {'status', 'logs', 'observe', 'interact', 'test', 'replay'} and run.get('status_observed') is True
             and (run.get('state') == 'running' or run.get('state') == 'exited' and run.get('exit_code') == 0)
             and (mode != 'logs' or run.get('logs_observed') is True))
         return {'status': 'inspected_output' if inspected else 'action_receipt_only',
@@ -217,6 +298,8 @@ def projection(row, lookup, *, compact=False):
              'goal': row.get('goal', ''), 'brief': brief, 'checklist': status,
              'brief_scope_changed': bool(brief) and row.get('brief_goal_sha256') != goal_digest(row),
              'read_full': {'section': 'work_items', 'id': row['id']}}
+    if row.get('project_id'):
+        value['project_id'] = row['project_id']
     handoff = (row.get('work_provenance') or {}).get('coding_handoff_id')
     if handoff:
         value['requirements_read'] = {'section': 'activities', 'id': handoff, 'pointer': '/result/original_request'}
@@ -231,12 +314,22 @@ def projection(row, lookup, *, compact=False):
     value.pop('goal')  # The exact active goal is already in the planner request.
     value['brief'] = {key: [excerpt(v, 160) for v in val[:4]] if isinstance(val, list)
                       else excerpt(val, 400 if key == 'summary' else 240) for key, val in brief.items()}
+    if brief.get('milestone') or brief.get('next_step'):
+        value['brief_saved_at'] = row.get('brief_saved_at', '')
+        value['brief_author'] = row.get('brief_author', 'unknown')
     if any(isinstance(val, list) and len(val) > 4 for val in brief.values()):
         value['brief_excerpt'] = True
     pending = [entry for entry in status['items'] if not entry['supported']]
+    unresolved = []
+    for entry in pending[:4]:
+        check = {'id': entry['id'], 'criterion': excerpt(entry['criterion'], 220), 'state': entry['state']}
+        if entry['state'] not in {'scope_changed', 'input_changed'}:
+            linked = list(dict.fromkeys(r['status'] for r in entry['evidence'] if r['usable']))
+            if linked:
+                check['linked'] = linked
+        unresolved.append(check)
     value['checklist'] = {'total': status['total'], 'supported': status['supported'], 'scope_changed': status['scope_changed'],
-                         'unresolved': [{'id': entry['id'], 'criterion': excerpt(entry['criterion'], 220), 'state': entry['state']}
-                                        for entry in pending[:4]], 'omitted': max(0, len(pending)-4)}
+                          'unresolved': unresolved, 'omitted': max(0, len(pending)-4)}
     value['update'] = 'mini_task harness save_task: brief/checks; keep summaries concise and full requirements in the goal.'
     return value
 
@@ -262,7 +355,7 @@ def conversation_context(memory, request, *, task_id='', history=None):
         return {}
     from .code_execution_context import with_execution_context
     return with_execution_context(memory,
-        {key: value[key] for key in ('task_id', 'revision', 'status', 'brief', 'read_full', 'requirements_read')
+        {key: value[key] for key in ('task_id', 'project_id', 'revision', 'status', 'brief', 'read_full', 'requirements_read')
          if key in value},
         history=history, agenda_id=kwargs.get('agenda_id', ''))
 

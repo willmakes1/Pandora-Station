@@ -78,6 +78,8 @@ def _result_summary(activity):
                 return 'Previewed the proposed sequence. No steps ran.'
             if receipt.get('run_failed') is True:
                 return 'Read project ' + receipt['inspection']['mode'] + '. The program run failed.'
+            if receipt['status'] == 'review_unavailable':
+                return 'Visual report rejected. The saved image remains available for review.'
             if not receipt['ok'] or receipt['status'] == 'execution_failed':
                 recovery = receipt.get('read_recovery') or {}
                 if recovery.get('status') == 'not_found_in_requested_area':

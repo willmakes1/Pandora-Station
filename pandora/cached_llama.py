@@ -587,7 +587,7 @@ class CachedLlamaServer:
                 return
             path = cached_models().get(model)
             if path is None:
-                raise LocalServiceError("Select a downloaded model in llama.cpp Ã‚Â· cached models.")
+                raise LocalServiceError("Select a downloaded model in llama.cpp · cached models.")
             context, native = capped_context(options['context_size'], path)
             options = dict(options, context_size=context)
             identity = (model, context, gpu, threads)

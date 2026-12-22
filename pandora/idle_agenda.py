@@ -22,6 +22,27 @@ _RESUME_RULES = (
     'different work instead of continuing it. Otherwise return an enabled tool name.')
 
 
+def _task_progress(context, agenda):
+    """Point to scoped evidence when there is no dated update_agenda anchor.
+
+    These are presentation references, never completion receipts for agenda_items.
+    """
+    brief = context.get('project_brief') or {}
+    decision = context.get('decision_context') or {}
+    checks = brief.get('checklist') or {}
+    if (brief.get('task_id') and brief.get('status') == 'in_progress'
+            and decision.get('work_item_id') == brief['task_id'] and decision.get('agenda_id') == agenda['id']
+            and not (brief.get('brief_scope_changed') or checks.get('scope_changed')
+                     or context.get('user_updates') or context.get('accepted_project_handoff')
+                     or (context.get('question_state') or {}).get('parked_agenda_id'))):
+        if (checks.get('observed') or checks.get('supported') or (brief.get('previous_plan') or {}).get('newer_observation')
+                or any(r.get('linked') for r in checks.get('unresolved', ()))):
+            return {'source': 'current_task_observations', 'task_id': brief['task_id'],
+                    'history_complete': False, 'see': 'work_evidence.project_brief'}
+    return {'agenda_id': agenda['id'], 'source': 'no_matching_agenda_receipts',
+            'history_complete': False, 'records': []}
+
+
 def _resume_protocol(*, image_requests=True):
     """One authoritative protocol, with a host-selected phase at the data tail."""
     from .design_contract import IMAGE_PROMPT_GUIDANCE
@@ -529,11 +550,7 @@ def agenda_step(client, model, messages, cancel, actions, observe, *, record_goa
         context = scoped_resume_context(context, agenda)
         data = dict(data, context=context)
         if not matching_progress:
-            # An assessed new task has no receipts yet. It can still select its
-            # next operation before seeing that operation's argument schema.
-            # Empty coverage is unknown progress, never a claim of completion.
-            progress = {'agenda_id': agenda['id'], 'source': 'no_matching_agenda_receipts',
-                        'history_complete': False, 'records': []}
+            progress = _task_progress(context, agenda)
         # Decide against the original wording and the actual results. Generating
         # a new task description here can replace the unfinished goal with a
         # paraphrase of the instructions or with a step that already succeeded.

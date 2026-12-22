@@ -249,6 +249,50 @@ class Memory:
         return self.history[:limit]
 
 
+def pending_project(*history):
+    memory = Memory(history)
+    brief = dict(memory.work_brief(), checklist={'total': 1, 'supported': 0, 'unresolved': [
+        {'id': 'c1', 'criterion': 'Runs correctly and looks good', 'state': 'pending'}]})
+    projected = with_execution_context(memory, brief, history=history, agenda_id='agenda')
+    assert not memory.reads and 'observed' not in brief['checklist']
+    assert projected['checklist']['supported'] == 0
+    assert projected['checklist']['unresolved'] == brief['checklist']['unresolved']
+    return projected['checklist'].get('observed', [])
+
+
+def test_progress_is_scoped_to_current_receipts_and_cannot_grade_a_criterion():
+    from tests.test_code_checkpoints import visual_receipts
+    _, capture, launch = visual_receipts()
+    for row in (capture, launch):
+        row['result']['actor'] = 'harley-pc'
+    files = [{'project': 'demo', 'facts': ['source_files_present']}]
+    assert pending_project(launch) == files  # launch alone is not a status check
+    assert pending_project(capture, launch) == [
+        {'project': 'demo', 'facts': ['source_files_present', 'running', 'frame_captured']}]
+    assert not pending_project(dict(launch, harness_agenda_id='other'))
+    assert not pending_project(dict(capture, context={'user_updates': ['new goal']}), launch)
+    assert not pending_project(dict(capture, context={'project_brief': {'revision': 42}}), launch)
+    assert pending_project(dict(capture, status='failed'), launch) == files
+    assert pending_project(dict(capture, result=dict(capture['result'], replayed=True)), launch) == files
+    edit = saved('save', activity='e'*32, revision='1'*64)
+    edit['result']['actor'] = 'harley-pc'
+    assert pending_project(edit, capture, launch) == files
+    assert not pending_project(missing(), launch)
+
+
+def test_input_progress_distinguishes_wait_from_interaction():
+    from tests.test_code_checkpoints import visual_receipts
+    _, capture, launch = visual_receipts()
+    for row in (capture, launch):
+        row['result']['actor'] = 'harley-pc'
+    params = capture['plan']['parameters']
+    capture['result']['result']['executed'] = 1
+    for action in ({'type': 'wait', 'duration_ms': 50}, {'type': 'key', 'key': 'space'}):
+        params['payload'] = json.dumps({'mode': 'interact', 'run_id': RUN, 'actions': [action]})
+        facts = pending_project(capture, launch)[0]['facts']
+        assert 'frame_captured' in facts and ('input_sent' in facts) == (action['type'] == 'key')
+
+
 def test_conversation_and_idle_reuse_same_receipts_without_requery_when_history_supplied():
     history = [saved('save')]
     memory = Memory(history)

@@ -10,7 +10,7 @@ import re
 from .mini_task_contract import RUN_OPERATIONS
 from .problem_solving import Experience
 from .project_contract import project_path
-from .workspace_run_history import _host_receipt, _sha
+from .workspace_run_history import _host_receipt, _sha, rejected_review
 
 
 _WINDOW = 32
@@ -157,6 +157,8 @@ def _mini_task(row, ref):
     result = nested if isinstance(nested, dict) else {}
     if op == 'action_sequence' and result.get('status') == 'preview':
         return None  # A forecast supplies no new operation or state evidence.
+    if op == 'review_artifact' and row['status'] == 'completed' and rejected_review(row['plan'], receipt):
+        return Experience(ref, signature)  # No check verdict or state transition.
     complete = not any(r.get('status') in ('uncertain', 'interrupted', 'partial')
                        or any(r.get(k) is True for k in ('uncertain', 'truncated', 'source_truncated'))
                        for r in (receipt, result))

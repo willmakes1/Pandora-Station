@@ -119,6 +119,38 @@ def test_failure_disables_executor_preserves_import_and_other_agent(store, monke
     assert store.get(p['id'])['sandbox_state'] == 'restore_pending'
 
 
+def test_missing_pending_manifest_cannot_enable_blank_guest(store):
+    p, row, body, session = payload(store)
+    installed(store, p)
+    root = Path(p['data_root'])
+    (root.parent / 'restore_manifest.json').unlink()
+    before = (root / 'local_vm/config.json').read_bytes()
+    with pytest.raises(ValueError, match='manifest is missing'):
+        prepare_profile_workspace(store, p['id'], approve_software=True)
+    assert store.get(p['id'])['sandbox_state'] == 'restore_pending'
+    assert (root / 'local_vm/config.json').read_bytes() == before
+    with pytest.raises(ValueError, match='sandbox setup'):
+        store.select_next(p['id'])
+
+
+def test_failed_receipt_is_retryable_and_does_not_publish_ready(store, monkeypatch):
+    p, row, body, session = payload(store)
+    installed(store, p)
+    root = Path(p['data_root'])
+    def fail_receipt(path, value):
+        if path.name == 'sandbox_restore_receipt.json':
+            raise OSError('disk full')
+        _write(path, value)
+    monkeypatch.setattr('pandora.profile_workspace._send_restore', lambda *args: {'ok': True, 'files': 1})
+    monkeypatch.setattr('pandora.profile_workspace._write', fail_receipt)
+    with pytest.raises(OSError, match='disk full'):
+        prepare_profile_workspace(store, p['id'], approve_software=True)
+    assert store.get(p['id'])['sandbox_state'] == 'restore_pending'
+    assert json.loads((root / 'local_vm/config.json').read_text())['executor_available'] is False
+    monkeypatch.setattr('pandora.profile_workspace._write', _write)
+    assert prepare_profile_workspace(store, p['id'], approve_software=True)['sandbox_state'] == 'ready'
+
+
 def test_active_unapproved_and_shared_vm_refused(store):
     p, row, body, session = payload(store); installed(store, p)
     with pytest.raises(PermissionError): prepare_profile_workspace(store, p['id'])

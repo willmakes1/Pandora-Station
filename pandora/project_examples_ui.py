@@ -99,6 +99,8 @@ class ProjectExampleDialog(QDialog):
         self.apply.setObjectName('ExamplePrimary'); self.apply.clicked.connect(self.commit); footer.addWidget(self.apply)
         self.close_button = QPushButton('Close'); self.close_button.clicked.connect(self.reject); footer.addWidget(self.close_button)
         layout.addLayout(footer)
+        for label in (self.status, self.package_name, self.conflict_status):
+            label.setTextFormat(Qt.TextFormat.PlainText)
         self.name.setReadOnly(mode == 'import'); self.prompt.setReadOnly(mode == 'import')
         self.projects.currentIndexChanged.connect(self.load_project)
         self.name.textChanged.connect(self.changed); self.prompt.textChanged.connect(self.changed)
@@ -133,7 +135,7 @@ class ProjectExampleDialog(QDialog):
     def _busy_controls(self):
         self.progress.setVisible(self.busy)
         for widget in (self.projects, self.refresh, self.add_files, self.add_folder, self.add_vm,
-                       self.name, self.prompt, self.items, self.reviewed, self.close_button):
+                       self.name, self.prompt, self.items, self.reviewed, self.close_button, self.conflict_choice):
             widget.setEnabled(not self.busy)
 
     def done_work(self, ticket, result, error):
@@ -147,7 +149,6 @@ class ProjectExampleDialog(QDialog):
     def reload(self):
         if self.busy: return
         from . import project_examples as service
-        self.result = None; self.open_files.hide(); self.reviewed.setChecked(False)
         if self.mode == 'import':
             filename, _ = QFileDialog.getOpenFileName(self, 'Import project example', '',
                 'Pandora Project (*.pandora-project.zip);;ZIP files (*.zip)')
@@ -156,7 +157,7 @@ class ProjectExampleDialog(QDialog):
             self.work(lambda: service.preview_import(self.controller.memory, settings, self.path), self.loaded)
             return
         def loaded(rows, error):
-            if error: self.status.setText(error); return
+            if error: self.loaded(None, error); return
             with QSignalBlocker(self.projects):
                 previous = self.projects.currentData() or self.project_id
                 self.projects.clear()
@@ -166,7 +167,7 @@ class ProjectExampleDialog(QDialog):
                 if self.projects.count(): self.projects.setCurrentIndex(max(0, self.projects.findData(previous)))
             if self.projects.count(): self.load_project()
             else:
-                self.packet = {}; self.items.clear(); self.status.setText('No saved project to export.')
+                self.loaded(None, 'No saved project to export.')
         self.work(lambda: service.project_choices(self.controller.memory), loaded)
 
     def load_project(self, *args):
@@ -177,17 +178,25 @@ class ProjectExampleDialog(QDialog):
         self.work(lambda: export_inventory(self.controller.memory, settings, self.project_id), self.loaded)
 
     def loaded(self, packet, error):
+        self.result = None; self.open_files.hide(); self.reviewed.setChecked(False)
+        self.packet = {}; self.conflict_choice.reset(); self.detail.clear()
+        self.items.clear(); self.requirements.clear()
+        with QSignalBlocker(self.name), QSignalBlocker(self.prompt):
+            self.name.clear(); self.prompt.clear()
+        if self.path: self.package_name.setText(self.path.name)
         if error:
-            self.packet = {}; self.status.setText(error); return
-        self.packet = packet; self.reviewed.setChecked(False); self.conflict_choice.reset()
+            self.status.setText(error); return
+        self.packet = packet
         with QSignalBlocker(self.name), QSignalBlocker(self.prompt):
             self.name.setText(packet.get('name', '')); self.prompt.setPlainText(packet.get('start_prompt', ''))
-        if self.path: self.package_name.setText(self.path.name)
         self.requirements.setPlainText(json.dumps({key: packet[key] for key in
-            ('requirements', 'warnings', 'problems', 'incompatible', 'file_mapping', 'destination') if key in packet}, ensure_ascii=False, indent=2))
+            ('requirements', 'warnings', 'problems', 'incompatible', 'file_mapping', 'destination',
+             'workspace_roots_skipped') if packet.get(key)}, ensure_ascii=False, indent=2))
         permitted = packet.get('can_import' if self.mode == 'import' else 'can_export', True)
         self.populate(); self.status.setText('Review the prompt and contents.' if permitted
             else 'Requirements need attention. See Requirements.')
+        if permitted and packet.get('workspace_roots_skipped'):
+            self.status.setText('Whole workspaces excluded. Use Contents → Sandbox to add any other files or folders.')
 
     def populate(self):
         with QSignalBlocker(self.items):
@@ -235,7 +244,7 @@ class ProjectExampleDialog(QDialog):
             and bool(self.name.text().strip()) and bool(self.prompt.toPlainText().strip()) and self.result is None
             and not error
             and (self.packet.get('can_export', True) if self.mode == 'export' else self.packet.get('can_import', False)))
-        self.copy.setEnabled(bool(self.prompt.toPlainText()))
+        self.copy.setEnabled(not self.busy and bool(self.prompt.toPlainText()))
         definitions = len(self.selection('definition'))
         files = self.selection('file') + self.selection('extra') if self.mode == 'export' else self.packet.get('files', [])
         self.counts.setText(f'{definitions} definitions · {len(files)} files · {_size(sum(r.get("bytes", 0) for r in files))}')

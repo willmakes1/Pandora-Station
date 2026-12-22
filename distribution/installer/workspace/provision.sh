@@ -54,7 +54,15 @@ if [ -d /sys/kernel/security/apparmor ]; then
     fi
 fi
 if ! id miniharley >/dev/null 2>&1; then
-    useradd --system --create-home --home-dir /home/miniharley --shell /usr/sbin/nologin miniharley
+    worker_options=()
+    if [ "$backend" = wsl2 ]; then
+        # WSL distros share kernel process accounting by numeric user ID,
+        # even when /proc cannot see the other distro's threads. Give a new
+        # workspace a stable independent ID. Never renumber an existing owner.
+        worker_uid=$(python3 -c 'import sys, uuid; print(1000000 + uuid.UUID(sys.argv[1]).int % 15000000)' "$instance")
+        worker_options=(--uid "$worker_uid" --no-log-init -K SYS_UID_MAX=15999999)
+    fi
+    useradd --system "${worker_options[@]}" --create-home --home-dir /home/miniharley --shell /usr/sbin/nologin miniharley
 fi
 # Fail before the larger runtime installs if this kernel/policy cannot create
 # the same unprivileged private namespaces used for agent execution. Never

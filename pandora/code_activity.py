@@ -22,7 +22,8 @@ _KINDS = {
 }
 _PROJECT = {'inspect': 'read', 'save': 'write', 'apply': 'write', 'list': 'list',
             'launch': 'run', 'stop': 'stop', 'changes': 'read', 'status': 'read',
-            'logs': 'read', 'observe': 'read', 'interact': 'run'}
+            'logs': 'read', 'observe': 'read', 'interact': 'run', 'test': 'run', 'replay': 'run'}
+_RUN_ONLY = {'logs', 'status', 'observe', 'interact', 'test', 'replay'}
 
 
 def _matches(writer, session_id, path):
@@ -130,7 +131,7 @@ def _emit(controller, event, phase, *, receipt=None, content=None, message=''):
                      state=run.get('state'), mode=event['mode'])
         unopened = window is not None and getattr(window, 'code_workspace_dialog', None) is None
         if unopened and (receipt is None or event['kind'] not in ('read', 'write', 'run')
-                         or event.get('mode') in ('logs', 'status', 'observe', 'interact')):
+                         or event.get('mode') in _RUN_ONLY):
             return
         payload = dict(event, phase=phase, message=message, timestamp_ns=time.monotonic_ns())
         if receipt is not None:
@@ -154,7 +155,7 @@ def _emit(controller, event, phase, *, receipt=None, content=None, message=''):
 def recent_source(event):
     """One in-memory source pointer. The UI rechecks the session and current manifest."""
     if (not event.get('session_id') or event.get('kind') not in ('read', 'write', 'run')
-            or event.get('mode') in ('logs', 'status', 'observe', 'interact')
+            or event.get('mode') in _RUN_ONLY
             or (event.get('phase') != 'finished' and not event.get('saved'))):
         return None
     path = event.get('path') or next(iter(event.get('changed_paths') or ()), '')
@@ -177,7 +178,9 @@ def observe_operation(params, *, activity_id, request_id, session_id, controller
         return dispatch()
     args = payload or params
     root = project_path(args.get('project_path', '')) if payload else ''
-    path = _join(root, args.get('path') or args.get('entry', ''))
+    # A controller is relative to the target run, whose root is only known
+    # after dispatch. Never mark a same-named file at the workspace root.
+    path = '' if mode == 'test' else _join(root, args.get('path') or args.get('entry', ''))
     event = dict(session_id=session_id, activity_id=activity_id, request_id=request_id,
                  operation=op, mode=mode, kind=kind, path=path, project_path=root,
                  start_line=args.get('start_line'), end_line=args.get('end_line'),

@@ -11,10 +11,16 @@ PAYLOAD_FIELDS = ('payload.run_id', 'payload.expected_revision', 'payload.task_i
                   'payload.id', 'payload.candidate_id', 'payload.revision',
                   'payload.content_offset', 'payload.offset')
 _POLICY_INPUT = 'payload.policy'
-_PAYLOAD_TARGETS = (*PAYLOAD_FIELDS, _POLICY_INPUT)
+_VISUAL_INPUT = 'visual_request'
+_VISUAL_MODES = ('observe', 'interact', 'test', 'replay')
+_PAYLOAD_TARGETS = (*PAYLOAD_FIELDS, _POLICY_INPUT, _VISUAL_INPUT)
 
 
 def payload_input_schema(field):
+    if field == _VISUAL_INPUT:
+        return {'type': 'object',
+                'description': 'Use a ready native run_id. Choose observe, interact with actions, test with path and '
+                               'expected_sha256, or replay with from_run_id and test_id. See code.interactive_testing.'}
     if field == _POLICY_INPUT:
         return {'type': 'object', 'description': 'Ranking policy. Supply the complete policy for this run.'}
     if field == 'payload.expected_revision':
@@ -47,7 +53,10 @@ def payload_binding_names(parameters):
             keys.extend(('offset', 'content_offset', 'revision'))
         if mode == 'rank':
             keys.append('policy')
-    return ['payload.' + key for key in keys if key in payload]
+    fields = ['payload.' + key for key in keys if key in payload]
+    if operation == 'project' and mode in _VISUAL_MODES:
+        fields.append(_VISUAL_INPUT)
+    return fields
 
 
 def binding_schema():
@@ -96,6 +105,14 @@ def _payload(parameters):
 def _set_input(parameters, field, value):
     key = field.removeprefix('payload.')
     payload = _payload(parameters)
+    if field == _VISUAL_INPUT:
+        # Only explicit run inputs may choose how to exercise the current
+        # preview. The ordinary project validator still checks the full call.
+        if (parameters['operation'] != 'project' or payload['mode'] not in _VISUAL_MODES
+                or not isinstance(value, dict) or value.get('mode') not in _VISUAL_MODES):
+            raise ValueError('A visual request needs project observe, interact, test or replay.')
+        parameters['payload'] = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        return
     schema = payload_input_schema(field)
     if (parameters['operation'] != 'research' or payload['mode'] == 'create' or key not in payload
             or (field == _POLICY_INPUT and (payload['mode'] != 'rank' or not isinstance(value, dict)))
@@ -134,7 +151,7 @@ def _payload_witness(key, operation, dest, source, origin, pointer):
     if operation == source == 'project':
         from .project_contract import project_path
         if (key == 'run_id' and mode in ('status', 'logs', 'observe')
-                and pointer == '/result/run/run_id' and origin['mode'] in ('launch', 'status', 'logs', 'observe', 'interact')):
+                and pointer == '/result/run/run_id' and origin['mode'] in ('launch', 'status', 'logs', *_VISUAL_MODES)):
             return str(uuid.UUID(int=0))
         if (key == 'expected_revision' and mode == 'launch' and pointer == '/result/project/revision'
                 and origin['mode'] in ('save', 'inspect', 'list')
@@ -249,12 +266,17 @@ def validate_bindings(node, index):
         if field in _PAYLOAD_TARGETS:
             if binding.get('encoding', 'value') != 'value' or 'payload' in bindings:
                 raise ValueError(f"{node['id']}: payload fields require typed receipt values and a fixed payload.")
+            if field == _VISUAL_INPUT:
+                if binding['source'] != 'inputs' or len(bindings) != 1:
+                    raise ValueError(f"{node['id']}: visual_request must be the only link and come from run inputs.")
+                _set_input(dict(node['parameters']), field, _payload(node['parameters']))
+                continue
             if binding['source'] == 'inputs':
                 parameters = dict(node['parameters'])
                 _set_input(parameters, field, _payload(parameters).get(field.removeprefix('payload.')))
                 continue
             producer = index[binding['node']]
-            if 'payload' in producer.get('bindings', {}):
+            if 'payload' in producer.get('bindings', {}) or _VISUAL_INPUT in producer.get('bindings', {}):
                 raise ValueError(f"{node['id']}: payload fields require a fixed producer mode.")
             references[field] = (dict(producer['parameters'], bindings=producer.get('bindings', {})), pointer, None)
     resolve_payload_bindings(dict(node['parameters'], bindings=bindings), references, preflight=True, template=True)
@@ -269,7 +291,7 @@ def bound_parameters(node, inputs, receipts, *, index=None):
         if binding['source'] == 'inputs':
             source = inputs
         else:
-            if field == 'payload':
+            if field in ('payload', _VISUAL_INPUT):
                 raise ValueError('A receipt cannot replace a whole payload.')
             if binding['node'] not in receipts:
                 raise ValueError(f"{node['id']}: binding receipt {binding['node']} has not executed on this path.")
@@ -308,3 +330,7 @@ def validate_run_inputs(graph, inputs):
                         validate_mini_task(params)
         if all(binding['source'] == 'inputs' for binding in bindings.values()):
             bound_parameters(node, inputs, {})
+        elif node['parameters']['operation'] == 'review_artifact' and bindings.get('goal', {}).get('source') == 'inputs':
+            # Check the visible goal before any input can reach a preview.
+            # The reviewed image paths still come exclusively from receipts.
+            bound_parameters(dict(node, bindings={'goal': bindings['goal']}), inputs, {})

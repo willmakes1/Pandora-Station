@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 from pathlib import Path
 import queue
 import re
@@ -1171,8 +1172,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             return
         if getattr(self, '_omni_owns_compute', False):
             self._release_omni_compute()
-        if self.active_image_compute_mode == 'auto':
-            self._auto_compute_role = 'voice'
+        # A background Auto render owns its borrowed GPU until its runtime
+        # closes. Starting another task must not clear that reservation.
         from .compute_policy import studio_uses_gpu
         roles = ['reasoning'] if kind in {'chat', 'voice_warmup', 'activation', 'image_plan', 'visual_trials'} else []
         if kind == 'image_plan' and self._image_priority_active():
@@ -2083,6 +2084,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     self._omni_gpu_image_active = True
                 def render():
                     try:
+                        if compute_mode == 'auto':
+                            self._auto_compute_role = 'image'
                         notify("image_progress", text="Rendering locally · you can continue the conversation")
                         result = runtime.generate(prompt, settings, image_cancel,
                                      reference_paths=settings.get("image_reference_paths", []),
@@ -2115,7 +2118,10 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                             # Auto borrowed the image GPU for this render only; voice keeps the card afterwards.
                             if self.image_runtime is runtime:
                                 self.image_runtime = None
-                            runtime.close()
+                            try:
+                                runtime.close()
+                            finally:
+                                self._auto_compute_role = 'voice'
                         self.emit("image_busy", busy=False, image_request_id=image_request_id)
                 self.image_job = threading.Thread(target=render, daemon=True, name="Pandora image render")
                 launched = True
@@ -2317,7 +2323,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.window.deactivate_harley_button.setText('Retry deactivate')
         self.window.set_activation_status('Shutdown incomplete')
         self.window.activate_harley_button.setEnabled(False)
-        self.window.set_status('Shutdown incomplete · ' + str(exc)[:300] + ' · Click Retry deactivate.')
+        self.window.set_status('Shutdown incomplete · ' + str(exc)[:300] + ' · Close the window again to retry.')
         self._refresh_memory_persistence_status()
 
     def _begin_deactivation(self):
@@ -4071,15 +4077,19 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 message += ' Storage accounting needs a new inventory: ' + str(exc)
                 state['inventory_needed'] = True
         self._pause_recovery_settings()
+        # A Close request during a reset waits for the memory handoff. Do not
+        # admit new work in the event turn before the shutdown timer runs.
+        closing = self._deactivation is not None
+        start_timer = self._start_idle and not closing
         if rebuild_idle:
             from .idle_runtime import IdleCoordinator
             previous_idle = self.idle
-            self.idle = IdleCoordinator(self, start_timer=self._start_idle, storage=storage)
+            self.idle = IdleCoordinator(self, start_timer=start_timer, storage=storage)
             previous_idle.deleteLater()
         else:
             self.idle.closed = False
             self.idle.update_policy()
-            if self._start_idle:
+            if start_timer:
                 QApplication.instance().installEventFilter(self.idle)
                 self.idle.timer.start(); storage.start()
         if state.get('inventory_needed'): storage.request_scan()
@@ -4088,7 +4098,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.window.set_avatar_speaking(False)
         self.window.set_busy(False)
         if hasattr(self.window, 'set_image_busy'): self.window.set_image_busy(False)
-        self.window.setEnabled(state['window_enabled'])
+        self.window.setEnabled(state['window_enabled'] and not closing)
         self._event_generation += 1
         self._recovery = None
         if getattr(self, 'configuration_capture', None) is None:
@@ -4222,6 +4232,10 @@ def _run_application(after_exit):
     apply_theme(app)
     window = MainWindow()
     controller = Controller(window)
+    # This operator-only pairing comes from the launcher, never imported agent state.
+    if os.environ.get('PANDORA_TEAM_SSH_CONFIG'):
+        from .team_panel import install_team_panel
+        install_team_panel(controller)
     from .harley_tray import install_controller_tray
     install_controller_tray(controller)
     app.aboutToQuit.connect(controller.close)

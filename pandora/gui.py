@@ -1269,7 +1269,7 @@ class MainWindow(QMainWindow):
         self.test_trained_chat_button = button("Test trained voice in chat", lambda: self.trained_voice_chat_requested.emit(self.trained_voice_combo.currentData() or ""), "quiet")
         self.test_trained_chat_button.setToolTip("Explicitly use this trained Studio voice for spoken replies. It may be slower than the fast stock live voice.")
         self.test_trained_chat_button.setEnabled(False)
-        self.trained_voice_combo.currentIndexChanged.connect(lambda: self.test_trained_chat_button.setEnabled(bool(self.trained_voice_combo.currentData()) and not self._busy))
+        self.trained_voice_combo.currentIndexChanged.connect(self._sync_speech_controls)
         inspector_layout.addWidget(self.test_trained_chat_button)
         self.preview_text = QLineEdit("Hello. This is a preview of the selected voice.")
         self.preview_text.setAccessibleName("Voice audition text")
@@ -3192,7 +3192,6 @@ class MainWindow(QMainWindow):
         self.asr_device.setEnabled(not native_asr)
         self.diarization_backend.setEnabled(not native_asr)
         self.train_voice_button.setEnabled(not omni and not self._busy and not self._training_active)
-        self.test_trained_chat_button.setEnabled(not omni and not self._busy and bool(self.trained_voice_combo.currentData()))
         # Keep legacy values intact while clearly showing which controls cannot
         # affect native Talker audio. Restore their previous base state, then
         # _sync_prompt_editors/_sync_voice_capabilities recalculate model limits.
@@ -3479,11 +3478,15 @@ class MainWindow(QMainWindow):
         self.system_prompt_override_enabled.toggled.connect(self._sync_prompt_editors)
         self.voice_prompt_override_enabled.toggled.connect(self._sync_prompt_editors)
         self.conversation_tools_enabled.toggled.connect(self._sync_prompt_editors)
-        for checkbox in (self.memory_panel.reflection.knowledge, self.memory_panel.reflection.learning,
-                         self.memory_panel.reflection.skills):
-            checkbox.toggled.connect(self._sync_prompt_editors)
+        # Setup dialogs revoke permission with checkbox signals blocked. Refresh
+        # the displayed tool list on the same policy event as the controller.
+        self.memory_panel.reflection.action_requested.connect(self._sync_policy_preview)
         self.tts_model.currentIndexChanged.connect(self._sync_prompt_editors)
         self._sync_prompt_editors()
+
+    def _sync_policy_preview(self, action, _settings):
+        if action == 'reflection_policy_changed':
+            self._sync_prompt_editors()
 
     def _sync_prompt_editors(self, *_args):
         if self._syncing_prompts:
@@ -4354,7 +4357,6 @@ class MainWindow(QMainWindow):
         self.train_voice_button.setEnabled(self.agent_provider.currentData() != 'qwen3_omni' and not busy and not self._training_active)
         self.clear_training_button.setEnabled(not busy)
         self.use_trained_voice_button.setEnabled(self.agent_provider.currentData() != 'qwen3_omni' and not busy)
-        self.test_trained_chat_button.setEnabled(self.agent_provider.currentData() != 'qwen3_omni' and not busy and bool(self.trained_voice_combo.currentData()))
         self.canvas.set_active(busy)
         self._sync_speech_controls()
 

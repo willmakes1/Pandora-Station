@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="28" viewBox="0 0 130 28" role="img" aria-label="Download for Windows with WSL2">
+  <title>Download for Windows with WSL2</title>
+  <rect width="130" height="28" rx="6" fill="#195682"/>
+  <path fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M15 7v9m-4-4 4 4 4-4m-10 5v3h12v-3"/>
+  <text fill="#ffffff" font-family="Arial, sans-serif" font-size="11.5" font-weight="bold" x="28" y="18.3">Windows · WSL2</text>
+</svg>

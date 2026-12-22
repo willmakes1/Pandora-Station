@@ -398,7 +398,7 @@ def harness_profile(settings):
         ('visual_evidence', 'visual_compare'): 'A prediction, repeated observation or conflicting result needs review in the next decision.',
         ('visual_compare', 'visual_reconsider'): 'Only when the model chooses to revisit uncertain or contradicted premises.',
         ('visual_reconsider', 'visual'): 'Optional review returns to the same decision; no separate mandatory reasoning pass.',
-        ('visual', 'visual_predict'): 'An optional prediction can include whether the final image should change.',
+        ('visual', 'visual_predict'): 'The same decision can optionally predict whether the final image should change.',
         ('visual_predict', 'visual_validation'): 'Prediction accompanies the action response; it does not add a model call.',
     }
     for edge in edges:

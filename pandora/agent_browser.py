@@ -91,10 +91,11 @@ class _Job:
     uploads: tuple = ()
     credentials: tuple = field(default=(), repr=False)
     character_policy: dict = field(default_factory=dict, repr=False)
+    visual_channel: object = field(default=None, repr=False)
 
 
 _ELEMENTS = """({offset,limit}) => {
-  const selector='a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"]';
+  const selector='a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"],canvas,[role="application"],svg[tabindex]';
   const all=Array.from(document.querySelectorAll(selector)).filter(e=>{
     const r=e.getBoundingClientRect(),s=getComputedStyle(e);
     return e.tagName==='INPUT'&&e.type==='file'||(r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none');
@@ -225,12 +226,12 @@ class AgentBrowserService:
                 self._thread = threading.Thread(target=self._run, daemon=True, name='Pandora controlled browser')
                 self._thread.start()
 
-    def _submit(self, params, cancel, check, uploads=(), credentials=()):
+    def _submit(self, params, cancel, check, uploads=(), credentials=(), *, visual_channel=None):
         from .limits_policy import policy_settings
         self._ensure_thread()
         with self._lock:
             job = _Job(deepcopy(params), cancel or threading.Event(), check, self._epoch, Future(),
-                       tuple(uploads), tuple(credentials), policy_settings())
+                       tuple(uploads), tuple(credentials), policy_settings(), visual_channel)
         self._jobs.put(job)
         interrupted = False
         while True:
@@ -240,7 +241,8 @@ class AgentBrowserService:
                 result = job.future.result(timeout=.05)
             except FutureTimeout:
                 continue
-            if interrupted and not result.get('action_receipt', {}).get('executed'):
+            receipt = result.get('action_receipt', {})
+            if interrupted and not (receipt.get('executed') or receipt.get('uncertain')):
                 raise InterruptedError('Browser operation cancelled or taken over by the user.')
             return result
 
@@ -263,6 +265,14 @@ class AgentBrowserService:
             return {'ok': True, 'status': 'stopped'}
         self.require_access(interaction=operation == 'browser_action')
         return self._submit(params, cancel, check)
+
+    def control_surface(self, element_id, options, visual_channel, cancel=None, check=None):
+        """Host-injected VM transport. The model cannot provide a callable, URL or script."""
+        from .project_contract import controller_options
+        self.require_access(interaction=True)
+        return self._submit(dict(operation='_surface', element_id=element_id,
+                                 controller=controller_options(options)), cancel, check,
+                            visual_channel=visual_channel)
 
     def upload(self, element_id, paths, cancel=None, check=None):
         """Host-only capability: caller verifies scoped VM files and owns temps."""
@@ -375,7 +385,7 @@ class AgentBrowserService:
                     continue
                 self._job = job
                 try:
-                    self._check(interaction=job.params['operation'] in {'browser_action', '_upload', '_login'})
+                    self._check(interaction=job.params['operation'] in {'browser_action', '_upload', '_login', '_surface'})
                     from .limits_policy import limit_scope
                     with limit_scope(job.character_policy):
                         result = self._execute_owned(job.params)
@@ -565,7 +575,7 @@ class AgentBrowserService:
                 pass
         self._handles.clear()
 
-    def _capture(self):
+    def _capture(self, *, live=False):
         page = self._page
         if page is None or page.is_closed():
             return None
@@ -585,7 +595,8 @@ class AgentBrowserService:
             masks.append(frame.locator('input[type="password"],input[type="email"],input[type="tel"],'
                 'input[autocomplete="username"],input[autocomplete="current-password"],'
                 'input[autocomplete="new-password"],[data-pandora-sensitive="true"]'))
-        screenshot = page.screenshot(type='png', full_page=False, animations='disabled', mask=masks, timeout=5000)
+        screenshot = page.screenshot(type='png', full_page=False, animations='allow' if live else 'disabled',
+                                     mask=masks, timeout=5000)
         with self._lock:
             if screenshot != self._snapshot.get('screenshot_png'):
                 self._snapshot['revision'] += 1
@@ -821,6 +832,9 @@ class AgentBrowserService:
             return self._observe({})
         if operation == 'browser_observe':
             return self._observe(params)
+        if operation == '_surface':
+            from .browser_controller import online_test
+            return online_test(self, params, self._job.visual_channel)
         if operation == '_upload':
             return self._action(params, self._job.uploads)
         if operation == '_login':

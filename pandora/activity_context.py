@@ -10,7 +10,25 @@ import re
 
 
 AUTOMATIC_RESULT_CHARS = 12000
-_SOURCE_OPERATIONS = {'read', 'read_lines', 'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api'}
+_SOURCE_OPERATIONS = {'read', 'read_lines', 'read_web', 'inspect_artifact',
+                      'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api'}
+_PAGE_MODES = {'project': ('inspect', 'logs'), 'library': ('read',), 'research': ('read', 'context')}
+
+
+def project_page_field(data):
+    """Identify a returned source/log page, excluding save receipts and inventories."""
+    if not isinstance(data, dict) or data.get('ok') is not True:
+        return None
+    for key, parent in (('file', 'project'), ('logs', 'run')):
+        page, owner = data.get(key), data.get(parent)
+        if (not isinstance(page, dict) or not isinstance(owner, dict) or not isinstance(page.get('content'), str)
+                or type(page.get('offset')) is not int or 'next_offset' not in page):
+            continue
+        if key == 'file' and page.get('path') and page.get('offset_unit') == 'characters':
+            return key
+        if key == 'logs' and owner.get('run_id'):
+            return key
+    return None
 
 
 def explicit_source_read(call, result=None):
@@ -19,23 +37,27 @@ def explicit_source_read(call, result=None):
     operation = params.get('operation')
     if operation in _SOURCE_OPERATIONS:
         return True
-    if operation != 'research':
+    if operation not in _PAGE_MODES:
         return False
     payload = params.get('payload')
     if isinstance(payload, str):
         try:
             payload = json.loads(payload)
         except (ValueError, TypeError):
-            payload = None
-    if isinstance(payload, dict) and payload.get('mode') in {'read', 'context'}:
-        return True
-    if isinstance(payload, dict):
-        return False
+            return False
+    if payload is not None:
+        return isinstance(payload, dict) and payload.get('mode') in _PAGE_MODES[operation]
     # Older saved observation wrappers contain the receipt, not the request.
     # Only recognize explicit read receipts, never raw fetch/capture results.
     value = result.get('result', result) if isinstance(result, dict) else {}
     if not isinstance(value, dict):
         return False
+    if operation == 'project':
+        return project_page_field(value.get('result', value)) is not None
+    if operation == 'library':
+        page = value.get('result', value)
+        return (isinstance(page, dict) and page.get('found') is True and isinstance(page.get('content'), str)
+                and {'offset', 'next_offset', 'full_content_chars', 'revision'} <= page.keys())
     for research in (value.get('research'), value.get('result'), value):
         if isinstance(research, dict) and (
                 'content_offset' in research and 'record_revision' in research

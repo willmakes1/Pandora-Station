@@ -4,6 +4,7 @@ Only completed host receipts produce pointers. Reading/decoding belongs to the
 monitor worker, never to the agent tool thread or Qt's event loop.
 """
 import hashlib
+import json
 from pathlib import Path, PurePosixPath
 import re
 
@@ -43,6 +44,25 @@ def _parent(path):
     return path.rpartition('/')[0]
 
 
+def _overlay(frame):
+    """Only controller geometry and input categories belong in the local history."""
+    trace = {}
+    if frame.get('boxes'):
+        trace['boxes'] = [list(b) for b in frame['boxes'][:24]]
+    event = frame.get('input') or {}
+    kind = event.get('type')
+    if kind in ('key', 'wait', 'click', 'move', 'scroll', 'drag'):
+        trace['input'] = kind.capitalize()
+        if kind == 'key':
+            # Never copy typed characters or chords into the display cache.
+            key = (event.get('key') or '').lower()
+            if key in ('left', 'right', 'up', 'down', 'enter', 'space', 'escape', 'tab'):
+                trace['input'] = key.capitalize()
+        elif 'x' in event and 'y' in event:
+            trace['point'] = [event.get('to_x', event['x']), event.get('to_y', event['y'])]
+    return trace
+
+
 def _images(params, receipt):
     """Keep the exact identity and minimal presentation fields, never tool content."""
     from .visual_review_contract import current_review
@@ -59,6 +79,18 @@ def _images(params, receipt):
         frame = run['frame']
         entry = raw.get('entry', '')
         path = '/'.join(filter(None, (project, entry))) if entry and entry != '.' else ''
+        if data.get('test'):
+            mode = json.loads(params['payload']).get('mode')
+            if mode not in ('test', 'replay'):
+                return
+            # The native frame contract validates the entire trace, including
+            # the terminal frame. Emit each retained step exactly once.
+            for sample in data['test']['frames']:
+                event = _event(sample['path'], sample['sha256'], f"{mode.capitalize()} · {sample['step']}",
+                               project=project, revision=run['revision'], run=run['run_id'], source_path=path)
+                if event:
+                    yield dict(event, runtime=run['runtime'], test_id=data['test']['id'], trace=_overlay(sample))
+            return
         event = _event(frame['path'], frame['sha256'], 'Frame captured', project=project,
                        revision=run['revision'], run=run['run_id'], source_path=path)
         if event:
@@ -96,6 +128,15 @@ def _images(params, receipt):
         item = receipt.get('screenshot') or {}
         if receipt.get('scope') == 'actual_local_browser_check' and item.get('area') == 'data':
             path = params['path']
+            test = receipt.get('test') or {}
+            for sample in test.get('frames', [])[:4]:
+                if sample.get('area') == 'data':
+                    event = _event(sample['path'], sample['sha256'], f"Local web · {sample['step']}",
+                                   project=_parent(path), source_path=path if receipt.get('area') == 'work' else '')
+                    if event:
+                        yield dict(event, runtime='web', test_id=test['id'], trace=_overlay(sample))
+            if test.get('frames') and test['frames'][-1]['sha256'] == item['sha256']:
+                return
             yield _event(item['path'], item['sha256'], 'Local website', project=_parent(path),
                          source_path=path if receipt.get('area') == 'work' else '')
     elif op == 'review_artifact':

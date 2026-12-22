@@ -97,7 +97,11 @@ def _scan(value, path=''):
                             and binding.get('source') in ('inputs', 'receipt')):
                         escaped = field.replace('~', '~0').replace('/', '~1')
                         binding_metadata.add(pointer + '/bindings/' + escaped)
-                        if isinstance(item['parameters'].get(field), str) and item['parameters'][field] in placeholders:
+                        value = item['parameters'].get(field)
+                        frame_placeholder = (field in ('path', 'before_path') and binding['source'] == 'receipt'
+                                             and item['parameters'].get('operation') == 'review_artifact'
+                                             and value == 'preview-frames/' + '0' * 64 + '.png')
+                        if isinstance(value, str) and (value in placeholders or frame_placeholder):
                             dynamic_paths.add(pointer + '/parameters/' + escaped)
             if item.get('mode') in {'upsert', 'assess'} and item.get('records'):
                 issues.append({'code': 'embedded_research_records', 'path': pointer})

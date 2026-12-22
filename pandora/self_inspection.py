@@ -152,31 +152,81 @@ def _page(base, rows, params, *, already_paged=False):
     return result
 
 
+def _character_page(page, params, content):
+    start = params['offset']
+    stop = start + len(content)
+    more = stop < page['full_content_chars']
+    return dict(page, content=content, characters_returned=len(content),
+                source_complete=start == 0 and not more, truncated=start != 0 or more,
+                has_more=more, next_offset=stop if more else None,
+                next_read={'action': 'read_self', 'parameters': dict(params, offset=stop)} if more else None)
+
+
+def _fit_prefix(page, params, max_chars, *, include_inspection=False):
+    """Fit a shorter page. All proper prefixes have a cursor, even on the last page."""
+    # The final character can remove an entire cursor, so callers try the
+    # original first. Among proper prefixes serialized size is monotone.
+    if include_inspection:
+        from .tool_outcomes import inspection_outcome
+        call = {'action': 'read_self', 'parameters': params}
+    low, high = 1, min(len(page['content']) - 1, max_chars)
+    best = None
+    while low <= high:
+        count = (low + high) // 2
+        candidate = _character_page(page, params, page['content'][:count])
+        shown = dict(candidate, inspection=inspection_outcome(call, candidate)) if include_inspection else candidate
+        if len(_json(shown)) <= max_chars:
+            best, low = candidate, count + 1
+        else:
+            high = count - 1
+    return best
+
+
+def _bounded_source_page(page, params):
+    budget = _result_budget()
+    if len(page['content']) < budget and len(_json(page)) <= budget:
+        return page
+    fitted = _fit_prefix(page, params, budget)
+    if fitted is None:
+        raise ValueError('Self inspection cannot fit the source metadata and a character within the result budget.')
+    return fitted
+
+
+def fit_inspection_page(call, page, max_chars, *, include_inspection=False):
+    """Refit an oversized host page for presentation only, retaining the original source hash."""
+    from .tool_outcomes import inspection_outcome
+    inspection = inspection_outcome(call, page)
+    if (not inspection or 'page_reaches_source_end' not in inspection or 'source_assembly' in page
+            or not isinstance(page.get('sha256'), str) or not re.fullmatch('[0-9a-f]{64}', page['sha256'])
+            or not inspection['page_reaches_source_end'] and 'next_read' not in inspection
+            or inspection['page_reaches_source_end'] and page.get('next_offset') is not None):
+        return None
+    params = validate_self_read(inspection_call(call)['parameters'])
+    return _fit_prefix(page, params, max_chars, include_inspection=include_inspection)
+
+
+def planner_source_page(call, result):
+    """Keep newly stored pages and historical agenda cursors aligned with the planner."""
+    if not isinstance(result, dict) or result.get('offset_unit') != 'characters' or not result.get('content'):
+        return result
+    from .limits_policy import limit_value
+    from .tool_outcomes import inspection_outcome, prompt_inspection_evidence
+    cap = limit_value('tool_result_chars')
+    if cap is not None:
+        presented = prompt_inspection_evidence(call, result)
+        if len(_json(dict(presented, inspection=inspection_outcome(call, result)))) > cap:
+            return fit_inspection_page(call, result, cap, include_inspection=True)
+    return result
+
+
 def _source_page(base, content, metadata, params):
     start = params['offset']
-    # Current capability documentation grew with real operations. Keep complete
-    # guide records together where they fit the same serialized result budget.
     page_chars = _source_budget(base.get('section', ''))
-    end = len(content) if page_chars is None else min(start + page_chars, len(content))
-
-    def cursor(stop):
-        more = stop < len(content)
-        return {'has_more': more, 'next_offset': stop if more else None,
-                'characters_returned': len(content[start:stop]),
-                'next_read': {'action': 'read_self', 'parameters': dict(params, offset=stop)} if more else None}
-
-    result = dict(base, **metadata, offset_unit='characters', content=content[start:end],
-                  full_content_chars=len(content), sha256=hashlib.sha256(content.encode('utf-8')).hexdigest(),
-                  page_limit=page_chars, page_character_limit=page_chars,
-                  source_complete=start == 0 and end == len(content),
-                  truncated=start != 0 or end < len(content))
-    result.update(cursor(end))
-    # Escaped characters can enlarge JSON more than their source character count.
-    while len(_json(result)) > _result_budget() and result['content']:
-        end -= max(1, (len(_json(result)) - _result_budget() + 1) // 2)
-        end = max(start, end)
-        result.update(content=content[start:end], source_complete=False, truncated=True, **cursor(end))
-    return result
+    end = len(content) if page_chars is None else start + page_chars
+    page = dict(base, **metadata, offset_unit='characters', full_content_chars=len(content),
+                sha256=hashlib.sha256(content.encode('utf-8')).hexdigest(),
+                page_limit=page_chars, page_character_limit=page_chars)
+    return _bounded_source_page(_character_page(page, params, content[start:end]), params)
 
 
 def _configuration_json(row):
@@ -528,6 +578,13 @@ def inspect_repairs(memory, params):
 
 def inspect_self(memory, params, *, settings, state, controls, policy, session_id, speaker_id, tasks=None, foreground=False, code_runtime=None):
     params = validate_self_read(params)
+    result = _inspect_self(memory, params, settings=settings, state=state, controls=controls,
+                           policy=policy, session_id=session_id, speaker_id=speaker_id, tasks=tasks,
+                           foreground=foreground, code_runtime=code_runtime)
+    return planner_source_page({'action': 'read_self', 'parameters': params}, result) or result
+
+
+def _inspect_self(memory, params, *, settings, state, controls, policy, session_id, speaker_id, tasks, foreground, code_runtime):
     section = params['section']; base = _base(params)
     if section == 'assets':
         from .asset_catalog import search_assets
@@ -565,16 +622,7 @@ def inspect_self(memory, params, *, settings, state, controls, policy, session_i
             result = read_library(params['id'], memory=memory, offset=params['offset'])
             result = dict(base, **result, offset_unit='characters')
             if isinstance(result.get('content'), str):
-                # The library reader pages source characters; JSON escaping and
-                # the read_self metadata must fit too. Trim the already-read
-                # prefix, keeping the full source hash and a real next cursor.
-                while len(_json(result)) > _result_budget() and result['content']:
-                    excess = len(_json(result)) - _result_budget()
-                    result['content'] = result['content'][:max(0, len(result['content']) - max(1, (excess + 1) // 2))]
-                    stop = params['offset'] + len(result['content'])
-                    more = stop < result['full_content_chars']
-                    result.update(next_offset=stop if more else None, source_complete=params['offset'] == 0 and not more,
-                                  truncated=params['offset'] != 0 or more)
+                result = _bounded_source_page(result, params)
                 if not result['content'] and result.get('next_offset') is not None:
                     raise ValueError('The result budget cannot fit library metadata and source; increase Self-knowledge result or Tool result preview.')
         else:

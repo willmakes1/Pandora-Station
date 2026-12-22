@@ -173,8 +173,13 @@ def _validate_mini_task(params, *, recorded=False):
         validate_contract(params, operation_schema(operation))
         if operation == 'browser_action':
             kind = params['kind']
-            if kind in {'click', 'fill', 'select', 'upload', 'press'} and not params.get('element_id'):
+            if kind in {'click', 'fill', 'select', 'upload', 'press', 'controller'} and not params.get('element_id'):
                 raise ValueError('This browser action requires a current observed element_id.')
+            if (kind == 'controller') != ('controller' in params) or (kind == 'controller' and 'value' in params):
+                raise ValueError('Use controller with kind=controller and a current element_id only.')
+            if kind == 'controller':
+                from .project_contract import controller_options
+                controller_options(params['controller'])
             if kind in {'fill', 'select', 'press', 'scroll'} and 'value' not in params:
                 raise ValueError('This browser action requires value; use tool_help browser_action.')
             if (kind == 'upload') != ('files' in params):
@@ -374,6 +379,14 @@ def _validate_mini_task(params, *, recorded=False):
         validate_contract(params, operation_schema(operation))
         if operation == 'browser_test' and not params['path'].lower().endswith(('.html','.htm')):
             raise ValueError('Browser testing requires a saved HTML entry file.')
+        if operation == 'browser_test':
+            if 'replay' in params:
+                relative_path(params['replay']['path'])
+                if 'controller' in params:
+                    raise ValueError('Choose a controller or a saved local replay.')
+            if 'controller' in params:
+                from .project_contract import controller_options
+                controller_options(params['controller'])
         if operation == 'geometry_check' and not params['path'].lower().endswith(('.step','.stp','.stl')):
             raise ValueError('Geometry checks support actual STEP/STL artifacts in /data.')
         if interactive and params.get('area', 'work') != 'work':

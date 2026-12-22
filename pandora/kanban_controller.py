@@ -208,7 +208,9 @@ class KanbanController(QObject):
                 from .harness_packages_ui import HarnessPackageDialog
                 dialog = HarnessPackageDialog(self.controller, mode='export' if command == 'export_package' else 'import',
                                               queue_changes=self._queue)
-                dialog.exec(); return
+                dialog.exec()
+                if dialog.imported: self.refresh(after_change=True)
+                return
             if command in {'export_project_example', 'import_project_example'}:
                 from .project_examples_ui import ProjectExampleDialog
                 project_id = row.get('id') if row.get('record_type') == 'task' else None
@@ -216,7 +218,9 @@ class KanbanController(QObject):
                 dialog = ProjectExampleDialog(self.controller,
                     mode='export' if command == 'export_project_example' else 'import',
                     project_id=project_id, queue_changes=self._queue)
-                dialog.exec(); return
+                dialog.exec()
+                if command == 'import_project_example' and dialog.result: self.refresh(after_change=True)
+                return
             if command == 'trials':
                 return self.controller.open_visual_trials()
             if command == 'limits':

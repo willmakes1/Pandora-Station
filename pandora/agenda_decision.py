@@ -264,6 +264,8 @@ def choose_inspection(client, model, cancel, actions, choices, context, prompt, 
     menu['tools'] = {k: v for k, v in menu['tools'].items() if k in (
         'vm_action_sequence', 'read_self', 'read_knowledge', 'update_agenda', 'vm_tool_help', 'wait', 'more_tools',
         'vm_harness_plan', 'vm_harness_discover')
+        or (k == 'vm_harness_save_task' and (review.get('rechecked') or review.get('unchanged_run_reads')
+            or any(item.get('already_covered') for item in review.get('covered_files', ()))))
         or OPERATION_ROUTES.get(k) in hinted or PAYLOAD_MODE_ROUTES.get(k, (None,))[0] in hinted}
     names = sorted(set(choices) | {'reply'})
     menu['other_routes'] = [k for k in names if k not in menu['tools']]

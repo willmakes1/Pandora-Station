@@ -1,7 +1,7 @@
 {
   "format": "pandora-harness",
   "format_version": 1,
-  "host_version": "1.2.0",
+  "host_version": "2.0.1",
   "requirements": {
     "workflow_features": {
       "phase_guidance": 1,
@@ -14,8 +14,8 @@
       "inspect_artifact": "a656c6beeef0806b1d90d5e77570955daaf7320b643aa0a0574128b451c75d46",
       "library": "6d8581d09d5e364e5b002b8d62837433787b46c8454fdae4b88d4b341674fda5",
       "market_research": "0e399a4982f65bc7da21ed5aefacef5e41aa14b7b000ad61e1627022c6b9e04c",
-      "project": "b1e043229124c30db9fe77a66fb712a0745b7508206cfc54c4658eb2f75106ae",
-      "research": "dd63c7d11768544f5a11351ea970e588fab014956e7c3f77bb349a5c4e69af84",
+      "project": "3c0de1c9493c4676bd45c9af95dc05ea97d141d1c801b5d63ba6c69206bf5bf9",
+      "research": "8c4211d92dcb9d61cb293590a2a2c8522a089f864f774546f81fb776d9055d60",
       "review_artifact": "bc1261c2fa026ba89968490c7f21a6d975bf8c229124f5c0655d402eedc577ff",
       "run_python": "612cd9036c2a4c25570b2eac753cec3150aee88b7cb38d21b76782e10b085835"
     },
@@ -281,7 +281,7 @@
       "kind": "workflow",
       "name": "Verify and report",
       "source_revision": 3,
-      "content_sha256": "40978b28b19ae5568e690e6881a51fcd0a8a6453ca229a9f7db76302acd9ceff",
+      "content_sha256": "382a9269401c5ed7307e28f9dd2cd09ce51abb8874e1061ac52cf8f487c75a85",
       "value": {
         "id": "research_verify",
         "title": "Verify and report",
@@ -290,7 +290,7 @@
           "phase": {
             "id": "verify",
             "title": "Verify and report",
-            "guidance": "Verify the saved ranking against dependency revisions and freshness, then publish the local report. Report fewer supported results when necessary; do not fill a requested count with unsupported entries. Use existing document tools for styled outputs and reopen them. A correct calculation does not verify a forecast.",
+            "guidance": "Check latest_ranking coverage first. For empty or stale results revisit missing inputs or document the shortfall. Verify the exact saved ranking ID against dependency revisions and freshness before publishing the local report. Report fewer supported results when necessary; do not fill a requested count with unsupported entries. Use existing document tools for styled outputs and reopen them. A correct calculation does not verify a forecast.",
             "completion_criteria": [
               "Saved outputs match verified source revisions.",
               "Limitations, source links and coverage are visible."
@@ -812,9 +812,196 @@
           ]
         }
       }
+    },
+    {
+      "id": "workflow:work_interactive",
+      "kind": "workflow",
+      "name": "Interactive Testing",
+      "source_revision": 3,
+      "content_sha256": "829c82edbedf997f6c82b232b639c09fd18e6cac63239dc60a3d928103450d3d",
+      "value": {
+        "id": "work_interactive",
+        "title": "Interactive Testing",
+        "description": "Check a native app with a snapshot, timed input, a Python controller or replay.",
+        "graph": {
+          "phase": {
+            "id": "work_interactive",
+            "title": "Interactive Testing",
+            "guidance": "Supply a visible goal and a request with a ready native run_id. Choose observe for one frame or interact with actions for a short check. For repeated feedback, see code.interactive_testing and cv.live_test. Use test with a saved controller path and file expected_sha256. To replay, prepare comparable starting conditions and provide from_run_id and test_id. Only send input while the agent owns control. Observe after uncertainty. No automatic retry.",
+            "completion_criteria": [
+              "The tested build and starting conditions are identified.",
+              "Evidence supports the observed result or explains what remains uncertain."
+            ]
+          },
+          "start": "session",
+          "nodes": [
+            {
+              "id": "session",
+              "kind": "operation",
+              "title": "Exercise preview",
+              "position": [
+                0,
+                0
+              ],
+              "description": "Set the run input to observe, interact, test a saved controller or replay a trace.",
+              "parameters": {
+                "operation": "project",
+                "payload": "{\"mode\":\"observe\",\"run_id\":\"00000000-0000-0000-0000-000000000000\"}"
+              },
+              "bindings": {
+                "visual_request": {
+                  "source": "inputs",
+                  "pointer": "/request"
+                }
+              }
+            },
+            {
+              "id": "frame",
+              "kind": "branch",
+              "title": "Frame available?",
+              "position": [
+                280,
+                0
+              ],
+              "condition": {
+                "source": "session",
+                "pointer": "/result/frame/path",
+                "operator": "exists"
+              }
+            },
+            {
+              "id": "baseline",
+              "kind": "branch",
+              "title": "Baseline available?",
+              "position": [
+                560,
+                -90
+              ],
+              "condition": {
+                "source": "session",
+                "pointer": "/result/test/frames/0/path",
+                "operator": "exists"
+              }
+            },
+            {
+              "id": "compare",
+              "kind": "operation",
+              "title": "Compare frames",
+              "position": [
+                840,
+                -180
+              ],
+              "parameters": {
+                "operation": "review_artifact",
+                "goal": "Check the expected visible result.",
+                "path": "preview-frames/0000000000000000000000000000000000000000000000000000000000000000.png",
+                "before_path": "preview-frames/0000000000000000000000000000000000000000000000000000000000000000.png"
+              },
+              "bindings": {
+                "goal": {
+                  "source": "inputs",
+                  "pointer": "/goal"
+                },
+                "path": {
+                  "source": "receipt",
+                  "node": "session",
+                  "pointer": "/result/frame/path"
+                },
+                "before_path": {
+                  "source": "receipt",
+                  "node": "session",
+                  "pointer": "/result/test/frames/0/path"
+                }
+              }
+            },
+            {
+              "id": "look",
+              "kind": "operation",
+              "title": "Inspect final frame",
+              "position": [
+                840,
+                0
+              ],
+              "parameters": {
+                "operation": "review_artifact",
+                "goal": "Check the expected visible result.",
+                "path": "preview-frames/0000000000000000000000000000000000000000000000000000000000000000.png"
+              },
+              "bindings": {
+                "goal": {
+                  "source": "inputs",
+                  "pointer": "/goal"
+                },
+                "path": {
+                  "source": "receipt",
+                  "node": "session",
+                  "pointer": "/result/frame/path"
+                }
+              }
+            },
+            {
+              "id": "missing",
+              "kind": "checkpoint",
+              "title": "Check missing frame",
+              "position": [
+                560,
+                120
+              ],
+              "description": "No visual evidence. Check run state and input ownership before any retry."
+            },
+            {
+              "id": "review",
+              "kind": "checkpoint",
+              "title": "Assess result",
+              "position": [
+                1120,
+                -90
+              ],
+              "description": "Check the goal against the images and receipt. Distinguish test issues from app defects."
+            }
+          ],
+          "edges": [
+            {
+              "source": "session",
+              "port": "next",
+              "target": "frame"
+            },
+            {
+              "source": "frame",
+              "port": "true",
+              "target": "baseline"
+            },
+            {
+              "source": "frame",
+              "port": "false",
+              "target": "missing"
+            },
+            {
+              "source": "baseline",
+              "port": "true",
+              "target": "compare"
+            },
+            {
+              "source": "baseline",
+              "port": "false",
+              "target": "look"
+            },
+            {
+              "source": "compare",
+              "port": "next",
+              "target": "review"
+            },
+            {
+              "source": "look",
+              "port": "next",
+              "target": "review"
+            }
+          ]
+        }
+      }
     }
   ],
   "runtime_tuning": {},
   "notice": "Reusable phase starters only. Review before import. No task data, settings, permissions, model weights or host implementations are included; nothing executes on import.",
-  "content_sha256": "a077e8bc4f8dfd36d8e2363b8c18ee44638c5c2f1a8a80136c2a1b607daac2e7"
+  "content_sha256": "637b14fcfca7835c285e6cf83659319c601b0c5e9b0cec627017391ccf9e9a8c"
 }

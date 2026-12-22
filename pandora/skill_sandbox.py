@@ -20,6 +20,7 @@ ENGINE_VERSION = "0.18.0.1"
 MAX_CODE_CHARS = 262144
 MAX_CONTEXT_BYTES = 262144
 MAX_OUTPUT_BYTES = 1048576
+MAX_OUTPUT_TEXT_CHARS = 262144
 WALL_TIMEOUT_SECONDS = 2.0
 WORKER_PATH = Path(__file__).with_name("skill_sandbox_worker.py").resolve()
 
@@ -63,12 +64,17 @@ def _encoded(value, maximum, name):
     return data
 
 
+def valid_output_text(text):
+    """Keep host checkpoints and saved skill output within the worker's text contract."""
+    return isinstance(text, str) and len(text) <= MAX_OUTPUT_TEXT_CHARS and "\0" not in text
+
+
 def _validate_result(result):
     _encoded(result, MAX_OUTPUT_BYTES, "Skill output")
     if not isinstance(result, dict) or set(result) - {"text", "actions"}:
         raise SkillSandboxError("Skill output must contain only optional text and actions.")
-    if "text" in result and (not isinstance(result["text"], str) or len(result["text"]) > 262144 or "\0" in result["text"]):
-        raise SkillSandboxError("Skill text must be at most 262144 characters without NUL.")
+    if "text" in result and not valid_output_text(result["text"]):
+        raise SkillSandboxError(f"Skill text must be at most {MAX_OUTPUT_TEXT_CHARS} characters without NUL.")
     if "actions" in result:
         actions = result["actions"]
         if not isinstance(actions, list) or len(actions) > 4:

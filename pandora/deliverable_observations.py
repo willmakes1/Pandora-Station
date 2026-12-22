@@ -44,7 +44,7 @@ def _project(params, receipt):
             or data.get('replayed') or data.get('error')):
         return {}
     out = {}
-    if mode in ('observe', 'interact'):
+    if mode in ('observe', 'interact', 'test', 'replay'):
         frame = data.get('frame') or {}
         if frame and data.get('run', {}).get('run_id') == request['run_id']:
             _add(out, _file('data', frame['path']), frame.get('sha256'))

@@ -101,7 +101,11 @@ def _local(path,root):
     path=Path(path).absolute();root=Path(root).absolute()
     if not path.is_relative_to(root) or _network_path(path):raise ValueError('Configuration path is outside the local owned root.')
     for ancestor in reversed((path,*path.parents)):
-        if ancestor.exists() and _reparse(ancestor.lstat()):raise ValueError('Configuration links/junctions are not allowed.')
+        # lstat alone checks existence without following a dangling link. This
+        # path runs for every mirror copy on every committed settings change.
+        try:info=ancestor.lstat()
+        except FileNotFoundError:continue
+        if _reparse(info):raise ValueError('Configuration links/junctions are not allowed.')
     return path
 
 
@@ -381,8 +385,9 @@ class ConfigurationCapture:
         current=self.folder/'current'
         if current.exists():
             for path in current.iterdir():
+                if path in keep:continue  # Already checked above; no cleanup needed.
                 _local(path,self.data_root)
-                if path.is_file() and path not in keep:
+                if path.is_file():
                     path.unlink();self._copy_cache.pop(str(path),None)
 
     def _log(self,event,capture,context):

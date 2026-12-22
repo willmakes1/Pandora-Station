@@ -98,7 +98,10 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         return execute_research_tool(params, activity_id=activity_id, cancel=cancel, controller=controller,
                                      store=store, authorize=authorize, invocation_source=invocation_source,
                                      parent_activity_id=parent_activity_id)
-    if params['operation'] in {'browser_open', 'browser_observe', 'browser_action', 'browser_close', 'browser_login'}:
+    if params['operation'] == 'browser_action' and params['kind'] == 'controller':
+        from .agent_web_policy import require_access
+        require_access(interaction=True)
+    elif params['operation'] in {'browser_open', 'browser_observe', 'browser_action', 'browser_close', 'browser_login'}:
         from .browser_tools import execute_browser_tool
         return execute_browser_tool(params, activity_id=activity_id, cancel=cancel, controller=controller,
                                     authorize=authorize, config_path=config_path)
@@ -240,6 +243,9 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
                     request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
                     session_id=library_session, execution_scope='local_expert_library', correctness_verified=False)
     config = _config(config_path)
+    if 'controller' in params and params['operation'] in {'browser_action', 'browser_test'}:
+        if config.get('location') != 'this_pc' or config.get('backend') not in ('wsl2', 'lima'):
+            raise PermissionError('Browser pixels can only be sent to a local Pandora VM.')
     session_id = config['task_session_id']
     request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id))
     from .code_activity import observe_operation
@@ -292,6 +298,16 @@ def _execute_workspace(params, *, session_id, request_id, activity_id, controlle
     check()
     checkpoint_before_workspace_effect(getattr(controller, 'memory', None), params['operation'])
     check()
+    if params['operation'] == 'browser_action' and params['kind'] == 'controller':
+        from .browser_controller import controller_pipe
+        from .browser_tools import execute_browser_tool
+        def verify():
+            check()
+            if authorize:
+                authorize()
+        return execute_browser_tool(params, activity_id=activity_id, cancel=cancel, controller=controller,
+            authorize=verify, config_path=config_path,
+            visual_channel=lambda opts, guard: controller_pipe(client.remote, session_id, opts, guard))
     if params['operation'] == 'project':
         if payload['mode'] in {'save', 'apply'}:
             checkpoint_before_workspace_effect(getattr(controller, 'memory', None), 'write')
@@ -303,7 +319,10 @@ def _execute_workspace(params, *, session_id, request_id, activity_id, controlle
         # run, including status and logs, so the guest can protect IDE checkouts.
         if payload['mode'] == 'launch' or 'run_id' in payload:
             request['request_id'] = request_id
-        result = client.remote.request(request)
+        if payload['mode'] in ('test', 'replay'):
+            result = client.remote.visual_test(request, check)
+        else:
+            result = client.remote.request(request)
         if not isinstance(result, dict):
             raise RuntimeError('Project operation returned an invalid result.')
         if payload['mode'] == 'capabilities' and isinstance(result.get('profiles'), dict):
@@ -344,16 +363,27 @@ def _execute_workspace(params, *, session_id, request_id, activity_id, controlle
         files=VMFileClient(sandbox=client)
         if params['operation']=='browser_test':
             from .browser_checks import browser_test
-            receipt=browser_test(params,files=files,session_id=session_id,cancel=cancel,check=check)
+            def browser_check():
+                check()
+                if authorize:
+                    authorize()
+            receipt=browser_test(params,files=files,session_id=session_id,cancel=cancel,check=browser_check)
         else:
             from .project_verification import verify_project
             receipt=verify_project(params,memory=getattr(controller,'memory',None),files=files,session_id=session_id,cancel=cancel,check=check)
         receipt.update(request_id=request_id,actor='harley-pc',session_id=session_id)
     elif params['operation'] == 'review_artifact':
+        from .artifact_review import ReviewReportError
         from .design_workflow import review_registered_artifact
         from .vm_file_client import VMFileClient
-        receipt = review_registered_artifact(params, controller=controller, files=VMFileClient(sandbox=client),
-                                  session_id=session_id, request_id=request_id, cancel=cancel, check=check)
+        try:
+            receipt = review_registered_artifact(params, controller=controller, files=VMFileClient(sandbox=client),
+                                      session_id=session_id, request_id=request_id, cancel=cancel, check=check)
+        except ReviewReportError as exc:
+            check()
+            receipt = dict(ok=False, operation='review_artifact', path=params['path'], area='data',
+                           execution_scope='read_only_visual_review', review_error='report_format',
+                           error=str(exc), workspace_changed=False)
         receipt.update(request_id=request_id, actor='harley-pc', session_id=session_id)
     elif params['operation'].startswith('improvement_'):
         from .improvement_experiments import execute
@@ -1035,6 +1065,11 @@ def task_outcome(call, observed):
                 outcome[key] = result[key]
         if result.get('frame'):
             outcome['note'] = 'Review the saved frame with review_artifact. Delivered input alone does not prove the result.'
+        if isinstance(result.get('test'), dict):
+            test = result['test']
+            outcome['test'] = {key: test[key] for key in ('id', 'steps', 'status', 'replay_available') if key in test}
+            outcome['note'] = ('Use the recorded frames to verify behavior. Controller metrics and input delivery '
+                               'are observations only. Never replay an uncertain input.')
         if failed or result.get('ok') is False or result.get('uncertain'):
             outcome['status'] = 'execution_failed'
         elif run.get('state') in {'starting', 'running'}:
@@ -1092,7 +1127,11 @@ def task_outcome(call, observed):
         if isinstance(edit, dict) and edit.get('source') == 'pandora.workspace_edits':
             outcome['source_edit'] = edit
     if observed.get('operation') == 'review_artifact':
+        from .workspace_run_history import rejected_review
         outcome.update(scope='read_only_visual_review', judgment_verified=False)
+        if failed and rejected_review(call, observed):
+            outcome.update(status='review_unavailable', review_error='report_format',
+                           note='The report was rejected. No defect was established. Reuse the saved image.')
         if isinstance(observed.get('scene_identity'), dict):
             outcome['scene_identity'] = observed['scene_identity']
         artifact = observed.get('artifact')
@@ -1175,6 +1214,12 @@ def task_outcome(call, observed):
             'Reuse unchanged source/data and fetch only the needed document_help topic; ordinary checks can be chained with action_sequence.')
     elif observed.get('operation') in {'browser_test','geometry_check','verify_project'}:
         outcome['verification']={k:observed.get(k) for k in ('operation','passed','path','area','completion_verified','verification_scope','findings','errors','evidence','check_activities','screenshot','limits') if k in observed}
+        if observed.get('operation') == 'browser_test' and isinstance(observed.get('test'), dict):
+            test = observed['test']
+            outcome['verification']['test'] = {key:test[key] for key in
+                ('status','steps','inputs','metrics','replay','same_pixels') if key in test}
+            outcome['verification']['test']['frames'] = [
+                {k:f[k] for k in ('step','path') if k in f} for f in test.get('frames', [])[:4]]
         outcome['follow_up_required']=observed.get('passed') is not True
     elif observed.get('operation') == 'audit_project':
         outcome.update(scope='read_only_vm_project_audit', audit={key: observed.get(key) for key in

@@ -115,7 +115,9 @@ def _excluded(relative):
 def _walk(root, *, host=False):
     root = _unlinked(root)
     if not root.exists(): return
-    for base, folders, files in os.walk(root, followlinks=False):
+    def unreadable(error):
+        raise error  # os.walk otherwise silently skips unreadable subtrees.
+    for base, folders, files in os.walk(root, followlinks=False, onerror=unreadable):
         folder = Path(base)
         for child in list(folders):
             path = folder / child
@@ -274,8 +276,6 @@ def export_archive(store, profile_id, destination, *, sandbox_snapshot=None, pro
     root = _unlinked(profile['data_root']); target = _unlinked(destination)
     if target.exists(): raise FileExistsError('Choose a new backup filename; backups are never overwritten.')
     if target.is_relative_to(root): raise ValueError('Save the backup outside the agent data folder.')
-    if (root / 'local_vm/config.json').exists() and sandbox_snapshot is None:
-        raise ValueError('This agent has a sandbox. A stopped-workspace snapshot is required for a complete backup.')
     from . import __version__
     manifest = {'format': FORMAT, 'version': VERSION, 'created_at': datetime.now(timezone.utc).isoformat(),
         'name': profile['name'], 'application_version': __version__, 'kuzu_version': _version('kuzu'),
@@ -290,13 +290,25 @@ def export_archive(store, profile_id, destination, *, sandbox_snapshot=None, pro
     try:
         with ExitStack() as stack:
             stack.enter_context(ProfileLease(root))
+            # An interrupted restore may have provisioned a temporary VM with a
+            # different session. The staged archive remains authoritative until
+            # the profile commits the verified restore.
+            profile = store.get(profile_id)
+            staged = _pending_snapshot(profile, root)
+            config_path = root / 'local_vm/config.json'
+            needs_snapshot = staged is None and (config_path.exists() or profile.get('sandbox_state') == 'ready')
+            if needs_snapshot and sandbox_snapshot is None:
+                raise ValueError('This agent has a sandbox. A stopped-workspace snapshot is required for a complete backup.')
             stack.enter_context(checkpoint_maintenance(root / 'memory/pandora.kuzu'))
             from .website_publisher import website_archive_lock
             stack.enter_context(website_archive_lock(root))
             from .archive_graph_restore import portable_export_overlay
             overlay = stack.enter_context(portable_export_overlay(root, target.parent))
-            snapshot = stack.enter_context(sandbox_snapshot()) if callable(sandbox_snapshot) else sandbox_snapshot
-            if snapshot is None: snapshot = _pending_snapshot(profile, root)
+            snapshot = staged
+            if snapshot is None:
+                snapshot = stack.enter_context(sandbox_snapshot()) if callable(sandbox_snapshot) else sandbox_snapshot
+            if needs_snapshot and snapshot is None:
+                raise ValueError('The configured sandbox returned no snapshot. No backup was made.')
             groups = [('host', root, True)]
             if snapshot is not None:
                 if snapshot.get('format') != 'pandora-workspace-snapshot' or snapshot.get('version') != 1:
@@ -307,8 +319,8 @@ def export_archive(store, profile_id, destination, *, sandbox_snapshot=None, pro
                     raise ValueError('Save the backup outside the sandbox snapshot folder.')
                 groups.append(('sandbox', guest_root, False))
             manifest['sandbox'] = {k: v for k, v in snapshot.items() if k != 'root'} if snapshot else {'state': 'not_configured'}
-            if snapshot and (root / 'local_vm/config.json').is_file():
-                session = json.loads((root / 'local_vm/config.json').read_text('utf8')).get('task_session_id')
+            if snapshot and staged is None and config_path.is_file():
+                session = json.loads(config_path.read_text('utf8')).get('task_session_id')
                 if not isinstance(session, str) or str(uuid.UUID(session)) != session:
                     raise ValueError('The sandbox session identity is invalid; no complete backup was made.')
                 manifest['sandbox']['task_session_id'] = session
@@ -408,6 +420,11 @@ def inspect_archive(path, *, verify=False):
         configured = sandbox.get('format') == 'pandora-workspace-snapshot' and sandbox.get('version') == 1
         if not configured and (sandbox != {'state':'not_configured'} or any(n.startswith('sandbox/') for n in names)):
             raise ValueError('Invalid sandbox inventory status.')
+        if configured:
+            guest = [row for row in files if row['path'].startswith('sandbox/')]
+            for field, actual in (('files', len(guest)), ('bytes', sum(r['bytes'] for r in guest))):
+                if field in sandbox and (type(sandbox[field]) is not int or sandbox[field] != actual):
+                    raise ValueError('Sandbox inventory does not match the snapshot.')
         return manifest
 
 

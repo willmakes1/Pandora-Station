@@ -5,7 +5,6 @@ credentials, arbitrary JavaScript tool argument or public browsing is exposed.
 """
 import hashlib
 import io
-from pathlib import Path
 import threading
 import uuid
 from urllib.parse import urlsplit
@@ -33,6 +32,7 @@ class ObservedFiles:
 
 def browser_test(params, *, files, session_id, cancel, check, upload=True):
     from playwright.sync_api import sync_playwright
+    from .agent_browser import AgentBrowserService, _EMERGENCY_SCRIPT
     observed = ObservedFiles(files)
     errors, blocked, failed, steps = [], [], [], []
     def add(target, value):
@@ -41,11 +41,12 @@ def browser_test(params, *, files, session_id, cancel, check, upload=True):
     check()
     if cancel.is_set(): raise InterruptedError('Browser check cancelled.')
     with site_preview(observed,session_id,area,params['path']) as url, sync_playwright() as pw:
-        candidates = [Path('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'),
-                      Path('C:/Program Files/Google/Chrome/Application/chrome.exe'),Path('/usr/bin/chromium')]
-        executable = next((p for p in candidates if p.is_file()),None)
+        executable = AgentBrowserService._installed_browser()
         if executable is None: raise RuntimeError('No installed browser found; no browser is downloaded during execution.')
-        browser = pw.chromium.launch(executable_path=str(executable),headless=True,chromium_sandbox=True)
+        browser = pw.chromium.launch(executable_path=executable,headless=True,chromium_sandbox=True,
+            args=['--disable-background-networking','--disable-component-update','--disable-sync',
+                  '--disable-quic','--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+                  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'])
         try:
             context = browser.new_context(viewport={'width':params.get('width',1280),'height':params.get('height',800)},
                 accept_downloads=False, service_workers='block', permissions=[])
@@ -58,6 +59,7 @@ def browser_test(params, *, files, session_id, cancel, check, upload=True):
                     add(blocked,parsed.scheme+'://'+parsed.netloc+parsed.path);request.abort()
             context.route('**/*',route)
             context.route_web_socket('**/*',lambda ws: ws.close())
+            context.add_init_script(_EMERGENCY_SCRIPT)
             page=context.new_page();page.set_default_timeout(5000);page.set_default_navigation_timeout(15000)
             page.on('pageerror',lambda error:add(errors,error))
             page.on('console',lambda msg:add(errors,msg.text) if msg.type=='error' else None)
@@ -81,11 +83,18 @@ def browser_test(params, *, files, session_id, cancel, check, upload=True):
                 except Exception as exc: row['error']=str(exc)[:800]
                 steps.append(row)
                 if not row['passed']: break
-            screenshot=page.screenshot(full_page=False,animations='disabled')
+            test = None
+            if ('controller' in params or 'replay' in params) and all(s['passed'] for s in steps):
+                if not response or not response.ok or urlsplit(page.url).netloc != origin or blocked:
+                    raise ValueError('The local page did not load safely. Check its assets before visual testing.')
+                from .browser_controller import local_test
+                test = local_test(page, params, files, session_id, cancel, check, upload)
+            screenshot=page.screenshot(full_page=False,animations='allow' if test else 'disabled')
             metrics=page.evaluate('''() => ({title:document.title, width:innerWidth, height:innerHeight,
                 horizontal_overflow:document.documentElement.scrollWidth>innerWidth+1,
                 images:Array.from(document.images).map(i=>({src:i.getAttribute('src'),loaded:i.complete&&i.naturalWidth>0}))})''')
             passed=bool(response and response.ok and all(s['passed'] for s in steps) and len(steps)==len(params.get('checks',[]))
+                and (not test or test['status'] in ('observed','replayed'))
                 and not errors and not blocked and not failed and not metrics['horizontal_overflow'] and all(i['loaded'] for i in metrics['images']))
         finally: browser.close()
     check()
@@ -96,6 +105,7 @@ def browser_test(params, *, files, session_id, cancel, check, upload=True):
                               sha256=digest,request_id=str(uuid.uuid4()),cancel=cancel,check=check)
         artifact.update(path=imported['path'],area='data')
     return {'operation':'browser_test','ok':True,'passed':passed,'scope':'actual_local_browser_check',
+            **({'test':test} if test else {}),
             'area':area,'path':params['path'],'browser_executed':True,'checks':steps,'console_errors':errors,
             'blocked_requests':blocked,'failed_resources':failed,'page':metrics,'screenshot':artifact,
             'evidence':list(observed.evidence.values()),'correctness_verified':False,

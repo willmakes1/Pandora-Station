@@ -244,6 +244,43 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'inventory changed'):
             export_archive(self.store, imported['id'], self.root / 'incomplete.pandora-agent')
 
+    def test_reexport_after_interrupted_restore_keeps_original_guest_and_session(self):
+        session = '89a4311d-4f02-4643-a856-53bb44c87ff0'
+        guest = self.root / 'guest'
+        source = guest / 'data/sessions' / session / 'frame.png'
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'fixture')
+        export_archive(self.store, self.profile['id'], self.archive,
+            sandbox_snapshot={'format': 'pandora-workspace-snapshot', 'version': 1, 'root': guest,
+                              'files': 1, 'bytes': 7, 'task_session_id': session})
+        imported = import_archive(self.store, self.archive, 'Interrupted')
+        config = Path(imported['data_root']) / 'local_vm/config.json'
+        config.parent.mkdir()
+        config.write_text(json.dumps({'task_session_id': '8f38462e-5128-47c2-ada1-dd6f123415d3',
+                                      'executor_available': False}))
+        second = self.root / 'reexport.pandora-agent'
+        manifest = export_archive(self.store, imported['id'], second,
+                                  sandbox_snapshot=lambda: self.fail('Never start a partial VM'))
+        self.assertEqual(manifest['sandbox']['task_session_id'], session)
+        restored = import_archive(self.store, second, 'Reimported')
+        from pandora.profile_workspace import restore_inventory
+        files, active = restore_inventory(Path(restored['data_root']).parent, required=True)
+        self.assertEqual(active, session)
+        self.assertEqual([row['path'] for row in files], [source.relative_to(guest).as_posix()])
+
+    def test_ready_profile_without_vm_config_or_partial_inventory_cannot_look_complete(self):
+        metadata = self.data.parent / 'profile.json'
+        metadata.write_text(json.dumps(dict(self.profile, sandbox_state='ready')))
+        with self.assertRaisesRegex(ValueError, 'snapshot is required'):
+            export_archive(self.store, self.profile['id'], self.archive)
+        guest = self.root / 'guest'
+        guest.mkdir()
+        with self.assertRaisesRegex(ValueError, 'inventory does not match'):
+            export_archive(self.store, self.profile['id'], self.archive,
+                sandbox_snapshot={'format': 'pandora-workspace-snapshot', 'version': 1, 'root': guest,
+                                  'files': 1, 'bytes': 7})
+        self.assertFalse(self.archive.exists())
+
     def test_space_preflight_does_not_leave_partial_archive_or_profile(self):
         with patch('pandora.agent_archive.shutil.disk_usage') as usage:
             usage.return_value.free = 0

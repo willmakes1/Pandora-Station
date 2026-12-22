@@ -117,8 +117,12 @@ def coding_project_observation(receipt, result):
         mode = payload['mode']
         if mode == 'capabilities' or not isinstance(project, dict) and not isinstance(run, dict):
             return None
-        if mode in {'launch', 'status', 'logs', 'stop', 'observe', 'interact'} and not isinstance(run, dict):
+        if mode in {'launch', 'status', 'logs', 'stop', 'observe', 'interact', 'test', 'replay'} and not isinstance(run, dict):
             return None
+        if mode in ('test', 'replay'):
+            from .project_test_evidence import valid_test_result
+            if not valid_test_result(payload, data) or data['test']['id'] != observed.get('request_id'):
+                return None
         paths = [relative_path(item['project_path'], root=True) for item in (project, run) if isinstance(item, dict)]
         if not paths or len(set(paths)) != 1 or payload.get('project_path', paths[0]) != paths[0]:
             return None
@@ -151,7 +155,7 @@ def coding_project_observation(receipt, result):
                     row['run']['input_owner'] = run['input_owner']
                 if isinstance(run.get('display'), dict):
                     row['run']['window_ready'] = run['display'].get('ready') is True
-            if mode in {'observe', 'interact'}:
+            if mode in {'observe', 'interact', 'test', 'replay'}:
                 frame = data.get('frame')
                 if (not row['run'].get('native') or not row['run'].get('build_id')
                         or data.get('uncertain') or data.get('error')
@@ -167,13 +171,15 @@ def coding_project_observation(receipt, result):
                     row['run']['frame']['activity_id'] = activity
                 if type(data.get('executed')) is int:
                     row['run']['frame']['executed'] = data['executed']
+                if mode in {'test', 'replay'} and data['test'].get('inputs'):
+                    row['run']['frame']['inputs'] = data['test']['inputs']
             if type(run.get('exit_code')) is int:
                 row['run']['exit_code'] = run['exit_code']
             if isinstance(run.get('error'), str):
                 row['run']['diagnostic'] = run['error'][:500]
             # A launch receipt, including an immediately exited process, is
             # not an independently observed output/behavior check.
-            row['run']['status_observed'] = mode in {'status', 'logs', 'observe', 'interact'}
+            row['run']['status_observed'] = mode in {'status', 'logs', 'observe', 'interact', 'test', 'replay'}
             logs = data.get('logs')
             if mode == 'logs' and isinstance(logs, dict) and isinstance(logs.get('content'), str):
                 row['run']['logs_observed'] = True

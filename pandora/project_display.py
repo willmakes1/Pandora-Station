@@ -162,12 +162,15 @@ class _Display:
                 return True
         return False
 
-    def image(self):
+    def pixels(self):
         # GetImage, ZPixmap, all planes. The root includes the app's visible children.
         header, pixels = self.query(struct.pack('<BBHIhhHHI', 73, 2, 5, self.root, 0, 0, WIDTH, HEIGHT, 0xffffffff))
         if header[1] != 24 or len(pixels) != WIDTH * HEIGHT * 4:
             raise OSError('Incomplete or invalid private display frame.')
-        return _png(WIDTH, HEIGHT, pixels)
+        return pixels
+
+    def image(self):
+        return _png(WIDTH, HEIGHT, self.pixels())
 
     def prepare(self, actions):
         if not any(a['type'] != 'wait' for a in actions):
@@ -265,7 +268,7 @@ def _perform(display, action, cancelled):
             display.event(*event)
 
 
-def display_request(request, cancelled=None):
+def display_request(request, cancelled=None, *, raw=False):
     """Return a receipt for a whole batch, including its executed prefix on interruption."""
     result = {'ok': False, 'executed': 0, 'width': WIDTH, 'height': HEIGHT}
     if not _BUSY.acquire(blocking=False):
@@ -291,7 +294,9 @@ def display_request(request, cancelled=None):
                     display.sync()
                 result['executed'] += 1
             _check(cancelled)
-            if capture:
+            if capture and raw:
+                result['pixels'] = display.pixels()
+            elif capture:
                 png = display.image()
                 result.update(png_base64=base64.b64encode(png).decode('ascii'),
                               sha256=hashlib.sha256(png).hexdigest())

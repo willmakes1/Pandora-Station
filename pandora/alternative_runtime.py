@@ -292,6 +292,10 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
                         '--fit', 'on', '--fit-target', str(gpu_reserve_mib)]
         else:
             command += ['--device', 'none', '-ngl', '0', '--fit', 'off']
+            if sys.platform == 'win32':
+                # The pinned b12977 CPU repacker can access-violate during
+                # Qwen4 prefill on Windows. Keep the original GGUF layout.
+                command.append('--no-repack')
         if cpu_moe:
             command += ['--cpu-moe']
         if n_cpu_moe is not None:

@@ -2,7 +2,7 @@
 
 Pandora Station runs a local AI agent alongside its files, tools and progress. The starter agent is **HarleyQwen**, shown as **Harley** in the sidebar. Change its name in **Persona Lab** or create another profile.
 
-[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in v2.0.0](Release-v2.0.0.md)
+[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.0.1](Release-v2.0.1.md)
 
 ![Main workspace with Prompt on the left and the full-height model stream on the right](../../assets/docs/station.png)
 
@@ -15,6 +15,7 @@ Pandora Station runs a local AI agent alongside its files, tools and progress. T
 | Import an offline example | [Orbit Garden](Orbit-Garden.md) |
 | Plan a research, design or coding project | [Workflows](Workflows.md) · [Three examples](Project-Examples.md) |
 | Give the agent access to a site or email | [Connections and credentials](Connections.md) |
+| Compare answers across two machines | [Swarm preview](Swarm.md) · [Pair a worker](SWARM_SETUP.md) |
 | Follow a project or change its workflow | [Kanban and the Harness](Harness-Quickstart.md) |
 | Share a workflow or a project | [Export and import](Sharing.md) |
 | Save a private backup or switch profiles | [Manage agents](Agent-Profiles.md) |

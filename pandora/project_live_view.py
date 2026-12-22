@@ -25,6 +25,8 @@ _STAGES = {
 _VISUAL = {
     'observe': ('Capturing frame', 'Frame captured'),
     'interact': ('Testing input', 'Input sent'),
+    'test': ('Running visual test', 'Test ended'),
+    'replay': ('Replaying input', 'Replay ended'),
 }
 
 

@@ -79,7 +79,7 @@ class SkillRunner:
                 cancel = idle.cancel
                 def evaluate():
                     try:
-                        from .skill_sandbox import run_skill
+                        from .skill_sandbox import MAX_OUTPUT_TEXT_CHARS, run_skill, valid_output_text
                         from .local_skills import validate_skill_steps
                         output = run_skill(definition['code'], context, cancel=cancel)
                         steps = output.get('actions', [])
@@ -88,8 +88,8 @@ class SkillRunner:
                         if len(json.dumps(steps, ensure_ascii=False).encode('utf8')) > MAX_SKILL_BYTES:
                             raise ReflectionError('Skill action output exceeds its checkpoint budget.')
                         text = output.get('text', '')
-                        if not isinstance(text, str) or len(text) > 262144:
-                            raise ReflectionError('Skill text must contain at most 262144 characters.')
+                        if not valid_output_text(text):
+                            raise ReflectionError(f'Skill text must contain at most {MAX_OUTPUT_TEXT_CHARS} characters without NUL.')
                         if cancel.is_set(): return
                         ready = progress | {'resolved_steps': steps, 'code_text': text}
                         self._checkpoint(activity, ready)

@@ -11,7 +11,9 @@ MAX_ARTIFACT_BYTES=1024*1024
 # The expanded inventory already exceeds512 *records*; never trim originals to
 # fit the count. Per-record, aggregate content and manifest byte budgets remain.
 MAX_ARTIFACTS=2*512
-MAX_TOTAL_BYTES=12*1024*1024
+# Baseline and current source snapshots together now exceed 12 MiB on a
+# clean install. Leave room for metadata under the separate 16 MiB manifest.
+MAX_TOTAL_BYTES=14*1024*1024
 FIELDS={'id','artifact','version','title','content','sha256','source_path','source_identity','provenance','captured_at','format','exists'}
 
 

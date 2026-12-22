@@ -380,7 +380,7 @@ class MiniHarleyWorker:
         if not isinstance(request, dict):
             raise ValueError("Expected a JSON object")
         operation = request.get("op")
-        if operation in {'project_control', 'project_stream', 'project_takeover'}:
+        if operation in {'project_control', 'project_stream', 'project_takeover', 'browser_controller'}:
             if not self.work_enabled or self.review_required:
                 raise PermissionError('Project access is disabled by installed owner policy')
             try:
@@ -392,6 +392,17 @@ class MiniHarleyWorker:
                 from project_runtime import execute_project, connect_run_socket, transfer_input
                 from project_transport import relay_preview
             session = identifier(request.get('session_id'))
+            if operation == 'browser_controller':
+                if (set(request) != {'op', 'session_id', 'controller'}
+                        or file_stream is None or import_stream is None):
+                    raise ValueError('Browser controller requires a duplex channel.')
+                try:
+                    from .project_exercise import browser_channel
+                except ImportError:
+                    from project_exercise import browser_channel
+                self._require_work(session)
+                return browser_channel(self._executor(), session, request['controller'], import_stream,
+                                       file_stream, lambda: self._require_work(session))
             if operation == 'project_takeover':
                 if set(request) != {'op','session_id','run_id','owner'}:
                     raise ValueError('Invalid project control transfer.')
@@ -407,9 +418,22 @@ class MiniHarleyWorker:
             if set(request) not in ({'op', 'session_id', 'payload'}, {'op', 'session_id', 'payload', 'request_id'}):
                 raise ValueError('Invalid project request fields')
             payload = validate_project(request.get('payload'))
-            if payload['mode'] in {'save', 'launch', 'stop', 'apply', 'observe', 'interact'}:
+            if payload['mode'] in {'save', 'launch', 'stop', 'apply', 'observe', 'interact', 'test', 'replay'}:
                 self._require_work(session)
             options = {}
+            if payload['mode'] in ('test', 'replay'):
+                # The client holds stdin open for the lifetime of a test.
+                # Closing the pipe revokes the request without another RPC.
+                import select
+                if import_stream is None:
+                    raise PermissionError('A visual test requires a cancellable channel.')
+                poll = select.poll()
+                poll.register(import_stream, select.POLLIN | select.POLLHUP | select.POLLERR)
+                def check_session():
+                    if poll.poll(0):
+                        raise InterruptedError('Visual test connection closed.')
+                    self._require_work(session)
+                options['test_check'] = check_session
             if 'request_id' in request:
                 if payload['mode'] != 'launch' and 'run_id' not in payload:
                     raise ValueError('This project operation does not accept a request identity')
@@ -595,8 +619,11 @@ def main():
         if len(raw) > MAX_WIRE_BYTES:
             raise ValueError("Oversized request")
         request = json.loads(raw)
-        if isinstance(request, dict) and request.get('op') == 'project_stream':
+        if isinstance(request, dict) and request.get('op') in {'project_stream', 'browser_controller'}:
             worker.handle(request, file_stream=sys.stdout.buffer, import_stream=sys.stdin.buffer)
+        elif isinstance(request, dict) and request.get('op') == 'project_control':
+            result = worker.handle(request, import_stream=sys.stdin.buffer)
+            print(encode({'ok': True, 'result': result}), flush=True)
         elif isinstance(request, dict) and request.get('op') == 'vm_file_stream':
             worker.handle(request, file_stream=sys.stdout.buffer)
         elif isinstance(request, dict) and request.get('op') == 'vm_file_import':

@@ -54,11 +54,12 @@ def _bound(row, task, agenda_id):
     return bool(agenda_id and anchor == agenda_id)
 
 
-def _observations(brief, history, eligibility, agenda_id='', *, unwrap_checkpoints=False):
+def bound_history(brief, history, eligibility, agenda_id=''):
+    """One evidence boundary for checkpoint, inspection and continuation projections."""
     task = brief.get('task_id')
     if (not task or brief.get('status') != 'in_progress' or brief.get('brief_scope_changed')
             or (brief.get('checklist') or {}).get('scope_changed')):
-        return DecisionLoop(), {}
+        return []
     bound = []
     for row in history:
         if (not _bound(row, task, agenda_id)
@@ -72,6 +73,12 @@ def _observations(brief, history, eligibility, agenda_id='', *, unwrap_checkpoin
         except (ValueError, TypeError, AttributeError):
             break  # A hold or reset is a boundary, not a hole to search past.
         bound.append(row)
+    return bound
+
+
+def _observations(brief, history, eligibility, agenda_id='', *, unwrap_checkpoints=False, bound=None):
+    if bound is None:
+        bound = bound_history(brief, history, eligibility, agenda_id)
     if unwrap_checkpoints:
         bound = [row for i, row in enumerate(bound)
                  if i + 1 == len(bound) or not _checkpoint_wrapper(row, bound[i + 1])]
@@ -80,10 +87,10 @@ def _observations(brief, history, eligibility, agenda_id='', *, unwrap_checkpoin
     return loop, last
 
 
-def project_review(brief, history, eligibility, *, agenda_id=''):
+def project_review(brief, history, eligibility, *, agenda_id='', bound=None):
     """Use the very same activity page that supplied the saved work checkpoint."""
     history = list(history)
-    loop, last = _observations(brief, history, eligibility, agenda_id, unwrap_checkpoints=True)
+    loop, last = _observations(brief, history, eligibility, agenda_id, unwrap_checkpoints=True, bound=bound)
     review = loop.review()
     current = bool(last and history and isinstance(history[0], dict) and last.get('id') == history[0].get('id'))
     snapshots = {}
@@ -92,8 +99,9 @@ def project_review(brief, history, eligibility, *, agenda_id=''):
         # Reuse the page already loaded by the host. Never fetch a second
         # history page, a live process log or the file just to detect a loop.
         from .inspection_history import inspection_history
-        snapshots = inspection_history(history[:16], brief['task_id'], eligibility=eligibility,
-                                       agenda_id=agenda_id or None, task_revision=brief.get('revision'))
+        snapshots = inspection_history(history, brief['task_id'], eligibility=eligibility,
+                                       agenda_id=agenda_id or None, task_revision=brief.get('revision'),
+                                       project_id=brief.get('project_id'))
         for item in snapshots.get('unchanged_reads', ()):
             # The immediate result already carries its own content. Longer
             # history normally needs only a pointer, even on a busy project.
@@ -104,14 +112,28 @@ def project_review(brief, history, eligibility, *, agenda_id=''):
     result = dict(review.packet(), **snapshots, effort=review.effort(), task_id=brief['task_id'],
                   revision=brief.get('revision'), observed_at=last.get('created_at', ''))
     repeated = loop.repeated_inspections()
-    if repeated and current:
+    # A source page may have been reached through different tools. Reuse
+    # the existing range/digest match without conflating their operations.
+    same_page = any(item['activity_id'] == last.get('id') and item.get(count, 0) >= 3
+                    for key, count in (('unchanged_reads', 'reads'), ('covered_files', 'latest_page_reads'))
+                    for item in snapshots.get(key, ()))
+    if current and (repeated or same_page):
         readers = list(dict.fromkeys(event.inspection[2] for event in repeated if not event.live_poll))
+        if same_page and not readers:
+            readers = [loop.latest.inspection[2]]
         if readers:
             result['rechecked'] = readers
-        result['meaning'] = ('Same evidence again. Reassess what is still unknown. Use an existing answer, '
-                             'try a different check or name the blocker. Refresh for a specific change.')
+        if (brief.get('checklist') or {}).get('unresolved'):
+            result['meaning'] = ('Repeated evidence. Compare checklist.unresolved with saved results. '
+                                 'Record supported findings or identify the remaining gap. Refresh for a specific change.')
+        else:
+            result['meaning'] = ('Same evidence again. Reassess what is still unknown. Use an existing answer, '
+                                 'try a different check or name the blocker. Refresh for a specific change.')
         if any(event.live_poll for event in repeated):
             result['meaning'] += ' Identical polls alone cannot establish that a live job is stalled.'
+        if not snapshots.get('covered_files') and not any(
+                'untrusted_text' in item for item in snapshots.get('unchanged_reads', ())):
+            result.pop('guidance', None)
     _, receipt = _host_receipt(last) or ({}, {})
     if receipt:
         result['operation'] = receipt['operation']

@@ -38,7 +38,7 @@ def validate_patch_request(params):
     try:
         text = _encoded(params)
         if len(text.encode('utf-8')) > MAX_PATCH_BYTES:
-            raise ValueError('The exact skill patch exceeds 8000 UTF-8 bytes.')
+            raise ValueError(f'The exact skill patch exceeds {MAX_PATCH_BYTES} UTF-8 bytes.')
         return json.loads(text)
     except (TypeError, RecursionError, UnicodeError) as exc:
         raise ValueError('The exact skill patch must be finite valid Unicode JSON.') from exc

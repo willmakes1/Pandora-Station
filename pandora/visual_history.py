@@ -18,7 +18,7 @@ MAX_ENTRIES = 500
 MAX_BYTES = 256 * 1024**2
 MAX_SIZE = QSize(1920, 1200)
 FIELDS = ('session_id', 'activity_id', 'source', 'operation', 'label', 'path', 'sha256',
-          'project_path', 'source_path', 'run_id', 'revision', 'runtime')
+          'project_path', 'source_path', 'run_id', 'revision', 'runtime', 'test_id')
 
 
 def _fit(image, size):
@@ -102,6 +102,8 @@ class History:
         raw, thumb = _png(image), _png(_fit(image, QSize(154, 94)))
         key = hashlib.sha256(raw).hexdigest()
         meta = {k: v[:1024] for k in FIELDS if isinstance((v := event.get(k)), str) and v}
+        if meta.get('test_id') and event.get('trace'):
+            meta['trace'] = event['trace']
         stamp = event.get('time') or time.time()
         review = (meta.get('activity_id') or 'reviewed') if event.get('kind') == 'review' else ''
         with self._db(True) as db:

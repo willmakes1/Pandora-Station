@@ -2,8 +2,8 @@
 from datetime import datetime
 from pathlib import PurePosixPath
 
-from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QIcon, QPainter, QPixmap
+from PyQt6.QtCore import Qt, QSize, QTimer, QRectF, QPointF, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout,
     QLabel, QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
@@ -37,6 +37,7 @@ class Picture(QWidget):
     def __init__(self):
         super().__init__()
         self.pixmap = QPixmap()
+        self.trace = None
         self.setMinimumSize(1, 80)
         self.setObjectName('visualSurface')
 
@@ -50,6 +51,38 @@ class Picture(QWidget):
             rect.setSize(target)
             rect.moveCenter(self.rect().center())
             painter.drawPixmap(rect, self.pixmap)
+            if self.trace and rect.width() and rect.height():
+                self._overlay(painter, rect)
+
+    def _overlay(self, painter, rect):
+        """Paint in preview coordinates only. Save PNG always uses the original pixels."""
+        painter.setClipRect(rect)
+        painter.translate(rect.topLeft())
+        sx, sy = rect.width() / self.pixmap.width(), rect.height() / self.pixmap.height()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        outline = QPen(QColor(5, 16, 28, 180), 3.5)
+        accent = QPen(QColor('#51ead2'), 1.5)
+        for x, y, width, height in self.trace.get('boxes', ()):
+            box = QRectF(x * sx, y * sy, width * sx, height * sy)
+            painter.setPen(outline)
+            painter.drawRect(box)
+            painter.setPen(accent)
+            painter.drawRect(box)
+        if 'point' in self.trace:
+            x, y = self.trace['point']
+            point = QPointF(x * sx, y * sy)
+            painter.setPen(QPen(QColor('#ffbf63'), 2))
+            painter.setBrush(QColor(255, 191, 99, 72))
+            painter.drawEllipse(point, 8, 8)
+        if self.trace.get('input'):
+            metrics = painter.fontMetrics()
+            text = self.trace['input']
+            badge = QRectF(8, 8, metrics.horizontalAdvance(text) + 20, metrics.height() + 8)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(7, 15, 26, 220))
+            painter.drawRoundedRect(badge, 5, 5)
+            painter.setPen(QColor('#ffcf8a'))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
 
     def load(self, pixmap):
         self.pixmap = pixmap
@@ -79,7 +112,7 @@ class Gallery(QWidget):
         self.project.activated.connect(self._project_changed)
         self.run.activated.connect(self._filter_changed)
         self.open_source = button('Code', 'Open the current project files. Earlier previews are snapshots.', self._code)
-        self.save = button('Save PNG', 'Save the displayed preview at its cached resolution.', self._save)
+        self.save = button('Save PNG', 'Save the original preview without overlays at its cached resolution.', self._save)
         self.clear = button('Clear', 'Remove all cached visuals for this agent. Project files stay in place.', self._clear)
         for b in (self.open_source, self.save, self.clear):
             top.addWidget(b)
@@ -110,11 +143,16 @@ class Gallery(QWidget):
         self.next = button('›', 'Next image', lambda: self.move(1))
         self.compare = button('Compare', 'Pin a frame on the left, then browse on the right.', self._compare)
         self.compare.setCheckable(True)
+        self.overlay = button('Overlay', 'Show controller detections and input markers on saved test frames. '
+                              'Detections are estimates. Original images stay unchanged.')
+        self.overlay.setCheckable(True)
+        self.overlay.toggled.connect(self._sync_overlay)
         self.count = label()
         self.latest = button('Latest', 'Go to the most recent image and follow new captures.', self._latest)
         for w in (self.prev, self.play, self.next, self.count):
             controls.addWidget(w)
         controls.addStretch()
+        controls.addWidget(self.overlay)
         controls.addWidget(self.compare)
         controls.addWidget(self.latest)
         self.strip = QListWidget()
@@ -183,7 +221,8 @@ class Gallery(QWidget):
         for index, item in enumerate(self.filtered):
             pix = QPixmap()
             pix.loadFromData(item['thumb'], 'PNG')
-            w = QListWidgetItem(QIcon(pix), datetime.fromtimestamp(item['time']).strftime('%H:%M:%S'))
+            w = QListWidgetItem(QIcon(pix), item.get('label', 'Test') if item.get('test_id')
+                                else datetime.fromtimestamp(item['time']).strftime('%H:%M:%S'))
             w.setToolTip(self._caption(item))
             self.strip.addItem(w)
             if item['id'] == selected:
@@ -223,6 +262,7 @@ class Gallery(QWidget):
         self.open_source.setEnabled(bool(self.current.get('source_path') or self.current.get('run_id')))
         self.save.setEnabled(False)
         self.right.load(QPixmap())
+        self._sync_overlay()
         if not self.current:
             self.count.setText('')
             return
@@ -230,7 +270,8 @@ class Gallery(QWidget):
         self.strip.scrollToItem(self.strip.item(pos))
         self.after.setText(self._caption(self.current))
         self.after.setToolTip('\n'.join(filter(None, (self.current.get('project_path'),
-            self.current.get('path'), self.current.get('revision'), self.current.get('activity_id')))))
+            self.current.get('path'), self.current.get('revision'), self.current.get('test_id'),
+            self.current.get('activity_id')))))
         self.request.emit('image', self.current['id'])
 
     def loaded(self, ident, image):
@@ -239,6 +280,16 @@ class Gallery(QWidget):
             self.save.setEnabled(not image.isNull())
         if self.pinned.get('id') == ident:
             self.left.load(QPixmap.fromImage(image))
+
+    def _sync_overlay(self):
+        on = self.overlay.isChecked()
+        self.overlay.setVisible(bool(self.current.get('test_id') or self.pinned.get('test_id')))
+        self.overlay.setEnabled(bool(self.current.get('trace') or self.pinned.get('trace')))
+        for frame, row in ((self.left, self.pinned), (self.right, self.current)):
+            selected = row.get('trace') if on else None
+            if frame.trace is not selected:
+                frame.trace = selected
+                frame.update()
 
     def _picked(self, pos):
         if pos >= 0:
@@ -284,6 +335,7 @@ class Gallery(QWidget):
         self.left.load(QPixmap())
         self.pinned = {}
         self.compare.setChecked(False)
+        self._sync_overlay()
 
     def _compare(self, enabled):
         self.browsing.emit()
@@ -294,6 +346,8 @@ class Gallery(QWidget):
             return
         pos = self.strip.currentRow()
         self.pinned = self.filtered[max(0, pos-1)]
+        self.left.load(QPixmap())
+        self._sync_overlay()
         self.before.setText(self._caption(self.pinned))
         self.before_box.show()
         self.request.emit('image', self.pinned['id'])

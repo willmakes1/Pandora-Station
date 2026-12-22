@@ -27,12 +27,13 @@ def validate_write_draft(params):
 
 def skill_output_record(activity):
     """Pure projection of host-recorded output; never evaluate or rerun code."""
+    from .skill_sandbox import valid_output_text
     if not isinstance(activity,dict) or activity.get('status')!='completed': return None
     plan=activity.get('plan') or {}; result=activity.get('result') or {}
     if not isinstance(plan,dict) or not isinstance(result,dict) or plan.get('action')!='run_skill': return None
     identifier=activity.get('id'); params=plan.get('parameters') or {}; text=result.get('code_text')
     if (not isinstance(identifier,str) or not ID.fullmatch(identifier) or not isinstance(params,dict)
-            or not isinstance(text,str) or not text.strip() or len(text)>128 * 1024 * 1024
+            or not valid_output_text(text) or not text.strip()
             or result.get('resolved_steps')!=[] or result.get('results')!=[]
             or type(result.get('next_step')) is not int or result['next_step']!=0
             or type(result.get('revision')) is not int

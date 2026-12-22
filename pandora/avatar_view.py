@@ -396,7 +396,7 @@ class AvatarWidget(QWidget):
             (size_label, self.desktop_size, self.desktop_size_value),
             (self.desktop_position,), (self.desktop_lift,),
             (walking[0], walking[2]), (walking[1], pop, reload_button),
-            (restore, source, assets),
+            (restore,), (source, assets),
         )
         self._arrange_controls(compact=False)
         self.stage_placeholder = QLabel("")

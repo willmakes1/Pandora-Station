@@ -1,18 +1,18 @@
 # Installation
 
-Choose a **Pandora Station v2.0.0** package. Model downloads are separate. If you're upgrading, [back up your profile](Agent-Profiles.md) and close the existing installation first.
+Choose a **Pandora Station v2.0.1** package. Model downloads are separate. If you're upgrading, [back up your profile](Agent-Profiles.md) and close the existing installation first.
 
 | Platform | Package and setup |
 | --- | --- |
-| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.0/Pandora-Station-Windows-v2.0.0.zip); follow the steps below. |
-| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.0/Pandora-Station-macOS-v2.0.0.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
+| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-Windows-v2.0.1.zip); follow the steps below. |
+| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-macOS-v2.0.1.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
 | Linux / app running inside WSL | Manual source configuration with a separately installed local model server. The hardware planner detects Linux/WSL; no complete Linux desktop installer is supplied. |
 
-Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.0/Pandora-Station-Source-v2.0.0.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. [Release files and SHA-256 checksums](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.0).
+Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-Source-v2.0.1.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. [Release files and SHA-256 checksums](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.1).
 
 ## Install the Windows package
 
-1. Download the **Windows installer ZIP** from [v2.0.0 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.0). GitHub's automatic source ZIP is a different package.
+1. Download the **Windows installer ZIP** from [v2.0.1 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.1). GitHub's automatic source ZIP is a different package.
 2. Extract the entire ZIP into a normal local folder.
 3. Run **Pandora.cmd** and choose **Install Pandora Station and its workspace**. Review and accept the software terms and proposed downloads.
 4. If prompted to enable WSL, use **Enable WSL** in the launcher. Windows may request administrator approval and a reboot. Afterwards, choose **Repair an installation**.
@@ -101,7 +101,9 @@ The projector is optional for a text-only model and must match the model for nat
 
 ## Repair and troubleshooting
 
-Close this installation before choosing **Repair an installation** from its installer packet. Repair preserves existing data and recorded workspace capacity. Keep the error message so you can identify which component needs attention.
+On Windows, select the agent that owns the original workspace before closing Pandora Station. Open the newly extracted installer and choose **Repair an installation**. Once repair finishes, you can switch back to your other agent. Each workspace stays with its owner and keeps its recorded capacity.
+
+If you previously ran from source, use a separate empty installation directory for the Windows installer. A folder containing only profile data does not count as an installed copy.
 
 | Symptom | Next step |
 | --- | --- |

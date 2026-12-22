@@ -31,13 +31,14 @@ def eligible_planning_context(memory, context):
     execution = brief.get('code_execution') or {}
     review = brief.get('decision_review') or {}
     pending = context.get('decision_context') or {}
-    if execution or review or pending.get('prior_inspections'):
+    projected_facts = brief.get('previous_plan') or (brief.get('checklist') or {}).get('observed')
+    if execution or review or pending.get('prior_inspections') or projected_facts:
         from .inspection_continuity import drop_purposes
         from .work_eligibility import assert_goal_eligible
         try:
             complete = (eligibility_context(memory, limit=None)
                 if current.get('restricted_count', 0) > len(current.get('restricted_work', ())) else current)
-            task = (execution or review).get('task_id') or pending.get('work_item_id')
+            task = (execution or review or brief).get('task_id') or pending.get('work_item_id')
             assert_goal_eligible({'work_item_id': task}, complete)
             read_brief = getattr(memory, 'work_brief', None)
             saved_brief = None
@@ -45,24 +46,22 @@ def eligible_planning_context(memory, context):
                 saved_brief = read_brief(ident=task)
                 if not saved_brief or saved_brief.get('status') != 'in_progress':
                     raise ValueError('Saved execution context is no longer active work.')
-            if pending.get('prior_inspections') and (
-                    not saved_brief or pending.get('work_item_id') != task or brief.get('task_id') != task
-                    or saved_brief.get('revision') != pending.get('task_revision')
-                    or context.get('user_updates') or context.get('accepted_project_handoff')
-                    or (context.get('question_state') or {}).get('parked_agenda_id')):
-                context = drop_purposes(context)
             reset = current.get('reset_at')
-            if review:
+            if projected_facts or review or pending.get('prior_inspections'):
                 from .work_eligibility import _before
-                if (not saved_brief or review.get('task_id') != task or brief.get('task_id') != task
-                        or review.get('revision') != saved_brief.get('revision')
+                revision = (saved_brief or {}).get('revision')
+                if (not saved_brief or brief.get('task_id') != task
                         or context.get('user_updates') or context.get('accepted_project_handoff')
                         or (context.get('question_state') or {}).get('parked_agenda_id')
-                        or _before(review.get('observed_at', ''), reset)
-                        or context.get('work_eligibility', current) != current
-                        or context.get('working_agenda_id') and context.get('working_agenda_id') != memory.current_agenda().get('id')):
-                    brief = {key: value for key, value in brief.items() if key != 'decision_review'}
-                    context = dict(context, project_brief=brief)
+                        or context.get('work_eligibility', {} if reset else current) != current
+                        or context.get('working_agenda_id') and context['working_agenda_id'] != memory.current_agenda().get('id')
+                        or projected_facts and brief.get('revision') != revision
+                        or pending.get('prior_inspections') and (
+                            pending.get('work_item_id') != task or pending.get('task_revision') != revision)
+                        or review and (review.get('task_id') != task or review.get('revision') != revision
+                                       or _before(review.get('observed_at', ''), reset))):
+                    context = drop_purposes(context)
+                    brief = context.get('project_brief') or {}
             if reset:
                 from .work_eligibility import _before
                 observations = list(execution.get('projects', ()))
@@ -71,8 +70,9 @@ def eligible_planning_context(memory, context):
                 if any(_before(row.get('observed_at', ''), reset) for row in observations):
                     raise ValueError('Saved execution context predates the user reset.')
         except ValueError:
-            brief = {key: value for key, value in brief.items() if key not in ('code_execution', 'decision_review')}
-            context = dict(drop_purposes(context), project_brief=brief)
+            context = drop_purposes(context)
+            brief = {k: v for k, v in (context.get('project_brief') or {}).items() if k != 'code_execution'}
+            context = dict(context, project_brief=brief)
     if not current.get('reset_at') and not current.get('restricted_work'):
         return context
     state = context.get('goal_reconsideration') or {}
@@ -388,6 +388,12 @@ def context_reductions(context):
         summary = {'activity_id': identifier, 'truncated': True, 'source_omitted': True,
                    'source_complete': False, 'visible_complete': False,
                    'read_evidence': {'action': 'read_self', 'parameters': {'section': 'activities', 'id': identifier}}}
+        saved = inspected.get('read_saved')
+        if isinstance(saved, dict) and saved.get('action') == 'read_self':
+            params = saved.get('parameters') or {}
+            if (isinstance(params, dict) and params.get('section') == 'activities'
+                    and params.get('id') == identifier and params.get('pointer')):
+                summary['read_evidence'] = saved
         if _size(summary) < _size(inspected):
             reduced = dict(reduced, inspection_result=summary)
             yield reduced
@@ -488,7 +494,9 @@ def _agenda_receipt(activity):
         if exported['status'] in {'draft_exported', 'draft_export_reused'}:
             return {'action': action, 'activity_id': identifier, **exported}
     if action == 'read_self':
+        from .self_inspection import planner_source_page
         from .tool_outcomes import inspection_outcome, prompt_inspection_evidence
+        result = planner_source_page(plan, result)
         observed = inspection_outcome(plan, result)
         if observed:
             # Keep the validated selection and continuation, without retaining
@@ -785,6 +793,14 @@ def latest_inspection_evidence(activity, outcome=None, *, max_chars=6000, histor
     if _size(evidence) <= max_chars:
         return evidence
     if inspection is not None:
+        # An assembly can outgrow a smaller prompt. Prefer its actual latest
+        # page to a prefix of a different offset or an empty retry.
+        if result is not activity.get('result'):
+            return latest_inspection_evidence(activity, outcome, max_chars=max_chars)
+        from .self_inspection import fit_inspection_page
+        page = fit_inspection_page(call, result, max_chars, include_inspection=True)
+        if page is not None:
+            return dict(deepcopy(page), inspection=inspection_outcome(call, page))
         # The summarized counts still describe the actual snapshot, but the
         # source itself is absent from this reduced context.
         inspection = inspection_outcome(call, result, visible_complete=False)

@@ -33,7 +33,7 @@ if (!(Test-Path -LiteralPath $wsl)) { throw 'Install WSL2 first: open Administra
 if ($LASTEXITCODE -ne 0) { throw 'WSL2 is not ready. Run wsl --install --no-distribution from Administrator PowerShell, reboot, then rerun Install.' }
 $python = Join-Path $root '.venv/Scripts/python.exe'
 if (!(Test-Path -LiteralPath $python)) { throw 'Install the Pandora Python environment before the workspace.' }
-$pathsJson = & $python (Join-Path $PSScriptRoot 'profile_paths.py') --app-root $root
+$pathsJson = & $python -B (Join-Path $PSScriptRoot 'profile_paths.py') --app-root $root
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the selected agent profile. No workspace was changed.' }
 $profilePaths = ($pathsJson | Out-String | ConvertFrom-Json)
 Write-SetupProgress 'Checking the selected agent and workspace ownership.'
@@ -47,7 +47,7 @@ $configPath = Join-Path $configDir 'config.json'
 $receipt = $null
 $previousConfig = $null
 if (Test-Path -LiteralPath $receiptPath) {
-    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    $receipt = Get-Content -LiteralPath $receiptPath -Encoding UTF8 -Raw | ConvertFrom-Json
     if (!$Resume) { throw 'A workspace installation already exists. Use Repair / Resume to continue it; no existing VM was changed.' }
     if ($receipt.install_root -ne $root) { throw 'Workspace receipt belongs to another installation.' }
     if ($receipt.PSObject.Properties.Name -contains 'profile_id') {
@@ -64,7 +64,7 @@ if (Test-Path -LiteralPath $receiptPath) {
     $WorkDiskGiB = $storedDiskGiB
     $DistroName = $receipt.distro
     if (Test-Path -LiteralPath $configPath) {
-        $previousConfig = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+        $previousConfig = Get-Content -LiteralPath $configPath -Encoding UTF8 -Raw | ConvertFrom-Json
         if ($previousConfig.backend -ne 'wsl2' -or $previousConfig.location -ne 'this_pc' -or $previousConfig.distro -ne $DistroName) {
             throw 'Existing workspace configuration does not match the installation receipt. Repair did not replace it.'
         }
@@ -80,6 +80,9 @@ if (Test-Path -LiteralPath $receiptPath) {
 # Assignment from a repair receipt does not rerun parameter validation. Keep
 # the name a single unquoted token for WSL's native command-line parser.
 if ($DistroName -notmatch '^[A-Za-z][A-Za-z0-9_-]{0,63}$') { throw 'Workspace receipt has an invalid distro name.' }
+$ownerArgs = @((Join-Path $PSScriptRoot 'profile_paths.py'), '--app-root', $root, '--profile-id', $profilePaths.profile_id, '--verify-wsl-owner', $DistroName)
+& $python -B @ownerArgs
+if ($LASTEXITCODE -ne 0) { throw 'Workspace ownership could not be confirmed. No VM was modified.' }
 $existing = @(& $wsl --list --quiet) | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ }
 if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate WSL distributions.' }
 if (($existing -contains $DistroName) -and !$receipt) { throw "Distro $DistroName already exists and is not owned by this installation." }
@@ -145,7 +148,7 @@ if (!(Test-Path -LiteralPath $python)) { throw 'Install the Pandora Python envir
 $bundle = Join-Path $receiptDir 'workspace-input.tar.gz'
 $bundleArgs = @((Join-Path $PSScriptRoot 'workspace/build_bundle.py'), '--app', $root, '--installer', $PSScriptRoot, '--output', $bundle)
 if ($PayloadRoot) { $bundleArgs += @('--payloads', $PayloadRoot) }
-& $python @bundleArgs
+& $python -B @bundleArgs
 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the clean workspace source bundle.' }
 $psi = [Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $wsl
@@ -213,4 +216,6 @@ $config['remote_argv'] = @($wsl,'-d',$DistroName,'-u','root','--exec','/bin/sh',
 [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
 $receipt.state='verified'
 [IO.File]::WriteAllText($receiptPath, ($receipt | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+& $python -B @ownerArgs --record-ready $receipt.instance_id
+if ($LASTEXITCODE -ne 0) { throw 'Workspace verification passed, but profile registration failed. Choose Repair to retry.' }
 Write-SetupProgress "Local workspace ready ($WorkDiskGiB GiB artifact disk). No AI model was downloaded."

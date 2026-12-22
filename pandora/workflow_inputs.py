@@ -38,6 +38,9 @@ def _same(left, right):
 
 
 def _default(rule, parameters, field, encoding):
+    if field == 'visual_request' and parameters.get('operation') == 'project':
+        # A typed visual request replaces the preview node's full payload.
+        field, encoding = 'payload', 'json'
     value = parameters.get(field, rule.get('default', _MISSING))
     if value is _MISSING:
         return value

@@ -38,11 +38,12 @@ def _display_status():
     with CONTROL:
         state = dict(DISPLAY)
         owner = INPUT_OWNER
+        epoch = INPUT_EPOCH
     if DISPLAY_TOOLS and state['stage'] in ('window', 'ready'):
         state['ready'] = DISPLAY_TOOLS.display_window_ready()
         state['stage'] = 'ready' if state['ready'] else 'window'
         state['transport'] = all(p.poll() is None for p in PREVIEW_CHILDREN)
-    return {'display': state, 'input_owner': owner}
+    return {'display': state, 'input_owner': owner, 'input_epoch': epoch}
 
 
 def _display_command(command):
@@ -57,16 +58,20 @@ def _display_command(command):
             INPUT_EPOCH += 1
         return _display_status()
     actions = command.get('actions', [])
+    sample = command.get('command') == 'sample'
     with CONTROL:
         if DISPLAY.get('retiring'):
             raise ValueError('A newer native window has replaced this run.')
-        if actions and INPUT_OWNER != 'agent':
+        if (actions or sample) and INPUT_OWNER != 'agent':
             raise ValueError('User has control. Observe only until control is returned.')
+        if sample and command.get('epoch') != INPUT_EPOCH:
+            raise ValueError('Input ownership changed. Start a new test explicitly.')
         epoch = INPUT_EPOCH
     state = _display_status()
     if not state['display']['ready']:
         raise ValueError('Application window is not visible yet. Check status and logs before testing.')
-    return DISPLAY_TOOLS.display_request({'actions': actions}, cancelled=lambda: epoch != INPUT_EPOCH)
+    options = {'raw': True} if sample else {}
+    return DISPLAY_TOOLS.display_request({'actions': actions}, cancelled=lambda: epoch != INPUT_EPOCH, **options)
 
 
 def restrict_syscalls():
@@ -190,7 +195,7 @@ def _control_client(connection):
                     if allowed:
                         DISPLAY['retiring'] = True
                 response = {'accepted': allowed}
-            elif command.get('command') == 'display':
+            elif command.get('command') in ('display', 'sample'):
                 if not TESTING.acquire(blocking=False):
                     raise ValueError('A visual test is already running.')
                 try:
@@ -201,7 +206,12 @@ def _control_client(connection):
                 response = _display_command(command)
             else:
                 raise ValueError('Unknown project control command.')
+            pixels = response.pop('pixels', None)
+            if pixels is not None:
+                response['pixel_bytes'] = len(pixels)
             _send_json(connection, response)
+            if pixels is not None:
+                connection.sendall(pixels)
         except Exception as exc:
             _send_json(connection, {'error': str(exc)[:500]})
 

@@ -29,6 +29,42 @@ class UncertainTaskState(RuntimeError):
 
 class WorkRemote(JSONCommandRemote):
     """Long work calls remain cancellable; status/close use bounded control I/O."""
+    def visual_test(self, payload, check):
+        """One call for the full test. EOF interrupts the guest between batches."""
+        if payload.get('op') != 'project_control' or payload['payload']['mode'] not in ('test', 'replay'):
+            raise ValueError('Expected a visual test request.')
+        check()
+        with subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as proc:
+            done = threading.Event()
+            response = []
+            def receive():
+                try:
+                    response.append(proc.stdout.readline(256 * 1024 + 1))
+                finally:
+                    done.set()
+            try:
+                proc.stdin.write(json.dumps(payload).encode() + b'\n')
+                proc.stdin.flush()
+                threading.Thread(target=receive, daemon=True).start()
+                while not done.wait(.25):
+                    check()
+            finally:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        if response and len(response[0]) <= 256 * 1024:
+            try:
+                reply = json.loads(response[0])
+                if not proc.returncode and isinstance(reply, dict) and reply.get('ok') is True:
+                    return reply['result']
+            except (KeyError, ValueError):
+                pass
+        raise UncertainTaskState('Visual test connection ended. Observe the preview before further input.')
+
     def request(self, payload):
         if payload.get('op') not in {'work_respond', 'task_execute'}:
             return super().request(payload)

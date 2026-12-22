@@ -485,6 +485,7 @@ OUTCOME_NOTES = {
     'sequence_preview': 'Compared proposed steps with historical observations. No steps ran. The projection grants no permission and provides no verification.',
     'execution_completed': 'The VM operation completed. Inspect saved outputs and test results against the requested goal before claiming the task is verified. Continue the next authorized step when needed.',
     'execution_failed': 'The VM operation failed. Use saved evidence, correct the cause, rerun, and check saved outputs. Partial files may exist. Report observed evidence accurately.',
+    'review_unavailable': 'The visual report was rejected. No verdict on the work. Use the saved image if further review is needed.',
     'inspection_completed': 'The inspection succeeded. The observed run failed. Use the diagnostic to decide a correction or report a concrete blocker.',
     'execution_running': 'Run in progress. Use same-revision status and output to assess behavior. Starting a run does not verify the result.',
     'prerequisite_required': 'The host blocked execution because this visual project still needs a saved generated concept. No VM operation started. Inspect concept_prerequisite, choose a supplied reference when present and use design_generate; wait for the image worker to save the result before resuming CAD. A text brief, queued request or CAD render does not satisfy this requirement.',

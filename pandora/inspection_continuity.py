@@ -55,7 +55,7 @@ def _read(row):
     if (row.get('status') != 'completed' or (row.get('context') or {}).get('delivered_to_model') is False):
         return
     plan, result = row.get('plan') or {}, row.get('result')
-    if not isinstance(plan, dict) or not isinstance(result, dict):
+    if not isinstance(plan, dict) or not isinstance(result, dict) or result.get('truncated'):
         return
     if plan.get('action') in _MEMORY_READS:
         if result.get('external_read_error') or result.get('ok') is False:
@@ -75,7 +75,7 @@ def _read(row):
     data = receipt.get('result')
     if (not isinstance(payload, dict) or payload.get('mode') not in _READ_MODES[op]
             or not isinstance(data, dict) or data.get('ok') is False
-            or data.get('uncertain') or data.get('replayed')):
+            or data.get('uncertain') or data.get('replayed') or data.get('truncated')):
         return
     return 'vm_' + op + '_' + payload['mode'], payload, data
 
@@ -102,17 +102,14 @@ def observation(row, event, key):
             if not run or run != params.get('run_id'):
                 return
             page = data.get('logs') if mode == 'logs' else {}
-            if mode == 'logs' and (not isinstance(page, dict) or not isinstance(page.get('content'), str)):
+            if mode == 'logs' and (not isinstance(page, dict) or page.get('truncated')
+                                   or not isinstance(page.get('content'), str)):
                 return
-            if state == 'running':
-                # A live poll can interrupt a static reread loop. Compare the
-                # actual returned snapshot, never assume the process is stuck.
-                return scope, key(route, data), route
-            if state not in ('exited', 'failed', 'stopped', 'lost', 'timeout'):
+            if state not in ('running', 'exited', 'failed', 'stopped', 'lost', 'timeout'):
                 return
             # Compare returned pages, not requested limits. A smaller page,
             # a new offset or newly appended output supplies different evidence.
-            return scope, key(route, run, state, source.get('exit_code'), page), route
+            return scope, key(route, data), route
         from .project_contract import project_path
         if project_path(params.get('project_path', '')) != path:
             return
@@ -147,11 +144,14 @@ def prior_purposes(rows, brief, agenda_id, eligibility, *, limit=2, workspace=No
             or (brief.get('checklist') or {}).get('scope_changed') or not limit):
         return []
     recent, findings, seen, versions = [], [], set(), {}
-    scope = pending = run_id = None
+    scope = pending = run = None
+    log_pages = {}
     for row in rows:
         try:
             ctx = row.get('context') or {}
             if (row.get('harness_work_item_id') != task
+                    or (brief.get('project_id') and row.get('project_id')
+                        and brief['project_id'] != row['project_id'])
                     or (row.get('harness_agenda_id') or ctx.get('working_agenda_id')) != agenda_id
                     or ctx.get('working_agenda_id', agenda_id) != agenda_id
                     or not same_objective(ctx, task, brief.get('revision'))):
@@ -178,9 +178,19 @@ def prior_purposes(rows, brief, agenda_id, eligibility, *, limit=2, workspace=No
                     break
                 if versions.setdefault(path.removeprefix('/work/'), digest) != digest:
                     break
-            run_id = run_id or source.get('run_id')
-            if source.get('run_id') and run_id != source['run_id']:
-                break
+            if route in ('vm_project_status', 'vm_project_logs'):
+                # A process can exit or append output without changing the source revision.
+                if not source.get('run_id') or source['run_id'] != params.get('run_id'):
+                    break
+                if run is not None and run != source:
+                    break
+                run = source
+                if route == 'vm_project_logs':
+                    page = result.get('logs') or {}
+                    offset = page.get('offset')
+                    if (page.get('truncated') or not isinstance(page.get('content'), str)
+                            or type(offset) is not int or log_pages.setdefault(offset, page) != page):
+                        break
             # A decision can describe only the earlier read it actually saw.
             # Check both adjacent records before recalling that public note.
             if pending and pending[0] == row.get('id') and LEGACY_STARTUP_NOTICE not in pending[1]:
@@ -215,8 +225,12 @@ def drop_purposes(context):
     """Steering or changed task scope invalidates old plans, not the original records."""
     decision = context.get('decision_context') or {}
     brief = context.get('project_brief') or {}
-    if brief.get('decision_review'):
-        context = dict(context, project_brief={k: v for k, v in brief.items() if k != 'decision_review'})
+    checks = brief.get('checklist') or {}
+    if brief.get('decision_review') or brief.get('previous_plan') or checks.get('observed'):
+        brief = {k: v for k, v in brief.items() if k not in ('decision_review', 'previous_plan')}
+        if checks.get('observed'):
+            brief['checklist'] = {k: v for k, v in checks.items() if k != 'observed'}
+        context = dict(context, project_brief=brief)
     if not decision.get('prior_inspections'):
         return context
     return dict(context, decision_context={k: v for k, v in decision.items()

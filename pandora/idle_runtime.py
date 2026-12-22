@@ -420,6 +420,11 @@ class IdleCoordinator(QObject):
         if action == 'mini_task':
             from .mini_task import task_outcome
             outcome = task_outcome(plan, result)
+            if isinstance(outcome, dict) and outcome.get('status') == 'review_unavailable':
+                return self._show_work_status({'state': 'error',
+                    'summary': 'Visual review report rejected. The result is still unassessed.',
+                    'next_step': 'Check the saved frame in Activity or retry the review.',
+                    'action': 'activity'})
             if isinstance(outcome, dict) and outcome.get('status') == 'execution_failed':
                 failed = True
         if failed:

@@ -62,6 +62,13 @@ class GenerationStream:
             if self._viewers:
                 self._enqueue(identifier, channel, text)
 
+    def team_event(self, identifier, text, *, peer=False):
+        """Host labels are separate from model text. Peer content can never choose its badge."""
+        if isinstance(text, str) and text:
+            with self._lock:
+                if self._viewers:
+                    self._enqueue(identifier, 'peer' if peer else 'team', text[:220])
+
     def _enqueue(self, identifier, channel, text):
         text = text[-self.MAX_CHARACTERS:]
         self._chunks.append((identifier, channel, text))

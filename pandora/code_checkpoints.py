@@ -162,7 +162,7 @@ class CodeCheckpoints:
                 if prior.get('reviewed'):
                     known = prior['status']
                 elif prior.get('review_failed'):
-                    known = 'failed'
+                    known = 'unavailable'
                 if known:
                     state['visual']['same_pixels_prior_review'] = known
             if before and _frame_path(before) and payload['mode'] == 'interact':
@@ -182,7 +182,9 @@ class CodeCheckpoints:
         if activity.get('status') == 'failed' or result.get('ok') is False:
             if not visual['reviewed']:
                 visual.pop('same_pixels_prior_review', None)
-                visual['review_failed'] = True
+                visual.update(review_failed=True,
+                              review_error='report_format' if result.get('review_error') == 'report_format' else 'unavailable',
+                              note='No assessment. This does not indicate a defect in the work.')
             return
         artifact, judgment = result.get('artifact'), result.get('visual_review')
         if not (activity.get('status') == 'completed' and result.get('ok') is True
@@ -210,6 +212,8 @@ class CodeCheckpoints:
             if comparison and (inputs[1].get('role') != 'reference' or _frame_path(inputs[1]) != comparison['path']):
                 return
         visual.pop('review_failed', None)
+        visual.pop('review_error', None)
+        visual.pop('note', None)
         visual.pop('same_pixels_prior_review', None)
         visual.update(status='model_comparison' if comparison else 'model_review', reviewed=True,
                       activity_id=activity['id'], judgment_verified=False)

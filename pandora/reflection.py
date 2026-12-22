@@ -605,6 +605,8 @@ class ReflectionEngine:
                            if outcome and outcome['status'] == 'sequence_preview' else
                            'Inspection received. The observed run failed.'
                            if outcome and outcome['status'] == 'inspection_completed' else
+                           'Visual review unavailable. The report was rejected without a judgment.'
+                           if outcome and outcome['status'] == 'review_unavailable' else
                            'VM run in progress. Awaiting verification.'
                            if outcome and outcome['status'] == 'execution_running' else
                            'VM workspace operation completed; correctness is not yet verified.'

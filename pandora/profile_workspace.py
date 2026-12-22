@@ -28,19 +28,30 @@ def _hash(path):
     return digest.hexdigest()
 
 
-def restore_inventory(folder):
+def restore_inventory(folder, *, required=False):
     """Recheck the imported payload against its immutable archive inventory."""
     from .agent_archive import FORMAT as ARCHIVE_FORMAT, VERSION as ARCHIVE_VERSION, MAX_MANIFEST
     folder = _unlinked(folder); path = _unlinked(folder / 'restore_manifest.json')
-    if not path.is_file(): return [], None
+    if not path.is_file():
+        if required:
+            raise ValueError('Pending sandbox restore manifest is missing. Reimport the original backup.')
+        return [], None
     if path.stat().st_size > MAX_MANIFEST: raise ValueError('Restore manifest is too large.')
     manifest = json.loads(path.read_text('utf8'))
     if manifest.get('format') != ARCHIVE_FORMAT or manifest.get('version') != ARCHIVE_VERSION:
         raise ValueError('Unsupported restore manifest.')
+    if required and (not isinstance(manifest.get('files'), list) or not isinstance(manifest.get('sandbox'), dict)):
+        raise ValueError('Pending sandbox inventory is missing. Reimport the original backup.')
     rows = [{**row, 'path': row['path'].removeprefix('sandbox/')} for row in manifest.get('files', [])
             if isinstance(row, dict) and str(row.get('path', '')).startswith('sandbox/')]
     validated = inventory(rows)
     stage = _unlinked(folder / 'sandbox_restore')
+    if required and not stage.is_dir():
+        raise ValueError('Pending sandbox files are missing. Reimport the original backup.')
+    snapshot = manifest.get('sandbox', {})
+    if (snapshot.get('files', len(rows)) != len(rows)
+            or 'bytes' in snapshot and snapshot['bytes'] != sum(row['bytes'] for row in rows)):
+        raise ValueError('Sandbox inventory does not match the snapshot.')
     for name, row in validated.items():
         target = _unlinked(stage.joinpath(*name.split('/')))
         if (not target.is_file() or target.stat().st_size != row['bytes']
@@ -52,7 +63,7 @@ def restore_inventory(folder):
             for name in dirs + files: _unlinked(Path(base) / name)
             for name in files: actual.add((Path(base) / name).relative_to(stage).as_posix())
     if actual != set(validated): raise ValueError('Imported sandbox contains undeclared files.')
-    session = manifest.get('sandbox', {}).get('task_session_id')
+    session = snapshot.get('task_session_id')
     if session is not None and (not isinstance(session, str) or str(uuid.UUID(session)) != session):
         raise ValueError('Invalid restored workspace session identity.')
     if rows and session is None:
@@ -249,7 +260,7 @@ def prepare_profile_workspace(store, identifier, *, disk_gib=32, approve_softwar
         raise ValueError('This agent already has a sandbox; setup does not replace existing work.')
     data = _unlinked(profile['data_root']); folder = data.parent
     with ProfileLease(data):
-        rows, session = restore_inventory(folder)
+        rows, session = restore_inventory(folder, required=profile.get('sandbox_state') == 'restore_pending')
         needed = sum(r['bytes'] for r in rows)
         if needed + 1024**3 > disk_gib * 1024**3:
             raise ValueError('Choose a larger workspace disk to fit the imported files and working space.')
@@ -265,6 +276,9 @@ def prepare_profile_workspace(store, identifier, *, disk_gib=32, approve_softwar
         _write(config_path, config)
         try:
             verified = _send_restore(config, receipt, folder, rows, progress) if rows else None
+            # Publish the restore receipt before making the workspace available.
+            # A failed receipt write must leave this import retryable.
+            if verified: _write(folder / 'sandbox_restore_receipt.json', verified)
             if session: config['task_session_id'] = session
             config['executor_available'] = True
             _write(config_path, config)
@@ -272,10 +286,9 @@ def prepare_profile_workspace(store, identifier, *, disk_gib=32, approve_softwar
                       'restore_review_required': True, 'sandbox_instance': receipt['instance_id']}
             result.pop('data_root', None); result.pop('legacy', None)
             _write(folder / 'profile.json', result)
-            if verified: _write(folder / 'sandbox_restore_receipt.json', verified)
-            progress('Sandbox ready. Saved tasks remain paused until you choose to resume them.')
-            return store.get(identifier)
         except BaseException:
             config['executor_available'] = False
             _write(config_path, config)
             raise
+        progress('Sandbox ready. Saved tasks remain paused until you choose to resume them.')
+        return store.get(identifier)

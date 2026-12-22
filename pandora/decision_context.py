@@ -114,6 +114,64 @@ def scoped_history(agenda, rows, brief=None):
     return [r for r in rows if related(r)]
 
 
+def _later_observation(brief, bound, saved_at):
+    """Use existing host observations only. A successful request alone proves nothing."""
+    from .project_brief import evidence_observation, fresh_receipt
+    from .work_eligibility import _before
+
+    execution = brief.get('code_execution') or {}
+    sources = set()
+    for project in execution.get('projects', ()):
+        if project.get('source_state') == 'observed' and project.get('source_revision'):
+            sources.add((project.get('source_observation') or {}).get('activity_id'))
+            run = project.get('run') or {}
+            if (run.get('matches_observed_source') and run.get('status_observed')
+                    and not run.get('historical_observation') and run.get('runtime') != 'editor'):
+                sources.add(run.get('activity_id'))
+                sources.add((run.get('frame') or {}).get('activity_id'))
+    for row in bound:
+        stamp = row.get('created_at')
+        if (not row.get('id') or row.get('status') != 'completed'
+                or row.get('harness_work_item_id') != brief['task_id']
+                or not isinstance(stamp, str) or _before(stamp, saved_at)):
+            continue
+        _, receipt = fresh_receipt(row) or ({}, {})
+        if not receipt:
+            if (row.get('plan') or {}).get('action') != 'test_skill':
+                continue
+        else:
+            if row['id'] in sources or receipt.get('workspace_changed') is True:
+                return row['id']
+            if receipt['operation'] not in ('verify_project', 'geometry_check', 'browser_test',
+                                             'document_inspect', 'research'):
+                continue
+        fact = evidence_observation(row, brief['task_id'])
+        if fact['usable'] and fact['status'] in ('checks_passed', 'saved_arithmetic_checked', 'inspected_output'):
+            return row['id']
+
+
+def reconcile_checkpoint(brief, bound):
+    """Present earlier agent plans as history without rewriting the authored record."""
+    if 'brief_saved_at' not in brief and 'brief_author' not in brief:
+        return brief
+    value = dict(brief)
+    author = value.pop('brief_author', None)
+    stamp = value.pop('brief_saved_at', None)
+    plan = value.get('brief') or {}
+    previous = {k: plan[k] for k in ('milestone', 'next_step') if plan.get(k)}
+    if (not previous or not bound or author != 'agent' or not isinstance(stamp, str) or not stamp
+            or value.get('brief_scope_changed') or (value.get('checklist') or {}).get('scope_changed')):
+        return value
+    later = _later_observation(value, bound, stamp)
+    if later:
+        value['brief'] = {k: v for k, v in plan.items() if k not in previous}
+        value['previous_plan'] = dict(previous, newer_observation=later,
+            meaning='Prefer newer evidence on conflicts. Keep unmet requirements.')
+        if 'compare_to' in (value.get('code_execution') or {}):
+            value['code_execution'] = {k: v for k, v in value['code_execution'].items() if k != 'compare_to'}
+    return value
+
+
 def decision_memory(agenda, context, rows, *, working_memory=None):
     """Rebuild observed facts and separately labelled tentative plans from saved activities."""
     brief = context.get('project_brief') or {}
@@ -171,7 +229,8 @@ def decision_memory(agenda, context, rows, *, working_memory=None):
         # Make room for readback by grouping routine receipts. Retain the
         # latest ID per operation and never collapse precondition failures.
         review = brief.get('decision_review') or {}
-        if ((review.get('rechecked') or review.get('unchanged_reads'))
+        if ((review.get('rechecked') or review.get('unchanged_reads') or review.get('unchanged_run_reads')
+             or review.get('covered_files'))
                 and not any(entry.get('precondition') for entry in calls)):
             distinct = {}
             for entry in calls:
@@ -197,8 +256,9 @@ def reduce_recall(context):
         reduced = dict(context, decision_context=dict(decision, prior_inspections=decision['prior_inspections'][:1]))
     brief = context.get('project_brief') or {}
     review = brief.get('decision_review') or {}
-    if review.get('unchanged_reads'):
-        lean = {k: v for k, v in review.items() if k not in ('unchanged_reads', 'guidance')}
+    if review.get('unchanged_reads') or review.get('unchanged_run_reads') or review.get('covered_files'):
+        lean = {k: v for k, v in review.items()
+                if k not in ('unchanged_reads', 'unchanged_run_reads', 'covered_files', 'guidance')}
         reduced = dict(reduced, project_brief=dict(brief, decision_review=lean))
     for key, field in ((None, 'knowledge_claims'), ('historical_recall', 'knowledge_claims'),
                        ('decision_context', 'operations_newest_first')):

@@ -398,6 +398,92 @@ def process(frames, lower, upper, max_step=30):
         previous = points[0] if len(points) == 1 else None
         yield previous
 """),
+    _Recipe('tracks', 'Track objects and forecast motion',
+        'Associate labeled boxes across frames and inspect a separate debugging overlay.',
+        'tracker real time detection trajectory prediction velocity tracking identities object controller motion',
+        'BGR frame stream, HSV limits and maximum distance from a predicted center in pixels.',
+        'Use h.components or supply dicts with box and optional label. Keep the tracker between frames. '
+        'Use dt and ahead in seconds for pixels per second, or leave both in frames.',
+        'Compare forecasts with the next observations. IDs are local estimates. Reset on a cut or resize.',
+        'Missing objects have no row. Ambiguous rows have no ID. Never pass the overlay back as input.',
+        """
+def process(frames, lower, upper, max_step=30):
+    tracker = h.Tracker(max_step=max_step)
+    for frame in frames:
+        observations = h.components(h.color_mask(frame, lower, upper), min_area=8)
+        tracks = tracker.update(observations)
+        yield tracks, h.overlay(frame, tracks)
+"""),
+    _Recipe('region_check', 'Verify a region and map coordinates',
+        'Measure local visual change and translate a point from a scaled crop into the source.',
+        'assertion region of interest roi pixel comparison threshold feedback mapping coordinates viewport scale',
+        'Before and after frames of the same size, a source box [x,y,width,height] and a point in its resized crop.',
+        'Use content bounds for both coordinate systems. Exclude letterbox padding.',
+        'Check the expected region against a stationary baseline. Confirm the intended effect independently.',
+        'Account for animations or cursor movement. An unrelated change can exceed the threshold.',
+        """
+def process(before, after, box, resized_wh, point):
+    changed = h.region_change(before, after, box, threshold=20, min_fraction=0.02)
+    mapped = h.map_point(point, [0, 0, *resized_wh], box)
+    return changed, mapped
+"""),
+    _Recipe('calibration', 'Calibrate a visual detector',
+        'Choose a template score threshold from labeled samples and reject ambiguous hits.',
+        'calibration threshold confidence recognition object detection unique matching controller visual assertion',
+        'Same-scale positive and negative frames, a template and an independent sample to test.',
+        'Compute minimum once. Reuse h.detect on subsequent samples. A matched result includes a box.',
+        'Check misses, duplicates and altered backgrounds on held-out frames before issuing inputs.',
+        'The score measures visual similarity. Overlapping calibration scores need a different signal.',
+        """
+def process(positives, negatives, template, sample):
+    hits = [h.match(frame, template)["score"] for frame in positives]
+    misses = [h.match(frame, template)["score"] for frame in negatives]
+    minimum = h.calibrate(hits, misses)
+    return minimum, h.detect(sample, template, minimum)
+"""),
+    _Recipe('events', 'Keep visual state transitions',
+        'Yield a keyframe when a measured state changes, dropping consecutive repeats.',
+        'event keyframe test checkpoint visual replay trace selector compact evidence transition stream',
+        'Iterable of frames and a callable returning a comparable value such as a string or integer.',
+        'Compare a compact signal on successive frames. Preserve uncertainty as a separate state.',
+        'Try a sequence that returns to the initial state and check that both transitions appear.',
+        'Raw floating-point signals can jitter. Quantize or debounce them before comparison.',
+        """
+def process(frames, measure):
+    previous = object()
+    for index, frame in enumerate(frames):
+        state = measure(frame)
+        if state != previous:
+            yield index, state, frame.copy()
+            previous = state
+"""),
+    _Recipe('live_test', 'Test a live project window',
+        'Run a repeatable visual test on an authorized native preview using a local Python controller.',
+        'opencv interactive testing automation script agent player live feedback controller capture replay session',
+        'One .py file defining step(frame, state). Frame is uint8 BGR. State persists locally with seed, step, '
+        'elapsed and your own keys. Select a meaningful region. Only enable an input when appropriate. '
+        'For browser_test or an approved browser_action controller, use frame.shape. Browser frames fit within '
+        '1280x800. Online coordinates are relative to the selected surface. Use left-pointer actions or focused '
+        'navigation keys. Local previews also support letters and digits.',
+        'Return optional actions (interact format), boxes [[x,y,w,h]], numeric metrics and mark=True for a keyframe. '
+        'To finish, omit actions and return stop="observed", "uncertain" or "failed".',
+        'Check the marked frames against the intended effect. This example detects a visible change only.',
+        'An uncertain input may already have executed. Observe before deciding what to do next.',
+        """
+def step(frame, state):
+    height, width = frame.shape[:2]
+    box = [width//4, height//4, width//2, height//2]
+    sample = h.crop(frame, box)
+    if "baseline" not in state:
+        state["baseline"] = sample
+        command = None  # Optional one-time input, e.g. {"type": "key", "key": "Tab"}
+        return {"boxes": [box], "mark": True, "actions": [command] if command else []}
+    check = h.region_change(state["baseline"], sample, [0, 0, *box[2:]])
+    result = {"boxes": [box], "metrics": {"changed_fraction": check["fraction"]}}
+    if check["changed"]:
+        result.update(stop="observed", mark=True)
+    return result
+"""),
     _Recipe('control_loop', 'Test an interactive app from its own frames',
         'Exercise a local simulation or preview with a small scripted observe, act and verify loop.',
         'pygame automation test testing player interactive control loop visual input feedback callback game run simulation live',
@@ -546,11 +632,18 @@ def cv_guide(identifier):
     if not isinstance(identifier, str) or identifier not in _BY_ID:
         raise ValueError('Unknown OpenCV workflow. Search workflows for OpenCV and use an exact ID.')
     row = _BY_ID[identifier]
+    execution = ('Use a Python script in /work. Call process with your local inputs. '
+                 'Images are uint8 gray, BGR or BGRA. Read with h.read and save previews with h.write '
+                 'under /data. Review actual outputs.')
+    if row.key == 'live_test':
+        execution = ('Save the adapted controller in the same project. Use vm_project_test (project mode test) '
+                     'with run_id, path and expected_sha256 of that file. Optional steps and seed. '
+                     'For a deliberate replay use vm_project_replay with run_id, from_run_id and test_id. '
+                     'For browser surfaces pass controller={path,expected_sha256,steps?,fps?,seed?} with a /work-relative path '
+                     'to vm_browser_test or approved browser_action kind=controller with element_id. Only local tests save replay data.')
     return dict(**_info(identifier), inputs=row.inputs, steps=[row.inputs, row.approach],
                 acceptance_checks=[row.check], common_failures=[row.pitfall],
                 provenance='pandora.authored_workflow', tools=['read_self', 'mini_task'],
-                execution=('Use a Python script in /work. Call process with your local inputs. '
-                           'Images are uint8 gray, BGR or BGRA. Read with h.read and save previews with h.write '
-                           'under /data. Review actual outputs.'),
+                execution=execution,
                 verification='The example defines a function. Run it on the intended inputs and inspect the result.',
                 example_source='import cv2 as cv\nimport numpy as np\nimport harley_cv as h\n\n' + row.source)

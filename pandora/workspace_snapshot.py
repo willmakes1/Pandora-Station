@@ -38,8 +38,10 @@ for proc in pathlib.Path('/proc').iterdir():
  if any(arg.startswith(b'/opt/mini-harley/') and arg.endswith((b'.py',b'.sh')) for arg in args):
   raise RuntimeError('A sandbox operation is still running. Close work before backup.')
 rows=[]
+def unreadable(error):
+ raise error
 for prefix, root in [('data',data),('state',state)]:
- for base, dirs, files in os.walk(root,followlinks=False):
+ for base, dirs, files in os.walk(root,followlinks=False,onerror=unreadable):
   if pathlib.Path(base)==data: dirs[:]=[x for x in dirs if x!='lost+found']
   for name in dirs+files:
    path=pathlib.Path(base)/name

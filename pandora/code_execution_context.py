@@ -406,9 +406,9 @@ def execution_context(history, task_id, *, eligibility=None, project_limit=4, fi
         context['runtime_capabilities'] = capabilities
     if any((item.get('run') or {}).get('native') or any(run.get('native') for run in
            item.get('observed_active_runs', {}).get('runs', ())) for item in rows):
-        context['visual_check'] = ('Check matching live revision and window_ready (status: display.ready). '
-            'vm_project_observe saves frame.path. Predict an effect, interact only with agent input control. '
-            'review_artifact(path, goal, optional before_path). Record finding and frame Activity ID.')
+        context['visual_check'] = ('Match revision and window_ready (display.ready). vm_project_observe saves frame.path. '
+            'Interact only under agent control. Predict then review_artifact(path,goal,before_path optional). '
+            'Keep finding and frame Activity ID. Repeated feedback? Guide code.interactive_testing.')
     # Only retain the IDs supporting delivered facts, rather than every turn
     # used while reconstructing them. Each links to the complete saved receipt.
     identifiers = []
@@ -452,21 +452,74 @@ def reduce_code_recall(context):
     return dict(context, project_brief=dict(brief, code_execution=dict(execution, projects=reduced)))
 
 
+def _observed_progress(context, bound):
+    """Surface recorded facts beside pending criteria without interpreting their prose."""
+    from .code_checkpoints import _frame_path
+    from .project_brief import fresh_receipt
+
+    current = {}
+    for row in bound:
+        if row.get('harness_work_item_id') != context['task_id']:
+            continue
+        params, receipt = fresh_receipt(row) or ({}, {})
+        data = receipt.get('result')
+        if (receipt.get('operation') == 'project' and receipt.get('session_id') == context['session_id']
+                and isinstance(data, dict) and data.get('ok') is True):
+            current[row['id']] = params
+    observed = []
+    for project in context['projects']:
+        if (project.get('source_observation') or {}).get('activity_id') not in current:
+            continue
+        facts = []
+        if any(f.get('exists') and f.get('activity_id') in current for f in project['files']):
+            facts.append('source_files_present')
+        run = project.get('run') or {}
+        if (run.get('matches_observed_source') and run.get('status_observed')
+                and run.get('activity_id') in current and run.get('runtime') != 'editor'
+                and not run.get('historical_observation')):
+            if run['state'] == 'running' and run.get('exit_code') is None:
+                facts.append('running')
+            elif run['state'] == 'exited' and run.get('exit_code') == 0:
+                facts.append('exit_zero')
+            frame = run.get('frame') or {}
+            if (run.get('native') and run.get('build_id') and _frame_path(frame)
+                    and frame.get('activity_id') in current and project.get('checkpoint', {}).get('visual')):
+                facts.append('frame_captured')
+                # A wait alone is not input. The call was already validated
+                # and matched to the execution count in coding_project_observation.
+                if frame.get('executed', 0) > 0:
+                    call = json.loads(current[frame['activity_id']]['payload'])
+                    if ((call['mode'] == 'interact' and any(a['type'] != 'wait' for a in call['actions']))
+                            or (call['mode'] in ('test', 'replay') and frame.get('inputs', 0) > 0)):
+                        facts.append('input_sent')
+        if facts:
+            observed.append({'project': project['project_path'], 'facts': facts})
+    return observed
+
+
 def with_execution_context(memory, brief, *, history=None, agenda_id=''):
     if not brief or brief.get('status') != 'in_progress' or not brief.get('task_id'):
         return brief
     from .work_eligibility import eligibility_context
     if history is None:
         read = getattr(memory, 'list_activities', None)
-        if not callable(read):
-            return brief
-        history = read(limit=64)
-    from .project_decision import project_review
+        history = read(limit=64) if callable(read) else ()
+    if not isinstance(history, (list, tuple)):
+        history = list(history)
+    from .project_decision import bound_history, project_review
+    from .decision_context import reconcile_checkpoint
     eligibility = eligibility_context(memory, limit=None)
     context = execution_context(history, brief['task_id'], eligibility=eligibility)
-    review = project_review(brief, history, eligibility, agenda_id=agenda_id)
+    bound = bound_history(brief, history, eligibility, agenda_id)
+    review = project_review(brief, history, eligibility, agenda_id=agenda_id, bound=bound)
+    value = dict(brief, decision_review=review) if review else brief
     if context:
         if (brief.get('brief') or {}).get('milestone') and not brief.get('brief_scope_changed'):
             context['compare_to'] = 'project_brief.brief.milestone'
-        brief = dict(brief, code_execution=context)
-    return dict(brief, decision_review=review) if review else brief
+        value = dict(value, code_execution=context)
+        checklist = brief.get('checklist') or {}
+        if bound and checklist.get('unresolved') and context['projects']:
+            observed = _observed_progress(context, bound)
+            if observed:
+                value['checklist'] = dict(checklist, observed=observed)
+    return reconcile_checkpoint(value, bound)

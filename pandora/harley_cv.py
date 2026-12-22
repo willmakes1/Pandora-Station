@@ -4,7 +4,7 @@ Use uint8 gray, BGR or straight-alpha BGRA arrays and uint8 masks (0..255).
 Coordinates are (x, y), sizes (width, height), boxes [x, y, width, height].
 Inputs are never edited in place. Measurements and atlas metadata are JSON-ready.
 """
-from math import ceil, isfinite, pi, sqrt
+from math import ceil, hypot, isfinite, pi, sqrt
 from pathlib import Path
 
 import cv2
@@ -32,6 +32,18 @@ def _int(number, label, low=None, high=None):
             or low is not None and number < low or high is not None and number > high):
         raise ValueError(f'Invalid {label} integer.')
     return int(number)
+
+
+def _number(value, label, low=0, high=None):
+    if (isinstance(value, bool) or not isinstance(value, (float, int, np.floating, np.integer))
+            or not isfinite(value) or value < low or high is not None and value > high):
+        raise ValueError(f'Invalid {label}.')
+    return float(value)
+
+
+def _box(box):
+    x, y, w, h = box
+    return [_int(x, 'x', 0), _int(y, 'y', 0), _int(w, 'width', 1), _int(h, 'height', 1)]
 
 
 def _bgra(image):
@@ -160,10 +172,20 @@ def bounds(mask):
 def crop(image, box):
     """Copy a fully contained nonempty region without implicit clipping or wrapping."""
     image = _image(image)
-    x, y, w, h = (_int(v, 'box', 0) for v in box)
-    if not w or not h or x+w > image.shape[1] or y+h > image.shape[0]:
+    x, y, w, h = _box(box)
+    if x+w > image.shape[1] or y+h > image.shape[0]:
         raise ValueError('Crop box must fit inside the source.')
     return image[y:y+h, x:x+w].copy()
+
+
+def map_point(point, source, target):
+    """Map a pixel center between two boxes. Use the content box to exclude padding."""
+    sx, sy, sw, sh = _box(source)
+    tx, ty, tw, th = _box(target)
+    x, y = point
+    x = _number(x, 'source x', sx, sx + sw - 1)
+    y = _number(y, 'source y', sy, sy + sh - 1)
+    return [tx + int((x - sx + .5) * tw / sw), ty + int((y - sy + .5) * th / sh)]
 
 
 def atlas(frames, columns=None, padding=1, pivot=None):
@@ -207,6 +229,107 @@ def components(mask, min_area=1):
     return sorted(rows, key=lambda item: (-item['area'], item['box'][1], item['box'][0]))
 
 
+class Tracker:
+    """Short-lived local IDs from mutual nearest predictions within max_step pixels.
+
+    Use detections with a box and optional center and label. Keep the same camera
+    and scale. Reset by creating a fresh Tracker when the view or run changes.
+    Missing detections are retained briefly for association but never returned.
+    """
+    def __init__(self, max_step=30, ambiguity=1.0, max_missed=1):
+        self.radius = _number(max_step, 'max_step', 1)
+        self.margin = _number(ambiguity, 'ambiguity')
+        self.max_missed = _int(max_missed, 'max_missed', 0)
+        self._tracks = {}
+        self._next = 1
+
+    def update(self, detections, dt=1.0, ahead=1.0):
+        """Return observed rows in input order. dt and forecast horizon ahead share units.
+
+        Velocity is pixels per unit. New IDs lack velocity and prediction.
+        Ambiguous associations have no ID. No frames are stored.
+        """
+        dt, ahead = _number(dt, 'dt'), _number(ahead, 'ahead')
+        if not dt:
+            raise ValueError('Use positive time between frames.')
+        active, grid = {}, {}
+        for ident, (label, x, y, vx, vy, lag, misses) in self._tracks.items():
+            elapsed = lag + dt
+            px, py = x + vx * elapsed, y + vy * elapsed
+            grid.setdefault((label, px // self.radius, py // self.radius), []).append((ident, px, py))
+            if misses < self.max_missed:
+                active[ident] = (label, x, y, vx, vy, elapsed, misses + 1)
+
+        def consider(table, key, candidate, distance):
+            # Retain only the closest candidate and its separation from alternatives.
+            best, _, second = table.get(key, (float('inf'), None, float('inf')))
+            if distance < best:
+                table[key] = (distance, candidate, best)
+            elif distance < second:
+                table[key] = (best, table[key][1], distance)
+
+        def unique(match):
+            best, result, second = match
+            return result if second - best > self.margin else None
+
+        nearest, reverse, rows = {}, {}, []
+        for i, item in enumerate(detections):
+            left, top, w, h = box = _box(item['box'])
+            label = item.get('label', '')
+            if not isinstance(label, str):
+                raise ValueError('Use text labels for detections.')
+            x, y = item.get('center', (left + (w-1)/2, top + (h-1)/2))
+            x = _number(x, 'center x', left, left + w - 1)
+            y = _number(y, 'center y', top, top + h - 1)
+            rows.append(dict(label=label, box=box, center=[x, y], id=None,
+                             velocity=None, predicted=None, ambiguous=False))
+            col, line = x // self.radius, y // self.radius
+            for ix in (col-1, col, col+1):
+                for iy in (line-1, line, line+1):
+                    for ident, px, py in grid.get((label, ix, iy), ()):
+                        distance = hypot(x - px, y - py)
+                        if distance <= self.radius:
+                            consider(nearest, i, ident, distance)
+                            consider(reverse, ident, i, distance)
+
+        for i, row in enumerate(rows):
+            x, y = row['center']
+            if i in nearest:
+                ident = unique(nearest[i])
+                if ident is None or unique(reverse[ident]) != i:
+                    row['ambiguous'] = True
+                    continue
+                _, ox, oy, _, _, lag, _ = self._tracks[ident]
+                vx, vy = (x - ox) / (lag + dt), (y - oy) / (lag + dt)
+                row.update(velocity=[vx, vy], predicted=[x + vx*ahead, y + vy*ahead])
+            else:
+                ident, vx, vy = self._next, 0.0, 0.0
+                self._next += 1
+            row['id'] = ident
+            active[ident] = (row['label'], x, y, vx, vy, 0.0, 0)
+        self._tracks = active
+        return rows
+
+
+def overlay(image, detections):
+    """Draw boxes, optional IDs and velocity forecasts on a separate BGR debug view."""
+    frame = _image(image)
+    view = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR) if frame.ndim == 2 else frame[:, :, :3].copy()
+    for row in detections:
+        if row.get('box') is None:
+            continue
+        x, y, w, h = _box(row['box'])
+        uncertain = row.get('ambiguous')
+        color = (30, 165, 255) if uncertain else (140, 230, 70)
+        cv2.rectangle(view, (x, y), (x+w-1, y+h-1), color)
+        text = '?' if uncertain else str(row['id']) if row.get('id') is not None else ''
+        if text:
+            cv2.putText(view, text, (x, max(12, y-2)), cv2.FONT_HERSHEY_SIMPLEX, .4, color, 1, cv2.LINE_AA)
+        if row.get('predicted') is not None:
+            cv2.arrowedLine(view, tuple(map(round, row['center'])), tuple(map(round, row['predicted'])), color)
+    return view
+
+
 def shapes(mask, min_area=1):
     """External contour geometry. Polygon area differs from filled pixel count."""
     threshold = _int(min_area, 'min_area', 0)
@@ -221,8 +344,7 @@ def shapes(mask, min_area=1):
     return sorted(result, key=lambda item: -item['area'])
 
 
-def match(image, template):
-    """Best same-scale patch. Score is 1 minus normalized RMSE, not a probability."""
+def _template_matches(image, template, compare):
     image, template = _image(image), _image(template)
     h, w = template.shape[:2]
     if h > image.shape[0] or w > image.shape[1]:
@@ -234,9 +356,46 @@ def match(image, template):
         raise ValueError('Template is fully transparent.')
     reference, target = _bgra(image)[:, :, :3], fg[:, :, :3]
     scores = cv2.matchTemplate(reference, target, cv2.TM_SQDIFF, mask=mask)
+    def score(x, y):
+        error = cv2.norm(reference[y:y+h, x:x+w], target, cv2.NORM_L2, mask)
+        return max(0.0, 1 - error / (255*sqrt(3*count)))
     x, y = cv2.minMaxLoc(scores)[2]
-    error = cv2.norm(reference[y:y+h, x:x+w], target, cv2.NORM_L2, mask)
-    return dict(box=[x, y, w, h], score=max(0.0, 1 - error / (255*sqrt(3*count))))
+    best = dict(box=[x, y, w, h], score=score(x, y))
+    if compare:
+        # Neighboring shifts of this same patch should not count as a second object.
+        scores[max(0,y-h+1):y+h, max(0,x-w+1):x+w] = np.inf
+        minimum, _, pos, _ = cv2.minMaxLoc(scores)
+        best['second_score'] = score(*pos) if isfinite(minimum) else None
+    return best
+
+
+def match(image, template):
+    """Best same-scale patch. Score is 1 minus normalized RMSE, not a probability."""
+    return _template_matches(image, template, False)
+
+
+def calibrate(positives, negatives):
+    """Choose a match threshold between labeled scores. Refuse overlapping samples."""
+    hit = min(_number(v, 'positive score', high=1) for v in positives)
+    miss = max(_number(v, 'negative score', high=1) for v in negatives)
+    if hit <= miss:
+        raise ValueError('Scores overlap. Use a more distinctive template or narrower search region.')
+    return (hit + miss) / 2
+
+
+def detect(image, template, minimum, margin=.05):
+    """Same metric as match. Return a usable box only for a distinct match."""
+    minimum = _number(minimum, 'minimum', high=1)
+    margin = _number(margin, 'margin', high=1)
+    result = _template_matches(image, template, True)
+    best, other = result['score'], result['second_score']
+    if best < minimum:
+        result.update(status='absent', box=None)
+    elif other is not None and (other >= minimum or best - other < margin):
+        result.update(status='ambiguous', box=None)
+    else:
+        result.update(status='matched')
+    return result
 
 
 def _warp(image, matrix, size):
@@ -271,8 +430,7 @@ def align(reference, image):
     return _warp(image, matrix, (w, h)), dict(shift=[x, y], response=response)
 
 
-def changes(before, after, threshold=20, min_area=1):
-    """Compare visible color and opacity. Return a filtered change mask and regions."""
+def _changed_pixels(before, after, threshold):
     before, after = _pair(before, after)
     threshold = _int(threshold, 'threshold', 0, 255)
     if before.shape == after.shape and (before.ndim == 2 or before.shape[2] == 3):
@@ -281,8 +439,23 @@ def changes(before, after, threshold=20, min_area=1):
         diff = cv2.absdiff(_premultiply(before), _premultiply(after))
     if diff.ndim == 3:
         diff = np.max(diff, axis=2)
-    mask = clean_mask((diff > threshold).astype(np.uint8), 0, min_area)
+    return (diff > threshold).astype(np.uint8)
+
+
+def changes(before, after, threshold=20, min_area=1):
+    """Compare visible color and opacity. Return a filtered change mask and regions."""
+    mask = clean_mask(_changed_pixels(before, after, threshold), 0, min_area)
     return mask, components(mask)
+
+
+def region_change(before, after, box, threshold=20, min_fraction=.01):
+    """Check a region without segmenting the entire frame. A pixel change alone has no semantic meaning."""
+    _pair(before, after)
+    minimum = _number(min_fraction, 'minimum fraction', high=1)
+    mask = _changed_pixels(crop(before, box), crop(after, box), threshold)
+    pixels = cv2.countNonZero(mask)
+    fraction = pixels / mask.size
+    return dict(changed=pixels > 0 and fraction >= minimum, pixels=pixels, fraction=fraction)
 
 
 def scan(image):

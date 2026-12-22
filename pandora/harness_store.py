@@ -358,7 +358,8 @@ class HarnessStoreMixin:
                 if key in row and not isinstance(row[key], str):
                     raise ValueError(f'{key} must be text.')
             from .project_brief import validate_fields, require_checks
-            validate_fields(row, fields, old, source=source, lookup=lambda aid: _load(conn, 'Activity', aid))
+            validate_fields(row, fields, old, source=source, lookup=lambda aid: _load(conn, 'Activity', aid),
+                            restoring=restored_from is not None)
             from .work_eligibility import assert_work_eligible, hold_work, release_work
             if source == 'agent':
                 # Metadata edits are permitted, but cannot release an owner hold.
@@ -466,6 +467,27 @@ class HarnessStoreMixin:
             _revision(conn, 'WorkItem', row)
             return {'task_id': ident, 'revision': row['revision'], 'plan': describe(row)}
 
+    def _plan_stamp(self, conn, row):
+        """Cache derived metadata only, under the store lock. Revisions are immutable."""
+        from .project_brief import plan_stamp
+        cache = self.__dict__.setdefault('_plan_stamps', {})
+
+        def revision(number):
+            ident = f"WorkItem:{row['id']}:{number}"
+            try:
+                item = _load(conn, 'HarnessRevision', ident)
+            except json.JSONDecodeError:
+                return None
+            if (isinstance(item, dict) and item.get('id') == ident and item.get('owner_id') == row['id']
+                    and item.get('kind') == 'WorkItem' and type(item.get('revision')) is int and item['revision'] == number):
+                return item
+
+        stamp = plan_stamp(row, revision, cached=cache.get(row['id']))
+        if row['id'] not in cache and len(cache) >= 64:
+            cache.pop(next(iter(cache)))
+        cache[row['id']] = row['revision'], row.get('updated_at'), stamp
+        return stamp
+
     def work_brief(self, ident='', *, agenda_id='', compact=False):
         """Read the canonical task brief/checklist without creating work or files."""
         from .memory import _rows
@@ -483,7 +505,10 @@ class HarnessStoreMixin:
                             and item.get('status') == 'in_progress'), None)
             if not row or compact and not (row.get('brief') or row.get('checks') or row.get('output_plan')):
                 return {}
-            return projection(row, lambda aid: _load(conn, 'Activity', aid), compact=compact)
+            value = projection(row, lambda aid: _load(conn, 'Activity', aid), compact=compact)
+            if 'brief_author' in value and not value['brief_scope_changed']:
+                value['brief_author'], value['brief_saved_at'] = self._plan_stamp(conn, row)
+            return value
 
     def _detach_held_agenda(self, conn, row):
         """An owner-held card stops being the active agenda, retaining its lineage."""

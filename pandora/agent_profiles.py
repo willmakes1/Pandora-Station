@@ -186,6 +186,8 @@ class ProfileStore:
 
     def select_next(self, identifier):
         profile = self.get(identifier)
+        if profile.get('sandbox_state') in {'restore_pending', 'setup_incomplete'}:
+            raise ValueError('Finish sandbox setup before selecting this profile.')
         _write(self.selection_path, {'version': VERSION, 'profile_id': identifier})
         return profile
 

@@ -295,7 +295,8 @@ def execute_harness(memory, request, *, dispatch=None, cancel=None, invocation_i
     request = validate_request(request)
     mode = request['mode']
     if mode == 'brief':
-        return memory.work_brief(request['id'], compact=request.get('compact', False))
+        brief = memory.work_brief(request['id'], compact=request.get('compact', False))
+        return {k: v for k, v in brief.items() if k not in {'brief_author', 'brief_saved_at'}}
     if mode == 'discover':
         from .output_capabilities import find_capabilities
         return {'options': find_capabilities(request['output'], memory=memory),

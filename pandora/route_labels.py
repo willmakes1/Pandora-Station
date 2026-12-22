@@ -35,7 +35,9 @@ def label_instruction(instruction, actions, *, style='symbol'):
     from .conversation_router import PURPOSES
     label_catalog(actions,style=style)
     if style=='install':return re.sub(r'\badopt_skill\b','install_proposal',instruction)
-    instruction = instruction.replace('Output only its exact name.', 'Output only its single-character label.')
+    for directive in ('Output only its exact name.', 'Return exactly one enabled action name.',
+                      'Return only its exact name.'):
+        instruction = instruction.replace(directive, 'Output only its single-character label.')
     for name, label in label_catalog(actions).items():
         instruction = instruction.replace(name + ': ' + PURPOSES[name], label + ' = ' + name + ': ' + PURPOSES[name])
     return instruction + '\nReturn only the one label from this table for your chosen action. No action name or explanation.'
