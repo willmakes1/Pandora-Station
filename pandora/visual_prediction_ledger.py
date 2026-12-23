@@ -13,6 +13,7 @@ class VisualPredictionLedgerMixin:
         self._prediction_adverse_reviews = {}
         self._prediction_adverse_by_start = {}
         self._prediction_review_beliefs = {}
+        self._last_conflicted_revision = {}
         self._unreviewed_predictions_by_start = {}
 
     def _has_executed_prediction(self, decision_id):
@@ -166,8 +167,11 @@ class VisualPredictionLedgerMixin:
         self._prediction_adverse_by_start.setdefault(target['start_id'], set()).add(target_id)
         # A host pixel comparison can flag premises without authoring a review.
         review_id = self._prediction_adverse_reviews.get(target_id)
-        for key in target['prediction']['dependency_revisions']:
+        for key, revision in target['prediction']['dependency_revisions'].items():
             self._prediction_review_beliefs.setdefault(key, {})[target_id] = review_id
+            # A late assessment of an older decision cannot supersede a
+            # conflict on a newer revision. Keep all receipts for recall.
+            self._last_conflicted_revision[key] = max(revision, self._last_conflicted_revision.get(key, 0))
 
     def finish_prediction(self, decision_id, execution):
         """Bind the host's accepted prefix receipt; never interpret an outcome."""
@@ -215,12 +219,14 @@ class VisualPredictionLedgerMixin:
         return deepcopy(receipt)
 
     def _prediction_dependency_reasons(self, belief_id):
+        belief = self._rows['beliefs'][belief_id]
+        if self._last_conflicted_revision.get(belief_id, 0) < belief['revision']:
+            return []
         reasons = []
         for target_id, review_id in self._prediction_review_beliefs.get(belief_id, {}).items():
             target = self._rows['decisions'][target_id]
             prediction = target['prediction']
             recorded = prediction['dependency_revisions'][belief_id]
-            belief = self._rows['beliefs'][belief_id]
             if belief['revision'] != recorded:
                 continue
             reason = {'prediction_id': prediction['id'], 'decision_id': target_id,

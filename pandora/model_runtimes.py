@@ -1,7 +1,8 @@
 """Model-specific runtime choices; no discovery, downloads or inference."""
 import sys
 
-QWEN4_MODEL_ID = 'qwen4-35b-a3b-q4'
+from .cache import QWEN4_MODEL_ID, QWEN4_MODEL_IDS
+
 QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
 
 
@@ -12,16 +13,18 @@ def runtime_choices(model):
     if sys.platform == 'darwin':
         if model in {'qwen38-27b-ai3', 'gemma4-e2b-huihui-qat'}:
             return ()  # Their packaged custom runtimes are Windows-specific.
-        return ((('llama_cpp_qwen4' if model == QWEN4_MODEL_ID else 'auto'),
+        return ((('llama_cpp_qwen4' if model in QWEN4_MODEL_IDS else 'auto'),
                  'llama.cpp · native Metal / CPU'),)
     if model == 'gemma4-e2b-huihui-qat':
         return (('auto', 'llama.cpp · Gemma profile'),)
-    if model == QWEN4_MODEL_ID:
-        return (
+    if model in QWEN4_MODEL_IDS:
+        choices = (
             ('llama_cpp_qwen4', 'llama.cpp · Qwen4 native'),
             ('strata', 'Strata · schema tools + vision'),
-            ('rustingstrata', 'RustingStrata · experimental'),
         )
+        if model == QWEN4_MODEL_ID:
+            choices += (('rustingstrata', 'RustingStrata · experimental'),)
+        return choices
     if model == QWEN36_MODEL_ID:
         return (('auto', 'llama.cpp · model default'),
                 ('strata', 'Strata · Qwen3.6 MoE · vision'))
@@ -36,7 +39,7 @@ def runtime_engine_for(settings, model=None):
     dormant entries are preserved and only the selected model is validated.
     """
     model = settings.get('agent_model', '') if model is None else model
-    if model == QWEN4_MODEL_ID:
+    if model in QWEN4_MODEL_IDS:
         from .alternative_runtime import DEFAULT_QWEN4_ENGINE
         engine = settings.get('agent_qwen4_engine', DEFAULT_QWEN4_ENGINE)
         if engine == 'auto':  # Preserve the pre-existing native runtime alias.
@@ -56,10 +59,12 @@ def runtime_tooltip(model):
         return ('macOS uses a locally installed native llama.cpp server with Metal or CPU. '
                 'Strata, RustingStrata and llamAmpere are not supported by this Mac package. '
                 'The selected GGUF architecture must be supported by your llama.cpp version.')
-    if model == QWEN4_MODEL_ID:
-        detail = ('Qwen4 supports Strata schema tools and vision or the native llama.cpp runtime. '
-                  'Strata image understanding has its own GPU/CPU selection. '
-                  'RustingStrata is experimental; incompatible tool combinations fail before loading.')
+    if model in QWEN4_MODEL_IDS:
+        detail = ('Qwen4 supports Strata with vision or native llama.cpp. Both quantizations share '
+                  'the engine setting. Vision placement is saved per model and applies to both engines on Windows.')
+        if model == QWEN4_MODEL_ID:
+            detail += ' RustingStrata is experimental.'
+        return detail + ' Restart a trial batch to change its recorded runtime.'
     elif model == QWEN36_MODEL_ID:
         detail = ('This Qwen3.6 MoE model can use llama.cpp or Strata for text and images. '
                   'Strata uses the cached GGUF, matching local vision projector and locally prepared tokenizer. '

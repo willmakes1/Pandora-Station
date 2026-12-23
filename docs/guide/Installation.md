@@ -1,18 +1,18 @@
 # Installation
 
-Choose a **Pandora Station v2.0.1** package. Model downloads are separate. If you're upgrading, [back up your profile](Agent-Profiles.md) and close the existing installation first.
+Choose a **Pandora Station v2.1.0** package. Model downloads are separate. If you're upgrading, [back up your profile](Agent-Profiles.md) and close the existing installation first.
 
 | Platform | Package and setup |
 | --- | --- |
-| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-Windows-v2.0.1.zip); follow the steps below. |
-| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-macOS-v2.0.1.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
+| Windows x64 + WSL2 | [Windows installer](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-Windows-v2.1.0.zip); follow the steps below. |
+| macOS 13+, Apple Silicon or Intel | [Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-macOS-v2.1.0.zip); native Python 3.12 and `Pandora.command`. Follow the [Mac guide](macOS.md). |
 | Linux / app running inside WSL | Manual source configuration with a separately installed local model server. The hardware planner detects Linux/WSL; no complete Linux desktop installer is supplied. |
 
-Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-Source-v2.0.1.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. [Release files and SHA-256 checksums](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.1).
+Use the [source package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-Source-v2.1.0.zip) for development. Internet access is needed for initial software and model downloads; review sizes before approving them. [Release files and SHA-256 checksums](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.1.0).
 
 ## Install the Windows package
 
-1. Download the **Windows installer ZIP** from [v2.0.1 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.1). GitHub's automatic source ZIP is a different package.
+1. Download the **Windows installer ZIP** from [v2.1.0 Downloads](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.1.0). GitHub's automatic source ZIP is a different package.
 2. Extract the entire ZIP into a normal local folder.
 3. Run **Pandora.cmd** and choose **Install Pandora Station and its workspace**. Review and accept the software terms and proposed downloads.
 4. If prompted to enable WSL, use **Enable WSL** in the launcher. Windows may request administrator approval and a reboot. Afterwards, choose **Repair an installation**.
@@ -37,7 +37,9 @@ Review the proposed model, context and memory budget. **Apply recommended model 
 
 For an Ollama recommendation, Setup shows a model-size review link and a copyable `ollama pull …` command. Install [Ollama](https://ollama.com/download) for your operating system and run that command only after approving the download. Then select **Agent Config → Ollama → Refresh models**. Use the local endpoint by default. Apple Silicon can use Ollama's Metal backend; other hardware uses the backends supported by the installed Ollama version and drivers. CPU-only mode explicitly requests CPU inference.
 
-**Agent Config → Advanced** retains CPU threads, context, sampling and native device controls. The CPU thread setting applies to local Ollama and Pandora-managed reasoning. An external llama.cpp server controls its own threads and context; Ollama manages GPU placement separately from Pandora's native GPU selectors. Speech, image generation and mesh generation are optional downloads, so a small machine can start with only a reasoner.
+For **Local GGUF models**, [compare Qwen4 downloads](Qwen4-Tuning.md). Optional UD-IQ4_XS uses 32.037 GB of weights. Allow space for the shared vision projector and any separate Strata conversion.
+
+**Agent Config → Basic** sets the context window. **Advanced** includes CPU threads, sampling and native device controls. The CPU thread setting applies to local Ollama and Pandora-managed reasoning. An external llama.cpp server controls its own threads and context. Ollama manages its own GPU placement. Speech, image generation and mesh generation are optional downloads.
 
 Windows binary packages are not offered as native runtimes on macOS or Linux. Use the matching platform installation and sandbox; running a local model server alone does not provision Blender, a VM or its tools. WSL is detected as Linux when Pandora runs inside it. These configuration paths do not imply every OS/runtime/GPU combination has been tested.
 

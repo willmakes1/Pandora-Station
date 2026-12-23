@@ -4,7 +4,10 @@ Core connectors describe code, not an alternative hidden scheduler. Attribute
 edits use normal settings; each request still freezes its own settings snapshot.
 """
 from copy import deepcopy
-from .config import STRATA_VISION_TOKEN_BOUNDS, STRATA_VISION_TOKEN_DEFAULT, validate_strata_vision_tokens
+from .config import (LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS, validate_llama_setting, validate_llama_qwen4,
+                     QWEN4_MTP_DEPTH_CHOICES, STRATA_PREFILL_CHOICES, STRATA_VISION_TOKEN_BOUNDS,
+                     STRATA_VISION_TOKEN_DEFAULT, validate_qwen4_mtp_depth, validate_strata_prefill,
+                     validate_strata_vision_tokens)
 from .limits_policy import WORKING_MEMORY_DEFAULTS, WORKING_MEMORY_MAX, validate_working_memory
 
 _VISION_TOKEN_FIELDS = ('agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens')
@@ -32,8 +35,9 @@ GROUPS = (
   'Use Kanban More → Limits & context for labeled controls. This policy adds no inference stage.',
   ('character_limits', 'workspace_read_chars', *WORKING_MEMORY_DEFAULTS, *_VISION_TOKEN_FIELDS)),
  ('runtime', 'Runtime and cache', 'Resident model routing and prefix reuse. Model/runtime changes apply on the next load; trials keep their snapshot.',
-  ('agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
-   'agent_qwen4_mtp', 'agent_reasoning_effort', 'agent_model_engines', 'agent_gpu_layers')),
+  ('agent_strata_prompt_cache', 'agent_strata_prefill', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
+   'agent_qwen4_mtp', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS,
+   'agent_reasoning_effort', 'agent_model_engines', 'agent_gpu_layers')),
  ('tools', 'Validate and execute', 'Validate arguments, preserve sandbox permissions, then record actual tool receipts.',
   ('reflection_allow_skills', 'reflection_allow_learning', 'reflection_allow_research', 'reflection_allow_images', 'reflection_allow_knowledge', 'agent_reusable_lessons_enabled', 'agent_improvement_mode')),
  ('assessment', 'Self-assessment', 'Review saved goals and results and choose eligible work. User-parked or archived tasks require explicit reopening; reset retires older task requests while preserving knowledge. These lifecycle checks are code, not editable prompt permissions. A graph edit does not start a task.',
@@ -129,19 +133,33 @@ DESCRIPTIONS = {
  'agent_reasoning_budget': 'Requested thinking-token ceiling, not a target. The runtime can reduce it to preserve final-answer room.',
  'agent_route_reasoning_budget': 'Thinking ceiling for choosing the next action/tool. The smaller of this value, the overall thinking budget and available output room applies; the model may finish early.',
  'agent_lookup_reasoning_budget': 'Thinking ceiling for routine lookup arguments, read continuations and tool confirmations. The overall thinking budget and available output room remain upper bounds.',
- 'agent_routine_reasoning_effort': 'Effort for routine lookups, continuations, confirmations and verified visual replays. Off disables thinking on these steps. Inherit keeps the main effort. A requested follow-up on a new image may use a lower enabled level after the predicted change. Conflicts restore main effort.',
+ 'agent_routine_reasoning_effort': 'Effort mode in Agent Config → Basic. Inherit means User setting only. Any level enables Auto switching for eligible lookups, confirmations and follow-ups. Off skips reasoning on those routine steps. Token limits still apply.',
  'agent_max_tokens': 'Output-token ceiling. Zero uses the runtime remaining-context policy, not infinite memory.',
  'agent_strata_prompt_cache': 'Reuse matching prompt prefixes in Strata. Disabled means checkpoint spacing has no effect. Changing this requires the next worker load.',
+ 'agent_strata_prefill': 'Qwen4 on Strata processes this many prompt tokens per batch. Larger batches can need more GPU memory. Cache checkpoint spacing is separate.',
+ 'agent_strata_vision_gpu_device': 'Image encoder for the selected model. Qwen4 shares this choice across Strata and GPU-backed llama.cpp on Windows. Native CPU runs and macOS use CPU vision.',
  'agent_strata_vision_min_tokens': 'Qwen4 on Strata only. Raise the minimum to encode small pictures in more detail. This uses more context.',
  'agent_strata_vision_max_tokens': 'Qwen4 on Strata only. Higher image caps can use more GPU memory. Keep this at or above the minimum.',
  'enable_thinking': 'Allow model reasoning for decisions. Routine retrieval and syntax-only repairs can use the cheaper request-local policy.',
  'reflection_max_cycles_per_hour': 'Zero means no configured hourly cap; this does not bypass explicit Pause or sandbox permissions.',
  'agent_qwen4_mtp': 'Qwen4 native llama.cpp speculative draft head. Strata has its own speculation path; it does not load this sidecar.',
+ 'agent_qwen4_mtp_depth': 'Maximum tokens proposed at once when Qwen4 MTP is enabled in llama.cpp. Larger drafts can take longer to verify.',
+ 'agent_llama_batch': 'Qwen4 on llama.cpp groups this many prompt tokens in one logical batch.',
+ 'agent_llama_ubatch': 'Tokens processed together on the device. Smaller values use less working memory. Keep at or below the logical batch.',
+ 'agent_llama_reserve_mib': 'Minimum free GPU memory requested during automatic fitting. Use 0 for automatic or 1,024–16,384 MiB to increase the reserve.',
+ 'agent_llama_moe_cache_mib': 'GPU memory for frequently used CPU experts. Set 0 to disable this Windows CUDA cache.',
+ 'agent_llama_moe_cpu_share': 'Fraction of expert cache misses computed on CPU. Use 0.25 for one quarter. Only applies with the Windows CUDA cache enabled.',
+ 'agent_llama_n_cpu_moe': 'Number of initial layers whose experts stay on CPU with Windows CUDA. Use 0 for automatic placement. Manual placement disables automatic fitting and the reserve.',
  'agent_reasoning_effort': 'Qwen4 effort level used when thinking is enabled. Other model adapters do not consume this setting.',
  'agent_model_engines': 'Per-model runtime choices for models other than Qwen4. Keys are cached model IDs; only registered combinations are accepted.',
  'agent_gpu_layers': 'Native steering profile placement count, including output/control layers. This hardware-specific value does not control cached llama.cpp auto-fit and is not portable.',
 }
+_LLAMA_TITLES = {'agent_llama_batch': 'Batch · tokens', 'agent_llama_ubatch': 'Microbatch · tokens',
+                 'agent_llama_reserve_mib': 'GPU reserve · MiB', 'agent_llama_moe_cache_mib': 'MoE cache · MiB',
+                 'agent_llama_moe_cpu_share': 'CPU share of cache misses', 'agent_llama_n_cpu_moe': 'Expert layers on CPU'}
 ENUMS = {'agent_improvement_mode': ['off', 'propose', 'automatic'], 'agent_qwen4_engine': ['strata', 'llama_cpp_qwen4', 'rustingstrata'],
+         'agent_llama_batch': list(LLAMA_BATCH_CHOICES), 'agent_llama_ubatch': list(LLAMA_BATCH_CHOICES),
+         'agent_strata_prefill': list(STRATA_PREFILL_CHOICES), 'agent_qwen4_mtp_depth': list(QWEN4_MTP_DEPTH_CHOICES),
          'agent_reasoning_effort': ['low', 'high', 'xhigh'],
          'agent_routine_reasoning_effort': ['low', 'high', 'xhigh', 'off', 'inherit'],
          'visual_trial_workflow': ['compact', 'standard']}
@@ -159,11 +177,14 @@ BOUNDS['working_memory_conclusions'] = (0, WORKING_MEMORY_MAX)
 RESTART_SETTINGS = {'memory_ram_enabled', 'memory_buffer_pool_mib', 'memory_ram_checkpoint_seconds'}
 BOUNDS['agent_strata_helper_cache_mib'] = (256, 131072)
 BOUNDS.update(dict.fromkeys(_VISION_TOKEN_FIELDS, STRATA_VISION_TOKEN_BOUNDS))
+BOUNDS.update(agent_llama_reserve_mib=(0, 16384), agent_llama_moe_cache_mib=(0, 65536),
+              agent_llama_moe_cpu_share=(0, 1), agent_llama_n_cpu_moe=(0, 40))
 WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib',
+                   'agent_strata_prefill', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS,
                    *_VISION_TOKEN_FIELDS,
                    'agent_qwen4_engine', 'agent_context', 'agent_native_threads', 'agent_native_batch_threads',
                    'agent_qwen4_mtp', 'agent_model_engines', 'agent_gpu_layers'}
-FLOAT_SETTINGS = {'agent_temperature', 'agent_top_p', 'agent_min_p'}
+FLOAT_SETTINGS = {'agent_temperature', 'agent_top_p', 'agent_min_p', 'agent_llama_moe_cpu_share'}
 TEXT_SETTINGS = {'agent_improvement_mode', 'system_prompt_override', 'conversation_tool_instruction', 'memory_instruction',
                  'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort', 'agent_routine_reasoning_effort', 'visual_trial_workflow'}
 
@@ -188,6 +209,12 @@ def _field_schema(key, *, gpu_ids=()):
         rule.update(minimum=BOUNDS[key][0], maximum=BOUNDS[key][1])
     if key in ENUMS:
         rule['enum'] = ENUMS[key][:]
+    if key == 'agent_strata_prefill':
+        rule.update(type='integer', title='Strata prefill · tokens')
+    if key == 'agent_qwen4_mtp_depth':
+        rule.update(type='integer', title='MTP draft depth')
+    if key in _LLAMA_TITLES:
+        rule.update(type='number' if key in FLOAT_SETTINGS else 'integer', title='llama.cpp · ' + _LLAMA_TITLES[key])
     if key == 'visual_trial_workflow':
         from .visual_workflow import WORKFLOW_LABELS
         rule.update(title='Trial workflow', enum_titles=dict(WORKFLOW_LABELS))
@@ -214,6 +241,12 @@ def validate_profile_fields(settings, changes):
             raise ValueError('Undeclared Harness setting: ' + key)
         if key in WORKING_MEMORY_DEFAULTS:
             validate_working_memory(key, value)
+        if key == 'agent_strata_prefill':
+            validate_strata_prefill(value)
+        if key == 'agent_qwen4_mtp_depth':
+            validate_qwen4_mtp_depth(value)
+        if key in LLAMA_QWEN4_DEFAULTS:
+            validate_llama_setting(key, value)
         rule = _field_schema(key)
         if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'}:
             # UUID remains stable if enumeration order changes. Runtime owns availability.
@@ -232,6 +265,8 @@ def validate_profile_fields(settings, changes):
 def validate_profile_changes(settings, changes):
     """Validate the selected settings together before applying edits."""
     validate_profile_fields(settings, changes)
+    if LLAMA_QWEN4_DEFAULTS.keys() & changes.keys():
+        validate_llama_qwen4(dict(settings, **changes))
     if any(key in changes for key in _VISION_TOKEN_FIELDS):
         validate_strata_vision_tokens(*(changes.get(key, settings.get(key, STRATA_VISION_TOKEN_DEFAULT))
                                        for key in _VISION_TOKEN_FIELDS))
@@ -296,6 +331,7 @@ def validate_import_context(settings, changes):
     Native training limits and host input bounds do not prove hardware fit.
     Unknown service/runtime limits are explicitly reported as unknown.
     """
+    from .cache import QWEN4_MODEL_IDS
     from .conversation import MAX_CONTEXT, conversation_budget
     from .model_runtimes import runtime_engine_for
     merged = dict(settings, **changes)
@@ -331,11 +367,11 @@ def validate_import_context(settings, changes):
             errors.append('The selected Gemma profile does not enable thinking; leave it off or choose another profile.')
     elif provider == 'qwen3_omni':
         report['runtime_context_limit'] = 65536
-    if changes.get('agent_qwen4_mtp') and (model != 'qwen4-35b-a3b-q4' or report['engine'] != 'llama_cpp_qwen4'):
+    if changes.get('agent_qwen4_mtp') and (model not in QWEN4_MODEL_IDS or report['engine'] != 'llama_cpp_qwen4'):
         errors.append('The imported MTP setting needs the Qwen4 native llama.cpp profile; it is not a Strata or generic-model control.')
     if changes.get('agent_strata_prompt_cache') and report['engine'] != 'strata':
         warnings.append('Strata prompt reuse is dormant for the selected runtime; it will not change this model’s cache behavior.')
-    if 'agent_reasoning_effort' in changes and model != 'qwen4-35b-a3b-q4':
+    if 'agent_reasoning_effort' in changes and model not in QWEN4_MODEL_IDS:
         warnings.append('The selected model does not use Qwen4 reasoning effort; this preference remains dormant.')
     try:
         report['evidence'] = _import_context_evidence(merged)
@@ -368,6 +404,8 @@ def harness_profile(settings):
             if key not in settings:
                 continue
             value = settings.get(key, '')
+            if key == 'agent_strata_vision_gpu_device':
+                value = (settings.get('agent_strata_vision_devices') or {}).get(settings.get('agent_model'), value)
             values[key] = value
             schemas[key] = _field_schema(key, gpu_ids=gpu_ids)
         position = list(VISUAL_POSITIONS.get(ident, [(index % 3) * 310, (index // 3) * 230]))

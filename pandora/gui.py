@@ -16,14 +16,16 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSignalBlocker, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QLinearGradient, QRadialGradient, QPixmap, QDesktopServices, QShortcut, QKeySequence
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu,
+    QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
     QLineEdit, QMainWindow, QPushButton, QScrollArea, QSizePolicy,
     QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit,
     QVBoxLayout, QWidget, QHeaderView, QAbstractItemView, QSlider,
     QDialog, QDialogButtonBox, QSpinBox, QDoubleSpinBox, QProgressBar, QFileDialog, QSplitter, QTabWidget,
 )
 from .persona import build_default_system_prompt, voice_options
-from .config import DEFAULTS
+from .config import (DEFAULTS, STRATA_PREFILL_CHOICES, QWEN4_MTP_DEPTH_CHOICES,
+                     LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS)
+from .cache import QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, SPECS
 from .chat_display import preview as chat_preview, MAX_VISIBLE_MESSAGES
 from .conversation_tools import tool_instruction, conversation_action_names
 from .memory_ui import MemoryPanel
@@ -2018,7 +2020,7 @@ class MainWindow(QMainWindow):
         self.agent_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         runtime, runtime_layout = panel()
         runtime_layout.addWidget(label("Reasoning model", "section"))
-        runtime_layout.addWidget(label('Choose the model and how much context it can use. Advanced keeps all tuning and device controls.', 'muted', True))
+        runtime_layout.addWidget(label('Choose your model, reasoning and context. Device controls are in Advanced.', 'muted', True))
         acceleration, acceleration_layout = panel()
         acceleration_layout.addWidget(label('Runtime and cache', 'section'))
         devices, device_layout = panel()
@@ -2065,9 +2067,13 @@ class MainWindow(QMainWindow):
         self.agent_strata_vision_gpu_device.setProperty('nextTurnPreference', True)
         self.agent_strata_vision_gpu_device.addItem('CPU', 'cpu')
         self.agent_strata_vision_gpu_device.currentIndexChanged.connect(self._remember_strata_vision)
-        self.agent_strata_vision_gpu_device.setToolTip('Image understanding for Strata only. Qwen4 can share the reasoning GPU with reserved vision memory; other profiles use a separate GPU or CPU. '
-            'This does not change image generation. Takes effect on the next model request; an existing trial batch keeps its saved configuration.')
-        device_layout.addWidget(label('Strata vision device', 'muted'))
+        self.agent_strata_vision_gpu_device.setAccessibleName('Vision device')
+        self.agent_strata_vision_gpu_device.setToolTip(
+            'Image input only. Qwen4 shares this setting between Strata and the bundled Windows GPU build of llama.cpp. '
+            'Choose CPU, the reasoning GPU, or a second GPU to leave more space for reasoning. '
+            'Qwen3.6 uses this choice only with Strata and requires CPU or a separate GPU. '
+            'Saved per model. Existing trial batches keep their settings.')
+        device_layout.addWidget(label('Vision device', 'muted'))
         device_layout.addWidget(self.agent_strata_vision_gpu_device)
         self.agent_strata_helper_gpu_device = QComboBox()
         self.agent_strata_helper_gpu_device.setProperty('nextTurnPreference', True)
@@ -2090,12 +2096,39 @@ class MainWindow(QMainWindow):
         self.agent_strata_prompt_cache = QCheckBox('Strata prompt reuse · conversation cache')
         self.agent_strata_prompt_cache.setProperty('nextTurnPreference', True)
         self.agent_strata_prompt_cache.setChecked(DEFAULTS['agent_strata_prompt_cache'])
-        self.agent_strata_prompt_cache.setToolTip('Strata only. Off (default): every request re-reads its whole prompt; no conversation is parked '
-            'and no prompt checkpoint is kept. On: an exactly matching earlier prompt prefix is reused instead of re-read '
-            '(Qwen4: up to 8,192 MiB of system RAM, checkpoints every 1,024 tokens; Qwen3.6: Strata cache defaults). '
-            'Takes effect on the next model request; the Strata worker restarts once to apply it.')
+        self.agent_strata_prompt_cache.setToolTip('Reuse the matching start of earlier prompts. Qwen4 can use up to 8 GiB of system RAM. '
+            'It targets a checkpoint every 1,024 tokens by default, saving only at completed prefill chunks. '
+            'Qwen3.6 uses its own cache defaults. Off reads each prompt in full. Changes restart Strata on the next request.')
         acceleration_layout.addWidget(self.agent_strata_prompt_cache)
         acceleration_layout.addWidget(self.agent_qwen4_mtp)
+        for key, title, choices, tip in (
+            ('agent_strata_prefill', 'Prefill batch', STRATA_PREFILL_CHOICES,
+             'Qwen4 on Strata reads the prompt in batches of this many tokens. Larger batches can '
+             'speed up long prompts and use more GPU memory. Lower this if loading fails. '
+             'Context length and prompt cache spacing stay the same.'),
+            ('agent_qwen4_mtp_depth', 'MTP depth', QWEN4_MTP_DEPTH_CHOICES,
+             'Maximum draft tokens checked together by Qwen4 on llama.cpp. Start with 1 when '
+             'experts use system memory. Requires the MTP accelerator and its cached draft model.'),
+        ):
+            row = QHBoxLayout()
+            caption = label(title, 'muted')
+            field = QComboBox()
+            field.setAccessibleName(title)
+            field.setProperty('nextTurnPreference', True)
+            for number in choices:
+                field.addItem(str(number), number)
+            field.setCurrentIndex(field.findData(DEFAULTS[key]))
+            field.setToolTip(tip + ' Applies on the next worker load. Existing trials keep their saved settings.')
+            caption.setToolTip(field.toolTip())
+            caption.setBuddy(field)
+            row.addWidget(caption)
+            row.addWidget(field, 1)
+            acceleration_layout.addLayout(row)
+            setattr(self, key, field)
+            setattr(self, key + '_label', caption)
+        self.agent_qwen4_mtp.toggled.connect(self._sync_qwen4_tuning)
+        self.agent_llama_tuning = self._build_llama_tuning()
+        acceleration_layout.addWidget(self.agent_llama_tuning)
         decision_row = QHBoxLayout()
         reasoning_column, context_column = QVBoxLayout(), QVBoxLayout()
         reasoning_column.addWidget(self.agent_reasoning_level_label)
@@ -2105,6 +2138,7 @@ class MainWindow(QMainWindow):
         decision_row.addLayout(context_column, 1)
         runtime_layout.addLayout(decision_row)
         self.enable_thinking.setVisible(False)
+        runtime_layout.addWidget(self._build_effort_controls())
         self.fast_spoken_replies = QCheckBox('Fast spoken replies')
         self.fast_spoken_replies.setProperty('nextTurnPreference', True)
         self.fast_spoken_replies.setChecked(DEFAULTS['fast_spoken_replies'])
@@ -2149,6 +2183,8 @@ class MainWindow(QMainWindow):
             setattr(self, role + '_gpu_device', field)
             device_layout.addWidget(label(title, 'muted'))
             device_layout.addWidget(field)
+        self.reasoning_gpu_device.currentIndexChanged.connect(self._sync_vision_device_control)
+        self.reasoning_gpu_device.currentIndexChanged.connect(self._sync_qwen4_tuning)
         self._vision_observer_overrides = {}
         self._vision_observer_catalog = None
         self._vision_observer_devices = list(installed_gpus)
@@ -2211,7 +2247,7 @@ class MainWindow(QMainWindow):
         self.agent_native_batch_threads = QSpinBox()
         self.agent_native_batch_threads.setRange(1, 256)
         self.agent_native_batch_threads.setValue(DEFAULTS.get("agent_native_batch_threads", 8))
-        self.agent_native_batch_threads.setToolTip("CPU threads for processing prompt tokens. Separate from token-generation threads; the best value depends on your CPU and GPU offload.")
+        self.agent_native_batch_threads.setToolTip("Threads for prompt processing in local llama.cpp. Qwen4 on Strata uses this count for its image reader. The reasoning worker uses CPU threads above.")
         self.agent_gpu_layers = QSpinBox()
         self.agent_gpu_layers.setRange(0, 34)
         self.agent_gpu_layers.setValue(DEFAULTS.get("agent_gpu_layers", 0))
@@ -2219,9 +2255,12 @@ class MainWindow(QMainWindow):
         self.agent_native_threads.setToolTip("CPU worker threads for Pandora-managed reasoning and local Ollama. More threads are not always faster; leave capacity for the desktop. An external llama.cpp server sets its own threads.")
         connection_layout.addWidget(label("CPU threads", "muted"))
         connection_layout.addWidget(self.agent_native_threads)
+        self.agent_batch_threads_label = label("Prompt CPU threads", "muted")
+        self.agent_batch_threads_label.setBuddy(self.agent_native_batch_threads)
+        connection_layout.addWidget(self.agent_batch_threads_label)
+        connection_layout.addWidget(self.agent_native_batch_threads)
         self.agent_gpu_layers.setToolTip("GPU offload placements for the compatible native steering model, including its output and any retained draft block. Zero uses CPU. The maximum and full-offload count depend on that model's architecture. This control does not set offload for other cached models; their runtimes fit available memory.")
         for title, field in (("Cached weight precision", self.agent_model_variant),
-                             ("Prompt CPU threads", self.agent_native_batch_threads),
                              ("GPU layers", self.agent_gpu_layers)):
             native_layout.addWidget(label(title, "muted"))
             native_layout.addWidget(field)
@@ -2317,18 +2356,11 @@ class MainWindow(QMainWindow):
             field = getattr(self, key)
             field.setRange(64, 131072); field.setSingleStep(256); field.setValue(DEFAULTS[key])
             field.setProperty('nextTurnPreference', True); field.setToolTip(tip + ' Applies on the next turn; does not reload model weights.')
-        self.agent_routine_reasoning_effort = QComboBox()
-        for title, value in (('Low', 'low'), ('High', 'high'), ('Extra high', 'xhigh'), ('Off', 'off'), ('Use main effort', 'inherit')):
-            self.agent_routine_reasoning_effort.addItem(title, value)
-        self.agent_routine_reasoning_effort.setCurrentIndex(self.agent_routine_reasoning_effort.findData(DEFAULTS['agent_routine_reasoning_effort']))
-        self.agent_routine_reasoning_effort.setProperty('nextTurnPreference', True)
-        self.agent_routine_reasoning_effort.setToolTip('Effort for lookups, continuations, corrections to rejected tool inputs, confirmations and verified visual replays. Inherit keeps main effort. Low also allows lighter follow-ups after expected visual changes. No model reload.')
         context_column.addWidget(label('Context window · tokens', 'muted'))
         context_column.addWidget(self.agent_context)
         for title, field in (("Maximum generated tokens", self.agent_max_tokens), ("Thinking tokens · per decision", self.agent_reasoning_budget),
                              ("Action selection · tokens", self.agent_route_reasoning_budget),
-                             ("Routine steps · tokens", self.agent_lookup_reasoning_budget),
-                             ("Routine thinking", self.agent_routine_reasoning_effort)):
+                             ("Routine steps · tokens", self.agent_lookup_reasoning_budget)):
             sampler_layout.addWidget(label(title, "muted"))
             sampler_layout.addWidget(field)
         for card in (acceleration, devices, observer, specialist, connections):
@@ -3088,16 +3120,18 @@ class MainWindow(QMainWindow):
         self.agent_reasoning_level_label.setVisible(not gemma)
         from .qwen_reasoned_tools import QWEN_MODELS
         self.agent_reasoning_budget.setEnabled(provider == 'llama_cached' and self.agent_model.currentData() in QWEN_MODELS)
-        for field in (self.agent_route_reasoning_budget, self.agent_lookup_reasoning_budget, self.agent_routine_reasoning_effort):
+        for field in (self.agent_route_reasoning_budget, self.agent_lookup_reasoning_budget, self.effort_controls):
             field.setEnabled(self.agent_reasoning_budget.isEnabled())
-        qwen4 = provider == 'llama_cached' and self.agent_model.currentData() == 'qwen4-35b-a3b-q4'
+        self.effort_controls.setVisible(self.agent_reasoning_budget.isEnabled())
+        qwen4 = provider == 'llama_cached' and self.agent_model.currentData() in QWEN4_MODEL_IDS
         self._sync_agent_runtime_control()
         self._sync_strata_vision_selection()
         self.agent_qwen4_mtp.setEnabled(qwen4 and self.agent_qwen4_engine.currentData() == 'llama_cpp_qwen4')
-        self.agent_strata_vision_gpu_device.setEnabled(provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata')
+        self._sync_qwen4_tuning()
+        self._sync_vision_device_control()
         self.agent_strata_prompt_cache.setEnabled(provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata')
         helper_enabled = (provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata'
-                          and self.agent_tab_model.currentData() == 'qwen4-35b-a3b-q4')
+                          and self.agent_tab_model.currentData() in QWEN4_MODEL_IDS)
         self.agent_strata_helper_gpu_device.setEnabled(helper_enabled)
         self.agent_strata_helper_cache_mib.setEnabled(helper_enabled)
         self.ollama_endpoint.setEnabled(provider == "ollama")
@@ -3107,6 +3141,8 @@ class MainWindow(QMainWindow):
         self.start_ollama_button.setVisible(provider == "ollama")
         self.agent_native_options.setVisible(native)
         self.agent_native_options.setEnabled(native)
+        for field in (self.agent_batch_threads_label, self.agent_native_batch_threads):
+            field.setVisible(native or provider == 'llama_cached')
         layers = self.agent_gpu_layers.value()
         variant = self.agent_model_variant.currentData()
         supports_steering = variant != "huihui_q4_k_m"
@@ -3268,6 +3304,164 @@ class MainWindow(QMainWindow):
             elif status.text().startswith('Speech disabled ·'):
                 status.setText('Microphone off')
 
+    def _build_llama_tuning(self):
+        group = QWidget()
+        grid = QGridLayout(group)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setVerticalSpacing(5)
+        grid.setHorizontalSpacing(12)
+        fields = (
+            ('agent_llama_batch', 'Prompt batch', 'Maximum prompt tokens submitted together. '
+             'Try 512 to process long prompts. This does not change your context window.'),
+            ('agent_llama_ubatch', 'Microbatch', 'Physical batch size. Smaller values reduce peak memory. '
+             'Changing one batch adjusts the other if needed to keep the microbatch within the prompt batch.'),
+            ('agent_llama_reserve_mib', 'VRAM reserve', 'Minimum free GPU memory to leave during model fitting. '
+             'Auto protects space for display and shared devices. A manual setting can increase this allowance.'),
+            ('agent_llama_n_cpu_moe', 'CPU expert layers', 'The first N layers keep their mixture-of-experts weights '
+             'in system memory. A manual layer count disables automatic fitting. Windows CUDA only.'),
+            ('agent_llama_moe_cache_mib', 'MoE expert cache', 'GPU memory for frequently used experts that live in '
+             'system memory. Try 1024 MiB. Reduce or turn off if memory is tight. Windows CUDA only.'),
+            ('agent_llama_moe_cpu_share', 'CPU share of misses', 'Fraction of cache misses computed on CPU once '
+             'the expert cache fills. At 0.25 the CPU handles a quarter of misses. At 0 the GPU handles them all.'),
+        )
+        for index, (key, title, tip) in enumerate(fields):
+            if key in ('agent_llama_batch', 'agent_llama_ubatch'):
+                field = QComboBox()
+                for size in LLAMA_BATCH_CHOICES:
+                    field.addItem(str(size), size)
+                field.setCurrentIndex(field.findData(LLAMA_QWEN4_DEFAULTS[key]))
+            else:
+                field = QDoubleSpinBox() if key == 'agent_llama_moe_cpu_share' else QSpinBox()
+                field.setKeyboardTracking(False)
+                if key == 'agent_llama_moe_cpu_share':
+                    field.setDecimals(3)
+                    field.setRange(0, 1)
+                    field.setSingleStep(0.05)
+                elif key == 'agent_llama_n_cpu_moe':
+                    field.setRange(0, 40)
+                    field.setSpecialValueText('Auto')
+                else:
+                    reserve = key == 'agent_llama_reserve_mib'
+                    field.setRange(0, 16384 if reserve else 65536)
+                    field.setSingleStep(1024 if reserve else 256)
+                    field.setSpecialValueText('Auto' if reserve else 'Off')
+                    field.setSuffix(' MiB')
+                field.setValue(LLAMA_QWEN4_DEFAULTS[key])
+            caption = label(title, 'muted', True)
+            caption.setBuddy(field)
+            field.setProperty('nextTurnPreference', True)
+            field.setAccessibleName(title)
+            field.setToolTip(tip + ' Applies on the next model load. Existing trials retain their settings.')
+            caption.setToolTip(field.toolTip())
+            row, col = divmod(index, 2)
+            grid.addWidget(caption, row * 2, col)
+            grid.addWidget(field, row * 2 + 1, col)
+            setattr(self, key, field)
+        self.agent_llama_fit_notice = label('Manual CPU layers disable auto-fit and VRAM reserve.', 'muted', True)
+        grid.addWidget(self.agent_llama_fit_notice, 6, 0, 1, 2)
+        grid.addWidget(label('Flash attention on · Q8 KV · 1 slot', 'muted', True), 7, 0, 1, 2)
+        self.agent_llama_batch.currentIndexChanged.connect(self._sync_llama_batches)
+        self.agent_llama_ubatch.currentIndexChanged.connect(self._sync_llama_batches)
+        self.agent_llama_moe_cache_mib.valueChanged.connect(self._sync_qwen4_tuning)
+        self.agent_llama_n_cpu_moe.valueChanged.connect(self._sync_qwen4_tuning)
+        self.agent_llama_reserve_mib.valueChanged.connect(self._sync_llama_reserve)
+        return group
+
+    def _sync_llama_batches(self):
+        batch, micro = self.agent_llama_batch, self.agent_llama_ubatch
+        if micro.currentData() > batch.currentData():
+            if self.sender() is micro:
+                batch.setCurrentIndex(batch.findData(micro.currentData()))
+            else:
+                micro.setCurrentIndex(micro.findData(batch.currentData()))
+
+    def _sync_llama_reserve(self, value):
+        if 0 < value < 1024:
+            self.agent_llama_reserve_mib.setValue(1024)
+
+    def _sync_qwen4_tuning(self):
+        qwen4 = self.agent_provider.currentData() == 'llama_cached' and self.agent_model.currentData() in QWEN4_MODEL_IDS
+        engine = self.agent_qwen4_engine.currentData()
+        native = qwen4 and engine == 'llama_cpp_qwen4'
+        self.agent_llama_tuning.setVisible(native)
+        self.agent_llama_tuning.setEnabled(native)
+        gpu = self.reasoning_gpu_device.currentData() != 'cpu'
+        cuda = gpu and self._platform_name == 'win32'
+        manual = cuda and self.agent_llama_n_cpu_moe.value() > 0
+        self.agent_llama_fit_notice.setVisible(native and manual)
+        self.agent_llama_reserve_mib.setEnabled(gpu and not manual)
+        self.agent_llama_n_cpu_moe.setEnabled(cuda)
+        self.agent_llama_moe_cache_mib.setEnabled(cuda)
+        self.agent_llama_moe_cpu_share.setEnabled(cuda and self.agent_llama_moe_cache_mib.value() > 0)
+        self.agent_qwen4_mtp.setVisible(native)
+        for field, caption, visible, enabled in (
+                (self.agent_strata_prefill, self.agent_strata_prefill_label, qwen4 and engine == 'strata', True),
+                (self.agent_qwen4_mtp_depth, self.agent_qwen4_mtp_depth_label, native, self.agent_qwen4_mtp.isChecked())):
+            for widget in (field, caption):
+                widget.setVisible(visible)
+                widget.setEnabled(visible and enabled)
+
+    def _build_effort_controls(self):
+        self.effort_controls = QWidget()
+        grid = QGridLayout(self.effort_controls)
+        grid.setContentsMargins(0, 0, 0, 0)
+        self.agent_effort_mode = QComboBox()
+        self.agent_effort_mode.addItem('User setting only', 'inherit')
+        self.agent_effort_mode.addItem('Auto switching', 'auto')
+        self.agent_effort_mode.setToolTip(
+            'User setting only keeps your Reasoning level for each reasoning pass. '
+            'Auto switching allows a separate level for routine steps. Trials keep the settings they start with.')
+        self.agent_routine_reasoning_effort = QComboBox()
+        for level in ('low', 'high', 'xhigh', 'off'):
+            self.agent_routine_reasoning_effort.addItem(level.upper(), level)
+        self.agent_routine_reasoning_effort.setToolTip(
+            'Auto can use this level for eligible lookups, confirmations and follow-ups. '
+            'OFF skips thinking on those steps. The main OFF setting takes priority. Token limits still apply.')
+        def add_column(column, title, field):
+            caption = label(title, 'muted')
+            caption.setBuddy(field)
+            caption.setToolTip(field.toolTip())
+            field.setAccessibleName(title)
+            field.setProperty('nextTurnPreference', True)
+            grid.setColumnStretch(column, 1)
+            grid.addWidget(caption, 0, column)
+            grid.addWidget(field, 1, column)
+            return caption
+
+        add_column(0, 'Effort mode', self.agent_effort_mode)
+        self.routine_level_label = add_column(1, 'Routine level', self.agent_routine_reasoning_effort)
+        self.effort_summary = label('', 'muted', True)
+        grid.addWidget(self.effort_summary, 1, 1)
+        self.agent_effort_mode.currentIndexChanged.connect(self._sync_effort_controls)
+        self.agent_reasoning_level.currentIndexChanged.connect(self._sync_effort_controls)
+        self.enable_thinking.toggled.connect(self._sync_effort_controls)
+        self._apply_effort_policy(DEFAULTS['agent_routine_reasoning_effort'])
+        return self.effort_controls
+
+    def _apply_effort_policy(self, policy):
+        # Both controls map to one existing profile and harness setting.
+        if policy not in ('inherit', 'low', 'high', 'xhigh', 'off'):
+            return
+        if policy != 'inherit':
+            routine = self.agent_routine_reasoning_effort
+            routine.setCurrentIndex(routine.findData(policy))
+        mode = self.agent_effort_mode
+        mode.setCurrentIndex(mode.findData('inherit' if policy == 'inherit' else 'auto'))
+        self._sync_effort_controls()
+
+    def _sync_effort_controls(self):
+        auto = self.agent_effort_mode.currentData() == 'auto'
+        thinking = self.enable_thinking.isChecked()
+        self.routine_level_label.setVisible(auto and thinking)
+        self.agent_routine_reasoning_effort.setVisible(auto and thinking)
+        self.agent_routine_reasoning_effort.setEnabled(auto and thinking)
+        self.effort_summary.setVisible(not (auto and thinking))
+        self.effort_summary.setText(
+            f'Every reasoning pass uses {self.agent_reasoning_level.currentText()}.' if thinking
+            else 'Reasoning is off in both modes.')
+
     def _select_reasoning_level(self, _index=None):
         """OFF turns reasoning off; LOW, HIGH and XHIGH turn it on at that level."""
         level = self.agent_reasoning_level.currentData()
@@ -3282,6 +3476,16 @@ class MainWindow(QMainWindow):
         if index >= 0 and index != self.agent_reasoning_level.currentIndex():
             with QSignalBlocker(self.agent_reasoning_level):
                 self.agent_reasoning_level.setCurrentIndex(index)
+
+    def _sync_vision_device_control(self, *_args):
+        # Keep the original setting keys so existing Strata placements survive engine switches.
+        engine = self.agent_qwen4_engine.currentData()
+        native = (self._platform_name == 'win32' and engine == 'llama_cpp_qwen4'
+                  and self.agent_model.currentData() in QWEN4_MODEL_IDS
+                  and self.reasoning_gpu_device.currentData() != 'cpu'
+                  and self.agent_strata_vision_gpu_device.count() > 1)
+        self.agent_strata_vision_gpu_device.setEnabled(
+            self.agent_provider.currentData() == 'llama_cached' and (engine == 'strata' or native))
 
     def _remember_strata_vision(self, *_args):
         if not self._syncing_prompts and self._strata_vision_model:
@@ -3305,9 +3509,8 @@ class MainWindow(QMainWindow):
             field.setCurrentIndex(index)
 
     def _remember_agent_runtime(self, *_args):
-        from .model_runtimes import QWEN4_MODEL_ID
         engine = self.agent_qwen4_engine.currentData()
-        if self._agent_runtime_model == QWEN4_MODEL_ID:
+        if self._agent_runtime_model in QWEN4_MODEL_IDS:
             self._agent_qwen4_engine_setting = engine
         elif self._agent_runtime_model:
             if engine == 'auto':
@@ -3318,7 +3521,7 @@ class MainWindow(QMainWindow):
         self._sync_agent_controls()
 
     def _sync_agent_runtime_control(self, *, force=False):
-        from .model_runtimes import QWEN4_MODEL_ID, runtime_choices, runtime_engine_for, runtime_tooltip
+        from .model_runtimes import runtime_choices, runtime_engine_for, runtime_tooltip
         model = self.agent_model.currentData() or ''
         provider = self.agent_provider.currentData()
         if not force and (model, provider) == (self._agent_runtime_model, self._agent_runtime_provider):
@@ -3331,7 +3534,7 @@ class MainWindow(QMainWindow):
         except ValueError:
             # Keep an invalid saved choice visible until the user selects a
             # supported engine. Never silently launch or save a replacement.
-            selected = (self._agent_qwen4_engine_setting if model == QWEN4_MODEL_ID
+            selected = (self._agent_qwen4_engine_setting if model in QWEN4_MODEL_IDS
                         else self._agent_model_engines.get(model))
         blocker = QSignalBlocker(self.agent_qwen4_engine)
         self.agent_qwen4_engine.clear()
@@ -4104,7 +4307,8 @@ class MainWindow(QMainWindow):
                          "gpt-oss-20b-mxfp4": "gpt-oss-20b · MXFP4",
                          "devstral-small-2-q4": "Devstral Small 2 24B · Q4_K_M",
                          "qwen36-35b-a3b-q4": "Qwen3.6-35B-A3B · UD-Q4_K_M",
-                         "qwen4-35b-a3b-q4": "Qwen4-35B-A3B · UD-Q4_K_M · vision",
+                         QWEN4_MODEL_ID: SPECS[QWEN4_MODEL_ID].name,
+                         QWEN4_IQ4_XS_ID: SPECS[QWEN4_IQ4_XS_ID].name,
                          "qwen38-27b-q4": "Qwen3.8-27B · UD-Q4_K_M · vision · experimental",
                          "qwen38-27b-ai3": "Qwen3.8-27B · llamAmpere AI3 · vision · experimental",
                          "kimi-linear-48b-q4": "Kimi Linear 48B-A3B · Q4_K_M · text",
@@ -4571,7 +4775,8 @@ class MainWindow(QMainWindow):
             "agent_reasoning_budget": self.agent_reasoning_budget.value(),
             "agent_route_reasoning_budget": self.agent_route_reasoning_budget.value(),
             "agent_lookup_reasoning_budget": self.agent_lookup_reasoning_budget.value(),
-            "agent_routine_reasoning_effort": self.agent_routine_reasoning_effort.currentData(),
+            "agent_routine_reasoning_effort": ('inherit' if self.agent_effort_mode.currentData() == 'inherit'
+                                               else self.agent_routine_reasoning_effort.currentData()),
             "agent_qwen4_engine": self._agent_qwen4_engine_setting,
             "agent_model_engines": dict(self._agent_model_engines),
             "visual_observer_overrides": deepcopy(self._vision_observer_overrides),
@@ -4583,6 +4788,14 @@ class MainWindow(QMainWindow):
             "agent_strata_vision_min_tokens": self.agent_strata_vision_min_tokens.value(),
             "agent_strata_vision_max_tokens": self.agent_strata_vision_max_tokens.value(),
             "agent_strata_prompt_cache": self.agent_strata_prompt_cache.isChecked(),
+            "agent_strata_prefill": self.agent_strata_prefill.currentData(),
+            "agent_qwen4_mtp_depth": self.agent_qwen4_mtp_depth.currentData(),
+            "agent_llama_batch": self.agent_llama_batch.currentData(),
+            "agent_llama_ubatch": self.agent_llama_ubatch.currentData(),
+            "agent_llama_reserve_mib": self.agent_llama_reserve_mib.value(),
+            "agent_llama_n_cpu_moe": self.agent_llama_n_cpu_moe.value(),
+            "agent_llama_moe_cache_mib": self.agent_llama_moe_cache_mib.value(),
+            "agent_llama_moe_cpu_share": self.agent_llama_moe_cpu_share.value(),
             "agent_qwen4_mtp": self.agent_qwen4_mtp.isChecked() and self._agent_qwen4_engine_setting == 'llama_cpp_qwen4',
             "fast_spoken_replies": self.fast_spoken_replies.isChecked(),
             "coding_specialist_enabled": self.coding_specialist_enabled.isChecked(),
@@ -4652,7 +4865,7 @@ class MainWindow(QMainWindow):
         self._syncing_prompts = True
         if 'agent_strata_vision_gpu_device' in settings or 'agent_strata_vision_devices' in settings:
             self._strata_vision_fallback = settings.get('agent_strata_vision_gpu_device', self._strata_vision_fallback)
-            self._strata_vision_devices = dict.fromkeys(('qwen4-35b-a3b-q4', 'qwen36-35b-a3b-q4'), self._strata_vision_fallback)
+            self._strata_vision_devices = dict.fromkeys((*QWEN4_MODEL_IDS, 'qwen36-35b-a3b-q4'), self._strata_vision_fallback)
             self._strata_vision_devices.update(settings.get('agent_strata_vision_devices') or {})
             self._strata_vision_model = None
         self.agent_web_controls.apply_settings(settings)
@@ -4716,12 +4929,11 @@ class MainWindow(QMainWindow):
             self.speech_models_enabled.blockSignals(False)
         if settings.get('agent_reasoning_effort') in ('low', 'high', 'xhigh'):
             self._agent_reasoning_effort = settings['agent_reasoning_effort']
-        if settings.get('agent_routine_reasoning_effort') in ('low', 'high', 'xhigh', 'off', 'inherit'):
-            self.agent_routine_reasoning_effort.setCurrentIndex(
-                self.agent_routine_reasoning_effort.findData(settings['agent_routine_reasoning_effort']))
+        self._apply_effort_policy(settings.get('agent_routine_reasoning_effort'))
         if "enable_thinking" in settings:
             self.enable_thinking.setChecked(bool(settings["enable_thinking"]))
         self._sync_reasoning_level()
+        self._sync_effort_controls()
         if 'agent_qwen4_engine' in settings:
             self._agent_qwen4_engine_setting = settings['agent_qwen4_engine']
         if 'agent_model_engines' in settings and isinstance(settings['agent_model_engines'], dict):
@@ -4730,6 +4942,15 @@ class MainWindow(QMainWindow):
             self._sync_agent_runtime_control(force=True)
         if 'agent_qwen4_mtp' in settings:
             self.agent_qwen4_mtp.setChecked(bool(settings['agent_qwen4_mtp']))
+        for key in ('agent_strata_prefill', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS):
+            if key in settings:
+                field = getattr(self, key)
+                if isinstance(field, QComboBox):
+                    index = field.findData(settings[key])
+                    field.setCurrentIndex(index if index >= 0 else field.findData(DEFAULTS[key]))
+                else:
+                    field.setValue(settings[key])
+        self._sync_qwen4_tuning()
         if 'agent_strata_prompt_cache' in settings:
             self.agent_strata_prompt_cache.setChecked(bool(settings['agent_strata_prompt_cache']))
         if 'agent_strata_helper_cache_mib' in settings:

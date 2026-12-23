@@ -10,6 +10,7 @@ import uuid
 from contextlib import nullcontext
 from itertools import count
 
+from .cache import QWEN4_MODEL_IDS
 from .conversation_actions import ConversationActions, ConversationActionCancelled
 from .conversation_tools import (ConversationToolStream, ConversationToolError, ConversationContextError, DuplicateToolCallError, ToolCallBudget,
                                  tool_instruction, tool_result_message, chat_result_limit, conversation_policy, conversation_action_names)
@@ -879,7 +880,8 @@ class ConversationControllerMixin:
                                          max_turns=routing_budget['max_turns'],
                                          tool_argument_format=getattr(client, 'tool_argument_format', 'tagged'),
                                          structured_history=(settings.get('agent_provider') == 'llama_cached'
-                                             and settings.get('agent_model') in {'qwen38-27b-q4', 'qwen38-27b-ai3', 'qwen4-35b-a3b-q4'}), **kwargs)
+                                             and (settings.get('agent_model') in QWEN4_MODEL_IDS
+                                                  or settings.get('agent_model') in {'qwen38-27b-q4', 'qwen38-27b-ai3'})), **kwargs)
             except (ValueError, LocalServiceError) as exc:
                 raise ConversationContextError('The original request, tool evidence and build progress cannot fit the active routing context.') from exc
             if note:

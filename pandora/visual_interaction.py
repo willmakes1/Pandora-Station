@@ -9,7 +9,8 @@ import uuid
 
 from .conversation import LocalServiceError
 from .inference_failures import CANCELLATION_ERRORS
-from .visual_decision import CachedVisualDecisionAdapter, VisualDecisionError, VisualInferenceError
+from .visual_decision import (CachedVisualDecisionAdapter, VisualDecisionError, VisualInferenceError,
+                              followup_choices, validate_followup)
 
 
 def _pixels(state):
@@ -167,8 +168,7 @@ class VisualSession:
                         self.evidence.lookup(**recall)
                     except (ValueError, KeyError, TypeError) as exc:
                         raise VisualDecisionError(str(exc)) from exc
-                if decision.get('next_reasoning', 'auto') not in ('auto', 'deep', 'routine'):
-                    raise VisualDecisionError('next_reasoning must be auto, deep or routine.')
+                validate_followup(decision, followup_choices(getattr(self.planner, 'client', None)))
                 if decision.get('memory_commit', 'atomic') not in ('atomic', 'independent'):
                     raise VisualDecisionError('memory_commit must be atomic or independent.')
                 if (not isinstance(actions, list) or not actions and recall is None and not belief_updates and 'preview' not in decision

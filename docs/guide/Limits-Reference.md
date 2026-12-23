@@ -10,14 +10,14 @@ This guide covers ordinary chat, autonomous work and research. ARC trial contrac
 
 | Location | Controls |
 |---|---|
-| **Agent Config → Basic → Reasoning model** | Reasoning level and Context window · tokens |
-| **Agent Config → Advanced → Generation tuning** | Maximum generated tokens, Thinking tokens · per decision, Action selection · tokens, Routine steps · tokens, Routine thinking, and sampling controls |
+| **Agent Config → Basic → Reasoning model** | Reasoning level, Effort mode, Routine level and Context window · tokens |
+| **Agent Config → Advanced → Generation tuning** | Maximum generated tokens, Thinking tokens · per decision, Action selection · tokens, Routine steps · tokens and sampling controls |
 | **Agent Config → Advanced → Limits & context** | All optional character budgets listed below; each offers Default, Custom and Off |
 | **Agent Config → Basic → Limits & Context…** | Shortcut to the same Limits & context panel |
 | **Kanban → More → Limits & context** | Another shortcut to that same panel, not a second copy of the settings |
 | **Kanban → core Harness graph → Reasoning** | The same model/phase budgets as editable node attributes |
 | **Kanban → core Harness graph → Limits & context** | The shared character policy; the labeled panel is easier than editing its JSON |
-| **Kanban → core Harness graph → Runtime and cache** | Model effort and runtime/cache configuration |
+| **Kanban → core Harness graph → Runtime and cache** | Main reasoning effort, [Qwen4 runtime and cache settings](Qwen4-Tuning.md#tune-one-setting-at-a-time) |
 | **Kanban → Prompts & Schemas pane** | Eligible prompt and schema overrides; an override can impose additional restrictions |
 | **Kanban → a saved workflow → operation node** | Explicit tool arguments such as `limit`, `offset`, `content_limit` or `budget_chars`, when that operation supports them |
 
@@ -35,23 +35,25 @@ Pandora estimates the space left after reserving room for generation. It uses ro
 
 ## Thinking and generation
 
-| Control | Meaning | Default introduced by this update |
+| Control | Meaning | Default or saved preference |
 |---|---|---:|
 | Thinking tokens · per decision | Requested upper bound for general reasoning | Existing profile value is retained; fresh configuration uses 65,536 |
 | Action selection · tokens | Upper bound while selecting the next action or tool | **65,536** |
 | Routine steps · tokens | Upper bound for supported lookup argument, confirmation and read-continuation stages | **16,384** |
-| Routine thinking | Request-local effort for those routine stages | **Low** |
+| Effort mode | Keep the main level or allow a separate routine level | **Auto switching** |
+| Routine level | Effort for eligible steps in Auto when reasoning is on | **LOW** |
 | Reasoning level | Main request's effort or Off | Existing preference is retained |
 | Maximum generated tokens | Combined generation allowance; `0` means use available context | Existing preference is retained |
 | Context window · tokens | Total available space for input, thinking and public output | Existing preference is retained |
 
-The previous hardcoded routing ceiling of 1,280 and lookup ceiling of 2,560 are replaced by the settings above. Routine model choices previously forced thinking off; they now use the selected routine effort. A supported model can still finish before any ceiling. These values are never requested minimum lengths.
+For supported **Local GGUF models**, open **Agent Config → Basic → Reasoning model**, choose an **Effort mode** and click **Save settings**. If the controls are missing, check the selected provider and model. A running or resumed trial keeps the settings it started with. Use a [new batch to compare modes](ARC-Benchmarks.md#compare-runs).
 
-Routine thinking offers **Low**, **High**, **Extra high**, **Off** and **Use main effort**. The last option inherits the main effort. Effort support depends on the model and adapter; enabling thinking on a model without graded effort does not make Low/High equivalent to Qwen4's levels. The main reasoning switch and explicit request policy still apply. Narrow syntax/schema repair may keep thinking off: it can only correct declared fields and must pass all schema/reference checks afterward.
+- **User setting only** uses **Reasoning level** for every reasoning pass. An extra deliberation pass keeps that level.
+- **Auto switching** shows **Routine level** when thinking is on. Try **HIGH** for the main level and **LOW** for eligible lookups, confirmations and continuations. **OFF** in the routine field skips thinking on eligible steps. **OFF** in the main field disables thinking in both modes.
 
-To return these routine stages to thinking off, choose **Agent Config → Advanced → Generation tuning → Routine thinking → Off**, then save; the same setting is available on **Kanban → core Harness → Reasoning**.
+In **Kanban → core Harness → Reasoning**, the existing `agent_routine_reasoning_effort` field stores both choices. `inherit` means User setting only. A routine level (`low`, `high`, `xhigh` or `off`) means Auto switching. Older profiles use the same values.
 
-Visual sessions use **Routine thinking** for eligible memory-only continuations and verified replays. On a new path, the agent can request a lighter follow-up after reviewing the previous result and predicting a visible change. The harness checks the execution, images and outstanding conflicts first. A new path still requires thinking when the main switch is on. A request for deep review restores the main setting.
+In Auto, visual sessions check the result, images and unresolved conflicts before allowing a lighter follow-up. A higher routine setting cannot raise the main effort in a visual trial. A deep review uses the main level. Model support and token ceilings still apply in both modes. Narrow syntax repairs can run with thinking off and still have to pass schema and reference checks.
 
 The following operations have separate policies.
 

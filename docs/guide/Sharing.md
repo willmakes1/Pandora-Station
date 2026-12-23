@@ -81,7 +81,7 @@ A definition copy does **not** create a separate copy of its working paths. Scri
 | Model weights, engine installers and host tool implementations | Not installed or bundled automatically | Not installed or bundled automatically |
 | Web access grants, allowed sites and account connections | Recipient configures locally | Recipient configures locally; selected file contents are not scrubbed |
 
-The runtime recipe explains the author's configuration; it does not replay commands or change the recipient's environment variables. Supported tuning proposals are separate from model selection and machine-specific device setup.
+The runtime recipe describes the author's configuration. You can separately propose [Qwen4 tuning](Qwen4-Tuning.md), including batch sizes, MTP depth and effort settings. The recipient reviews changes before applying them and chooses the local model and devices. When sharing a larger microbatch, include a prompt batch at least as large.
 
 Harness-only exports reject recognized fixed project references and some sensitive patterns. This is a portability check, not proof that arbitrary instructions or code contain no private information. Inspect those packages too.
 

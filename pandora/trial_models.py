@@ -19,7 +19,8 @@ from pathlib import Path
 from .conversation import LocalServiceError, OllamaClient, bounded_messages, conversation_budget
 from .generation_diagnostics import tracked_generation
 from .harness_templates import compile_provider_request
-from .model_runtimes import runtime_choices
+from .cache import QWEN4_MODEL_IDS
+from .model_runtimes import QWEN36_MODEL_ID, runtime_choices
 
 GEMMA_ID = 'gemma4-e2b-huihui-qat'
 OBSERVER_SCHEMA = {'type': 'object', 'properties': {
@@ -67,7 +68,7 @@ def trial_model_catalog(settings=None, *, include_ollama=True):
             vision = False
         spec = SPECS.get(identifier)
         engines = list(runtime_choices(identifier))
-        if identifier == 'qwen4-35b-a3b-q4':
+        if identifier in QWEN4_MODEL_IDS:
             from .alternative_runtime import runtime_spec
             engines = [item for item in engines if runtime_spec(item[0]).qwen4_vision]
         row = {'id': identifier, 'name': custom.get(identifier, {}).get('name') or names.get(identifier)
@@ -121,7 +122,7 @@ def selected_profile(settings, model_id, *, engine=None):
         allowed = ('ollama',) if model_id.startswith('ollama:') else tuple(x[0] for x in runtime_choices(model_id))
         if engine not in allowed:
             raise ValueError(f'{engine!r} is not supported for {model_id}.')
-        if model_id == 'qwen4-35b-a3b-q4':
+        if model_id in QWEN4_MODEL_IDS:
             profile['agent_qwen4_engine'] = engine
         else:
             profile['agent_model_engines'] = dict(profile.get('agent_model_engines', {}), **{model_id: engine})
@@ -610,7 +611,7 @@ class TrialPlannerFactory:
                              'or use a cached GGUF/Gemma observer for an explicit device.')
         from .model_runtimes import runtime_engine_for
         for identifier in config.model_ids:
-            if identifier in ('qwen4-35b-a3b-q4', 'qwen36-35b-a3b-q4'):
+            if identifier in QWEN4_MODEL_IDS or identifier == QWEN36_MODEL_ID:
                 profile = selected_profile(settings, identifier, engine=config.model_engines.get(identifier))
                 active_engine = runtime_engine_for(profile, identifier)
                 if active_engine not in {choice[0] for choice in self.catalog[identifier]['engines']}:

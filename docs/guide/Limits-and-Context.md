@@ -50,25 +50,30 @@ Characters measure returned text. Tokens measure the model's input and generatio
 |---|---|---|
 | Context window | Basic → Reasoning model | Space shared by input, thinking and output |
 | Reasoning level | Basic → Reasoning model | Main effort setting |
+| Effort mode | Basic → Reasoning model | User setting only or Auto switching |
+| Routine level | Basic → Reasoning model | Available in Auto when reasoning is on. Defaults to LOW |
 | Maximum generated tokens | Advanced → Generation tuning | Total generation ceiling; `0` uses available context |
 | Thinking tokens · per decision | Advanced → Generation tuning | Main requested thinking ceiling |
 | Action selection · tokens | Advanced → Generation tuning | Next-action/tool selection ceiling; default 65,536 |
 | Routine steps · tokens | Advanced → Generation tuning | Supported lookup/continuation ceiling; default 16,384 |
-| Routine thinking | Advanced → Generation tuning | Low by default; select Off here to disable it for those stages |
 
-The panel's **Model budgets…** shortcut opens the existing model controls. Kanban's core Harness → Reasoning exposes the same underlying settings. Existing profile/model preferences are preserved.
+The panel's **Model budgets…** shortcut opens the model controls. [Kanban’s Core map](Harness-Quickstart.md#inspect-model-settings) exposes the same settings under **Reasoning** and **Runtime and cache**. [Prompt batch and prefill](Qwen4-Tuning.md#tune-one-setting-at-a-time) control how much input the runtime processes at once. They leave the context window unchanged.
 
-The effective thinking allowance is the smallest applicable main, phase and request budget, constrained by available generation/context space. Models can finish sooner. Supported routine stages use the routine effort; narrow syntax repairs and certain separate reviews keep their own thinking-off policy. [See the exact exceptions](Limits-Reference.md#thinking-and-generation).
+For a consistent comparison, choose **User setting only**, select a **Reasoning level** and click **Save settings** before starting a trial. Each run keeps its starting level. **Auto switching** lets eligible steps use the **Routine level** instead. Setting the main level to **OFF** turns reasoning off in both modes.
 
-## Detailed overrides
+**Auto switching** can use the routine level after confirmed lookups, partial reads, visual memory checks and verified replays. Tool selection keeps its own token budget. New work and decisions flagged for review use the main level.
 
-**Routine thinking** also applies to eligible follow-ups after confirmed lookups, partial reads, visual memory checks and verified replays. A routine tool selection still uses the action selection token budget. New work and decisions flagged for review keep the main reasoning setting.
+Token ceilings still apply. Some syntax repairs and separate reviews always run with thinking off. [See the exceptions](Limits-Reference.md#thinking-and-generation) or [compare both modes in ARC](ARC-Benchmarks.md#compare-runs).
+
+## Tool selection
 
 On Strata, chat and background work start with up to 24 relevant tools. The agent can select **more_tools** to see the full enabled list. Opening it runs nothing. If an action name is rejected, **Prompt → Chat → Rejection details…** shows the reason and whether a retry worked. These summaries stay in memory for up to 30 minutes. They exclude prompt and response text.
 
 If Strata wraps one available action name in formatting, Pandora can ask it once to confirm that same name. Incomplete or ambiguous selections run nothing. The usual argument and permission checks still apply.
 
-The Reads tab exposes each member of the Common groups. Context and Tool fields also retain these independent controls:
+## Detailed overrides
+
+The Reads tab exposes each member of the Common groups. Context and Tool fields also have independent controls.
 
 | Setting | Default characters | Purpose |
 |---|---:|---|

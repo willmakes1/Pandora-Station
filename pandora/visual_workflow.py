@@ -45,9 +45,8 @@ remain drafts. Dependencies on new aliases or revisions stay atomic.
 
 # Keep the editable evidence block's source hash stable for saved customizations.
 PREMISE_GUIDANCE = (
-    'Reuse supported claims unless new evidence warrants revision. Cite historical evidence IDs '
-    'in support or counter. Use depends_on only for beliefs that must still hold. '
-    'Reassess active premises when they change.\n')
+    'Reuse supported claims. support/counter: fN, oN, tN, dN only. '
+    'depends_on: bN or @alias only for necessary premises. Reassess changed premises.\n')
 
 # A compact description of the unchanged field contract, also useful to providers
 # whose constrained decoder sees the schema but does not inject it into text.
@@ -56,7 +55,7 @@ _FIELD_GUIDANCE = {
     'notes': 'string',
     'reason': 'string',
     'recall': 'Optional {kind:frames|observations|transitions|decisions|actions|starts|bundles|beliefs|belief_revisions, ids?, query?, offset?, limit?:1..100}; only bundles use image_ids/image_offset/image_limit.',
-    'belief_updates': 'Optional [{claim,status,id?,alias?,kind?,scope?,lifetime?,depends_on?,support?,counter?,confidence?:0..1}]. Each row needs claim and status. Use id or alias, never both.',
+    'belief_updates': 'Optional [{claim,status,id?:bN,alias?:new name,kind?,scope?,lifetime?,depends_on?:bN/@alias[],support?:f/o/t/d IDs[],counter?:f/o/t/d IDs[],confidence?:0..1}]. Revise by id or create without id.',
     'prediction': 'Optional {expected,pixels_changed?:boolean,depends_on?:belief IDs or declared @aliases} with actions only.',
     'outcome_review': 'Optional top-level {decision_id,outcome,observed,alternative?,next_check?} for a prior executed prediction. Keep separate from belief_updates.',
     'next_reasoning': 'Optional auto|deep|routine.',
@@ -79,14 +78,18 @@ def workflow_metadata(value):
             'scope': 'Visual request presentation only; same actions, evidence, validation and thinking policy.'}
 
 
-def compact_system_prompt(*, evidence_enabled=False):
+def compact_system_prompt(*, evidence_enabled=False, fixed_effort=False):
     from .harness_templates import resolve_prompt
     prompt = resolve_prompt('visual_workflow:COMPACT_SYSTEM_PROMPT', COMPACT_SYSTEM_PROMPT)
     if evidence_enabled:
         evidence = resolve_prompt('visual_workflow:COMPACT_EVIDENCE_PROMPT', COMPACT_EVIDENCE_PROMPT)
-        prompt += evidence
         if evidence == COMPACT_EVIDENCE_PROMPT:
-            prompt += PREMISE_GUIDANCE
+            if fixed_effort:
+                evidence = evidence.replace(
+                    'Request routine for a predictable follow-up,\nor deep with actions:[] to think further without acting.',
+                    'Use deep with actions:[] for another pass at the same effort.')
+            evidence += PREMISE_GUIDANCE
+        prompt += evidence
     return prompt
 
 
@@ -123,7 +126,7 @@ def _frame_citation(item):
                 omitted_fields=list(keys), read_full={'kind': 'frames', 'ids': [record['id']], 'limit': 1})
 
 
-def compact_packet(data):
+def compact_packet(data, *, fixed_effort=False):
     """Consolidate host-authored guidance; retain all evidence and model text.
 
 No recursive text substitutions, filtering of records, ID rewriting or new
@@ -132,7 +135,7 @@ and all execution-time checks remain separate and unchanged.
     """
     result = deepcopy(data)
     if isinstance(result.get('response_shape'), dict):
-        result['response_shape'] = {key: _FIELD_GUIDANCE.get(key, value)
+        result['response_shape'] = {key: value if fixed_effort and key == 'next_reasoning' else _FIELD_GUIDANCE.get(key, value)
                                     for key, value in result['response_shape'].items()}
     for key in ('previous_execution', 'previous_session'):
         item = result.get(key)

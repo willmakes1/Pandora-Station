@@ -15,8 +15,9 @@ import subprocess
 import sys
 import time
 
-from .cache import CacheMissing, ModelCache, SPECS
-from .config import DATA, SHARED_DATA, STRATA_VISION_TOKEN_DEFAULT
+from .cache import CacheMissing, ModelCache, SPECS, QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID
+from .config import (DATA, SHARED_DATA, STRATA_VISION_TOKEN_DEFAULT,
+                     STRATA_PREFILL_DEFAULT, validate_strata_prefill)
 
 VERSION = 'v0.2.26'
 ENGINE_VERSION = '0.1.74'
@@ -25,8 +26,9 @@ ARCHIVE_SHA256 = '2954fdefa51d8473efe011391f5784147ef52bafd04277edc76fc4d4c38e7d
 PROGRAM_RECEIPT_SHA256 = 'f59845bf7878c8c70b9eb03ce19258d64d6c0b8f70a0c9d4c757280463791452'
 DERIVED_RECEIPT_SHA256 = 'eac3a64e7a608400efd92554c5644b7fa8795b2fe5abab906aebcf951e5b9220'
 PORTABLE_DERIVED_RECEIPT_SHA256 = '043b07ef050322a0f355ebfe8130976f82b2adb1a9d9da50be91e54884c6fca6'
+IQ4_XS_DERIVED_RECEIPT_SHA256 = '751b5cf23f20bd63b645f9569b5444237d10913e2336534120d179544523affe'
 PORTABLE_SOURCE_RECEIPT_SHA256 = '39e55357d60ffdf40f75574e1065fc4b5daa48a5c5b1cf685a7aa5d0c5a2e519'
-MODEL_ID = 'qwen4-35b-a3b-q4'
+MODEL_ID = QWEN4_MODEL_ID
 PROJECTOR_ID = 'qwen4-projector-f16'
 ROOT = SHARED_DATA / 'runtime' / 'alternative'
 DERIVED = SHARED_DATA / 'models' / 'strata-qwen4-derived'
@@ -223,13 +225,28 @@ def runtime_files(*, root=None):
                            'no download was attempted.') from exc
 
 
-def derived_files(*, folder=None):
-    folder = Path(folder or DERIVED).resolve()
+def derived_directory(model_id=MODEL_ID):
+    if model_id == MODEL_ID:
+        return DERIVED
+    if model_id == QWEN4_IQ4_XS_ID:
+        return DERIVED.with_name('strata-qwen4-iq4-xs-derived')
+    raise ValueError('Unsupported Strata Qwen4 model.')
+
+
+def derived_pins(model_id=MODEL_ID):
+    if model_id == MODEL_ID:
+        return (DERIVED_RECEIPT_SHA256, PORTABLE_DERIVED_RECEIPT_SHA256)
+    if model_id == QWEN4_IQ4_XS_ID:
+        return (IQ4_XS_DERIVED_RECEIPT_SHA256,)
+    raise ValueError('Unsupported Strata Qwen4 model.')
+
+
+def derived_files(model_id=MODEL_ID, *, folder=None):
+    folder = Path(folder or derived_directory(model_id)).resolve()
     try:
-        marker = _receipt(folder, 'derived-receipt.json',
-                          (DERIVED_RECEIPT_SHA256, PORTABLE_DERIVED_RECEIPT_SHA256))
+        marker = _receipt(folder, 'derived-receipt.json', derived_pins(model_id))
         if (marker.get('source_commit'), marker.get('source_model'), marker.get('source_revision')) != (
-                SOURCE_COMMIT, MODEL_ID, SPECS[MODEL_ID].revision):
+                SOURCE_COMMIT, model_id, SPECS[model_id].revision):
             raise ValueError('Derived Strata model identity changed.')
         _inventory(folder, marker['files'], {'trunk40.gguf', 'expert-profile.bin',
             'pack/native_experts.txt', 'pack/index.txt', 'pack/dense.bin', 'pack/tokenizer/tokenizer.json'})
@@ -241,7 +258,7 @@ def derived_files(*, folder=None):
 def build_launch(executable, model_path, *, port, context, run_directory, secret,
                  gpu=True, threads=8, threads_batch=12, projector=None, alias=MODEL_ID,
                  gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None,
-                 vision_gpu_device='cpu', prompt_cache=True,
+                 vision_gpu_device='cpu', prompt_cache=True, strata_prefill=STRATA_PREFILL_DEFAULT,
                  vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
                  helper_gpu_device='cpu', helper_cache_mib=3072):
     """Prepare an authenticated offline server; caller cleans run_directory."""
@@ -250,6 +267,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         raise RuntimeUnsupported('This verified Strata profile requires a CUDA GPU; select llama.cpp for CPU use.')
     if mtp_enabled or mtp is not None:
         raise RuntimeUnsupported('Strata MTP sidecar support is not verified; disable MTP or select llama.cpp.')
+    validate_strata_prefill(strata_prefill)
     checkpoint_every = prompt_cache_every(env)
     for name, value, lower, upper in [('port', port, 1, 65535), ('context', context, 512, 131072),
             ('threads', threads, 1, 256), ('threads_batch', threads_batch, 1, 256),
@@ -264,17 +282,18 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     if executable != runtime_files():
         raise ValueError('Strata executable is not the verified isolated install.')
     cache = ModelCache()
-    model_dir = cache.resolve(MODEL_ID).resolve()
-    if _local_file(model_path, 'Model') != (model_dir / SPECS[MODEL_ID].required[0]).resolve():
+    model_id = QWEN4_IQ4_XS_ID if alias == QWEN4_IQ4_XS_ID else MODEL_ID
+    model_dir = cache.resolve(model_id).resolve()
+    if _local_file(model_path, 'Model') != (model_dir / SPECS[model_id].required[0]).resolve():
         raise ValueError('Strata requires its matching cached Qwen4 source weights.')
     expected_projector = cache.resolve(PROJECTOR_ID) / SPECS[PROJECTOR_ID].required[0]
     if projector is None or _local_file(projector, 'Projector') != expected_projector.resolve():
         raise ValueError('Strata requires its matching cached Qwen4 vision projector.')
-    ple_names = [p for p in SPECS[MODEL_ID].required if p.endswith('00002-of-00002.gguf')]
+    ple_names = [p for p in SPECS[model_id].required if p.endswith('00002-of-00002.gguf')]
     if len(ple_names) != 1:
         raise ValueError('The registered Qwen4 PLE shard is ambiguous.')
     ple = _local_file(model_dir / ple_names[0], 'PLE shard')
-    derived = derived_files()
+    derived = derived_files() if model_id == MODEL_ID else derived_files(model_id)
     run_directory = Path(run_directory).resolve(strict=True)
     if not run_directory.is_dir():
         raise ValueError('Strata needs an owned local runtime directory.')
@@ -296,7 +315,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     args = ['--pack', str(derived / 'pack'), '--native', str(derived / 'trunk40.gguf'),
         '--native-dense-gguf', str(derived / 'trunk40.gguf'), '--ple-gguf', str(ple),
         '--expert-profile', str(derived / 'expert-profile.bin'), '--expert-cache', 'auto',
-        '--prefill', '256', '--max-context', str(context), '--kv', 'int8', '--spec', '2',
+        '--prefill', str(strata_prefill), '--max-context', str(context), '--kv', 'int8', '--spec', '2',
         '--ple-io', 'ram', '--pool-workers', str(threads), '--vram-reserve-mib', str(gpu_reserve_mib),
         *prompt_cache_args(prompt_cache, checkpoint_every)]
     from .strata_vision import build_vision_config, vision_reserve_mib

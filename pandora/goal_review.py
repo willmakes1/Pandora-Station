@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from copy import deepcopy
 
 from .reflection import ReflectionError
+from .problem_solving import invalid_reference_indices
 from .prompt_layout import planner_json
 from .agenda_limits import (MAX_AGENDA_CHARS,
                             MAX_GOAL_DECISION_JSON_CHARS, MAX_GOAL_ASSESSMENT_JSON_CHARS,
@@ -667,8 +668,10 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
                  reason=row['reason'], evidence_ids=row['evidence_ids'], expected_agenda_id=agenda.get('id', ''))
     validate_change(probe)
     row['evidence_ids'] = probe['evidence_ids']
-    if any(x not in ids for x in row['evidence_ids']):
-        raise ReflectionError('The goal assessment cited unavailable evidence.')
+    invalid = invalid_reference_indices(row['evidence_ids'], ids.__contains__)
+    if invalid:
+        targets = ', '.join(f'evidence_ids[{index}]' for index in invalid)
+        raise ReflectionError(f'The goal assessment cited unavailable evidence in {targets}. Use allowed_evidence_ids.')
     if row['choice'] in {'choose', 'revise', 'keep'}:
         from .work_eligibility import assert_goal_eligible
         try:

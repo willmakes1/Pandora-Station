@@ -13,14 +13,14 @@ import platform
 import shutil
 import subprocess
 
-from .cache import SPECS
+from .cache import QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, QWEN4_MODEL_IDS, SPECS
 
 GIB = 1024 ** 3
 DEFAULT_VM_DISK_GIB = 32
 DEFAULT_WORKSPACE_QUOTA_BYTES = 400_000_000_000
 CORE_MODELS = (
     'qwen35-9b-q4', 'qwen35-9b-projector-f16',
-    'qwen4-35b-a3b-q4', 'qwen4-projector-f16',
+    QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID, 'qwen4-projector-f16',
     'dreamshaper-8', 'hunyuan3d-2mv',
 )
 
@@ -152,7 +152,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     apple = system == 'Darwin' and str(hardware.get('architecture', '')).lower() in {'arm64', 'aarch64'}
     portable = system != 'Windows' or hardware_profile != 'auto' or not primary or primary['total_mib'] < 8192 or ram < 16 * GIB
     large = bool(primary and primary['total_mib'] >= 12288 and ram >= 64 * GIB)
-    reasoner = 'qwen4-35b-a3b-q4' if large else 'qwen35-9b-q4'
+    reasoner = QWEN4_MODEL_ID if large else 'qwen35-9b-q4'
     projector = 'qwen4-projector-f16' if large else 'qwen35-9b-projector-f16'
     selected = {reasoner, projector, 'dreamshaper-8'} if not portable else set()
     mesh_supported = bool(primary and primary['total_mib'] >= 12288 and ram >= 16 * GIB)
@@ -162,7 +162,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     for model_id in CORE_MODELS:
         row = model_download_entry(model_id)
         row.update(selected=model_id in selected, recommended=model_id in selected,
-                   optional=model_id == 'hunyuan3d-2mv')
+                   optional=model_id in {QWEN4_IQ4_XS_ID, 'hunyuan3d-2mv'})
         models.append(row)
     logical = _positive_integer(hardware.get('cpu_logical_threads'), 1)
     physical = _positive_integer(hardware.get('cpu_physical_cores'), max(1, logical // 2))
@@ -218,10 +218,12 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
             'device_policy': 'CPU only' if cpu_only else 'Metal via Ollama' if apple else 'Ollama-managed GPU / CPU'}
     elif ram < 32 * GIB:
         settings.update(agent_context=16384, agent_reasoning_budget=8192)
-    if not portable and large and settings['agent_qwen4_engine'] == 'strata':
-        settings['agent_strata_vision_gpu_device'] = reasoning_gpu
+    if not portable and large:
+        # Keep the larger GPU free for reasoning when another suitable device is available.
+        qwen4_vision = vision_gpu if secondary else reasoning_gpu
+        settings['agent_strata_vision_gpu_device'] = qwen4_vision
         settings['agent_strata_vision_devices'] = {
-            'qwen4-35b-a3b-q4': reasoning_gpu,
+            **dict.fromkeys(QWEN4_MODEL_IDS, qwen4_vision),
             'qwen36-35b-a3b-q4': vision_gpu,
         }
     warnings = [
@@ -240,7 +242,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
             warnings.append('Use the platform-appropriate Pandora installation and sandbox. Windows Strata/llama.cpp binary packages are not offered as a native runtime here; Ollama or an external llama.cpp server provides local inference.')
         warnings.append('Ollama manages GPU placement itself. Pandora\'s native device selectors do not pin an external Ollama service; CPU only explicitly requests no GPU layers.')
     if primary and not secondary and not portable:
-        warnings.append('One suitable GPU: reasoning and image generation share/offload. Qwen4 Strata reserves space for vision on its primary GPU; other Strata models may require CPU vision.')
+        warnings.append('One suitable GPU. Qwen4 can reserve space for vision on the reasoning GPU. Other Strata models may require CPU vision.')
     if include_mesh and not mesh_supported:
         warnings.append('Mesh generation remains an optional download; this conservative profile expects 12 GiB VRAM and 16 GiB RAM.')
     total = sum(row['bytes'] or 0 for row in models if row['selected'])
@@ -341,13 +343,14 @@ def installation_readiness(plan, *, project_root=None, cache=None):
         files_status('reasoning', 'Native llama.cpp (Metal/CPU)', [server],
                      external=not server.is_relative_to(data))
     elif engine == 'strata':
-        from .strata_runtime import VERSION
+        from .strata_runtime import VERSION, derived_directory
         folder = data / 'runtime/alternative/strata' / VERSION
         files_status('reasoning', 'Strata runtime',
                      [folder / 'strata.exe', folder / 'strata-vision.exe', folder / 'verified-program.json'])
-        files_status('reasoning_derived', 'Prepared Qwen4 Strata cache',
-                     [data / 'models/strata-qwen4-derived/derived-receipt.json',
-                      data / 'models/strata-qwen4-derived/trunk40.gguf'])
+        if settings.get('agent_model') in QWEN4_MODEL_IDS:
+            pack = data / 'models' / derived_directory(settings['agent_model']).name
+            files_status('reasoning_derived', 'Prepared Qwen4 Strata cache',
+                         [pack / 'derived-receipt.json', pack / 'trunk40.gguf'])
     elif engine == 'auto' and settings.get('agent_model') == 'qwen35-9b-q4':
         # Match cached_llama.legacy_runtime_executable's local-first policy.
         local_server = data / 'runtime/llama.cpp/llama-server.exe'

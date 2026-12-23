@@ -19,6 +19,8 @@ import re
 import subprocess
 import sys
 
+from .config import LLAMA_QWEN4_DEFAULTS
+
 
 PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinking',
     'agent_reasoning_budget', 'agent_reasoning_effort', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget',
@@ -26,6 +28,7 @@ PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinki
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
     'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',
+    'agent_qwen4_mtp_depth', 'agent_strata_prefill',
     'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens',
     'working_memory_details', 'working_memory_conclusions',
     'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_strata_vision_devices',
@@ -54,7 +57,7 @@ PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice
     'creator_mission')
 PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
 RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device', 'prompt_cache',
-                       'vision_min_tokens', 'vision_max_tokens',
+                       'vision_min_tokens', 'vision_max_tokens', 'mtp_depth', 'strata_prefill',
                        'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib')
 # Both the broader benchmark record and the visual trial identity cover the
 # same decision path. Project-only changes must not alter visual trial identity.
@@ -93,6 +96,21 @@ def _scalars(source, keys):
     return {key: value for key in keys if key in source
             and ((value := source[key]) is None or type(value) in (str, int, bool)
                  or type(value) is float and math.isfinite(value))}
+
+
+def llama_tuning_fields(source):
+    """Retain only the six numeric controls. Never export arbitrary nested options."""
+    return {key: value for key, value in _scalars(source, LLAMA_QWEN4_DEFAULTS).items()
+            if type(value) in (int, float)}
+
+
+def _runtime_snapshot(options):
+    result = _scalars(options, RUNTIME_OPTION_KEYS)
+    if result.get('runtime_engine') == 'llama_cpp_qwen4':
+        tuning = llama_tuning_fields(options.get('llama_tuning'))
+        if tuning:
+            result['llama_tuning'] = tuning
+    return result
 
 
 def _unknown(exc=None):
@@ -233,7 +251,7 @@ def _software(_context):
 
 
 def _quantization(filename):
-    match = re.search(r'(?:UD-)?Q\d(?:_[A-Z0-9]+)*|MXFP\d|AI\d|F(?:16|32)|BF16', filename, re.I)
+    match = re.search(r'(?:UD-)?I?Q\d(?:_[A-Z0-9]+)*|MXFP\d|AI\d|F(?:16|32)|BF16', filename, re.I)
     return match.group(0) if match else None
 
 
@@ -300,9 +318,21 @@ def _cached_asset(identifier, cache):
     return info
 
 
+def _qwen4_engine(settings, options):
+    """A trial can override the app's selected engine without losing its saved MTP preference."""
+    from .alternative_runtime import DEFAULT_QWEN4_ENGINE
+    engine = options.get('runtime_engine') or settings.get('agent_qwen4_engine') or DEFAULT_QWEN4_ENGINE
+    return DEFAULT_QWEN4_ENGINE if engine == 'auto' else engine
+
+
+def _qwen4_mtp_enabled(settings, options):
+    return _qwen4_engine(settings, options) == 'llama_cpp_qwen4' and bool(
+        options.get('mtp_enabled', settings.get('agent_qwen4_mtp', False)))
+
+
 def _models(context):
-    from .cache import ModelCache
-    from .cached_llama import VISION_PROJECTORS, QWEN4_MODEL_ID
+    from .cache import ModelCache, QWEN4_MODEL_IDS
+    from .cached_llama import VISION_PROJECTORS
     from .llamampere_runtime import MODEL_ID, SIDECAR_ID
     cache, results = ModelCache(), {}
     for model in context['profiles']:
@@ -314,20 +344,26 @@ def _models(context):
             item['projector'] = _cached_asset(VISION_PROJECTORS[model], cache)
         if model == MODEL_ID:
             item['sidecar'] = _cached_asset(SIDECAR_ID, cache)
-        if model == QWEN4_MODEL_ID:
+        if model in QWEN4_MODEL_IDS:
             item['mtp'] = _cached_asset('qwen4-mtp-q8', cache)
-            item['mtp_enabled'] = bool(context['profiles'][model].get('agent_qwen4_mtp', False))
+            profile = context['profiles'][model]
+            item['mtp_enabled'] = _qwen4_mtp_enabled(dict(context.get('settings', {}), **profile),
+                                                     profile.get('cached_runtime_options') or {})
         results[model] = item
     return results
 
 
-def _strata_vision_policy(settings, options, inventory):
+def _vision_projector_policy(settings, options, inventory, *, allow_gpu=True):
     from .gpu_devices import resolve_gpu
-    selector = options.get('vision_gpu_device', settings.get('agent_strata_vision_gpu_device', 'cpu'))
-    device = resolve_gpu(selector, devices=inventory) if selector != 'cpu' else None
+    selector = options.get('vision_gpu_device', settings.get('agent_strata_vision_gpu_device', 'cpu')) if allow_gpu else 'cpu'
+    device = resolve_gpu(selector, role='speech', devices=inventory) if selector != 'cpu' else None
     return {'vision_projector_selector': selector,
             'vision_projector_device': device['uuid'] if device else 'cpu',
-            'vision_projector_gpu': _scalars(device or {}, ('index', 'uuid', 'name', 'total_mib')),
+            'vision_projector_gpu': _scalars(device or {}, ('index', 'uuid', 'name', 'total_mib'))}
+
+
+def _strata_vision_policy(settings, options, inventory):
+    return {**_vision_projector_policy(settings, options, inventory),
             'expert_helper_selector': options.get('helper_gpu_device', 'cpu'),
             'expert_helper_budget_mib': options.get('helper_cache_mib', 3072),
             'expert_helper_note': 'Qwen4 only, experimental. Actual slots and primary vision reserve are captured at worker load.'}
@@ -340,7 +376,8 @@ def _strata_prompt_cache(settings, options):
 
 def _runtime(context):
     from .background_coder import SERVER
-    from .cached_llama import cached_runtime_options, VISION_PROJECTORS, QWEN4_MODEL_ID
+    from .cache import QWEN4_MODEL_IDS
+    from .cached_llama import cached_runtime_options, VISION_PROJECTORS
     from .compute_policy import reasoning_gpu_conflict
     from .gpu_devices import resolve_gpu
     from .llamampere_runtime import MODEL_ID, VERSION, RUNTIME_DIR, ARCHIVE_SHA256, CUDA_STACK_LIMIT_BYTES
@@ -354,8 +391,11 @@ def _runtime(context):
             results[model] = {'status': 'unavailable', 'reason': 'External runtime not queried; configured values retained.'}
             continue
         ampere = model == MODEL_ID
-        qwen4 = model == QWEN4_MODEL_ID
+        qwen4 = model in QWEN4_MODEL_IDS
         settings = _scalars(configured, PROFILE_KEYS)
+        if qwen4:
+            settings.update(llama_tuning_fields(configured))
+        settings['agent_model'] = model
         try:
             options = profile.get('cached_runtime_options') or cached_runtime_options(settings)
             gpu = settings.get('reasoning_gpu_device') != 'cpu' and not reasoning_gpu_conflict(
@@ -367,7 +407,7 @@ def _runtime(context):
             long_qwen = gpu and model in {'qwen35-9b-q4','qwen36-35b-a3b-q4','qwen38-27b-q4'} and effective >= 65536
             row = {'status': 'available', 'implementation': 'llamAmpere' if ampere else 'llama.cpp',
                 'configured_context': requested, 'effective_context_from_model_header': effective,
-                'native_context': native, 'runtime_options': _scalars(options, RUNTIME_OPTION_KEYS),
+                'native_context': native, 'runtime_options': _runtime_snapshot(options),
                 'thread_allocation': {'reasoning_decode_threads':settings.get('agent_native_threads',8),
                     'reasoning_prompt_batch_threads':options.get('threads_batch'),
                     'asr_threads':context['settings'].get('asr_threads'),
@@ -400,10 +440,10 @@ def _runtime(context):
                 except (ValueError, RuntimeError, OSError) as exc:
                     row['configured_role_mapping'][role] = {'selector':selector, **_unknown(exc)}
             if qwen4:
-                from .alternative_runtime import DEFAULT_QWEN4_ENGINE, runtime_files, runtime_spec, require_capabilities
-                engine = options.get('runtime_engine') or settings.get('agent_qwen4_engine') or DEFAULT_QWEN4_ENGINE
-                if engine == 'auto':
-                    engine = DEFAULT_QWEN4_ENGINE
+                from .alternative_runtime import runtime_files, runtime_spec, require_capabilities
+                from .config import (QWEN4_MTP_DEPTH_DEFAULT, STRATA_PREFILL_DEFAULT,
+                                     validate_qwen4_mtp_depth, validate_strata_prefill)
+                engine = _qwen4_engine(settings, options)
                 spec = runtime_spec(engine)
                 require_capabilities(engine, vision=model in VISION_PROJECTORS, grammar=engine != 'strata', schema=True)
                 executable = runtime_files(engine)
@@ -416,27 +456,47 @@ def _runtime(context):
                 row['executable'] = _file_identity(executable, hash_small=True)
                 row['cuda_build_label'] = ('CUDA12.4 from the pinned runtime archive name' if engine == 'llama_cpp_qwen4'
                                            else 'CUDA12.9 from the pinned runtime archive name' if engine == 'strata' else None)
+                mtp_enabled = _qwen4_mtp_enabled(settings, options)
+                depth = validate_qwen4_mtp_depth(options.get('mtp_depth', settings.get(
+                    'agent_qwen4_mtp_depth', QWEN4_MTP_DEPTH_DEFAULT))) if mtp_enabled else None
                 row['launch_policy'].update(ple_device='cpu', ple_mode='ram', lazy_mode='off',
                     ple_tensor_override=None, ple_placement='upstream_CPU_input_tensor', os_memory_lock=False,
-                    mtp_enabled=bool(options.get('mtp_enabled', settings.get('agent_qwen4_mtp', False))),
-                    mtp_max_draft_tokens=3 if options.get('mtp_enabled', settings.get('agent_qwen4_mtp', False)) else None,
+                    mtp_enabled=mtp_enabled, mtp_max_draft_tokens=depth,
                     runtime_agent_enabled=False)
-                if engine == 'strata':
-                    from .config import DATA, SHARED_DATA
+                if engine == 'llama_cpp_qwen4':
+                    from .config import effective_llama_tuning
+                    tuning = effective_llama_tuning(options.get('llama_tuning') or settings, gpu=gpu)
+                    auto_fit = gpu and not tuning['agent_llama_n_cpu_moe']
+                    row['launch_policy'].update(
+                        batch_size=tuning['agent_llama_batch'], microbatch_size=tuning['agent_llama_ubatch'],
+                        auto_fit=auto_fit, gpu_reserve_mib=options.get('gpu_reserve_mib') if auto_fit else None,
+                        moe_cache_mib=tuning['agent_llama_moe_cache_mib'],
+                        moe_cache_cpu_share=tuning['agent_llama_moe_cpu_share'],
+                        n_cpu_moe=tuning['agent_llama_n_cpu_moe'] or None)
+                    row['launch_policy'].update(_vision_projector_policy(
+                        settings, options, inventory, allow_gpu=gpu and sys.platform == 'win32'))
+                elif engine == 'strata':
                     from .strata_runtime import (SOURCE_COMMIT, ENGINE_VERSION, ARCHIVE_SHA256, CONVERSATION_CACHE_MIB,
-                                                 prompt_cache_every, PROMPT_CACHE_EVERY_ENV)
+                                                 derived_directory, prompt_cache_every, PROMPT_CACHE_EVERY_ENV)
                     from .strata_vision import qwen4_vision_tokens
                     vision_min, vision_max = qwen4_vision_tokens(settings, options)
                     prompt_cache = _strata_prompt_cache(settings, options)
-                    derived = SHARED_DATA / 'models' / 'strata-qwen4-derived'
+                    prefill = validate_strata_prefill(options.get('strata_prefill', settings.get(
+                        'agent_strata_prefill', STRATA_PREFILL_DEFAULT)))
+                    derived = derived_directory(model)
                     row['runtime_attestation'].update(source_commit=SOURCE_COMMIT,
                         engine_version=ENGINE_VERSION, archive_sha256=ARCHIVE_SHA256)
-                    row['derived_model_receipt'] = _small_json(derived / 'derived-receipt.json')
+                    # A fresh install can capture settings before conversion. The
+                    # worker still requires a verified model before it can start.
+                    try:
+                        row['derived_model_receipt'] = _small_json(derived / 'derived-receipt.json')
+                    except (OSError, ValueError, RecursionError) as exc:
+                        row['derived_model_receipt'] = _unknown(exc)
                     row['tool_adapter'] = 'pandora.strata_tools.StrataToolClient; JSON schema plus host validation'
                     row['schema_enforcement'] = 'prompted JSON with buffered host validation; no raw GBNF'
                     row['launch_policy'].update(kv_type_k='int8', kv_type_v='int8',
                         auto_fit='expert-cache auto', actual_gpu_layers=None, split_mode=None,
-                        flash_attention='runtime default', microbatch_size=None,
+                        flash_attention='runtime default', batch_size=prefill, prefill_batch=prefill, microbatch_size=None,
                         ple_placement='original shard2 via --ple-gguf', mtp_enabled=False,
                         mtp_max_draft_tokens=None, speculation='suffix/prompt lookup', spec_tokens=2,
                         prompt_cache_enabled=prompt_cache,
@@ -517,13 +577,21 @@ def capture_benchmark_manifest(profiles, settings=None, *, collectors=None):
     Each collector receives a detached context and returns finite JSON. Unknown
     data is explicit. No call here changes settings, agendas or an active trial.
     """
+    from .cache import QWEN4_MODEL_IDS
     raw_settings = settings if isinstance(settings, dict) else {}
     safe_profiles = {}
     for identifier, profile in (profiles.items() if isinstance(profiles, dict) else ()):
         if not isinstance(identifier, str) or not isinstance(profile, dict):
             continue
         row = _scalars(profile, PROFILE_KEYS)
-        row['cached_runtime_options'] = _scalars(profile.get('cached_runtime_options'), RUNTIME_OPTION_KEYS)
+        # Retain only the selected model's vision device, never the whole per-model mapping.
+        placements = profile.get('agent_strata_vision_devices') or raw_settings.get('agent_strata_vision_devices')
+        if isinstance(placements, dict) and isinstance(placements.get(identifier), str):
+            row['agent_strata_vision_gpu_device'] = placements[identifier]
+        row['cached_runtime_options'] = _runtime_snapshot(profile.get('cached_runtime_options'))
+        if identifier in QWEN4_MODEL_IDS and _qwen4_engine(
+                raw_settings | row, row['cached_runtime_options']) == 'llama_cpp_qwen4':
+            row.update(llama_tuning_fields(raw_settings) | llama_tuning_fields(profile))
         safe_profiles[identifier] = row
     hashes = {}
     for key in PROMPT_KEYS + PARAMETER_KEYS:

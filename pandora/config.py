@@ -17,6 +17,78 @@ DATA, SHARED_DATA, PROFILE_ID = startup_paths(ROOT)
 PROFILE_HOME = station_home()
 STRATA_VISION_TOKEN_BOUNDS = (8, 16384)
 STRATA_VISION_TOKEN_DEFAULT = 1024
+STRATA_PREFILL_CHOICES = (256, 512, 1024, 2048, 4096)
+STRATA_PREFILL_DEFAULT = 4096
+QWEN4_MTP_DEPTH_CHOICES = (1, 2, 3)
+QWEN4_MTP_DEPTH_DEFAULT = 1
+
+# Keep the existing native launch on unconfigured machines. These are specific
+# to the cached Qwen4 llama.cpp backend, never Strata or an external server.
+LLAMA_BATCH_CHOICES = (32, 64, 128, 256, 512, 1024, 2048, 4096)
+LLAMA_QWEN4_DEFAULTS = {
+    'agent_llama_batch': 256, 'agent_llama_ubatch': 256,
+    'agent_llama_reserve_mib': 0, 'agent_llama_moe_cache_mib': 0,
+    'agent_llama_moe_cpu_share': 0.0, 'agent_llama_n_cpu_moe': 0,
+}
+
+
+def validate_llama_setting(key, value):
+    if key not in LLAMA_QWEN4_DEFAULTS:
+        raise ValueError(f'Unknown native Qwen4 option {key}.')
+    if key == 'agent_llama_moe_cpu_share':
+        if type(value) not in (float, int) or not 0 <= value <= 1:
+            raise ValueError('MoE CPU share must be a fraction from 0 to 1.')
+        return float(value)
+    if type(value) is not int:
+        raise ValueError(f'{key} must be a whole number.')
+    if key in ('agent_llama_batch', 'agent_llama_ubatch') and value not in LLAMA_BATCH_CHOICES:
+        raise ValueError(f'Choose a llama.cpp batch size from {LLAMA_BATCH_CHOICES}.')
+    if key == 'agent_llama_reserve_mib' and value != 0 and not 1024 <= value <= 16384:
+        raise ValueError('VRAM reserve must be Auto (0) or 1024 to 16384 MiB.')
+    if key == 'agent_llama_moe_cache_mib' and not 0 <= value <= 65536:
+        raise ValueError('MoE cache must be between 0 and 65536 MiB.')
+    if key == 'agent_llama_n_cpu_moe' and not 0 <= value <= 40:
+        raise ValueError('Qwen4 CPU expert layers must be between 0 and 40.')
+    return value
+
+
+def validate_llama_qwen4(settings):
+    if not isinstance(settings, dict):
+        raise ValueError('Native Qwen4 settings must be a mapping.')
+    values = {k: validate_llama_setting(k, settings.get(k, default))
+              for k, default in LLAMA_QWEN4_DEFAULTS.items()}
+    if values['agent_llama_ubatch'] > values['agent_llama_batch']:
+        raise ValueError('The llama.cpp microbatch cannot exceed the logical batch.')
+    return values
+
+
+def effective_llama_tuning(settings, *, gpu):
+    """Suppress dormant controls without overwriting the saved device preferences."""
+    values = validate_llama_qwen4(settings)
+    if not gpu or sys.platform != 'win32':
+        # Only the bundled CUDA runtime is pinned to the release with expert caching.
+        values.update(agent_llama_n_cpu_moe=0, agent_llama_moe_cache_mib=0)
+    if not values['agent_llama_moe_cache_mib']:
+        values['agent_llama_moe_cpu_share'] = 0.0
+    if not gpu or values['agent_llama_n_cpu_moe']:
+        values['agent_llama_reserve_mib'] = 0
+    return values
+
+
+def validate_strata_prefill(value):
+    if type(value) is not int or value not in STRATA_PREFILL_CHOICES:
+        raise ValueError(f'Strata prefill must be one of {STRATA_PREFILL_CHOICES}.')
+    return value
+
+
+def validate_qwen4_mtp_depth(value):
+    if type(value) is not int or value not in QWEN4_MTP_DEPTH_CHOICES:
+        raise ValueError(f'Qwen4 MTP depth must be one of {QWEN4_MTP_DEPTH_CHOICES}.')
+    return value
+
+
+_LAUNCH_VALIDATORS = {'agent_strata_prefill': validate_strata_prefill,
+                      'agent_qwen4_mtp_depth': validate_qwen4_mtp_depth}
 
 
 def validate_strata_vision_tokens(minimum, maximum):
@@ -114,6 +186,9 @@ DEFAULTS = {
     "agent_model_variant": "q4_k_m", "agent_native_threads": 8, "agent_gpu_layers": 0,
     "agent_native_batch_threads": 8,
     "agent_qwen4_engine": "llama_cpp_qwen4" if sys.platform == 'darwin' else "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
+    "agent_strata_prefill": STRATA_PREFILL_DEFAULT,
+    "agent_qwen4_mtp_depth": QWEN4_MTP_DEPTH_DEFAULT,
+    **LLAMA_QWEN4_DEFAULTS,
     "agent_strata_vision_gpu_device": "cpu",
     "agent_strata_vision_devices": {},
     "agent_strata_vision_min_tokens": STRATA_VISION_TOKEN_DEFAULT,
@@ -233,6 +308,17 @@ def load_settings(*, startup=False) -> dict:
             atomic_json(path, migrated, durable=True)
             saved = migrated
     result = DEFAULTS | saved
+    for key, default in LLAMA_QWEN4_DEFAULTS.items():
+        try:
+            result[key] = validate_llama_setting(key, result[key])
+        except ValueError:
+            result[key] = default
+    result['agent_llama_ubatch'] = min(result['agent_llama_ubatch'], result['agent_llama_batch'])
+    for key, validate in _LAUNCH_VALIDATORS.items():
+        try:
+            validate(result[key])
+        except ValueError:
+            result[key] = DEFAULTS[key]
     for key, default in WORKING_MEMORY_DEFAULTS.items():
         try:
             validate_working_memory(key, result[key])
@@ -265,6 +351,10 @@ def load_settings(*, startup=False) -> dict:
 
 def save_settings(settings: dict) -> None:
     from .limits_policy import validate_limit_overrides
+    validate_llama_qwen4(settings)
+    for key, validate in _LAUNCH_VALIDATORS.items():
+        if key in settings:
+            validate(settings[key])
     for key in WORKING_MEMORY_DEFAULTS.keys() & settings.keys():
         validate_working_memory(key, settings[key])
     validate_strata_vision_tokens(settings.get('agent_strata_vision_min_tokens', STRATA_VISION_TOKEN_DEFAULT),

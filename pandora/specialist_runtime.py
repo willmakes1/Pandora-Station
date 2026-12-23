@@ -3,7 +3,8 @@ import hashlib
 import json
 import re
 
-from .cached_llama import CachedLlamaClient, QWEN4_MODEL_ID, cached_models, cached_runtime_options
+from .cache import QWEN4_MODEL_IDS
+from .cached_llama import CachedLlamaClient, cached_models, cached_runtime_options
 from .coding_specialist import choose_specialist
 from .qwen_reasoned_tools import QWEN_MODELS
 
@@ -136,7 +137,7 @@ class SpecialistSessionClient:
             route_reasoning_budget_tokens=getattr(self.primary, 'route_reasoning_budget_tokens', 65536),
             lookup_reasoning_budget_tokens=getattr(self.primary, 'lookup_reasoning_budget_tokens', 16384),
             routine_reasoning_effort=getattr(self.primary, 'routine_reasoning_effort', 'low'))
-        if model == QWEN4_MODEL_ID:
+        if model in QWEN4_MODEL_IDS:
             # Recompute placement controls for the target model: AI3's smaller
             # reserve and runtime do not apply to the Qwen4 worker.
             runtime = cached_runtime_options(dict(self.settings, agent_model=model,

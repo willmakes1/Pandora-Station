@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from .cache import QWEN4_MODEL_ID, QWEN4_MODEL_IDS
 from .portable_setup import (
     DEFAULT_VM_DISK_GIB, DEFAULT_WORKSPACE_QUOTA_BYTES, GIB,
     build_setup_plan, detect_hardware, model_download_approval,
@@ -100,7 +101,7 @@ class InstallationSetupDialog(QDialog):
         self.download_check.setToolTip('Shows exact listed model bytes for approval first. '
                                        'Cached models are reused. Inference stays offline.')
         self.content.addWidget(self.download_check)
-        self.prepare_cached = QCheckBox('Prepare cached Qwen4 for Strata · additional 23.891 GB')
+        self.prepare_cached = QCheckBox('Prepare cached Qwen4 UD-Q4_K_M for Strata · additional 23.891 GB')
         self.prepare_cached.setEnabled(False)
         self.prepare_cached.setToolTip('Available once both Qwen4 model and vision files are cached. A separate approval confirms local conversion and disk space; no model download is implied.')
         self.content.addWidget(self.prepare_cached)
@@ -203,7 +204,7 @@ class InstallationSetupDialog(QDialog):
             self.external_command.setText(external['command'])
         states = {row['id']: row for row in readiness.get('models', [])}
         self.prepare_cached.setEnabled(hardware.get('platform', 'Windows') == 'Windows' and not external and
-            all(states.get(key, {}).get('cached') for key in ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')))
+            all(states.get(key, {}).get('cached') for key in (QWEN4_MODEL_ID, 'qwen4-projector-f16')))
         if not self.prepare_cached.isEnabled():
             self.prepare_cached.setChecked(False)
         self.prepare_cached.setVisible(not mac)
@@ -216,7 +217,9 @@ class InstallationSetupDialog(QDialog):
             check = QCheckBox(label)
             # Do not offer approval of an incomplete download estimate.
             check.setChecked(bool(row['selected'] and (cached or row['bytes_complete'])))
-            native_mac_model = row['id'] in {                'qwen35-9b-q4', 'qwen35-9b-projector-f16',                'qwen4-35b-a3b-q4', 'qwen4-projector-f16'}            if (row['id'] in {'dreamshaper-8', 'sdxl-turbo'} and
+            native_mac_model = row['id'] in {
+                'qwen35-9b-q4', 'qwen35-9b-projector-f16', *QWEN4_MODEL_IDS, 'qwen4-projector-f16'}
+            if (row['id'] in {'dreamshaper-8', 'sdxl-turbo'} and
                     any(c.get('id') == 'image_native' and c.get('status') == 'present'
                         for c in readiness.get('components', []))):
                 native_mac_model = True
@@ -284,14 +287,14 @@ class InstallationSetupDialog(QDialog):
         self.download_ids = [row['id'] for row in rows]
         self.download_approval = model_download_approval(rows)
         if self.prepare_cached.isChecked():
-            self.download_ids = list(dict.fromkeys(self.download_ids + ['qwen4-35b-a3b-q4', 'qwen4-projector-f16']))
+            self.download_ids = list(dict.fromkeys(self.download_ids + [QWEN4_MODEL_ID, 'qwen4-projector-f16']))
         self.accept()
 
     def selected_model_ids(self):
         """Persist the same dependency-complete selection that was reviewed."""
         selected = {key for key, field in self.model_checks.items() if field.isChecked()}
-        for model, projector in (('qwen35-9b-q4', 'qwen35-9b-projector-f16'),
-                                 ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')):
-            if model in selected:
-                selected.add(projector)
+        if 'qwen35-9b-q4' in selected:
+            selected.add('qwen35-9b-projector-f16')
+        if selected & QWEN4_MODEL_IDS:
+            selected.add('qwen4-projector-f16')
         return [row['id'] for row in self.plan['models'] if row['id'] in selected]

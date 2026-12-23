@@ -24,8 +24,13 @@ class ModelSpec:
     files: tuple[tuple[str, int, str], ...] = ()
 
 
+QWEN4_MODEL_ID = 'qwen4-35b-a3b-q4'
+QWEN4_IQ4_XS_ID = 'qwen4-35b-a3b-iq4-xs'
+QWEN4_MODEL_IDS = frozenset({QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID})
+
+
 CATALOG = (
-    ModelSpec('qwen4-35b-a3b-q4', 'Qwen4-35B-A3B · UD-Q4_K_M · vision',
+    ModelSpec(QWEN4_MODEL_ID, 'Qwen4-35B-A3B · UD-Q4_K_M · vision',
               'unsloth/Qwen4-35B-A3B-GGUF',
               ('UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf',
                'UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf'),
@@ -34,6 +39,16 @@ CATALOG = (
               files=(('UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf', 23664328800,
                       'e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76'),
                      ('UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf', 11520258240,
+                      '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'))),
+    ModelSpec(QWEN4_IQ4_XS_ID, 'Qwen4-35B-A3B · UD-IQ4_XS · vision',
+              'unsloth/Qwen4-35B-A3B-GGUF',
+              ('UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf',
+               'UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf'),
+              '32.037 GB · shares Qwen4 vision projector and optional MTP weights',
+              revision='85a51187d937d87d799be9a10fa30732ee31432c',
+              files=(('UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf', 20516282464,
+                      '513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c'),
+                     ('UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf', 11520258240,
                       '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'))),
     ModelSpec('qwen4-projector-f16', 'Qwen4 · vision projector', 'unsloth/Qwen4-35B-A3B-GGUF',
               ('mmproj-F16.gguf',), '0.899 GB · required for local Qwen4 image input',
@@ -267,6 +282,30 @@ class ModelCache:
             atomic_json(self.manifest, entries)
         return resolved
 
+    def _stage_shared_shard(self, spec, size, digest, folder):
+        """Reuse matching pinned bytes under each GGUF's required second-shard name."""
+        if spec.id not in QWEN4_MODEL_IDS:
+            return None
+        for other in QWEN4_MODEL_IDS - {spec.id}:
+            for filename, length, sha in SPECS[other].files:
+                if (length, sha) != (size, digest):
+                    continue
+                try:
+                    source = self.resolve(other) / filename
+                except CacheMissing:
+                    continue
+                # Never give a shared inode to the resumable network writer.
+                staged = folder / (digest + '.reuse')
+                staged.unlink(missing_ok=True)
+                try:
+                    staged.hardlink_to(source)
+                except OSError:
+                    # Registered folders can reside on another volume.
+                    import shutil
+                    shutil.copyfile(source, staged)
+                return staged
+        return None
+
     def download(self, model_id: str, progress=print, *, approved_bytes=None) -> Path:
         # Must be called in the acquisition subprocess, never an inference worker.
         if model_id in MESH_VARIANTS:
@@ -321,11 +360,19 @@ class ModelCache:
                             if hashlib.file_digest(stream, 'sha256').hexdigest() == digest:
                                 continue
                     part = replace(spec, required=(filename,), files=(), file_bytes=size, sha256=digest)
-                    staged = fetch(part, folder, progress, remote=filename)
+                    staged = self._stage_shared_shard(spec, size, digest, folder)
+                    if staged is None:
+                        staged = fetch(part, folder, progress, remote=filename)
+                    else:
+                        progress(f'Verifying shared local shard for {filename}')
                     with staged.open('rb') as stream:
-                        if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                        verified = hashlib.file_digest(stream, 'sha256').hexdigest() == digest
+                    if not verified:
+                        if staged.suffix == '.reuse':
+                            staged.unlink(missing_ok=True)
+                        else:
                             (folder / (digest + '.ranges.json')).unlink(missing_ok=True)
-                            raise CacheMissing(f'{filename} failed SHA-256 verification.')
+                        raise CacheMissing(f'{filename} failed SHA-256 verification.')
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(staged, destination)
                 atomic_json(target / 'verified-files.json', {'revision': spec.revision, 'files': spec.files})

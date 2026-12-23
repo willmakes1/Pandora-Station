@@ -4,9 +4,9 @@
 
 **A desktop workbench for local AI agents.**
 
-[![Release v2.0.1](assets/docs/release.svg)](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.0.1) [![Download for Windows and WSL2](assets/docs/windows.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-Windows-v2.0.1.zip) [![Download for macOS 13 and later](assets/docs/macos.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-macOS-v2.0.1.zip)
+[![Release v2.1.0](assets/docs/release.svg)](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.1.0) [![Download for Windows and WSL2](assets/docs/windows.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-Windows-v2.1.0.zip) [![Download for macOS 13 and later](assets/docs/macos.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-macOS-v2.1.0.zip)
 
-[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What's new](docs/guide/Release-v2.0.1.md)
+[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What's new](docs/guide/Release-v2.1.0.md)
 
 </div>
 
@@ -16,33 +16,25 @@ Ask **Harley**, the built-in agent, to build a game, compare two spreadsheets or
 
 ![Pandora Station’s main window with Harley, the prompt panel and the live activity stream](assets/docs/station.png)
 
-**New in [v2.0.1](docs/guide/Release-v2.0.1.md)** · [Pair a second computer](docs/guide/Swarm.md) and ask both agents to review the same brief. Compare their answers in **Team**.
+**New in [v2.1.0](docs/guide/Release-v2.1.0.md)** · Try the smaller [Qwen4 UD-IQ4_XS](docs/guide/Qwen4-Tuning.md) download or tune your existing model. Keep one reasoning level or let Harley use less effort for routine steps.
 
 ## Get started
 
 | Download | First step |
 | --- | --- |
-| [Windows x64 + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-Windows-v2.0.1.zip) | Extract the entire ZIP and open `Pandora.cmd`. [Windows guide](docs/guide/Installation.md) |
-| [macOS 13+ · Apple silicon or Intel](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-macOS-v2.0.1.zip) | Install native Python 3.12, then run `bash Pandora.command setup` in the extracted folder. [Mac guide](docs/guide/macOS.md) |
-| [Source](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-Source-v2.0.1.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
+| [Windows x64 + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-Windows-v2.1.0.zip) | Extract the entire ZIP and open `Pandora.cmd`. [Windows guide](docs/guide/Installation.md) |
+| [macOS 13+ · Apple silicon or Intel](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-macOS-v2.1.0.zip) | Install native Python 3.12, then run `bash Pandora.command setup` in the extracted folder. [Mac guide](docs/guide/macOS.md) |
+| [Source](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-Source-v2.1.0.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
 
-Open **Models → Setup** to see what fits your hardware. Review the download size, then choose your installed model in **Agent Config**.
-
-You can rename Harley in **Persona Lab** or create another profile in **Manage agents**. Upgrading? [Back up your agent first](docs/guide/Agent-Profiles.md).
+Open **Models → Setup** to review hardware recommendations and download sizes. Choose your installed model in **Agent Config**. Upgrading? [Back up your agent first](docs/guide/Agent-Profiles.md).
 
 ## Inside the agent
 
-Open [Kanban](docs/guide/Harness-Quickstart.md) to see how Harley uses tools. Follow the **Core map** from working memory through reasoning to execution. Select a step to inspect its settings, or build your own workflow and connect the steps yourself.
+Open [Kanban](docs/guide/Harness-Quickstart.md) and follow the **Core map** from working memory through reasoning to execution. Select a step to inspect its settings, or build a reusable workflow.
 
 ![Kanban’s node editor with the Reasoning step selected and its controls on the right](assets/docs/harness.png)
 
-### What would you like to share?
-
-| Goal | What to export |
-| --- | --- |
-| Let a teammate run your process on their own data | A [Harness](docs/guide/Sharing.md) with selected workflows, prompts, skills and settings. |
-| Give them a working example | A [Project Example](docs/guide/Sharing.md) with the workflow, scripts and files you choose. Review the files before sharing. |
-| Move your agent to another computer | A [full agent backup](docs/guide/Agent-Profiles.md) from **Manage agents**. Keep it private. It’s unencrypted and can include conversations, memory and project files. |
+[Export a Harness](docs/guide/Sharing.md) to share workflows, prompts and tuning. A **Project Example** can include files and scripts. Keep full agent backups private. They’re unencrypted and can include conversations, memory and project files.
 
 ## Mothlight · From code to a playable game
 
@@ -58,9 +50,7 @@ These screenshots show a real project in progress. Your workspace starts empty. 
 
 ## Did the change help? Try ARC-AGI
 
-Use the built-in [ARC-AGI trials](docs/guide/ARC-Benchmarks.md) to test a change to your agent. Run a baseline, change one setting in Kanban’s **Visual trials** workflow, then start a fresh batch with the same games and memory policy. Compare levels completed, moves and time. Technical errors are tracked separately.
-
-In a [self-improvement workflow](docs/guide/Improve.md), Harley can use `benchmark_report` to compare saved metrics and settings without seeing game notes or solutions. The report is read-only. You decide which changes to keep.
+Run a local [ARC-AGI trial](docs/guide/ARC-Benchmarks.md#compare-runs) with **User setting only**. Switch [Effort mode](docs/guide/Qwen4-Tuning.md#choose-reasoning-effort) to **Auto switching** and start a new batch with the same games and memory policy. Compare levels completed, moves per decision and inference time. Technical errors are tracked separately.
 
 <details>
 <summary>See the Trials setup</summary>
@@ -71,7 +61,7 @@ In a [self-improvement workflow](docs/guide/Improve.md), Harley can use `benchma
 
 ## Explore more
 
-[How the agent loop works](docs/guide/Home.md#how-the-pieces-fit) · [Research, documents and 3D design](docs/guide/Workflows.md) · [Project examples](docs/guide/Project-Examples.md)
+[How the agent loop works](docs/guide/Home.md#how-the-pieces-fit) · [Research, documents and 3D design](docs/guide/Workflows.md) · [Project examples](docs/guide/Project-Examples.md) · [Pair a second computer](docs/guide/Swarm.md)
 
 [Report a bug](https://github.com/willmakes1/Pandora-Station/issues) with your OS, model, runtime and steps to reproduce it. Remove private information from logs first.
 

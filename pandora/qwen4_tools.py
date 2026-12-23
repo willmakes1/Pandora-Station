@@ -5,11 +5,9 @@ Its JSON-schema grammar includes the reasoning section; an explicit host GBNF
 grammar instead needs our reasoning wrapper and is not advanced by prefill.
 No raw completion/template round trip or additional model pass is needed.
 """
+from .cache import QWEN4_MODEL_IDS as QWEN4_MODELS
 from .conversation import LlamaCppClient, LocalServiceError, bounded_messages, conversation_budget
 from .qwen_reasoned_tools import QwenReasonedToolClient, reasoning_grammar
-
-
-QWEN4_MODELS = frozenset({'qwen4-35b-a3b-q4'})
 
 
 class Qwen4ToolClient(QwenReasonedToolClient):

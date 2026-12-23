@@ -23,6 +23,7 @@ _VALUE_FLAGS = {
     '--flash-attn', '--cache-type-k', '--cache-type-v', '--preset',
     '--image-min-tokens', '--checkpoint-min-step', '--cache-ram-checkpoints',
     '--lazy-mode', '--spec-type', '--spec-draft-n-max', '--n-cpu-moe',
+    '--moe-cache-mib', '--moe-cache-cpu-share', '--mmproj-device',
 }
 _BOOL_FLAGS = {
     '--offline', '--metrics', '--no-mmproj', '--no-mmproj-offload',
@@ -53,6 +54,7 @@ _ERROR_FACTS = (
     ('failed to load model', 'model load failed'),
     ('failed to load a model', 'model load failed'),
     ('failed to create context', 'context creation failed'),
+    ('moe cache is too small', 'MoE expert cache too small'),
 )
 _SOURCE_FILES = {
     'ggml.c', 'ggml.cpp', 'ggml.h', 'ggml-alloc.c', 'ggml-alloc.cpp',
@@ -185,6 +187,15 @@ def diagnostic_tail(log, *, from_start=False, include_allocations=False):
         if blas:
             facts.append('cuBLAS GEMM failure (status ' + blas.group(1) + ')')
         if include_allocations:
+            # b12977 may disable the requested cache during fitting. Capture
+            # only a final allocation fact, never any prompts or trace files.
+            if 'moe cache' in lowered:
+                cache = re.fullmatch(r'\s*\w+:\s+CUDA\d+\s+MoE cache size\s*=\s*(\d{1,7}\.\d{2}) MiB '
+                                     r'for \d+\.\d+ MiB of host experts, \d+% of the misses on the CPU\s*', line)
+                if cache:
+                    allocations['moe_cache_mib'] = float(cache[1])
+                elif re.fullmatch(r'\s*\w+: no layer has all of its experts in host memory, MoE cache is disabled\s*', line):
+                    allocations['moe_cache_mib'] = 0.0
             layers = re.fullmatch(r'\s*load_tensors:\s*offloaded (\d+)/(\d+) layers to GPU\s*', line)
             if layers:
                 allocations.update(gpu_layers=int(layers.group(1)), total_layers=int(layers.group(2)))

@@ -8,18 +8,18 @@ import threading
 
 from PyQt6.QtWidgets import QMessageBox
 
-from .cache import CacheMissing
+from .cache import CacheMissing, QWEN4_MODEL_ID, QWEN4_MODEL_IDS, SPECS
 from .config import ROOT, profile_environment
 from .owned_process import OwnedProcessJob
 from .portable_setup import model_download_approval, model_download_entry
 
-DERIVED_BYTES = 23_890_489_831
-PAIR = ('qwen4-35b-a3b-q4', 'qwen4-projector-f16')
+PAIR = (QWEN4_MODEL_ID, 'qwen4-projector-f16')
+PROJECTORS = {'qwen35-9b-q4': 'qwen35-9b-projector-f16', **dict.fromkeys(QWEN4_MODEL_IDS, PAIR[1])}
 
 
 def acquire(controller, model_ids, *, approved=False):
     identifiers = list(dict.fromkeys(model_ids))
-    for model, projector in (PAIR, ('qwen35-9b-q4', 'qwen35-9b-projector-f16')):
+    for model, projector in PROJECTORS.items():
         if model in identifiers and projector not in identifiers:
             identifiers.append(projector)
     missing = []
@@ -48,32 +48,38 @@ def acquire(controller, model_ids, *, approved=False):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return False
-    prepare = False
-    if sys.platform != 'darwin' and any(key in identifiers for key in PAIR) and all(key in identifiers or cached(key) for key in PAIR):
+    prepare = []
+    requested = [key for key in identifiers if key in QWEN4_MODEL_IDS]
+    if PAIR[1] in identifiers and not requested:
+        requested = [key for key in sorted(QWEN4_MODEL_IDS) if cached(key)]
+    for model_id in requested if sys.platform != 'darwin' else ():
         # GUI readiness uses only a small pinned receipt and file sizes. Full
         # model hashing belongs to the worker/runtime, never the GUI thread.
         try:
             import hashlib
-            from .strata_runtime import DERIVED, DERIVED_RECEIPT_SHA256, PORTABLE_DERIVED_RECEIPT_SHA256
-            marker = DERIVED / 'derived-receipt.json'
+            from .strata_runtime import derived_directory, derived_pins
+            directory = derived_directory(model_id)
+            marker = directory / 'derived-receipt.json'
             if marker.stat().st_size > 1024 * 1024:
                 raise ValueError('Oversized receipt')
             raw = marker.read_bytes()
-            ready = hashlib.sha256(raw).hexdigest() in (DERIVED_RECEIPT_SHA256, PORTABLE_DERIVED_RECEIPT_SHA256)
+            ready = hashlib.sha256(raw).hexdigest() in derived_pins(model_id)
             data = json.loads(raw)
-            ready = ready and all((DERIVED / name).is_file() and (DERIVED / name).stat().st_size == row['size']
-                                  for name, row in data['files'].items())
+            ready = ready and data.get('source_model') == model_id and all(
+                (directory / name).is_file() and (directory / name).stat().st_size == row['size']
+                for name, row in data['files'].items())
         except (OSError, ValueError, KeyError, TypeError):
             ready = False
         if not ready:
             answer = QMessageBox.question(controller.window, 'Prepare Strata locally',
-                'Strata needs an additional local cache generated from these GGUF files.\n\n'
-                f'Additional disk: {DERIVED_BYTES:,} bytes ({DERIVED_BYTES / 1e9:.3f} GB); allow 25 GB free.\n'
+                f'{SPECS[model_id].name}\n\n'
+                'Allow 25 GB free for this model’s separate Strata cache.\n'
                 'This CPU conversion may take several minutes. No extra model download or inference occurs.\n\n'
                 'Prepare it after the approved downloads? Choose No to use native llama.cpp for Qwen4 instead.',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-            prepare = answer == QMessageBox.StandardButton.Yes
-            if not prepare:
+            if answer == QMessageBox.StandardButton.Yes:
+                prepare.append(model_id)
+            elif controller.settings.get('agent_model') == model_id:
                 controller.window.apply_settings({'agent_qwen4_engine': 'llama_cpp_qwen4'})
                 controller.save({'agent_qwen4_engine': 'llama_cpp_qwen4'})
     def task(cancel):
@@ -87,21 +93,23 @@ def acquire(controller, model_ids, *, approved=False):
                 controller._download_model(row['id'], cancel, approved_bytes=row['bytes'])
             else:
                 controller._download_model(row['id'], cancel)
-        if prepare and not cancel.is_set():
-            prepare_local(controller, cancel)
-        elif sys.platform != 'darwin' and any(key in identifiers for key in PAIR):
+        for model_id in prepare:
+            if cancel.is_set():
+                return
+            prepare_local(controller, cancel, model_id)
+        if sys.platform != 'darwin' and requested and not prepare:
             controller.emit('status', text='Qwen4 cache updated. If Strata is unprepared, choose native llama.cpp '
                 'or click Download again to approve local Strata preparation.')
         controller.emit('refresh')
     return controller.run(task, 'Checking approved local model cache')
 
 
-def prepare_local(controller, cancel):
+def prepare_local(controller, cancel, model_id=QWEN4_MODEL_ID):
     if sys.platform == 'darwin':
         raise RuntimeError('Strata preparation is not supported by the macOS package. Use native llama.cpp.')
     controller.emit('status', text='Preparing local Strata cache · CPU conversion · no inference')
     process = subprocess.Popen([sys.executable, '-u', str(ROOT / 'tools/prepare_strata.py'),
-                                '--app-root', str(ROOT), '--yes'], cwd=ROOT, env=profile_environment(),
+                                '--app-root', str(ROOT), '--model', model_id, '--yes'], cwd=ROOT, env=profile_environment(),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace',
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), start_new_session=os.name != 'nt')
     job = OwnedProcessJob(process)

@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 from pathlib import Path
 from .limits_policy import WORKING_MEMORY_DEFAULTS, validate_working_memory
 
@@ -39,7 +40,10 @@ def _constraint(value, source, *, conditional=False):
 
 def runtime_tuning_manifest(settings, *, env=None):
     """Return a safe recipe and fingerprint; this result is never applied as knobs."""
+    from .cache import QWEN4_MODEL_IDS, SPECS
     from .model_runtimes import runtime_engine_for
+    from .config import (QWEN4_MTP_DEPTH_DEFAULT, STRATA_PREFILL_DEFAULT, effective_llama_tuning, validate_llama_qwen4,
+                         validate_qwen4_mtp_depth, validate_strata_prefill)
     from . import strata_runtime, llamampere_runtime, alternative_runtime
     from .strata_qwen36 import KV_FORMAT
     settings = dict(settings)
@@ -47,7 +51,7 @@ def runtime_tuning_manifest(settings, *, env=None):
     model = settings.get('agent_model', '')
     provider = settings.get('agent_provider', 'llama_cached')
     provider = provider if provider in {'llama_cached', 'ollama', 'gemma_local', 'omni_local'} else 'other'
-    family = ('qwen4' if model == 'qwen4-35b-a3b-q4' else 'qwen35moe' if model == 'qwen36-35b-a3b-q4'
+    family = ('qwen4' if model in QWEN4_MODEL_IDS else 'qwen35moe' if model == 'qwen36-35b-a3b-q4'
               else 'ampere_ai3' if model == llamampere_runtime.MODEL_ID else 'other_or_custom')
     notes = ['Configuration-derived recipe; no running worker, hardware or installed binary was probed.',
              'Import compares these constraints; it does not install engines, replay commands or change environment variables.',
@@ -71,6 +75,13 @@ def runtime_tuning_manifest(settings, *, env=None):
             raise ValueError('Invalid stage thinking-token ceiling: ' + key)
     for key in ('enable_thinking', 'agent_strata_prompt_cache', 'agent_qwen4_mtp'):
         values[key] = _boolean(settings, key)
+    if family == 'qwen4' and engine == 'strata':
+        values['agent_strata_prefill'] = validate_strata_prefill(
+            settings.get('agent_strata_prefill', STRATA_PREFILL_DEFAULT))
+    if family == 'qwen4' and engine == 'llama.cpp':
+        values.update(validate_llama_qwen4(settings))
+        values['agent_qwen4_mtp_depth'] = validate_qwen4_mtp_depth(
+            settings.get('agent_qwen4_mtp_depth', QWEN4_MTP_DEPTH_DEFAULT))
     effort = settings.get('agent_reasoning_effort', 'xhigh')
     if effort not in ('low', 'high', 'xhigh'):
         raise ValueError('Invalid reasoning effort selection.')
@@ -81,11 +92,16 @@ def runtime_tuning_manifest(settings, *, env=None):
     values['agent_routine_reasoning_effort'] = routine_effort
     context, threads, batch_threads = values['agent_context'], values['agent_native_threads'], values['agent_native_batch_threads']
     gpu = settings.get('reasoning_gpu_device') != 'cpu'
+    native_qwen4 = family == 'qwen4' and engine == 'llama.cpp'
+    if engine == 'strata' or (native_qwen4 and gpu and sys.platform == 'win32'):
+        vision_placement = _placement((settings.get('agent_strata_vision_devices') or {}).get(
+            model, settings.get('agent_strata_vision_gpu_device', 'cpu')))
+    else:
+        vision_placement = 'cpu' if native_qwen4 else 'runtime_profile'
     configured = {key: {'value': value, 'editable': True, 'setting': key} for key, value in values.items()}
     effective = {'requested_context_tokens': context, 'decode_threads': threads, 'prompt_batch_threads': batch_threads,
                  'reasoning_placement': _placement(settings.get('reasoning_gpu_device')),
-                 'vision_placement': _placement((settings.get('agent_strata_vision_devices') or {}).get(
-                     settings.get('agent_model'), settings.get('agent_strata_vision_gpu_device', 'cpu'))) if engine == 'strata' else 'runtime_profile',
+                 'vision_placement': vision_placement,
                  'expert_helper_placement': _placement(settings.get('agent_strata_helper_gpu_device', 'cpu')) if engine == 'strata' else 'off',
                  'expert_helper_cache_mib': settings.get('agent_strata_helper_cache_mib', 3072) if engine == 'strata' else None,
                  'thinking_default': values['enable_thinking'], 'sampling': {
@@ -98,6 +114,9 @@ def runtime_tuning_manifest(settings, *, env=None):
                    'reasoning_budget_policy': _constraint({'route_ceiling': values['agent_route_reasoning_budget'], 'lookup_argument_ceiling': values['agent_lookup_reasoning_budget'],
                        'other_turns': values['agent_reasoning_budget'], 'finite_output_fraction_ceiling': .75,
                        'routine_lookup_thinking': routine_effort, 'overall_budget_remains_ceiling': True}, 'qwen_reasoned_tools._reasoning_budget', conditional=True)}
+    if family == 'qwen4':
+        # Both adapters share controls. Preserve the catalog quantization in the recipe fingerprint.
+        constraints['weight_quantization'] = _constraint(Path(SPECS[model].required[0]).parent.name, 'Qwen4 catalog')
     versions = {'verification': 'pinned recipe only; installed binary not probed'}
     exported_environment = {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1',
                             'ignored_external_prefixes': ['LLAMA_ARG_'], 'secrets_and_device_identifiers': 'excluded'}
@@ -113,10 +132,12 @@ def runtime_tuning_manifest(settings, *, env=None):
             from .strata_qwen36 import VISION_MIN_TOKENS, VISION_MAX_TOKENS
             minimum, maximum = VISION_MIN_TOKENS, VISION_MAX_TOKENS
         reader_mib = vision_reserve_mib(maximum)
-        effective.update(vision_min_tokens=minimum, vision_max_tokens=maximum)
+        prefill = values.get('agent_strata_prefill', 'auto')
+        effective.update(vision_min_tokens=minimum, vision_max_tokens=maximum, prefill_batch=prefill)
         constraints.update(context_max_tokens=_constraint(131072, 'Strata adapter launch validation'),
             kv_dtype=_constraint('int8' if family == 'qwen4' else KV_FORMAT, 'pinned model-specific Strata recipe'),
-            prefill_batch=_constraint(256 if family == 'qwen4' else 'auto', 'pinned model-specific Strata recipe'),
+            prefill_batch=_constraint(prefill, 'agent_strata_prefill', conditional=True) if family == 'qwen4'
+                else _constraint('auto', 'pinned model-specific Strata recipe'),
             vision_tokens=_constraint({'minimum': minimum, 'maximum': maximum}, 'strata_vision'),
             vision_device_constraint=_constraint(f'Compatible GPU with at least {reader_mib} MiB free. Qwen4 may share its primary with {reader_mib} MiB extra reserved. Shared placement must be confirmed on GPU at startup.', 'strata_vision'),
             mtp_enabled=_constraint(False, 'MTP is unsupported by the pinned Strata adapter'),
@@ -138,7 +159,7 @@ def runtime_tuning_manifest(settings, *, env=None):
                 'active': cache, 'editable': False, 'source': 'launch environment; not imported automatically'}
             cli = ['<strata-engine>', '--pack', '<DERIVED_PACK>', '--native', '<TRUNK>', '--native-dense-gguf', '<TRUNK>',
                    '--ple-gguf', '<PLE>', '--expert-profile', '<EXPERT_PROFILE>', '--expert-cache', 'auto',
-                   '--prefill', '256', '--max-context', str(context), '--kv', 'int8', '--spec', '2', '--ple-io', 'ram',
+                   '--prefill', str(prefill), '--max-context', str(context), '--kv', 'int8', '--spec', '2', '--ple-io', 'ram',
                    '--pool-workers', str(threads), '--vram-reserve-mib', '<DERIVED_HEADROOM>',
                    *strata_runtime.prompt_cache_args(cache, checkpoint)]
         else:
@@ -166,14 +187,18 @@ def runtime_tuning_manifest(settings, *, env=None):
             versions['archive_sha256'] = llamampere_runtime.ARCHIVE_SHA256
         elif qwen4:
             versions['archive_sha256'] = alternative_runtime.runtime_spec('llama_cpp_qwen4').assets[0].sha256
+        native = effective_llama_tuning(values, gpu=gpu) if qwen4 else {}
+        batch = native.get('agent_llama_batch', 256)
+        microbatch = native.get('agent_llama_ubatch', 256)
+        auto_fit = gpu and not native.get('agent_llama_n_cpu_moe')
         cache_value = 8192 if qwen4 else None if ampere or long_qwen else 128
         constraints.update(kv_dtype=_constraint('preset-owned' if ampere else 'q8_0' if qwen4 or long_qwen else 'runtime default', 'owned model/runtime launch recipe'),
-            batch_tokens=_constraint('preset-owned' if ampere else 256, 'owned model/runtime launch recipe'),
-            microbatch_tokens=_constraint('preset-owned' if ampere else 256, 'owned model/runtime launch recipe'),
+            batch_tokens=_constraint('preset-owned' if ampere else batch, 'agent_llama_batch' if qwen4 else 'owned model/runtime launch recipe', conditional=qwen4),
+            microbatch_tokens=_constraint('preset-owned' if ampere else microbatch, 'agent_llama_ubatch' if qwen4 else 'owned model/runtime launch recipe', conditional=qwen4),
             prefix_cache_mib=_constraint(cache_value, 'Qwen4: 8192; long-context Qwen/AI3: 8192 if free system RAM >=32 GiB, else 128; other models: 128.', conditional=cache_value is None),
-            mmproj_placement=_constraint('cpu' if ampere or qwen4 or not gpu else 'selected GPU if a matching projector is registered', 'owned launch recipe'),
+            mmproj_placement=_constraint(vision_placement if qwen4 else 'cpu' if ampere or not gpu else 'selected GPU if a matching projector is registered', 'owned launch recipe'),
             flash_attention=_constraint('preset-owned' if ampere else 'on' if qwen4 or long_qwen else 'runtime default', 'owned launch recipe'),
-            fit=_constraint('on' if gpu else 'off', 'configured CPU/GPU policy; actual GPU occupancy evaluated at launch', conditional=True),
+            fit=_constraint('on' if auto_fit else 'off', 'configured CPU/GPU policy; actual GPU occupancy evaluated at launch', conditional=True),
             seed=_constraint(0, 'local request payload'))
         cli = ['<llama-server>', '-m', '<MODEL>', '--offline', '--host', '127.0.0.1', '--port', '<OWNED_PORT>',
                '--api-key-file', '<EPHEMERAL_KEY>', '-c', str(context), '-np', '1', '-t', str(threads), '-tb', str(batch_threads),
@@ -185,16 +210,30 @@ def runtime_tuning_manifest(settings, *, env=None):
                 ram_checkpoints=_constraint(8, 'llamAmpere launch recipe'))
             exported_environment['GGML_CUDA_STACK_LIMIT'] = str(llamampere_runtime.CUDA_STACK_LIMIT_BYTES)
         else:
-            cli += ['-b', '256', '-ub', '256']
+            cli += ['-b', str(batch), '-ub', str(microbatch)]
         if qwen4 or long_qwen:
             cli += ['--flash-attn', 'on', '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0']
-        cli += ['--device', '<SELECTED_GPU>', '--split-mode', 'none', '--fit', 'on', '--fit-target', '<DERIVED_HEADROOM>'] if gpu else ['--device', 'none', '-ngl', '0', '--fit', 'off']
+        cli += ['--device', '<SELECTED_GPU>', '--split-mode', 'none'] if gpu else ['--device', 'none', '-ngl', '0']
+        cli += ['--fit', 'on', '--fit-target', '<DERIVED_HEADROOM>'] if auto_fit else ['--fit', 'off']
         if qwen4:
+            effective['llama_tuning'] = native
+            constraints['gpu_reserve_mib'] = _constraint(None,
+                'Larger of the requested reserve and automatic headroom at launch (1024 MiB, or 2048 MiB when sharing with voice).'
+                if auto_fit else 'Unused while automatic fitting is off.', conditional=True)
+            if native['agent_llama_n_cpu_moe']:
+                cli += ['--n-cpu-moe', str(native['agent_llama_n_cpu_moe'])]
+            if native['agent_llama_moe_cache_mib']:
+                cli += ['--moe-cache-mib', str(native['agent_llama_moe_cache_mib']),
+                        '--moe-cache-cpu-share', str(native['agent_llama_moe_cpu_share'])]
             constraints['ple_storage'] = _constraint('CPU/RAM; lazy-mode off; no OS memory lock', 'Qwen4 native launch recipe')
             constraints['mtp_enabled'] = _constraint(values['agent_qwen4_mtp'], 'owner setting; requires approved cached sidecar')
             cli += ['--lazy-mode', 'off', '--no-agent', '--jinja']
-            if values['agent_qwen4_mtp']:
-                cli += ['--spec-type', 'draft-mtp', '--spec-draft-n-max', '3', '--spec-draft-model', '<MTP>']
+            cli += ['--mmproj', '<PROJECTOR>']
+            cli += ['--no-mmproj-offload'] if vision_placement == 'cpu' else ['--mmproj-device', '<SELECTED_VISION_GPU>']
+            depth = values['agent_qwen4_mtp_depth'] if values['agent_qwen4_mtp'] else None
+            effective['mtp_max_draft_tokens'] = depth
+            if depth is not None:
+                cli += ['--spec-type', 'draft-mtp', '--spec-draft-n-max', str(depth), '--spec-draft-model', '<MTP>']
         if model == 'nemotron-3-super-120b':
             cli += ['--cpu-moe', '--no-repack']
             constraints['expert_placement'] = _constraint('CPU MoE; repacking disabled', 'owned Super profile')

@@ -11,6 +11,17 @@ from dataclasses import dataclass
 from typing import Iterable
 
 
+def invalid_reference_indices(values, exists):
+    """Check exact public IDs. Bound diagnostic size, never the valid list."""
+    errors = []
+    for index, value in enumerate(values):
+        if not isinstance(value, str) or not exists(value):
+            errors.append(index)
+            if len(errors) == 16:
+                break
+    return errors
+
+
 @dataclass(frozen=True)
 class Experience:
     ref: str

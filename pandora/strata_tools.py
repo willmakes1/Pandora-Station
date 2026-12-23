@@ -118,39 +118,6 @@ def _workspace_transport(schema, operation):
     return schema
 
 
-def _prefix_stable_schema(schema):
-    """Put the contract before numbered reference catalogs in prompt text.
-
-    Strata checkpoints exact token prefixes. An early enum that grows after
-    each decision otherwise invalidates all the following shared rules. This
-    is only a key-order heuristic, not a test of reference validity. Never
-    sort properties, branches or the choices themselves, or retain a previous
-    request's IDs to try to get a cache hit.
-    """
-    definitions = schema.get('$defs')
-    if not definitions:
-        return schema
-
-    def has_catalog(node):
-        if isinstance(node, dict):
-            choices = node.get('enum')
-            if isinstance(choices, list) and choices and all(
-                    isinstance(item, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*[0-9]', item)
-                    for item in choices):
-                return True
-            return any(has_catalog(child) for child in node.values())
-        return isinstance(node, list) and any(has_catalog(child) for child in node)
-
-    fixed, varying = {}, {}
-    for name, rule in definitions.items():
-        (varying if has_catalog(rule) else fixed)[name] = rule
-    if not varying:
-        return schema
-    ordered = {key: value for key, value in schema.items() if key != '$defs'}
-    ordered['$defs'] = {**fixed, **varying}
-    return ordered
-
-
 def _label_route(client, schema):
     if (getattr(client, '_reasoning_budget_scope', None) != 'route'
             or schema.get('required') != ['action']
@@ -218,7 +185,7 @@ def _schema_prompt_messages(messages, schema, *, metrics=None, route=False):
     if route:
         messages[0]['content'] = _route_prompt(content, schema['properties']['action']['enum'], metrics)
         return messages
-    schema_text = json.dumps(_prefix_stable_schema(compact_schema_for_prompt(schema)), ensure_ascii=False,
+    schema_text = json.dumps(compact_schema_for_prompt(schema), ensure_ascii=False,
                              allow_nan=False, separators=(",", ":"))
     if metrics is not None:
         original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))

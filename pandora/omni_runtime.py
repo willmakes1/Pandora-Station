@@ -21,6 +21,7 @@ from .conversation import (OllamaClient, LocalServiceError, MODEL_TIMEOUT,
 from .generation_diagnostics import tracked_generation
 from .harness_templates import compile_provider_request
 from .omni_cache import MODEL_ID
+from .schema_presentation import compact_schema_for_prompt
 
 PYTHON = ROOT / '.venv-omni' / 'Scripts' / 'python.exe'
 
@@ -367,7 +368,9 @@ class OmniClient(OllamaClient):
         if schema is not None:
             contract = ('CURRENT OUTPUT FORMAT: Return one JSON object matching the following JSON Schema. '
                         'No prose, Markdown fences, [tool] or [reply] prefix. The host validates this data before any action. '
-                        'This output format overrides earlier textual envelope instructions.\n' + json.dumps(schema))
+                        'This output format overrides earlier textual envelope instructions.\n' +
+                        json.dumps(compact_schema_for_prompt(schema), ensure_ascii=False,
+                                   allow_nan=False, separators=(',', ':')))
             bounded = [dict(row) for row in bounded]
             index = next((i for i, row in enumerate(bounded) if row['role'] == 'system'), None)
             if index is None:

@@ -6,10 +6,11 @@ reach the shared provider tracker/parser; tools remain host-validated.
 import json
 import re
 
+from .cache import QWEN4_MODEL_IDS
 from .conversation import LlamaCppClient, LocalServiceError, bounded_messages, conversation_budget
 from .conversation_grammar import selected_tool_grammar
 
-QWEN_MODELS = frozenset({'qwen35-9b-q4', 'qwen36-35b-a3b-q4', 'qwen38-27b-q4', 'qwen38-27b-ai3', 'qwen4-35b-a3b-q4'})
+QWEN_MODELS = frozenset({'qwen35-9b-q4', 'qwen36-35b-a3b-q4', 'qwen38-27b-q4', 'qwen38-27b-ai3', *QWEN4_MODEL_IDS})
 LOOKUP_OPERATIONS = frozenset({'list', 'list_artifacts', 'read', 'read_lines', 'inspect_artifact',
     'design_list', 'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api', 'improvement_list'})
 LOOKUP_MODES = {'research': {'read', 'context', 'verify'}, 'project': {'list', 'inspect', 'status', 'logs', 'capabilities'},

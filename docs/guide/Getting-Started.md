@@ -13,7 +13,7 @@ Use the package and launcher for your computer: [Windows installation](Installat
 
 For independent background work, enable **Settings → Activity → Run autonomous activity**. That saved setting also resumes eligible work at startup. Leave it off for conversation only. Import and trial pauses remain in force until you explicitly clear them.
 
-Speech, image generation and mesh models are optional. You do not need them for text conversation. Keep the recommended context and hardware settings initially; **Advanced** retains the detailed controls.
+Speech, image generation and mesh models are optional for text conversation. Keep the recommended settings for your first message. If you use local Qwen4, see [model downloads and tuning](Qwen4-Tuning.md).
 
 ## 2. Give it a small, checkable task
 

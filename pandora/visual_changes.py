@@ -120,6 +120,26 @@ def compare_frames(before, after, *, detail=True, native_preview=False):
     return result
 
 
+@dataclass(frozen=True)
+class _LocalTail:
+    """Consecutive sparse edits inside one small envelope, across decisions."""
+    from_frame: str
+    steps: int
+    bounds: tuple[int, int, int, int]
+    low: int
+    high: int
+
+    def extend(self, box, count, area_limit):
+        x, y, w, h = self.bounds
+        u, v, a, b = box
+        left, top = min(x, u), min(y, v)
+        width, height = max(x + w, u + a) - left, max(y + h, v + b) - top
+        if width * height > area_limit:
+            return None
+        return _LocalTail(self.from_frame, self.steps + 1, (left, top, width, height),
+                          min(self.low, count), max(self.high, count))
+
+
 @dataclass
 class SpatialChanges:
     """Ephemeral, bounded activity in one uninterrupted visual scope."""
@@ -128,8 +148,12 @@ class SpatialChanges:
     after_id: str = ''
     batch: dict = field(default_factory=dict)
     window: deque = field(default_factory=lambda: deque(maxlen=16))
+    _tail: _LocalTail | None = None
 
     def observe(self, decision_id, before_id, after_id, frames):
+        if self.after_id != before_id:
+            self._tail = None
+            self.window.clear()
         if decision_id != self.decision_id:
             self.decision_id, self.before_id = decision_id, before_id
             self.batch = dict(steps=0, small_local_steps=0, unchanged_steps=0, small_local_tail=0)
@@ -144,8 +168,18 @@ class SpatialChanges:
         if delta.get('small_local_change'):
             self.batch['small_local_steps'] += 1
             self.batch['small_local_tail'] += 1
-            self.window.append((*delta['regions_xywh'][0], delta['changed_pixels']))
+            box, count = tuple(delta['regions_xywh'][0]), delta['changed_pixels']
+            self.window.append((*box, count))
+            # Keep the actual extent of a moving edit even when the sequence
+            # outlasts the short shape window. No extra image reads or masks.
+            frame = frames[after_id]
+            area_limit = frame['width'] * frame['height'] // 16
+            if self._tail:
+                self._tail = self._tail.extend(box, count, area_limit)
+            if not self._tail and box[2] * box[3] <= area_limit:
+                self._tail = _LocalTail(before_id, 1, box, count, count)
         else:
+            self._tail = None
             self.batch['small_local_tail'] = 0
             self.window.append(None)
 
@@ -154,6 +188,10 @@ class SpatialChanges:
             return None
         result = compare_frames(frames[self.before_id], frames[self.after_id])
         result.update(before_id=self.before_id, after_id=self.after_id, within_batch=dict(self.batch))
+        tail = self._tail
+        if tail and tail.steps >= 3:
+            result['localized_tail'] = dict(steps=tail.steps, from_frame=tail.from_frame,
+                only_changes_xywh=list(tail.bounds), pixels_per_step_range=[tail.low, tail.high])
         # Match extent and count only. Report the full area visited, since a
         # recurring change can appear at different coordinates on every step.
         recent = list(self.window)

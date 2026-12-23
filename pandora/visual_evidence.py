@@ -19,6 +19,7 @@ from typing import TypedDict
 from .visual_prediction_ledger import VisualPredictionLedgerMixin
 from .visual_repetition import VisualRepetitionLedgerMixin
 from .visual_experience_adapter import VisualExperience
+from .problem_solving import invalid_reference_indices
 from .limits_policy import LIMIT_SPECS, WORKING_MEMORY_DEFAULTS
 
 
@@ -28,12 +29,19 @@ class PublicObservation(TypedDict):
     height: int
 
 
+_EVIDENCE_KINDS = {'f': 'frames', 'o': 'observations', 't': 'transitions', 'd': 'decisions'}
+
+
 class EvidenceReferenceError(ValueError):
     """Public, actionable lookup diagnostics; no hidden state or guessed IDs."""
-    def __init__(self, message, *, path, invalid, available, kind):
+    def __init__(self, message, *, path, invalid, available, kind, indices=None):
+        # Read only a bounded tail, even if the archive contains thousands of IDs.
+        recent = list(islice(reversed(available), 16))[::-1]
         self.diagnostic = {'category': 'evidence_reference', 'path': list(path),
             'invalid_ids': [value for value in invalid if isinstance(value, str)][:16],
-            'available_ids': list(available)[-16:], 'lookup': {'kind': kind, 'limit': 20}}
+            'available_ids': recent, 'lookup': {'kind': kind, 'limit': 20}}
+        if indices is not None:
+            self.diagnostic['invalid_indices'] = indices[:16]
         super().__init__(message + ' ' + json.dumps(self.diagnostic, ensure_ascii=False, separators=(',', ':')))
 
 
@@ -131,6 +139,26 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         """
         return self._validate_belief_updates(updates)[0]
 
+    def _check_citations(self, refs, path):
+        if not isinstance(refs, list):
+            raise EvidenceReferenceError('Evidence references must be an array.',
+                path=path, invalid=[refs], available=self._rows['observations'], kind='observations')
+        def exists(ref):
+            kind = _EVIDENCE_KINDS.get(ref[:1])
+            return kind is not None and ref in self._rows[kind]
+
+        invalid = invalid_reference_indices(refs, exists)
+        if not invalid:
+            return
+        # A single wrong field must not invalidate other IDs in the diagnostic.
+        bad = [refs[i] for i in invalid]
+        kind = next((_EVIDENCE_KINDS[ref[0]] for ref in bad
+                     if isinstance(ref, str) and ref[:1] in _EVIDENCE_KINDS), 'observations')
+        message = ('Belief evidence must reference existing public frame, observation, transition or decision IDs. '
+                   'Use fN/oN/tN/dN here. Belief premises (bN) belong in depends_on.')
+        raise EvidenceReferenceError(message, path=path, invalid=bad, indices=invalid,
+            available=self._rows[kind], kind=kind)
+
     def _validate_belief_updates(self, updates):
         """Resolve references and collect host-owned, commit-only format audits."""
         if not isinstance(updates, (list, tuple)):
@@ -197,19 +225,14 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                         or target not in self._rows['beliefs'] and not (
                             isinstance(ref, str) and ref.startswith('@') and target in aliases.values())):
                     raise EvidenceReferenceError('depends_on requires another existing belief ID or a declared @alias.',
-                        path=['belief_updates', index, 'depends_on'], invalid=[ref],
-                        available=list(self._rows['beliefs']) + ['@' + key for key in aliases], kind='beliefs')
+                        path=['belief_updates', index, 'depends_on'], invalid=[ref], indices=[ref_index],
+                        available=(list(islice(reversed(self._rows['beliefs']), 16))[::-1]
+                                   + ['@' + key for key in islice(reversed(aliases), 16)][::-1]), kind='beliefs')
                 resolved.append(target)
             row['depends_on'] = list(dict.fromkeys(resolved))
             for key in ('support', 'counter'):
                 refs = row.setdefault(key, deepcopy(self._rows['beliefs'][belief_id][key]) if belief_id else [])
-                if (not isinstance(refs, list) or any(not isinstance(ref, str) or not any(
-                        ref in self._rows[kind] for kind in ('frames', 'transitions', 'decisions', 'observations')) for ref in refs)):
-                    invalid = refs if isinstance(refs, list) else [refs]
-                    raise EvidenceReferenceError('Belief evidence must reference existing public frame, observation, transition or decision IDs.',
-                        path=['belief_updates', index, key], invalid=invalid,
-                        available=[ref for kind in ('frames', 'observations', 'transitions', 'decisions') for ref in self._rows[kind]],
-                        kind='observations')
+                self._check_citations(refs, ['belief_updates', index, key])
             if 'confidence' in row:
                 value = row['confidence']
                 if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
@@ -426,7 +449,9 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
             return False
         if (type(pinned) is not int or not 0 < pinned < row['revision']
                 or row['status'] != 'supported' or row.get('counter')
-                or self._prediction_review_beliefs.get(key)
+                # Conflicts preceding the dependent's binding are historical.
+                # Never skip an adverse review of the pinned or a later version.
+                or self._last_conflicted_revision.get(key, 0) >= pinned
                 or row.get('lifetime') == 'observation'):
             return True
         memo_key = (key, pinned)
@@ -592,7 +617,12 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
             # but cannot by itself establish a live dependency. Deliberate ID
             # references and links from active plans still take priority.
             goal_match = self._search_terms['beliefs'][key] & goal_terms
-            add(key, 'relevant_dependency_changed' if goal_match else 'related_note_review')
+            # A task label alone can retrieve a warning without making it
+            # an active premise. Explicit IDs and actual links take priority.
+            if goal_match and goal_match <= {'goal', 'goals', 'task', 'tasks', 'objective', 'objectives'}:
+                add(key, 'related_goal_review')
+            else:
+                add(key, 'relevant_dependency_changed' if goal_match else 'related_note_review')
         # Spare capacity should not promote a different topic's pending review
         # into the active task. Explicit references, focus and linked premises
         # have already been included, even when they use different vocabulary.
@@ -762,10 +792,11 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
             total = len(ranked)
             selected = [row[-1] for row in ranked[offset:offset + limit]]
         elif ids is not None:
-            if not isinstance(ids, (list, tuple)) or any(not isinstance(key, str) or key not in rows for key in ids):
-                invalid = [key for key in ids if not isinstance(key, str) or key not in rows] if isinstance(ids, (list, tuple)) else [ids]
+            indices = invalid_reference_indices(ids, rows.__contains__) if isinstance(ids, (list, tuple)) else None
+            if indices is None or indices:
+                invalid = [ids[i] for i in indices] if indices else [ids]
                 raise EvidenceReferenceError('Requested evidence IDs must exist in the selected record kind.',
-                    path=['recall', 'ids'], invalid=invalid, available=rows, kind=kind)
+                    path=['recall', 'ids'], invalid=invalid, available=rows, kind=kind, indices=indices)
             total = len(ids)
             selected = ids[offset:offset + limit]
         else:

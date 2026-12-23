@@ -125,6 +125,11 @@ def build_response_schema(base_schema, reference_catalog, *, allow_preview=False
             props['alias'] = {'type': 'string', 'pattern': r'^[A-Za-z][A-Za-z0-9_-]{0,63}$'}
         if 'depends_on' in props:
             props['depends_on']['items'] = _dependencies(beliefs)
+        # Give constrained decoders distinct namespaces without enumerating an
+        # ever-growing archive. The ledger still checks every exact record.
+        for field in ('support', 'counter'):
+            if field in props and props[field].get('items') == {'type': 'string'}:
+                props[field]['items'] = {'type': 'string', 'pattern': r'^[fotd][1-9][0-9]*$'}
         if item.get('not') == {'required': ['id', 'alias']}:
             # Native decoders do not consistently enforce `not` beside an
             # object. Express this exact rule as complete closed alternatives,

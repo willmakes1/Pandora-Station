@@ -30,7 +30,7 @@ A new installation starts with a clean agent. Choose your own local model. Mothl
 
 ## Release history
 
-Use **v2.0.0** for a new installation. The pages below are historical references for earlier builds. Some controls and setup instructions have changed.
+For a new installation, see the [current packages](Installation.md). The pages below describe older builds. Some controls and setup instructions have changed.
 
 | Version | Reference |
 | --- | --- |

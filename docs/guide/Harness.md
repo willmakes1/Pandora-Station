@@ -64,7 +64,7 @@ The core graph explains the installed conversation, memory, reasoning, tool and 
 | Checkpoints | Amber | Places where execution can yield. |
 | Branches | Pink | Decisions based on actual operation receipts. |
 
-The graph is not a general source-code editor. Use its supported setting controls and the prompt/schema library for editable values. Staged setting changes show conflicts and restart requirements before application.
+For model tuning, select [Reasoning or Runtime and cache](Harness-Quickstart.md#inspect-model-settings). The graph and **Agent Config** share these settings. Staged changes show conflicts and restart requirements before application. Use the prompt/schema library for editable instructions.
 
 A workflow graph supports operation, branch and checkpoint nodes. Connect their ports to define the flow. Saving a workflow does not run it. Execution retains the ordinary permissions, validation and cancellation controls. Interrupted side effects are not silently replayed.
 
@@ -84,7 +84,7 @@ Automatically attached prediction-review references use separate status cards. T
 
 Decisions commit atomically by default. The model can declare `memory_commit: independent` when its actions do not require the accompanying belief edits or review. If that optional memory group is invalid, the host can execute the unchanged actions only after the complete retained decision, action schemas and references pass validation. Dependencies on new aliases or beliefs being revised prevent this split. Proposed notes and the entire memory group are saved as an **uncommitted draft** in the decision archive; previous notes remain active. The next decision can inspect the draft or leave it pending, without automatically retrying inference or replaying actions. Incomplete or ambiguous output is never eligible.
 
-Eligible memory-only follow-ups in an unchanged environment use a smaller packet and thinking off. They retain current images, working notes, selected beliefs and the last execution checkpoint; archived detail omitted from the packet has retrieval links. Fresh observations, errors, explicit deep reasoning or relevant conflicts retain configured thinking. Receipts report the chosen mode and packet savings. This does not change the selected model, context, sampling settings, game actions or scoring.
+Eligible memory-only follow-ups in an unchanged environment can use a smaller packet. It retains current images, working notes, selected beliefs and the last execution checkpoint, with links to archived details. [User setting only](Qwen4-Tuning.md#choose-reasoning-effort) keeps the main level even for a smaller packet. **Auto switching** can reduce effort for supported follow-ups after checking the observations and pending reviews. A deep review keeps the main level. Receipts report the chosen mode and packet savings.
 
 For supported schemas, Strata factors repeated alternatives into shared rules in the model-facing text. The original full schema and all action/reference checks still validate the response. Other decoder paths keep their existing schemas. This reduces repeated contract text; it does not guarantee valid generation or eliminate recovery.
 
@@ -224,7 +224,9 @@ Public `read_web` responses have a `snapshot_id`. Follow the returned cursor to 
 
 For JSON, `json_pointer` selects an array and `fields` selects record keys. Offsets then count whole records, with missing fields reported explicitly. This avoids reasoning through fragments of a large JSON document. Fractional numbers are returned as exact source strings. Existing structured adapters can capture normalized records directly into research; neither fetching nor saving establishes that a claim is true or a task is complete.
 
-The **Continue a saved read** node in Kanban shows a narrow optional branch: for an unchanged assessed goal, the model sees the last complete page and chooses its exact next page or returns to ordinary planning. The former avoids separate goal/tool/argument generations. Supported Qwen runtimes use the configured **Routine thinking** policy (Low by default) and **Routine steps** token ceiling for this choice. Changes, errors, user updates and unpinned reads retain normal planning. The host rebuilds and revalidates the cursor, rechecks the current agenda before dispatch, and preserves network permissions and cancellation. ARC trials do not use this branch. Its prompt is available in the Harness prompt editor as `idle_read_continuation:READ_CONTINUATION_PROMPT`. See [Limits and context](Limits-and-Context.md) for the complete control map.
+**Continue a saved read** lets the model request the next page of an unchanged task without planning the tool call again. Under **Agent Config → Basic**, **User setting only** keeps the main reasoning level for this step. **Auto switching** can use the routine level. The **Routine steps** token ceiling applies to both.
+
+Changes, errors, user updates and unpinned reads return to normal planning. Pandora checks the page cursor and agenda again before dispatch. Network permissions and cancellation still apply. ARC trials skip this branch. Find its prompt in the Harness editor under `idle_read_continuation:READ_CONTINUATION_PROMPT`. See [Limits and context](Limits-and-Context.md).
 
 Design references: [RFC 6901 JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901.html) defines record selection syntax. [Building effective agents](https://www.anthropic.com/research/building-effective-agents) supports keeping tool interfaces explicit and workflow composition simple; actual eligibility and speed decisions here come from Pandora's measured activity receipts, not a claimed benchmark improvement.
 

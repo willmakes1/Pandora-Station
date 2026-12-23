@@ -13,9 +13,11 @@ import sys
 from pathlib import Path
 
 from .background_coder import CACHE, MODEL, MODEL_BYTES, SERVER, available_memory
-from .cache import CacheMissing, ModelCache, SPECS
+from .cache import CacheMissing, ModelCache, SPECS, QWEN4_MODEL_ID, QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID
 from .config import (DATA, SHARED_DATA, profile_environment, STRATA_VISION_TOKEN_DEFAULT,
-                     validate_strata_vision_tokens)
+                     STRATA_PREFILL_DEFAULT, QWEN4_MTP_DEPTH_DEFAULT, validate_strata_vision_tokens,
+                     validate_strata_prefill, validate_qwen4_mtp_depth, LLAMA_QWEN4_DEFAULTS,
+                     effective_llama_tuning)
 from .conversation import LlamaCppClient, LocalServiceError, MODEL_TIMEOUT, bounded_messages, conversation_budget
 from .owned_process import OwnedProcessJob
 from .model_context import capped_context
@@ -31,12 +33,11 @@ SHARED_MODELS = {
     "gemma-4-12b-qat": (CACHE / "models/llama-cpp/gemma-4-12B-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf", 6975877728),
     "nemotron-3-super-120b": (MODEL, MODEL_BYTES),
 }
-QWEN4_MODEL_ID = 'qwen4-35b-a3b-q4'
 QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
-STRATA_MODELS = {QWEN4_MODEL_ID, QWEN36_MODEL_ID}
-PANDORA_MODELS = (QWEN4_MODEL_ID, "qwen35-9b-q4", "qwen36-35b-a3b-q4", "qwen38-27b-q4", AMPERE_MODEL_ID, "gpt-oss-20b-mxfp4", "devstral-small-2-q4",
+STRATA_MODELS = {*QWEN4_MODEL_IDS, QWEN36_MODEL_ID}
+PANDORA_MODELS = (QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID, "qwen35-9b-q4", "qwen36-35b-a3b-q4", "qwen38-27b-q4", AMPERE_MODEL_ID, "gpt-oss-20b-mxfp4", "devstral-small-2-q4",
                   "kimi-linear-48b-q4", "kimi-vl-thinking-q4")
-VISION_PROJECTORS = {QWEN4_MODEL_ID: 'qwen4-projector-f16', "kimi-vl-thinking-q4": "kimi-vl-projector-f16",
+VISION_PROJECTORS = {**dict.fromkeys(QWEN4_MODEL_IDS, 'qwen4-projector-f16'), "kimi-vl-thinking-q4": "kimi-vl-projector-f16",
                      QWEN36_MODEL_ID: 'qwen36-35b-projector-f16',
                      "qwen35-9b-q4": "qwen35-9b-projector-f16",
                      "qwen38-27b-q4": "qwen38-27b-projector-f16",
@@ -72,27 +73,39 @@ def cached_runtime_options(settings):
         # smaller, but bounded, allowance for display and allocation changes.
         'gpu_reserve_mib': 512 if ampere_headless else 2048 if voice_shares_gpu else 1024,
     }
-    if settings.get('agent_model') == QWEN4_MODEL_ID:
-        from .alternative_runtime import DEFAULT_QWEN4_ENGINE
+    native = False
+    if settings.get('agent_model') in QWEN4_MODEL_IDS:
+        from .model_runtimes import runtime_engine_for
         effort = settings.get('agent_reasoning_effort', 'xhigh')
-        result.update(runtime_engine=settings.get('agent_qwen4_engine', DEFAULT_QWEN4_ENGINE),
-                      mtp_enabled=bool(settings.get('agent_qwen4_mtp', False)),
+        engine = runtime_engine_for(settings)
+        native = engine == 'llama_cpp_qwen4'
+        result.update(runtime_engine=engine,
+                      mtp_enabled=native and bool(settings.get('agent_qwen4_mtp', False)),
                       # Qwen4's level while reasoning is on (Strata and llama.cpp); OFF is enable_thinking=False.
                       reasoning_effort=effort if effort in ('low', 'high', 'xhigh') else 'xhigh')
+        if result['mtp_enabled']:
+            result['mtp_depth'] = validate_qwen4_mtp_depth(settings.get('agent_qwen4_mtp_depth', QWEN4_MTP_DEPTH_DEFAULT))
+        if native:
+            tuning = effective_llama_tuning(settings, gpu=settings.get('reasoning_gpu_device') != 'cpu')
+            result.update(llama_tuning=tuning,
+                          gpu_reserve_mib=max(result['gpu_reserve_mib'], tuning['agent_llama_reserve_mib']))
     elif settings.get('agent_model') == QWEN36_MODEL_ID:
         from .model_runtimes import runtime_engine_for
         engine = runtime_engine_for(settings)
         if engine != 'auto':
             result.update(runtime_engine=engine, mtp_enabled=False)
-    if result.get('runtime_engine') == 'strata':
+    if result.get('runtime_engine') == 'strata' or (native and sys.platform == 'win32'
+            and settings.get('reasoning_gpu_device') != 'cpu'):
         result['vision_gpu_device'] = settings.get('agent_strata_vision_gpu_device', 'cpu')
         placements = settings.get('agent_strata_vision_devices') or {}
         if isinstance(placements, dict):
             result['vision_gpu_device'] = placements.get(settings.get('agent_model'), result['vision_gpu_device'])
+    if result.get('runtime_engine') == 'strata':
         # Exact-prefix prompt reuse is an owner opt-in; the default reads each prompt in full.
         result['prompt_cache'] = bool(settings.get('agent_strata_prompt_cache', False))
-        if settings.get('agent_model') == QWEN4_MODEL_ID:
+        if settings.get('agent_model') in QWEN4_MODEL_IDS:
             from .strata_vision import qwen4_vision_tokens
+            result['strata_prefill'] = validate_strata_prefill(settings.get('agent_strata_prefill', STRATA_PREFILL_DEFAULT))
             result['vision_min_tokens'], result['vision_max_tokens'] = qwen4_vision_tokens(settings)
             result['helper_gpu_device'] = settings.get('agent_strata_helper_gpu_device', 'cpu')
             result['helper_cache_mib'] = settings.get('agent_strata_helper_cache_mib', 3072)
@@ -166,7 +179,7 @@ def cached_models():
             continue
         if sys.platform == 'darwin' and name == AMPERE_MODEL_ID:
             continue  # This artifact requires a CUDA-only patched runtime.
-        if not legacy_runtime and name not in {QWEN4_MODEL_ID, AMPERE_MODEL_ID}:
+        if not legacy_runtime and name not in QWEN4_MODEL_IDS and name != AMPERE_MODEL_ID:
             continue
         try:
             path = cache.resolve(name) / SPECS[name].required[0]
@@ -370,10 +383,15 @@ class CachedLlamaServer:
         name, context, gpu, threads = identity[:4]
         ampere = name == AMPERE_MODEL_ID
         executable, sidecar = ampere_runtime_files() if ampere else (legacy_runtime_executable(), None)
-        qwen4 = name == QWEN4_MODEL_ID
+        qwen4 = name in QWEN4_MODEL_IDS
         strata36 = name == QWEN36_MODEL_ID and len(identity) > 7 and identity[7] == 'strata'
         engine = identity[7] if qwen4 or strata36 else None
         vision_gpu_device = identity[9] if engine == 'strata' and len(identity) > 9 else 'cpu'
+        llama_tuning = None
+        if engine == 'llama_cpp_qwen4' and len(identity) > 10:
+            vision_gpu_device = identity[10]  # native slot 9 is the optional draft depth
+            if len(identity) > 11:
+                llama_tuning = dict(identity[11])
         helper_gpu_device, helper_cache_mib = identity[10:12] if len(identity) > 11 and engine == 'strata' else ('cpu', 3072)
         vision_min, vision_max = (identity[12:14] if qwen4 and engine == 'strata' and len(identity) >= 14
                                   else (STRATA_VISION_TOKEN_DEFAULT, STRATA_VISION_TOKEN_DEFAULT))
@@ -454,6 +472,8 @@ class CachedLlamaServer:
         if qwen4:
             from .alternative_runtime import build_launch
             mtp_enabled = bool(identity[8])
+            strata_prefill = identity[14] if engine == 'strata' and len(identity) > 14 else STRATA_PREFILL_DEFAULT
+            mtp_depth = identity[9] if engine == 'llama_cpp_qwen4' and mtp_enabled and len(identity) > 9 else QWEN4_MTP_DEPTH_DEFAULT
             mtp = (ModelCache().resolve('qwen4-mtp-q8') / SPECS['qwen4-mtp-q8'].required[0]
                    if mtp_enabled else None)
             if engine == 'strata':
@@ -462,10 +482,12 @@ class CachedLlamaServer:
                                   gpu=gpu, threads=threads, threads_batch=threads_batch,
                                   projector=projector, alias=name, keyfile=self.keyfile,
                                   secret=self.secret, gpu_reserve_mib=gpu_reserve_mib, env=env,
-                                  mtp=mtp, mtp_enabled=mtp_enabled, ple_mode='ram',
+                                  mtp=mtp, mtp_enabled=mtp_enabled, mtp_depth=mtp_depth,
+                                  strata_prefill=strata_prefill, ple_mode='ram',
                                   vision_gpu_device=vision_gpu_device, prompt_cache=self.prompt_cache,
                                   vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                                   helper_gpu_device=helper_gpu_device, helper_cache_mib=helper_cache_mib,
+                                  **({'llama_tuning': llama_tuning} if llama_tuning else {}),
                                   run_directory=self.runtime_directory.name if self.runtime_directory else None)
             command, env = list(launch.command), launch.env
         elif strata36:
@@ -483,16 +505,16 @@ class CachedLlamaServer:
             from .native_runtime_diagnostics import file_identity
             metadata.update(runtime_engine=engine, mtp=file_identity(mtp),
                             ple_device='cpu', ple_mode='ram', ple_placement='upstream_CPU_input_tensor',
-                            mtp_enabled=mtp_enabled)
+                            mtp_enabled=mtp_enabled, mtp_depth=mtp_depth if mtp_enabled else None)
             if engine == 'strata':
-                from .strata_runtime import (VERSION, ENGINE_VERSION, SOURCE_COMMIT, DERIVED, CONVERSATION_CACHE_MIB,
+                from .strata_runtime import (VERSION, ENGINE_VERSION, SOURCE_COMMIT, derived_directory, CONVERSATION_CACHE_MIB,
                                             prompt_cache_every, PROMPT_CACHE_EVERY_ENV)
                 metadata.update(runtime_version=VERSION, engine_version=ENGINE_VERSION,
-                    source_commit=SOURCE_COMMIT, derived_receipt=str(DERIVED / 'derived-receipt.json'),
+                    source_commit=SOURCE_COMMIT, derived_receipt=str(derived_directory(name) / 'derived-receipt.json'),
                     schema_method='prompt_and_host_validation', vision_device=vision_gpu_device,
                     vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                     conversation_cache_mib=CONVERSATION_CACHE_MIB if self.prompt_cache else 0,
-                    kv_cache='int8', lookup_spec=2, prompt_cache_enabled=self.prompt_cache,
+                    kv_cache='int8', lookup_spec=2, strata_prefill=strata_prefill, prompt_cache_enabled=self.prompt_cache,
                     prompt_cache_every_tokens=prompt_cache_every(env) if self.prompt_cache else 0,
                     prompt_cache_every_source=('prompt_cache_off' if not self.prompt_cache
                                                else 'startup_environment' if PROMPT_CACHE_EVERY_ENV in env
@@ -500,6 +522,8 @@ class CachedLlamaServer:
                     ple_placement='Strata_explicit_RAM_PLE', mtp_enabled=False)
                 config = json.loads((Path(self.runtime_directory.name) / 'strata-config.json').read_text(encoding='utf8'))
                 metadata['strata_gpu_plan'] = config.get('pandora_gpu_plan', {})
+            elif engine == 'llama_cpp_qwen4':
+                metadata.update(vision_device=vision_gpu_device, kv_cache='q8_0')
         elif strata36:
             from .strata_runtime import VERSION, ENGINE_VERSION, SOURCE_COMMIT
             from .strata_qwen36 import VISION_MIN_TOKENS, VISION_MAX_TOKENS
@@ -526,9 +550,10 @@ class CachedLlamaServer:
     @contextmanager
     def connect(self, model, options, gpu, threads, cancel, *, gpu_device='auto',
                 threads_batch=None, gpu_reserve_mib=2048, runtime_engine='auto', mtp_enabled=False,
+                mtp_depth=QWEN4_MTP_DEPTH_DEFAULT, strata_prefill=STRATA_PREFILL_DEFAULT,
                 vision_gpu_device='cpu', prompt_cache=False, status_callback=None,
                 vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
-                helper_gpu_device='cpu', helper_cache_mib=3072):
+                helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None):
         def notice(text):
             if callable(status_callback):
                 try:
@@ -545,6 +570,8 @@ class CachedLlamaServer:
         if runtime_engine == 'strata' and model not in STRATA_MODELS:
             raise LocalServiceError('Strata does not support this registered model architecture. Select its native runtime.',
                                     failure_kind='configuration')
+        if model == QWEN4_IQ4_XS_ID and runtime_engine not in ('auto', 'strata', 'llama_cpp_qwen4'):
+            raise LocalServiceError('IQ4_XS needs Strata or native llama.cpp.', failure_kind='configuration')
         if model == QWEN36_MODEL_ID and (runtime_engine not in ('auto', 'strata') or mtp_enabled):
             raise LocalServiceError('Qwen3.6 uses its native runtime or Strata without an MTP sidecar.',
                                     failure_kind='configuration')
@@ -555,10 +582,22 @@ class CachedLlamaServer:
         # Acquire resource gates BEFORE the inference lease: a renderer holding
         # a gate may be waiting for the preceding generation to finish.
         from .alternative_runtime import DEFAULT_QWEN4_ENGINE
-        qwen4_strata = model == QWEN4_MODEL_ID and (runtime_engine == 'strata' or
-            runtime_engine == 'auto' and DEFAULT_QWEN4_ENGINE == 'strata')
+        effective_engine = DEFAULT_QWEN4_ENGINE if runtime_engine == 'auto' else runtime_engine
+        qwen4_strata = model in QWEN4_MODEL_IDS and effective_engine == 'strata'
+        qwen4_native = model in QWEN4_MODEL_IDS and effective_engine == 'llama_cpp_qwen4'
+        native_vision = None
+        if qwen4_native:
+            tuning = effective_llama_tuning({} if llama_tuning is None else llama_tuning, gpu=gpu)
+            gpu_reserve_mib = max(gpu_reserve_mib, tuning['agent_llama_reserve_mib'])
         if qwen4_strata:
             validate_strata_vision_tokens(vision_min_tokens, vision_max_tokens)
+            validate_strata_prefill(strata_prefill)
+        elif model in QWEN4_MODEL_IDS and mtp_enabled:
+            validate_qwen4_mtp_depth(mtp_depth)
+        if qwen4_native and gpu and sys.platform == 'win32' and vision_gpu_device != 'cpu':
+            from .gpu_resource_leases import vision_loading_lease
+            native_vision = resolve_gpu(vision_gpu_device, role='speech')['uuid']
+            loading_resources.enter_context(vision_loading_lease(native_vision, cancel))
         if gpu and qwen4_strata:
             from .strata_gpu_plan import resolve_helper
             primary = resolve_gpu(gpu_device, role='reasoning')['uuid']
@@ -604,7 +643,7 @@ class CachedLlamaServer:
                 if not gpu:
                     identity += ('cpu',)
                 identity += (threads_batch, gpu_reserve_mib if gpu else 2048)
-            if model == QWEN4_MODEL_ID:
+            if model in QWEN4_MODEL_IDS:
                 from .alternative_runtime import DEFAULT_QWEN4_ENGINE
                 identity = (model, context, gpu, threads,
                             identity[4] if gpu else 'cpu', threads_batch, gpu_reserve_mib,
@@ -620,7 +659,18 @@ class CachedLlamaServer:
                 # must retire that worker even if GPU placement is unchanged.
                 vision = resolve_gpu(vision_gpu_device, role='speech') if vision_gpu_device != 'cpu' else None
                 identity += (vision['uuid'] if vision else 'cpu', helper or 'cpu',
-                             helper_cache_mib if helper else 3072, vision_min_tokens, vision_max_tokens)
+                             helper_cache_mib if helper else 3072, vision_min_tokens, vision_max_tokens, strata_prefill)
+            elif qwen4_native:
+                # Reserve is already in identity[6]. Include only effective
+                # overrides so editing a disabled field never reloads the model.
+                overrides = tuple((key, value) for key, value in tuning.items()
+                                  if key != 'agent_llama_reserve_mib' and value != LLAMA_QWEN4_DEFAULTS[key])
+                if native_vision or overrides:
+                    identity += (mtp_depth if mtp_enabled else None, native_vision or 'cpu')
+                    if overrides:
+                        identity += (overrides,)
+                elif mtp_enabled:
+                    identity += (mtp_depth,)
             elif is_strata and vision_gpu_device != 'cpu':
                 vision = resolve_gpu(vision_gpu_device, role='speech') if vision_gpu_device != 'cpu' else None
                 identity += (vision['uuid'] if vision else 'cpu',)
@@ -655,7 +705,7 @@ class CachedLlamaServer:
                 from .strata_tools import StrataToolClient
                 client_type = (_HarmonyClient if model == 'gpt-oss-20b-mxfp4' else
                                StrataToolClient if is_strata else
-                               Qwen4ToolClient if model == QWEN4_MODEL_ID else
+                               Qwen4ToolClient if model in QWEN4_MODEL_IDS else
                                QwenReasonedToolClient if model in QWEN_MODELS else LlamaCppClient)
                 if model not in QWEN_MODELS:
                     options.pop('reasoning_budget_tokens', None)
@@ -732,6 +782,10 @@ class CachedLlamaServer:
                         self.last_startup_log = '\n'.join(diagnostic_tail(self.log)['stderr_tail']).encode('utf8')
                         self.close(cancelled=cancel.is_set())
                     raise
+            if fresh and native_vision and not cancel.is_set():
+                # Native vision lives inside llama-server, unlike Strata's separate reader.
+                from .gpu_resource_leases import register
+                register(self, native_vision, lambda event: self._park_worker(process, event))
             if fresh and is_strata and len(identity) > 9 and not cancel.is_set():
                 from .gpu_resource_leases import register
                 if helper or shared_vision:
@@ -742,13 +796,28 @@ class CachedLlamaServer:
             loading_resources.close()
             client.generation_metrics_enabled = True
             client.generation_runtime_metrics = {
-                'runtime': identity[7] if model == QWEN4_MODEL_ID or is_strata else 'llamampere' if model == AMPERE_MODEL_ID else 'llama.cpp',
+                'runtime': identity[7] if model in QWEN4_MODEL_IDS or is_strata else 'llamampere' if model == AMPERE_MODEL_ID else 'llama.cpp',
                 'agent_worker_pid': getattr(process, 'pid', None),
                 'agent_worker_reused': not fresh,
                 'agent_worker_load_seconds': time.perf_counter() - load_started if fresh else 0.,
                 'agent_server_lease_wait_seconds': lease_seconds,
                 'agent_decode_threads': threads, 'agent_batch_threads': threads_batch,
             }
+            if qwen4_strata:
+                client.generation_runtime_metrics['agent_strata_prefill'] = strata_prefill
+            elif model in QWEN4_MODEL_IDS and mtp_enabled:
+                client.generation_runtime_metrics['agent_qwen4_mtp_depth'] = mtp_depth
+            if qwen4_native:
+                client.generation_runtime_metrics['agent_vision_device_requested'] = native_vision or 'cpu'
+                if tuning['agent_llama_moe_cache_mib']:
+                    state = self._worker_diagnostic
+                    if state is not None and state['process'] is process:
+                        actual = state['metadata'].get('allocation', {}).get('moe_cache_mib')
+                        if actual is not None:
+                            client.generation_runtime_metrics['agent_llama_moe_cache_allocated_mib'] = actual
+                            if fresh:
+                                notice(f'llama.cpp · MoE expert cache {actual:,.0f} MiB' if actual else
+                                       'llama.cpp · No eligible expert layers for GPU caching')
             if is_strata:
                 client.generation_runtime_metrics['agent_vision_device_requested'] = identity[9] if len(identity) > 9 else 'cpu'
                 client.generation_runtime_metrics['agent_expert_helper_device'] = helper
@@ -790,8 +859,9 @@ class CachedLlamaClient(LlamaCppClient):
     def __init__(self, server, *, gpu, threads, model_id=None, gpu_device='auto',
                  threads_batch=None, gpu_reserve_mib=2048, reasoning_budget_tokens=1024,
                  runtime_engine='auto', mtp_enabled=False, vision_gpu_device='cpu', prompt_cache=False,
+                 mtp_depth=QWEN4_MTP_DEPTH_DEFAULT, strata_prefill=STRATA_PREFILL_DEFAULT,
                  vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
-                 reasoning_effort='xhigh', helper_gpu_device='cpu', helper_cache_mib=3072,
+                 reasoning_effort='xhigh', helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None,
                  route_reasoning_budget_tokens=65536, lookup_reasoning_budget_tokens=16384,
                  routine_reasoning_effort='low', **options):
         from .qwen_reasoned_tools import validate_reasoning_budget
@@ -817,6 +887,9 @@ class CachedLlamaClient(LlamaCppClient):
         self.model_id = model_id
         self.runtime_engine = runtime_engine
         self.mtp_enabled = bool(mtp_enabled)
+        self.mtp_depth = validate_qwen4_mtp_depth(mtp_depth)
+        self.llama_tuning = effective_llama_tuning({} if llama_tuning is None else llama_tuning, gpu=gpu)
+        self.strata_prefill = validate_strata_prefill(strata_prefill)
         self.vision_gpu_device = validate_selector(vision_gpu_device)
         self.vision_min_tokens, self.vision_max_tokens = validate_strata_vision_tokens(vision_min_tokens, vision_max_tokens)
         self.helper_gpu_device = validate_selector(helper_gpu_device)
@@ -829,7 +902,7 @@ class CachedLlamaClient(LlamaCppClient):
         self.reasoning_effort = reasoning_effort
         # Some backends accept a thinking toggle only. Advertise graded
         # effort only for the native clients which actually consume it.
-        self.supports_reasoning_effort = (model_id == QWEN4_MODEL_ID or
+        self.supports_reasoning_effort = (model_id in QWEN4_MODEL_IDS or
             (runtime_engine == 'strata' and model_id in STRATA_MODELS))
         self._active_cancel = None
 
@@ -839,7 +912,7 @@ class CachedLlamaClient(LlamaCppClient):
     @property
     def options(self):
         return dict(self.sampling, gpu=self.gpu, gpu_device=self.gpu_device,
-                    **self._vision_options(),
+                    **self._qwen4_launch_options(),
                     threads=self.threads, threads_batch=self.threads_batch,
                     gpu_reserve_mib=self.gpu_reserve_mib, enable_thinking=self.enable_thinking,
                     runtime_engine=self.runtime_engine, mtp_enabled=self.mtp_enabled,
@@ -851,10 +924,16 @@ class CachedLlamaClient(LlamaCppClient):
                     routine_reasoning_effort=self.routine_reasoning_effort,
                     reasoning_budget_tokens=self.reasoning_budget_tokens)
 
-    def _vision_options(self, model=None):
-        if (model or self.model_id) == QWEN4_MODEL_ID and self.runtime_engine in ('strata', 'auto'):
-            return dict(vision_min_tokens=self.vision_min_tokens, vision_max_tokens=self.vision_max_tokens)
-        return {}
+    def _qwen4_launch_options(self, model=None):
+        if (model or self.model_id) not in QWEN4_MODEL_IDS:
+            return {}
+        if self._uses_strata(model or self.model_id):
+            return dict(vision_min_tokens=self.vision_min_tokens, vision_max_tokens=self.vision_max_tokens,
+                        strata_prefill=self.strata_prefill)
+        controls = dict(mtp_depth=self.mtp_depth) if self.mtp_enabled else {}
+        if self.runtime_engine in ('llama_cpp_qwen4', 'auto') and self.llama_tuning != LLAMA_QWEN4_DEFAULTS:
+            controls['llama_tuning'] = dict(self.llama_tuning)
+        return controls
 
     def status(self):
         # The headless session transcript asks for the exact local file identity.
@@ -879,7 +958,7 @@ class CachedLlamaClient(LlamaCppClient):
                        lookup_reasoning_budget_tokens=self.lookup_reasoning_budget_tokens,
                        routine_reasoning_effort=self.routine_reasoning_effort)
         return self.server.connect(model, options, self.gpu, self.threads, cancel, gpu_device=self.gpu_device,
-                                   **self._vision_options(model),
+                                   **self._qwen4_launch_options(model),
                                    threads_batch=self.threads_batch, gpu_reserve_mib=self.gpu_reserve_mib,
                                    **({'status_callback': self.runtime_status_callback}
                                       if callable(getattr(self, 'runtime_status_callback', None)) else {}),
@@ -900,7 +979,7 @@ class CachedLlamaClient(LlamaCppClient):
 
     def _uses_strata(self, model):
         from .alternative_runtime import DEFAULT_QWEN4_ENGINE
-        engine = (DEFAULT_QWEN4_ENGINE if model == QWEN4_MODEL_ID and self.runtime_engine == 'auto'
+        engine = (DEFAULT_QWEN4_ENGINE if model in QWEN4_MODEL_IDS and self.runtime_engine == 'auto'
                   else self.runtime_engine)
         return model in STRATA_MODELS and engine == 'strata'
 

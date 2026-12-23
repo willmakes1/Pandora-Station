@@ -31,6 +31,74 @@ def _mentions_alias(value, aliases):
     return False
 
 
+def proposed_belief_placement(value, ledger):
+    """Prepare a confirmation, never a commit. Input is a private working copy.
+
+    Only move a new name to alias or an exact, live premise to depends_on.
+    No replacement IDs, counter-evidence, revision shortcuts or inferred clears.
+    Recheck the whole transaction before asking, then again on the normal path.
+    """
+    from .visual_predictions import validate_prediction_fields
+
+    updates = value.get('belief_updates')
+    if (not isinstance(updates, list) or 'preview' in value
+            or any(not isinstance(row, dict) for row in updates)):
+        return None
+    moves = []
+    try:
+        revised = {row['id'] for row in updates if 'id' in row}
+        for i, row in enumerate(updates):
+            key = row.get('id')
+            if 'id' in row and not isinstance(key, str):
+                return None
+            if key is not None and not re.fullmatch(r'b[1-9][0-9]*', key):
+                if ('alias' in row or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', key)
+                        or re.fullmatch(r'[A-Za-z][0-9]+|[bB][_-]*[0-9].*', key)
+                        or _mentions_alias(value, {key})):
+                    return None
+                row['alias'] = row.pop('id')
+                moves.append({'row': i, 'claim': row['claim'], 'from_id': key,
+                              'to_alias': key, 'effect': 'create a new claim, no revision'})
+                key = None
+
+            support = row.get('support', [])
+            if not isinstance(support, list) or not all(isinstance(ref, str) for ref in support):
+                return None
+            misplaced = [ref for ref in support if re.fullmatch(r'b[1-9][0-9]*', ref)]
+            if not misplaced:
+                continue
+            moving = set(misplaced)
+            if moving & revised or len(moving) != len(misplaced):
+                return None
+            prior = ledger.lookup('beliefs', ids=[key], limit=1)['items'][0] if key else {}
+            dependencies = row.get('depends_on', prior.get('depends_on', []))
+            if (not isinstance(dependencies, list) or ('depends_on' in row and not dependencies)
+                    or set(dependencies).intersection(misplaced)):
+                return None
+            for ref in misplaced:
+                target = ledger.lookup('beliefs', ids=[ref], limit=1)['items'][0]
+                if (target['status'] in ('retired', 'contradicted')
+                        or not target['applicability']['current'] or target['dependency_review']['needed']):
+                    return None
+            remaining = [ref for ref in support if ref not in moving]
+            if remaining:
+                row['support'] = remaining
+            else:
+                del row['support']  # Inherit previous evidence, never synthesize [].
+            row['depends_on'] = dependencies + misplaced
+            moves.append({'row': i, 'claim': row['claim'], 'from_support': misplaced,
+                          'to_depends_on': misplaced, 'effect': 'required premises, not direct evidence'})
+        if not moves:
+            return None
+        ledger.validate_belief_updates(updates)
+        if value.get('recall') is not None:
+            ledger.lookup(**value['recall'])
+        validate_prediction_fields(value, ledger, planned_actions=len(value['actions']))
+    except (ValueError, KeyError, TypeError, IndexError, RecursionError):
+        return None
+    return updates, moves
+
+
 def candidate_for_independent_commit(value, effective_schema, ledger, action_schema, *, notes_before):
     """Return a validated core plus uncommitted draft, or None (remain atomic).
 

@@ -14,7 +14,8 @@ PROFILE_FIELDS = ('agent_model', 'agent_provider', 'runtime_engine', 'agent_qwen
     'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens', 'visual_citation_chars',
     'working_memory_details', 'working_memory_conclusions',
     'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_gpu_layers', 'agent_reasoning_effort', 'agent_cpu',
-    'agent_qwen4_mtp', 'agent_model_variant', 'sampling_revision', 'context_budget_revision')
+    'agent_qwen4_mtp', 'agent_qwen4_mtp_depth', 'agent_strata_prefill',
+    'agent_model_variant', 'sampling_revision', 'context_budget_revision')
 PROTOCOL_FIELDS = ('model_ids', 'environment_ids', 'repetitions', 'carry_notes', 'competition_mode',
     'competition_rehearsal', 'seed', 'max_actions', 'visual_observer_model', 'visual_observer_device',
     'visual_observer_context', 'model_engines')
@@ -116,8 +117,14 @@ def _configuration(saved):
             continue
         row = _selected(profile, PROFILE_FIELDS)
         row['cached_runtime_options'] = _selected(profile.get('cached_runtime_options'),
-            ('runtime_engine', 'threads_batch', 'gpu_reserve_mib', 'mtp_enabled', 'vision_gpu_device',
+            ('runtime_engine', 'threads_batch', 'gpu_reserve_mib', 'mtp_enabled', 'mtp_depth', 'strata_prefill', 'vision_gpu_device',
              'vision_min_tokens', 'vision_max_tokens', 'prompt_cache', 'reasoning_effort'))
+        if row['cached_runtime_options'].get('runtime_engine') == 'llama_cpp_qwen4':
+            from .benchmark_manifest import llama_tuning_fields
+            row.update(llama_tuning_fields(profile))
+            tuning = llama_tuning_fields(profile['cached_runtime_options'].get('llama_tuning'))
+            if tuning:
+                row['cached_runtime_options']['llama_tuning'] = tuning
         row['model_system'] = _selected(profile.get('model_system'),
             ('mode', 'reasoner', 'observer', 'observer_device', 'observer_context', 'observer_placement_policy', 'observer_cache_policy'))
         # Customized prompt contents remain private, but comparisons detect changes.

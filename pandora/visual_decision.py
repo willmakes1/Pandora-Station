@@ -115,11 +115,13 @@ An empty actions array is permitted for preview, recall, belief updates or outco
 changes only your saved memory, preserving the current environment and execution
 checkpoint. With actions, recall chooses evidence for the following checkpoint.
 Omit unused optional fields or set recall to null. Keep working notes concise.
-Optional next_reasoning chooses auto, deep or routine for a predictable follow-up.
+"""
+_ADAPTIVE_FOLLOWUP = """Optional next_reasoning chooses auto, deep or routine for a predictable follow-up.
 Unexpected changes, new controls, errors or dependency
 conflicts restore the configured reasoning mode. In a routine turn, request deep
 with actions:[] if further deliberation is needed; this executes no action.
-memory_commit defaults to atomic. Set independent only when actions do not depend
+"""
+_MEMORY_COMMIT_PROTOCOL = """memory_commit defaults to atomic. Set independent only when actions do not depend
 on the accompanying belief updates or review. If those optional writes fail,
 validated independent actions may execute; previous notes remain committed and
 the proposed memory is retained as an uncommitted draft. If useful, correct it in
@@ -184,15 +186,18 @@ BELIEF_UPDATES_SCHEMA = {'type': 'array', 'items': {
     'not': {'required': ['id', 'alias']}}}
 
 
-def visual_system_prompt(*, evidence_enabled=False, workflow='standard'):
+def visual_system_prompt(*, evidence_enabled=False, workflow='standard', fixed_effort=False):
     from .visual_workflow import validate_workflow, compact_system_prompt, PREMISE_GUIDANCE
     if validate_workflow(workflow) == 'compact':
-        return compact_system_prompt(evidence_enabled=evidence_enabled)
+        return compact_system_prompt(evidence_enabled=evidence_enabled, fixed_effort=fixed_effort)
     from .harness_templates import resolve_prompt
     prompt = resolve_prompt('visual_decision:SYSTEM_PROMPT', SYSTEM_PROMPT)
     if evidence_enabled:
         from .visual_predictions import prediction_protocol
+        followup = ('Use next_reasoning:deep with actions:[] for another pass at the same effort.\n'
+                    if fixed_effort else _ADAPTIVE_FOLLOWUP)
         return (prompt.replace('actions is a nonempty array', 'actions is an array') + EVIDENCE_PROTOCOL
+                + followup + _MEMORY_COMMIT_PROTOCOL
                 + prediction_protocol() + (PREMISE_GUIDANCE if prompt == SYSTEM_PROMPT else ''))
     return prompt
 
@@ -289,6 +294,18 @@ def _review_signature(memory, scope):
     records = sorted((row['revision_id'], row['dependency_review']) for row in memory['items']
                      if row['id'] in origins)
     return hashlib.sha256(visual_json(records).encode('utf8')).hexdigest()
+
+
+def followup_choices(client):
+    """Keep the policy separate from the run's actual effort. Deep requests another pass."""
+    if getattr(client, 'routine_reasoning_effort', None) == 'inherit':
+        return ('user-setting', 'deep')
+    return ('auto', 'deep', 'routine')
+
+
+def validate_followup(decision, choices):
+    if decision.get('next_reasoning', choices[0]) not in choices:
+        raise VisualDecisionError('next_reasoning must be one of ' + ', '.join(choices) + '.')
 
 
 def _routine_effort(client, *, memory=False):
@@ -534,7 +551,7 @@ class CachedVisualDecisionAdapter:
         self.last_receipt['deferred_memory'] = deepcopy(deferred)
         return core
 
-    def _try_schema_correction(self, client, raw, schema, cancel, *, dependency_cycle=None):
+    def _try_schema_correction(self, client, raw, schema, cancel, *, dependency_cycle=None, ledger=None):
         """One isolated correction; ordinary validation still follows."""
         from .conversation import LocalServiceError
         from .harness_templates import compile_schema
@@ -558,16 +575,24 @@ class CachedVisualDecisionAdapter:
             ('belief_updates', '*', 'depends_on'), ('belief_updates', '*', 'support'),
             ('belief_updates', '*', 'counter'), ('prediction', 'depends_on'),
             ('outcome_review', 'decision_id'))
+        detail = self.last_receipt.get('response_validation', {})
+        path = detail.get('path') or []
+        belief_field = isinstance(path, list) and path[:1] == ['belief_updates']
+        if belief_field and path[2:3] in (['support'], ['counter']):
+            detail['row_guidance'] = ('support/counter cite existing fN, oN, tN or dN records. '
+                                      'Belief premises use depends_on with bN or @alias.')
+        confirmation = None
+        if (ledger is not None and dependency_cycle is None and belief_field
+                and (len(path) == 2 or path[2:3] in (['id'], ['support']))):
+            from .visual_memory_commit import proposed_belief_placement
+            confirmation = ('belief_updates', lambda value: proposed_belief_placement(value, ledger))
         corrected = None
         try:
             corrected = repair_schema_response(client, self.model_id, raw, effective_schema, cancel,
                 protected_roots=protected, failed_fingerprints=self._failed_schema_corrections,
-                dependency_cycle=dependency_cycle)
+                dependency_cycle=dependency_cycle, group_confirmation=confirmation)
             if corrected is None and dependency_cycle is None:
-                detail = self.last_receipt.get('response_validation', {})
-                path = detail.get('path') or []
-                if (isinstance(path, list) and path[:1] == ['belief_updates']
-                        and (len(path) == 2 or path[2:] == ['id'])):
+                if belief_field and (len(path) == 2 or path[2:] == ['id']):
                     detail['row_guidance'] = ('Each belief needs claim and status. Revise by existing id or '
                         'create without id using optional alias. @alias is for depends_on only. '
                         'Use outcome_review separately for an earlier prediction.')
@@ -635,6 +660,8 @@ class CachedVisualDecisionAdapter:
         if sequence_checkpoint is not None and previous_session is not None:
             raise VisualDecisionError('Use either current-sequence or previous-session evidence.')
         schema, validator = _validator(action_schema)
+        followup = followup_choices(self.client)
+        fixed_effort = followup[0] != 'auto'
         execution = _execution_receipt(execution)
         # A finite caller-selected sequence has no operation-count ceiling.
         # Notes/reason sizes are concise-output preferences, not execution
@@ -653,7 +680,7 @@ class CachedVisualDecisionAdapter:
             response_schema['properties']['actions']['minItems'] = 0
             response_schema['properties']['recall'] = {'anyOf': [deepcopy(RECALL_SCHEMA), {'type': 'null'}]}
             response_schema['properties']['belief_updates'] = deepcopy(BELIEF_UPDATES_SCHEMA)
-            response_schema['properties']['next_reasoning'] = {'type': 'string', 'enum': ['auto', 'deep', 'routine']}
+            response_schema['properties']['next_reasoning'] = {'type': 'string', 'enum': list(followup)}
             response_schema['properties']['memory_commit'] = {
                 'type': 'string', 'enum': ['atomic', 'independent'],
                 'description': 'Default atomic. Independent permits deferring invalid belief updates/review and proposed notes only when actions need none of those changes.'}
@@ -774,9 +801,11 @@ class CachedVisualDecisionAdapter:
                 'optional list of {id?: existing belief ID, alias?: new claim name, claim, status: hypothesis|supported|contradicted|retired, '
                 'kind?: observation|interpretation|objective|plan|question, scope?: text, lifetime?: observation|session|archive, '
                 'depends_on?: existing belief IDs or @aliases from this update, '
-                'support?: evidence IDs, counter?: evidence IDs, confidence?: 0..1}; revisions retain earlier claims; '
+                'support?/counter?: fN/oN/tN/dN evidence IDs only, confidence?: 0..1}; revisions retain earlier claims; '
                 'id and alias cannot appear together; omitted evidence lists retain existing references, [] clears them')
-            data['response_shape']['next_reasoning'] = 'optional auto|deep|routine; deep alone with actions:[] requests deliberation'
+            data['response_shape']['next_reasoning'] = (
+                'Defaults to user-setting. Omit unless requesting deep with actions:[].' if fixed_effort else
+                'optional auto|deep|routine; deep alone with actions:[] requests deliberation')
             data['response_shape']['memory_commit'] = 'optional atomic (default)|independent; independent actions must not require accompanying memory changes'
             data['response_shape']['preview'] = ('Optional proposed action list with actions:[], notes and reason only. '
                 'Checks observed paths next turn. Executes nothing.')
@@ -805,7 +834,8 @@ class CachedVisualDecisionAdapter:
                     recalled_frame_ids = list(page['images']['ids'])
                 recalled_frames = [evidence_ledger.get_frame(identifier) for identifier in recalled_frame_ids]
         budget = conversation_budget(self.client.sampling)
-        system_prompt = visual_system_prompt(evidence_enabled=evidence_ledger is not None, workflow=self.workflow)
+        system_prompt = visual_system_prompt(evidence_enabled=evidence_ledger is not None,
+                                             workflow=self.workflow, fixed_effort=fixed_effort)
         if evidence_ledger is not None:
             # Explicit pages, user input and the system contract take priority over
             # automatic recall. Recheck the final assembled request below.
@@ -987,7 +1017,7 @@ class CachedVisualDecisionAdapter:
             if experience.comparison and not experience.comparison['same_pixels']:
                 data['projection_review'] = deepcopy(experience.comparison)
             # Identical pixels alone cannot qualify a memory continuation.
-            requested = previous_receipt.get('next_reasoning', 'auto')
+            requested = previous_receipt.get('next_reasoning', followup[0])
             text_recall = recalled_evidence is not None and not recalled_frames
             previous_focus = previous_receipt.get('working_belief_revisions', {})
             relevant_ids = set(previous_focus) | {row['id'] for row in focus_memory['items']}
@@ -1019,8 +1049,7 @@ class CachedVisualDecisionAdapter:
             # An expected replay may still need interpretation. Keep effort on
             # conflicting evidence, or recurring changes confined to a small
             # region. Neither signal determines the meaning of the observation.
-            local_repeat = bool(spatial and spatial.get('recurring_local')
-                and spatial['within_batch']['small_local_tail'] and not memory_turn)
+            local_repeat = bool(spatial and spatial.get('localized_tail') and not memory_turn)
             checked = bool(same_stream and not recalled_evidence and not proven
                 and not data.get('repetition_feedback') and not experience.proposal
                 and _checked_followup(previous_receipt, data['batch_feedback'], experience.preflight, execution))
@@ -1067,7 +1096,7 @@ class CachedVisualDecisionAdapter:
             packet = data
             if self.workflow == 'compact':
                 from .visual_workflow import compact_packet
-                packet = compact_packet(data)
+                packet = compact_packet(data, fixed_effort=fixed_effort)
             original_size = len(visual_json(packet))
             if use_routine:
                 packet = _continuation_packet(packet)
@@ -1201,6 +1230,8 @@ class CachedVisualDecisionAdapter:
                     'changed_pixels': spatial.get('changed_pixels'),
                     'recurring_local': bool(spatial.get('recurring_local')),
                     **spatial['within_batch']}
+                if spatial.get('localized_tail'):
+                    self.last_receipt['spatial_summary']['localized_steps'] = spatial['localized_tail']['steps']
             memory_metrics['characters_saved'] = memory_saved
             delivered = data['working_memory']['items']
             memory_metrics['working_beliefs'] = [row['id'] for row in delivered]
@@ -1317,7 +1348,8 @@ class CachedVisualDecisionAdapter:
                 repaired = self._independent_memory_candidate(self.last_receipt['response_text'],
                     response_schema, evidence_ledger, schema, notes, cancel)
                 if repaired is None and schema_correction:
-                    repaired = self._try_schema_correction(request_client, self.last_receipt['response_text'], response_schema, cancel)
+                    repaired = self._try_schema_correction(request_client, self.last_receipt['response_text'],
+                        response_schema, cancel, ledger=evidence_ledger)
                 elif repaired is None:
                     repaired = self._try_format_repair(request_client, self.last_receipt['response_text'], response_schema, cancel, detail)
             if repaired is None:
@@ -1406,8 +1438,7 @@ class CachedVisualDecisionAdapter:
             validate_preview(decision, validator, available=evidence_ledger is not None)
         except ValueError as exc:
             raise VisualDecisionError(str(exc)) from exc
-        if decision.get('next_reasoning', 'auto') not in ('auto', 'deep', 'routine'):
-            raise VisualDecisionError('next_reasoning must be auto, deep or routine.')
+        validate_followup(decision, followup)
         if decision.get('memory_commit', 'atomic') not in ('atomic', 'independent'):
             raise VisualDecisionError('memory_commit must be atomic or independent.')
         recalling = decision.get('recall') is not None and evidence_ledger is not None
@@ -1426,11 +1457,15 @@ class CachedVisualDecisionAdapter:
                 detail = getattr(exc, 'diagnostic', None)
                 if isinstance(detail, dict):
                     self.last_receipt['response_validation'] = deepcopy(detail)
-                if not (completed and isinstance(detail, dict) and detail.get('category') == 'dependency_cycle'
-                        and detail.get('proposed_edges')):
+                if not completed or not isinstance(detail, dict):
+                    raise VisualDecisionError(str(exc)) from exc
+                cycle = detail.get('category') == 'dependency_cycle' and detail.get('proposed_edges')
+                misplaced = (detail.get('category') == 'evidence_reference'
+                             and (detail.get('path') or [None])[-1] in ('support', 'id'))
+                if not (cycle or misplaced):
                     raise VisualDecisionError(str(exc)) from exc
                 repaired = self._try_schema_correction(request_client, self.last_receipt['response_text'],
-                    response_schema, cancel, dependency_cycle=detail)
+                    response_schema, cancel, dependency_cycle=detail if cycle else None, ledger=evidence_ledger)
                 self.last_receipt['metrics'].update(deepcopy(getattr(request_client, 'last_metrics', {})))
                 if request_client is not self.client:
                     self.client.last_metrics = deepcopy(self.last_receipt['metrics'])
@@ -1503,7 +1538,7 @@ class CachedVisualDecisionAdapter:
         self.last_receipt['action_selected'] = bool(selected_actions)
         self.last_receipt['evidence_selected'] = recalling
         self.last_receipt['belief_updates_validated'] = len(belief_updates)
-        self.last_receipt['next_reasoning'] = decision.get('next_reasoning', 'auto')
+        self.last_receipt['next_reasoning'] = decision.get('next_reasoning', followup[0])
         self.last_receipt['memory_only'] = not selected_actions
         self.last_receipt['metrics']['agent_memory_commit'] = (
             'deferred' if 'deferred_memory' in self.last_receipt else decision.get('memory_commit', 'atomic'))

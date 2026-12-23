@@ -62,11 +62,16 @@ Use **Results folder** to inspect saved reports. Review report contents before s
 
 ## Compare runs
 
-Match protocols and inspect configuration differences before interpreting a change. Different attempt counts, learning policies, games, models, observers, hardware or settings can invalidate a simple comparison. Lower raw totals alone do not demonstrate improvement. Saved-report comparisons do not choose a winner, adopt a change or establish a controlled experiment.
+To test [Effort mode](Qwen4-Tuning.md#choose-reasoning-effort) with a local Qwen4 model, use two batches.
 
-Changing Agent Config does not rewrite a saved batch's frozen configuration. Resume it to preserve comparability, or create a new batch to evaluate the new model/context/device settings. Technical schema, runtime or transport failures are recorded separately from game losses. Inspect the reported error before treating a failed request as a gameplay outcome.
+1. In **Agent Config → Basic**, set **Reasoning level** to **HIGH** and **Effort mode** to **User setting only**. Save settings.
+2. Open **Trials → Set up**. Choose **Local practice**, one cached game and **Fresh attempts**. Run the batch and keep its report.
+3. Change only the effort policy to **Auto switching** with **Routine level** set to **LOW**. Save and start a **new batch**. A resumed batch keeps its original settings.
+4. Match the game, attempts, action limit, model version, runtime, observer, workflow, seed and hardware. Check levels completed and failures first, then compare moves per decision and inference seconds per move. A short interrupted run can look fast.
 
-For a first comparison, run one cached game with a clearly recorded protocol and memory policy. Save its report, change one factor and create a new batch. Compare completion and per-level coverage before comparing speed. Keep interrupted runs and technical failures visible rather than treating their shorter runtime as an improvement.
+Auto can reduce effort for eligible memory checks and verified follow-ups. A changed result or unresolved conflict may still need the main level. A run can finish without using the routine level.
+
+The agent’s read-only `benchmark_report` tool can compare saved settings and metrics without retrieving game frames, notes or solutions. It leaves the choice of settings to you. Keep technical failures separate from game losses.
 
 Do not steer the agent with game hints during a measured run. Development runs and familiar public games are useful for debugging, but they do not establish performance on an unseen evaluation set.
 

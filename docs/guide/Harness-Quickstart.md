@@ -16,6 +16,18 @@ Use **Kanban** to follow your agent's work, inspect its Harness, or build a reus
 
 Choose **Basic** for records and **Advanced** for the **Node editor** and **Prompts & schemas**. In Advanced, **Show tasks** brings the board above the editor. Drag the dividers, or hide **Blocks** and **Details**, to give the canvas more room. These controls only change the view.
 
+## Inspect model settings
+
+Open **Kanban → Advanced → Node editor** and select the **Core map**. These nodes edit the same settings as **Agent Config**.
+
+| Select | Inspect or change |
+| --- | --- |
+| **Reasoning** | Context, token ceilings and [routine effort](Limits-Reference.md#thinking-and-generation). Choose `inherit` to keep the main level. |
+| **Runtime and cache** | Main reasoning effort, [Qwen4 runtime and batch sizes](Qwen4-Tuning.md#tune-one-setting-at-a-time). |
+| **Limits & context** | Working memory counts, image tokens and text limits. **More → Limits & context** opens the labeled controls. |
+
+Review the proposed changes before applying them. To test the effect, start a [new ARC batch](ARC-Benchmarks.md#compare-runs). To send someone the settings, select them in [Export Harness](Sharing.md). The recipient reviews the changes locally.
+
 ## First workflow: inspect a saved file
 
 This small example reads an existing artifact and stops for review. It needs a working sandbox and a real file under `/data`; use **VM Files** to find one. It does not create the file.

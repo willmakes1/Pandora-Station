@@ -16,7 +16,8 @@ import sys
 from pathlib import Path
 
 from .cache import CacheMissing
-from .config import DATA, SHARED_DATA, STRATA_VISION_TOKEN_DEFAULT
+from .config import (DATA, SHARED_DATA, STRATA_VISION_TOKEN_DEFAULT, STRATA_PREFILL_DEFAULT,
+                     QWEN4_MTP_DEPTH_DEFAULT, validate_qwen4_mtp_depth, effective_llama_tuning)
 
 
 ROOT = SHARED_DATA / 'runtime' / 'alternative'
@@ -223,10 +224,11 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
                  threads_batch=12, projector=None, ple=None, alias='pandora-local',
                  keyfile=None, secret=None, gpu_reserve_mib=1024, cpu_moe=False,
                  n_cpu_moe=None, empty_mcp_config=None, model_family='qwen4', env=None,
-                 mtp=None, mtp_enabled=False, ple_mode='ram', run_directory=None,
+                 mtp=None, mtp_enabled=False, mtp_depth=QWEN4_MTP_DEPTH_DEFAULT,
+                 strata_prefill=STRATA_PREFILL_DEFAULT, ple_mode='ram', run_directory=None,
                  vision_gpu_device='cpu', prompt_cache=True,
                  vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
-                 helper_gpu_device='cpu', helper_cache_mib=3072):
+                 helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None):
     """Prepare an owned loopback process; caller applies GPU selection and spawns."""
     if engine == 'strata':
         from .strata_runtime import build_launch as build_strata_launch
@@ -237,7 +239,8 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
         return build_strata_launch(executable, model_path, port=port, context=context, gpu=gpu,
             threads=threads, threads_batch=threads_batch, projector=projector, alias=alias,
             secret=secret, gpu_reserve_mib=gpu_reserve_mib, env=env, mtp=mtp,
-            mtp_enabled=mtp_enabled, run_directory=run_directory, vision_gpu_device=vision_gpu_device,
+            mtp_enabled=mtp_enabled, strata_prefill=strata_prefill,
+            run_directory=run_directory, vision_gpu_device=vision_gpu_device,
             vision_min_tokens=vision_min_tokens, vision_max_tokens=vision_max_tokens,
             prompt_cache=prompt_cache, helper_gpu_device=helper_gpu_device, helper_cache_mib=helper_cache_mib)
     spec = require_capabilities(engine, model_family=model_family, vision=projector is not None)
@@ -267,6 +270,12 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
     environment.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
     endpoint = f'http://127.0.0.1:{port}'
     if engine == 'llama_cpp_qwen4':
+        tune = effective_llama_tuning({} if llama_tuning is None else llama_tuning, gpu=gpu)
+        gpu_reserve_mib = max(gpu_reserve_mib, tune['agent_llama_reserve_mib'])
+        if tune['agent_llama_n_cpu_moe']:
+            if cpu_moe or n_cpu_moe is not None:
+                raise ValueError('Choose one source of manual MoE layer placement.')
+            n_cpu_moe = tune['agent_llama_n_cpu_moe']
         key = _local_file(keyfile, 'API key file') if keyfile is not None else None
         if key is None or not key.read_text(encoding='utf-8').strip():
             raise ValueError('A nonempty local API key file is required.')
@@ -274,7 +283,8 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
             '--host', '127.0.0.1', '--port', str(port), '--api-key-file', str(key),
             '--no-agent', '--no-webui', '--no-webui-mcp-proxy', '--mcp-servers-json', '{"mcpServers":{}}',
             '--jinja', '--no-prefill-assistant', '--timeout', '172800',
-            '-c', str(context), '-np', '1', '-t', str(threads), '-b', '256', '-ub', '256',
+            '-c', str(context), '-np', '1', '-t', str(threads),
+            '-b', str(tune['agent_llama_batch']), '-ub', str(tune['agent_llama_ubatch']),
             '--flash-attn', 'on', '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0',
             '-tb', str(threads_batch), '--lazy-mode', 'off' if ple_mode == 'ram' else 'auto',
             '--cache-ram', '8192', '--metrics']
@@ -282,14 +292,38 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
         # Do not add a redundant CPU tensor override: common/fit.cpp refuses
         # expert-aware fitting when user tensor overrides are present. Lazy
         # mode off still prefaults the input table; this is not an OS mlock.
-        command += ['--mmproj', str(projector), '--no-mmproj-offload'] if projector else ['--no-mmproj']
+        # b12977 accepts a separate mtmd backend. The server is still bound
+        # to CUDA0 for the language model, even with the second card visible.
+        environment = {k: v for k, v in environment.items()
+                       if k.upper() not in ('MTMD_BACKEND_DEVICE', 'LLAMA_MOE_CACHE_TRACE')}
+        if projector is None:
+            command += ['--no-mmproj']
+        elif sys.platform == 'win32' and gpu and vision_gpu_device != 'cpu':
+            from .gpu_devices import validate_selector
+            primary = validate_selector(environment.get('CUDA_VISIBLE_DEVICES', ''))
+            vision = validate_selector(vision_gpu_device)
+            if primary in ('cpu', 'auto') or vision == 'auto':
+                raise ValueError('Native GPU vision requires resolved device UUIDs.')
+            second = vision.lower() != primary.lower()
+            if second:
+                environment['CUDA_VISIBLE_DEVICES'] = primary + ',' + vision
+            command += ['--mmproj', str(projector), '--mmproj-device', 'CUDA1' if second else 'CUDA0']
+        else:
+            command += ['--mmproj', str(projector), '--no-mmproj-offload']
         if ple:
             command += ['--ple', str(ple)]
-        if gpu and sys.platform == 'darwin':
-            command += ['--fit', 'on', '--fit-target', str(gpu_reserve_mib)]
-        elif gpu:
-            command += ['--device', 'CUDA0', '--split-mode', 'none', '--main-gpu', '0',
-                        '--fit', 'on', '--fit-target', str(gpu_reserve_mib)]
+        if gpu:
+            if sys.platform != 'darwin':
+                command += ['--device', 'CUDA0', '--split-mode', 'none', '--main-gpu', '0']
+            # b12977 cannot auto-fit over a user tensor layout. The expert
+            # cache itself is included in the fit estimate, not extra reserve.
+            if cpu_moe or n_cpu_moe:
+                command += ['--fit', 'off']
+            else:
+                command += ['--fit', 'on', '--fit-target', str(gpu_reserve_mib)]
+            if tune['agent_llama_moe_cache_mib']:
+                command += ['--moe-cache-mib', str(tune['agent_llama_moe_cache_mib']),
+                            '--moe-cache-cpu-share', str(tune['agent_llama_moe_cpu_share'])]
         else:
             command += ['--device', 'none', '-ngl', '0', '--fit', 'off']
             if sys.platform == 'win32':
@@ -301,7 +335,7 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
         if n_cpu_moe is not None:
             command += ['--n-cpu-moe', str(n_cpu_moe)]
         if mtp_enabled:
-            command += ['--spec-type', 'draft-mtp', '--spec-draft-n-max', '3']
+            command += ['--spec-type', 'draft-mtp', '--spec-draft-n-max', str(validate_qwen4_mtp_depth(mtp_depth))]
             if mtp:
                 command += ['--spec-draft-model', str(mtp)]
         return RuntimeLaunch(tuple(command), environment, executable.parent, endpoint, '/health')

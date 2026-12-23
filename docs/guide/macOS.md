@@ -4,7 +4,7 @@ The desktop app runs natively on **macOS 13 Ventura or newer**, on Apple Silicon
 
 ## Install
 
-1. Download the [v2.0.1 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.0.1/Pandora-Station-macOS-v2.0.1.zip), or clone the repository. Extract it into a writable local folder and keep that folder for the application and its Python environments. New agent profiles live under `~/Library/Application Support/PandoraStation/profiles`; existing installations retain their original `user_data` folder.
+1. Download the [v2.1.0 Mac package](https://github.com/willmakes1/Pandora-Station/releases/download/v2.1.0/Pandora-Station-macOS-v2.1.0.zip), or clone the repository. Extract it into a writable local folder and keep that folder for the application and its Python environments. New agent profiles live under `~/Library/Application Support/PandoraStation/profiles`; existing installations retain their original `user_data` folder.
 2. Install native **Python 3.12** from [python.org](https://www.python.org/downloads/macos/). Python 3.11 is also supported. With [Homebrew](https://brew.sh), `brew install python@3.12` works. On Intel, install Apple's Command Line Tools with `xcode-select --install`; the pinned JavaScript engine builds from source there.
 3. Open Terminal in the extracted folder and run:
 
@@ -23,6 +23,8 @@ The desktop app runs natively on **macOS 13 Ventura or newer**, on Apple Silicon
    In **Models → Setup**, choose Auto, CPU only or Low memory. Review the proposed model size before running the displayed `ollama pull …` command. In **Agent Config**, select **Ollama**, refresh the list and choose the installed model. Ask a short question in **Prompt**. To continue eligible work between chats, enable **Settings → Activity → Run autonomous activity**.
 
 Alternatively, `bash Pandora.command runtime` offers to install **llama.cpp** through an existing Homebrew installation after approval. You can install it yourself and put `llama-server` on `PATH`. Compatible cached GGUF models require their matching projector for native image input. Windows Strata/CUDA binaries cannot run on macOS.
+
+For [Qwen4](Qwen4-Tuning.md), **Models → Setup** offers UD-IQ4_XS and UD-Q4_K_M with a shared projector. Check that your llama.cpp build supports the model. Use native Metal or CPU. Windows CUDA expert controls are unavailable on Mac.
 
 After setup, double-click **Pandora.command** for its menu. If Finder cannot open the script, use the Terminal commands above; do not disable Gatekeeper globally. If extraction removed executable permissions, `chmod +x Pandora.command` restores them.
 
