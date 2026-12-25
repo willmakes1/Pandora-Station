@@ -287,6 +287,7 @@ class ImageObserver:
     def _generate_evidence(self, part, cancel, *, schema=None, prompt=None, input_text=None, validate=None):
         from .agent_runtime import planning_reasoning
         from .observer_repetition import RepetitionDetector
+        from .observer_comparison import PairReferenceError
         from .structured_json import parse_structured_json, StructuredJSONError
         from jsonschema import Draft202012Validator, ValidationError
         started = time.perf_counter()
@@ -331,11 +332,17 @@ class ImageObserver:
                 if validate is not None:
                     validate(evidence)
             except (StructuredJSONError, ValidationError, ValueError) as exc:
-                detail = {'validator': getattr(exc, 'validator', 'json'),
-                          'path': list(getattr(exc, 'absolute_path', []))}
                 # Do not echo image descriptions or an invalid instance value.
-                if isinstance(exc, ValidationError):
-                    detail['schema_path'] = list(exc.absolute_schema_path)
+                if isinstance(exc, StructuredJSONError):
+                    detail = dict(exc.diagnostic)
+                elif isinstance(exc, ValidationError):
+                    detail = {'validator': exc.validator, 'category': 'schema_violation', 'phase': 'schema',
+                              'path': list(exc.absolute_path), 'schema_path': list(exc.absolute_schema_path)}
+                elif isinstance(exc, PairReferenceError):
+                    detail = dict(exc.diagnostic)
+                else:
+                    detail = {'validator': 'observer_evidence', 'category': 'invalid_evidence',
+                              'phase': 'evidence', 'path': []}
                 error = LocalServiceError('Observer did not return its required structured visual evidence. '
                                           + json.dumps(detail, separators=(',', ':')),
                                           failure_kind='observer_response_format')

@@ -4271,19 +4271,19 @@
           "size": 583680
         },
         "ggml-base.dll": {
-          "sha256": "be68ab9c3f4901e514033c0a9963a8ef726f897aef83302e69b41cae40395ed2",
+          "sha256": "e15604fcf328202c21cd8ca4fbe585363660c4411cc24ce528030b811a27d7b7",
           "size": 718336
         },
         "ggml-cpu.dll": {
-          "sha256": "c4441ad7b89370250a0583f8df37a6bcd64bac9058169fdcf655b497333d1b7f",
-          "size": 1115136
+          "sha256": "92c51f8a53a77c375d1a0ad3d86843d0c30510d431b625ac6d6b46a96295e030",
+          "size": 1114624
         },
         "ggml-cuda.dll": {
-          "sha256": "56551d3f041af2ab7f349f22611a479a32c581411b3e53201a2786c7886d4d32",
-          "size": 326728192
+          "sha256": "19b255a1304856a8312fa0f4871a34b7e0f60a355ebdc3300564c3428df02b5e",
+          "size": 326718464
         },
         "ggml.dll": {
-          "sha256": "fd21e3ecf773d32f9be7bb3d13df8ddd4821433b4bc5741397630371c20c13aa",
+          "sha256": "b72155b6eecac7218785d82a1c12b3b6efa302a9b4be393b6039b2888e2a89c1",
           "size": 61440
         },
         "licenses/Microsoft-runtime-LICENSE.txt": {
@@ -4315,28 +4315,32 @@
           "size": 1099
         },
         "llama-common.dll": {
-          "sha256": "834e7f79ee0f4284a5e6bb4dd1bb7dac3b622d9b7b526ce578f43b6e64c3a7e9",
-          "size": 9637376
+          "sha256": "a45e0f8052d0b8c48960d3029b2821291baebec1016918efbbab682bcf412125",
+          "size": 9636864
         },
         "llama-server-impl.dll": {
-          "sha256": "5a7742d37b1340dc56e8499dc1fcb4275096b6f6156d0d55d7a7ec99c0df7f19",
-          "size": 4342784
+          "sha256": "39f29b20ff9cd09fc20579fe6d185ee0046dd319b4daa061e3747025f3707424",
+          "size": 4341760
         },
         "llama-server.exe": {
-          "sha256": "70b1a812cea8d3d35c4bcfc5af0c93a4450bfe6520aa78e8eca4933095965fc1",
+          "sha256": "64e9be9d0d6652844288912351057a174ed438ce3c28de4abc15c9beb9b5ce2d",
           "size": 11264
         },
         "llama.dll": {
-          "sha256": "061b3bdb24c3410f343b3af3ae78240793b8d57a9cd0433f2f4a37a5e245c079",
-          "size": 3551744
+          "sha256": "11df5190ab333c29daed941faaec46374a603eb30831f2ca1f9c174332b0d527",
+          "size": 3543552
         },
         "manifest.json": {
-          "sha256": "e07f1ef0cb16bc9f767e571c98fbabb697c12957f2e4bbc62853422e534cb20e",
-          "size": 1692
+          "sha256": "6a1dc416e8984d84210ffe7d3327282a477f863a14f2205b70eac6ac5b779ba0",
+          "size": 1781
         },
         "mtmd.dll": {
-          "sha256": "e4440833abf8e96f6c3e24422ddf72e2c0f86e87ba35f398bbb6664ebc2a7934",
-          "size": 3867648
+          "sha256": "2951ec5140a004d8b6d9eba44d1e2b316ce90b8391e27fd2695210e631ffe569",
+          "size": 3865088
+        },
+        "vcomp140.dll": {
+          "sha256": "55aba23cdcd6484fbb06f4155b8ca75adfce7a881f10afd0c49457165e677164",
+          "size": 193152
         }
       },
       "id": "dory_llama",
@@ -4385,5 +4389,5 @@
   "schema_version": 1,
   "strata_derived_additional_bytes": 23890489831,
   "strata_minimum_nvidia_driver": "576.02",
-  "total_payload_bytes": 4408013226
+  "total_payload_bytes": 4408183939
 }

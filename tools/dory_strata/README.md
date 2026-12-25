@@ -59,6 +59,27 @@ Pandora launches `server.py` with isolated Python, a process-local authenticatio
 
 ## Build details
 
+### Release paths
+
+Use a neutral build/cache directory when redistributing binaries, for example
+`python scripts/build_dory_llama.py --runtime-root C:\PandoraStationBuild\dory --cuda-root C:\PandoraStationBuild\dory\cuda129 --architectures 75 86 --native-only`.
+Prepare the pinned source checkout at that root first. The selected root owns
+source, build and temporary files; the existing application runtime is not replaced.
+Place the toolkit outside user-profile directories too: compiler assertions and
+diagnostics can embed source/header paths even in Release binaries. Scan the
+finished binaries before staging; do not exempt or redact personal path strings.
+
+An isolated software cache can then be staged with
+`python distribution/prepare_dory_runtime.py --cache C:\PandoraStationBuild\dory --strata-runtime <verified-Strata-v0.2.26-folder>`.
+Its existing verified native/bridge receipts and DLLs must be present under
+`native` and `strata`; the packager validates them and the required dependency
+hashes. This operation copies release software only and never changes the live cache.
+If `vcomp140.dll` is absent from the isolated cache, pass `--openmp-runtime`
+pointing at the official x64 Microsoft OpenMP redistributable. Its bytes must
+match `assets/runtime/dory-msvc-openmp.json`; a system-installed DLL is not an
+implicit substitute. The complete runtime preparation command accepts the same
+inputs as `--dory-cache`, `--dory-strata-runtime` and `--dory-openmp-runtime`.
+
 ### Hardware coverage
 
 This backend runs on **Windows x64 with NVIDIA CUDA** and the supported Dory Q8_0 checkpoint. It does not require a particular CPU brand, core count or 128 GB of system RAM. Select the reasoning GPU in Agent Config; production code does not select a GPU by a hardcoded model name or identifier. Apple Metal and Linux-native builds of this backend are separate work.

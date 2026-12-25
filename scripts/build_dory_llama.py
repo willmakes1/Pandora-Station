@@ -125,14 +125,19 @@ def main():
     cli.add_argument('--architectures', type=int, nargs='+', default=[75, 86])
     cli.add_argument('--jobs', type=int, default=8)
     cli.add_argument('--native-only', action='store_true', help='Skip the Strata adapter build.')
+    cli.add_argument('--runtime-root', type=Path,
+                     help='Explicit isolated build/cache root; release builds should use a neutral path outside user profiles.')
     args = cli.parse_args()
     if sys.platform != 'win32' or args.jobs < 1:
         cli.error('Use a Windows x64 developer prompt and a positive job count.')
     if any(not shutil.which(name) for name in ('cmake', 'ninja', 'git', 'cl', 'rc')):
         cli.error('Missing CMake, Ninja, Git, Visual C++ or Windows SDK. Open the x64 developer prompt.')
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from pandora.agent_profiles import ProfileStore
-    root = ProfileStore().shared_data_root() / 'runtime' / 'dory2'
+    if args.runtime_root is not None:
+        root = args.runtime_root.resolve()
+    else:
+        from pandora.agent_profiles import ProfileStore
+        root = ProfileStore().shared_data_root() / 'runtime' / 'dory2'
     root.mkdir(parents=True, exist_ok=True)
     if (root / COMMIT[:7]).exists():
         cli.error('The Dory runtime already exists. Move it aside before rebuilding.')
@@ -155,6 +160,11 @@ def main():
     arch = ';'.join(f'{sm}-real' for sm in args.architectures)
     env = dict(os.environ, CUDA_PATH=str(cuda), CUDA_PATH_V12_9=str(cuda), CUDACXX=str(cuda / 'bin' / 'nvcc.exe'),
                PATH=str(cuda / 'bin') + os.pathsep + os.environ['PATH'])
+    # CUDA/compiler diagnostics can embed temporary source paths in binaries.
+    # Keep all intermediates beneath the explicitly selected release build root.
+    build_temp = root / 'build-tmp'
+    build_temp.mkdir(exist_ok=True)
+    env.update(TEMP=str(build_temp), TMP=str(build_temp))
     subprocess.run(['cmake', '-S', 'src', '-B', 'build', '-G', 'Ninja', '-DBUILD_SHARED_LIBS=ON',
         '-DCMAKE_BUILD_TYPE=Release', f'-DCUDAToolkit_ROOT={cuda}', f'-DCMAKE_CUDA_ARCHITECTURES={arch}',
         '-DGGML_CUDA=ON', '-DGGML_NATIVE=OFF', '-DGGML_AVX=ON', '-DGGML_AVX2=ON', '-DGGML_FMA=ON',

@@ -35,6 +35,8 @@ The packaged software and conversion recipe received file-manifest, syntax and f
 
 The Windows installer includes the receipt-verified Dory native DLL, bridge,
 dedicated llama.cpp runtime, CUDA/cuBLAS libraries and Microsoft runtime DLLs.
+The Microsoft set includes the pinned x64 OpenMP `vcomp140.dll`, so release
+loading does not depend on a developer's Visual Studio installation.
 It installs the pinned `tokenizers` wheel; vocabulary and model metadata are read
 from the separately approved local GGUF, not acquired by the worker. CUDA toolkit
 and compiler installation are unnecessary for recipients. The existing Strata

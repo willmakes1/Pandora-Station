@@ -1,0 +1,8 @@
+{
+  "name": "vcomp140.dll",
+  "version": "14.44.35211.0",
+  "size": 193152,
+  "sha256": "55aba23cdcd6484fbb06f4155b8ca75adfce7a881f10afd0c49457165e677164",
+  "source": "Microsoft Visual Studio 2022 VC redist x64 Microsoft.VC143.OpenMP",
+  "authenticode_publisher": "Microsoft Windows Software Compatibility Publisher"
+}

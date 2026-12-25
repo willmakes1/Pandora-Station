@@ -24,6 +24,17 @@ PAIR_PROMPT = (
 class PairDoesNotFit(ValueError):
     """Retain independent observations if a one-image reader cannot fit both."""
 
+
+class PairReferenceError(ValueError):
+    """Safe structural feedback; never include model-authored label values."""
+    def __init__(self, path, reason):
+        if reason not in ('empty_label', 'duplicate_label', 'unknown_image_label'):
+            raise ValueError('Unknown joint image reference diagnostic.')
+        super().__init__('Joint image evidence has an invalid label reference.')
+        self.diagnostic = {'validator': 'image_label_reference', 'category': 'evidence_reference',
+                           'phase': 'reference', 'path': list(path), 'reason': reason}
+
+
 def pair_schema(single_schema):
     match = {'type': 'object', 'properties': {
         'image_1_label': {'type': 'string'}, 'image_2_label': {'type': 'string'},
@@ -42,12 +53,19 @@ def validate_pair_references(evidence):
     labels = []
     for key in ('image_1', 'image_2'):
         values = [item['label'] for item in evidence[key]['elements']]
-        if len(values) != len(set(values)) or any(not label.strip() for label in values):
-            raise ValueError('Joint evidence requires nonempty unique labels within each image.')
+        seen = set()
+        for index, label in enumerate(values):
+            path = [key, 'elements', index, 'label']
+            if not label.strip():
+                raise PairReferenceError(path, 'empty_label')
+            if label in seen:
+                raise PairReferenceError(path, 'duplicate_label')
+            seen.add(label)
         labels.append(set(values))
-    for item in evidence['comparison']['correspondences']:
-        if item['image_1_label'] not in labels[0] or item['image_2_label'] not in labels[1]:
-            raise ValueError('Joint comparison must cite existing labels from the indicated images.')
+    for index, item in enumerate(evidence['comparison']['correspondences']):
+        for field, known in zip(('image_1_label', 'image_2_label'), labels):
+            if item[field] not in known:
+                raise PairReferenceError(['comparison', 'correspondences', index, field], 'unknown_image_label')
 
 def _role(text):
     # Only allowlisted presentation labels; arbitrary prompt text stays private

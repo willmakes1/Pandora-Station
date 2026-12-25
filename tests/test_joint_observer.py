@@ -127,29 +127,63 @@ def test_identical_inputs_are_explicit_and_still_have_two_separate_identities():
     assert [r['joint_image_index'] for r in metrics['agent_vision_observer_receipts']] == [1, 2]
 
 
-@pytest.mark.parametrize('problem', ['missing_image', 'bad_reference', 'duplicate_label', 'duplicate_json', 'incomplete'])
+@pytest.mark.parametrize('problem', ['missing_image', 'wrong_type', 'bad_reference', 'bad_reference_first',
+                                    'duplicate_label', 'empty_label', 'duplicate_json', 'incomplete'])
 def test_invalid_joint_evidence_never_reaches_reasoner_or_cache(problem):
     value = pair()
+    value['image_1']['description'] = 'PRIVATE_DESCRIPTION_SENTINEL'
     if problem == 'missing_image':
         del value['image_2']
+    elif problem == 'wrong_type':
+        value['image_2']['description'] = 17
     elif problem == 'bad_reference':
-        value['comparison']['correspondences'][0]['image_2_label'] = 'invented'
+        value['comparison']['correspondences'][0]['image_2_label'] = 'PRIVATE_LABEL_SENTINEL'
+    elif problem == 'bad_reference_first':
+        value['comparison']['correspondences'][0]['image_1_label'] = 'PRIVATE_LABEL_SENTINEL'
     elif problem == 'duplicate_label':
+        value['image_1']['elements'][0]['label'] = 'PRIVATE_LABEL_SENTINEL'
         value['image_1']['elements'] *= 2
+    elif problem == 'empty_label':
+        value['image_2']['elements'][0]['label'] = '  '
     class Invalid(Client):
         def stream_structured_chat(self, *args, **kwargs):
+            self.attempts = getattr(self, 'attempts', 0) + 1
             if problem == 'duplicate_json':
-                yield '{"image_1":{},"image_1":{}}'
+                yield '{"PRIVATE_RESPONSE_SENTINEL":{},"PRIVATE_RESPONSE_SENTINEL":{}}'
             elif problem == 'incomplete':
-                yield '{"image_1":'
+                yield '{"PRIVATE_RESPONSE_SENTINEL":\n'
             else:
                 yield from super().stream_structured_chat(*args, **kwargs)
     reasoner = Client('text', {})
-    composed = ObserverReasonerClient(reasoner, Invalid('vision', value, True), model_id='text', observer_id='vision')
+    observer = Invalid('vision', value, True)
+    composed = ObserverReasonerClient(reasoner, observer, model_id='text', observer_id='vision')
     with pytest.raises(LocalServiceError) as error:
         list(composed.stream_structured_chat('text', messages(), threading.Event(), response_schema={}))
     assert error.value.failure_kind == 'observer_response_format'
-    assert not reasoner.calls and not composed.perception._comparisons
+    assert observer.attempts == 1 and not reasoner.calls
+    assert not composed.perception._comparisons and not composed.perception._observations
+    diagnostic = error.value.metrics['agent_schema_diagnostic']
+    assert 'PRIVATE' not in str(error.value) + json.dumps(diagnostic)
+    if problem in ('duplicate_json', 'incomplete'):
+        assert diagnostic['category'] == 'invalid_json' and diagnostic['phase'] == 'parse'
+        assert diagnostic['validator'] == 'json' and diagnostic['path'] == []
+        if problem == 'incomplete':
+            assert diagnostic['line'] == 2 and diagnostic['column'] == 1
+    elif problem in ('missing_image', 'wrong_type'):
+        assert diagnostic['category'] == 'schema_violation' and diagnostic['phase'] == 'schema'
+        assert diagnostic['validator'] == ('required' if problem == 'missing_image' else 'type')
+        assert diagnostic['path'] == ([] if problem == 'missing_image' else ['image_2', 'description'])
+        assert diagnostic['schema_path']
+    else:
+        expected = {
+            'duplicate_label': (['image_1', 'elements', 1, 'label'], 'duplicate_label'),
+            'empty_label': (['image_2', 'elements', 0, 'label'], 'empty_label'),
+            'bad_reference': (['comparison', 'correspondences', 0, 'image_2_label'], 'unknown_image_label'),
+            'bad_reference_first': (['comparison', 'correspondences', 0, 'image_1_label'], 'unknown_image_label'),
+        }
+        path, reason = expected[problem]
+        assert diagnostic == {'validator': 'image_label_reference', 'category': 'evidence_reference',
+                              'phase': 'reference', 'path': path, 'reason': reason}
 
 
 def test_cancellation_discards_complete_or_partial_pair_without_forwarding():

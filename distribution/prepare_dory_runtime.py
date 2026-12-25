@@ -54,7 +54,7 @@ def _pins(source_root):
             and node.targets[0].id in names}
 
 
-def prepare_components(cache, payload_root, runtime_manifest, *, source_root=ROOT):
+def prepare_components(cache, payload_root, runtime_manifest, *, source_root=ROOT, strata_runtime=None, openmp_runtime=None):
     """Return installable components after validating all source bytes first."""
     cache, payload_root, source_root = Path(cache), Path(payload_root), Path(source_root)
     pins = _pins(source_root)
@@ -65,7 +65,7 @@ def prepare_components(cache, payload_root, runtime_manifest, *, source_root=ROO
     receipts = {}
     for identifier, folder, required in definitions:
         receipt = json.loads(member(cache / folder, 'manifest.json').read_text('utf-8-sig'))
-        allowed = set(required) | (set(CRT_FILES) if identifier == 'dory_llama' else set())
+        allowed = set(required) | (set(CRT_FILES) | {'vcomp140.dll'} if identifier == 'dory_llama' else set())
         if not set(required).issubset(receipt.get('files', {})) or set(receipt['files']) - allowed:
             raise ValueError('Unexpected or missing files in ' + identifier + ' receipt')
         for name in required:
@@ -86,7 +86,7 @@ def prepare_components(cache, payload_root, runtime_manifest, *, source_root=ROO
             raise ValueError('Dory native source differs from its built DLL: ' + name)
     manifest = json.loads(Path(runtime_manifest).read_text('utf8'))
     strata = next(row for row in manifest['components'] if row['id'] == 'strata')
-    crt_root = cache.parent / 'alternative/strata/v0.2.26'
+    crt_root = Path(strata_runtime) if strata_runtime is not None else cache.parent / 'alternative/strata/v0.2.26'
     crt = {}
     for name in CRT_FILES:
         expected = strata['files'][name]
@@ -94,6 +94,12 @@ def prepare_components(cache, payload_root, runtime_manifest, *, source_root=ROO
         if path.stat().st_size != expected['size'] or digest(path) != expected['sha256']:
             raise ValueError('Pinned Microsoft runtime differs: ' + name)
         crt[name] = path
+    openmp_pin = json.loads(member(source_root, 'assets/runtime/dory-msvc-openmp.json').read_text('utf8'))
+    openmp_path = Path(openmp_runtime) if openmp_runtime is not None else cache / revision / 'vcomp140.dll'
+    openmp_path = member(openmp_path.parent, openmp_path.name)
+    if (openmp_pin['name'] != 'vcomp140.dll' or openmp_path.stat().st_size != openmp_pin['size']
+            or digest(openmp_path) != openmp_pin['sha256']):
+        raise ValueError('Pinned Microsoft OpenMP runtime differs')
     # Every license is explicit; never sweep a developer cache or build log.
     licenses = {
         'llama.cpp-LICENSE.txt': member(cache / revision, 'llama.cpp-LICENSE.txt'),
@@ -116,6 +122,8 @@ def prepare_components(cache, payload_root, runtime_manifest, *, source_root=ROO
             for name, path in crt.items():
                 files[name] = _copy(path, destination / name, strata['files'][name]['sha256'])
                 receipt['files'][name] = files[name]['sha256']
+            files['vcomp140.dll'] = _copy(openmp_path, destination / 'vcomp140.dll', openmp_pin['sha256'])
+            receipt['files']['vcomp140.dll'] = files['vcomp140.dll']['sha256']
             for name, path in licenses.items():
                 files['licenses/' + name] = _copy(path, destination / 'licenses' / name)
         elif identifier == 'dory_native':
@@ -134,8 +142,13 @@ def main():
     parser.add_argument('--cache', type=Path, default=ROOT / 'user_data/runtime/dory2')
     parser.add_argument('--payload-root', type=Path, default=ROOT / 'distribution/payloads/runtimes')
     parser.add_argument('--manifest', type=Path, default=ROOT / 'distribution/runtime_manifest.json')
+    parser.add_argument('--strata-runtime', type=Path,
+                        help='Existing pinned Strata directory supplying Microsoft redistributable DLLs.')
+    parser.add_argument('--openmp-runtime', type=Path,
+                        help='Pinned Microsoft x64 vcomp140.dll; defaults to the isolated Dory runtime folder.')
     args = parser.parse_args()
-    components = prepare_components(args.cache, args.payload_root, args.manifest)
+    components = prepare_components(args.cache, args.payload_root, args.manifest,
+                                    strata_runtime=args.strata_runtime, openmp_runtime=args.openmp_runtime)
     manifest = json.loads(args.manifest.read_text('utf8'))
     manifest['components'] = [row for row in manifest['components'] if row['id'] not in COMPONENT_IDS] + components
     manifest['total_payload_bytes'] = sum(file['size'] for row in manifest['components'] for file in row['files'].values())
