@@ -88,7 +88,7 @@ def _records(snapshot, query):
 
 
 def execute_market_capture(request, config=None, memory=None, *, cancel=None, check=None, data_root=None, budget=None,
-                           scope_keys=None):
+                           scope_keys=None, poll=None):
     """One GET followed by one atomic local batch; no automatic replay or polling."""
     result = {'ok': False, 'operation': 'market_research', 'mode': 'capture', 'saved': False,
               'provider': 'polymarket_us', 'execution_scope': 'public_market_data_and_local_research_workspace',
@@ -124,7 +124,7 @@ def execute_market_capture(request, config=None, memory=None, *, cancel=None, ch
             if scope_keys is not None:
                 assert_bound_write(memory, scope_keys, task_id)
             saved = research_workspace.capture_research_records(task_id, request['expected_revision'], [evidence], candidates,
-                        memory=memory, data_root=data_root, budget=budget, cancel=cancel, check=check)
+                        memory=memory, data_root=data_root, budget=budget, cancel=cancel, check=check, poll=poll)
         # No cancellation or permission check follows a committed local write:
         # callers must receive its receipt even if control changed at that point.
         result.update(ok=True, saved=True, workspace=saved, revision=saved['revision'],

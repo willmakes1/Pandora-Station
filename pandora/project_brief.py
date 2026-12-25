@@ -16,8 +16,8 @@ ASSESSMENTS = ('pending', 'met', 'unmet', 'uncertain')
 # not an executable recipe or a host-authored design for a particular task.
 PROJECT_ITERATION_GUIDE = (
     'Work toward the saved goal in small, checkable milestones. Keep brief.milestone as the current '
-    'outcome and brief.next_step as the next concrete action. Save them with harness save_task before '
-    'substantial implementation, and update them after a meaningful check or change of direction. '
+    'outcome and brief.next_step as the next concrete action. Use harness patch_task for changes and '
+    'update_check for one existing criterion. Update after a meaningful check or change of direction. '
     'Prefer the simplest adequate method. For missing inputs work backward with harness plan; '
     'discover by output, drop unnecessary steps or switch methods if blocked. Build, '
     'inspect/test the saved result, then revise and check again as needed. Advance when the evidence '
@@ -47,6 +47,20 @@ def checks_schema():
             'note': {'type': 'string', 'description': 'Explain how the saved observation addresses this criterion.'},
             'evidence_ids': {'type': 'array', 'uniqueItems': True,
                 'items': {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,96}$'}}}}}
+
+
+def brief_change_schema():
+    return dict(brief_schema(), minProperties=1)
+
+
+def check_change_schema():
+    schema = checks_schema()['items']
+    schema['required'] = ['id']
+    schema['minProperties'] = 2
+    del schema['properties']['criterion']
+    schema['properties']['evidence_ids'].update(minItems=1,
+        description='Append task-bound activity IDs. Already linked IDs are retained once.')
+    return schema
 
 
 def goal_digest(row):
@@ -106,16 +120,42 @@ def plan_stamp(row, revision, *, cached=None):
         current = prior
 
 
+def _validate(key, schema, value):
+    from jsonschema import Draft202012Validator
+    error = next(Draft202012Validator(schema).iter_errors(value), None)
+    if error:
+        pointer = '/'.join(map(str, error.path))
+        raise ValueError(f'{key}/{pointer}: {error.message}')
+
+
+def patch_fields(row, changes, check_change):
+    """Merge into the saved, unabridged record without re-stamping stale content."""
+    if (changes is None) == (check_change is None):
+        raise ValueError('Supply exactly one brief change or checklist change.')
+    key = 'brief' if changes is not None else 'checks'
+    if row.get(key) and row.get(key + '_goal_sha256') != goal_digest(row):
+        raise ValueError(f'Task scope changed. Review the full {key} and use save_task before patching it.')
+    if changes is not None:
+        _validate('changes', brief_change_schema(), changes)
+        return {'brief': {**row.get('brief', {}), **changes}}
+    _validate('check_change', check_change_schema(), check_change)
+    checks = deepcopy(row.get('checks', []))
+    for entry in checks:
+        if entry['id'] == check_change['id']:
+            evidence = entry.get('evidence_ids', [])
+            entry.update(check_change)
+            if 'evidence_ids' in check_change:
+                entry['evidence_ids'] = list(dict.fromkeys(evidence + check_change['evidence_ids']))
+            return {'checks': checks}
+    raise ValueError('Choose an existing check ID from this task.')
+
+
 def validate_fields(row, fields, old, *, source, lookup, restoring=False):
     """Validate authored content and stamp its scope; never accept claimed proof."""
-    from jsonschema import Draft202012Validator
     for key, schema in (('brief', brief_schema()), ('checks', checks_schema())):
         if key not in fields:
             continue
-        error = next(Draft202012Validator(schema).iter_errors(fields[key]), None)
-        if error:
-            pointer = '/'.join(map(str, error.path))
-            raise ValueError(f'{key}/{pointer}: {error.message}')
+        _validate(key, schema, fields[key])
         row[key] = deepcopy(fields[key])
         row[key + '_goal_sha256'] = goal_digest(row)
     # Checklist and status edits must not make an older plan look new.
@@ -317,7 +357,7 @@ def projection(row, lookup, *, compact=False):
     if brief.get('milestone') or brief.get('next_step'):
         value['brief_saved_at'] = row.get('brief_saved_at', '')
         value['brief_author'] = row.get('brief_author', 'unknown')
-    if any(isinstance(val, list) and len(val) > 4 for val in brief.values()):
+    if value['brief'] != brief:
         value['brief_excerpt'] = True
     pending = [entry for entry in status['items'] if not entry['supported']]
     unresolved = []
@@ -330,7 +370,11 @@ def projection(row, lookup, *, compact=False):
         unresolved.append(check)
     value['checklist'] = {'total': status['total'], 'supported': status['supported'], 'scope_changed': status['scope_changed'],
                           'unresolved': unresolved, 'omitted': max(0, len(pending)-4)}
-    value['update'] = 'mini_task harness save_task: brief/checks; keep summaries concise and full requirements in the goal.'
+    value['update'] = (
+        'Scope changed. Treat affected notes as history. Check the current request before reusing them. '
+        'To replace a stale section, review it in full before save_task.'
+        if value['brief_scope_changed'] or status['scope_changed'] else
+        'Use patch_task for changed brief fields or update_check for one check. Never copy excerpts back.')
     return value
 
 

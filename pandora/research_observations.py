@@ -16,7 +16,7 @@ def _cursor(value, expected):
     return value is None if expected is None else type(value) is int and value == expected
 
 
-def research_read_observation(call, observed):
+def research_read_observation(call, observed, *, include_payload=True):
     """Bind a host research receipt to its exact validated read/selection.
 
     Coverage describes delivered data, not comprehension or factual accuracy.
@@ -112,9 +112,21 @@ def research_read_observation(call, observed):
     elif request.get('kind'):
         rows, total = result.get('rows'), result.get('total')
         offset, limit = request.get('offset', 0), request.get('limit', 20)
-        if (not isinstance(rows, list) or not _integer(total) or len(rows) > limit
-                or any(not isinstance(row, dict) or not isinstance(row.get('id'), str)
-                       or not _integer(row.get('revision'), 1) or not _sha(row.get('sha256')) for row in rows)):
+        if not isinstance(rows, list) or not _integer(total) or len(rows) > limit:
+            return None
+        exploring = request.get('view') == 'explore'
+        if exploring:
+            # A group page never counts as delivery of its underlying records.
+            counts = result.get('coverage')
+            if (result.get('view') != 'explore' or result.get('group_by') != request.get('group_by', [])
+                    or not isinstance(counts, dict) or not _integer(counts.get('matched'))
+                    or not _integer(counts.get('scanned')) or not total <= counts['matched'] <= counts['scanned']
+                    or any(not isinstance(row, dict) or 'id' in row or not isinstance(row.get('sample_id'), str)
+                           or not _integer(row.get('count'), 1) for row in rows)
+                    or sum(row['count'] for row in rows) > counts['matched']):
+                return None
+        elif any(not isinstance(row, dict) or not isinstance(row.get('id'), str)
+                 or not _integer(row.get('revision'), 1) or not _sha(row.get('sha256')) for row in rows):
             return None
         end = min(offset, total) + len(rows)
         following = end if end < total else None
@@ -122,12 +134,15 @@ def research_read_observation(call, observed):
                 or any(key in result and result[key] != value for key, value in (
                     ('kind', request['kind']), ('offset', offset), ('limit', limit), ('returned_count', len(rows))))):
             return None
-        coverage.update(unit='records', offset=offset, end=end, total=total,
+        coverage.update(unit='groups' if exploring else 'records', offset=offset, end=end, total=total,
                         returned=len(rows), next_offset=following)
     else:
         coverage.update(unit='workspace_summary')
-    return {'request': deepcopy(request), 'result': deepcopy(result), 'task_id': request['task_id'],
-            'workspace_revision': revision, 'workspace_sha256': result.get('sha256'), 'coverage': coverage}
+    page = {'task_id': request['task_id'], 'workspace_revision': revision,
+            'workspace_sha256': result.get('sha256'), 'coverage': coverage}
+    if include_payload:
+        return {'request': deepcopy(request), 'result': deepcopy(result), **page}
+    return page
 
 
 def next_research_read(observation):
@@ -144,7 +159,7 @@ def next_research_read(observation):
     request = dict(observation['request'], expected_revision=observation['workspace_revision'])
     if coverage['unit'] == 'characters':
         request.update(content_offset=following, revision=coverage['record_revision'])
-    elif coverage['unit'] in {'records', 'context_entries'}:
+    elif coverage['unit'] in {'records', 'groups', 'context_entries'}:
         request['offset'] = following
     else:
         return None

@@ -70,6 +70,8 @@ def _read_json(root, relative, *, maximum=MAX_SOURCE_BYTES, loader=None):
     key = (str(path.absolute()), stat.st_mtime_ns, stat.st_size, loader is not None)
     if key not in _CACHE:
         value = loader(path) if loader else json.loads(path.read_text('utf8'))
+        if stat.st_size > 64 * 1024 * 1024:
+            return value
         if len(_CACHE) >= 128 or _CACHE_BYTES + stat.st_size > 64 * 1024 * 1024:
             _CACHE.clear()
             _CACHE_BYTES = 0
@@ -322,8 +324,8 @@ def _heads(state, kind):
 
 
 def _research_project(root, path):
-    from .research_workspace import _load
-    state = _read_json(root, path.relative_to(root), loader=_load)
+    from .research_workspace import MAX_FILE_BYTES, _load
+    state = _read_json(root, path.relative_to(root), maximum=MAX_FILE_BYTES, loader=_load)
     task = state['task']
     counts = {kind: len(rows) for kind, rows in state['records'].items()}
     project = {'id': 'research-'+task['id'], 'title': task['title'], 'summary': 'Saved cited research records and numerical analysis.',

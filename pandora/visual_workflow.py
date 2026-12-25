@@ -45,8 +45,8 @@ remain drafts. Dependencies on new aliases or revisions stay atomic.
 
 # Keep the editable evidence block's source hash stable for saved customizations.
 PREMISE_GUIDANCE = (
-    'Reuse supported claims. support/counter: fN, oN, tN, dN only. '
-    'depends_on: bN or @alias only for necessary premises. Reassess changed premises.\n')
+    'Keep useful findings and unresolved questions in belief_updates; revise only changed claims. '
+    'note_continuity contains earlier notes, not current facts.\n')
 
 # A compact description of the unchanged field contract, also useful to providers
 # whose constrained decoder sees the schema but does not inject it into text.
@@ -74,7 +74,7 @@ def validate_workflow(value):
 
 def workflow_metadata(value):
     value = validate_workflow(value)
-    return {'id': value, 'version': 7 if value == 'compact' else 5, 'title': WORKFLOW_LABELS[value],
+    return {'id': value, 'version': 8 if value == 'compact' else 6, 'title': WORKFLOW_LABELS[value],
             'scope': 'Visual request presentation only; same actions, evidence, validation and thinking policy.'}
 
 
@@ -126,7 +126,7 @@ def _frame_citation(item):
                 omitted_fields=list(keys), read_full={'kind': 'frames', 'ids': [record['id']], 'limit': 1})
 
 
-def compact_packet(data, *, fixed_effort=False):
+def compact_packet(data, *, fixed_effort=False, schema_in_prompt=False, system_prompt=None):
     """Consolidate host-authored guidance; retain all evidence and model text.
 
 No recursive text substitutions, filtering of records, ID rewriting or new
@@ -137,6 +137,26 @@ and all execution-time checks remain separate and unchanged.
     if isinstance(result.get('response_shape'), dict):
         result['response_shape'] = {key: value if fixed_effort and key == 'next_reasoning' else _FIELD_GUIDANCE.get(key, value)
                                     for key, value in result['response_shape'].items()}
+        # Prompt-schema providers already show the exact fields, types and enums.
+        # Keep semantic notes (e.g. preview and fixed-effort behavior), but avoid
+        # teaching the same syntax twice. Native grammar-only providers retain
+        # the field guide. Custom system/evidence prompts retain it as well.
+        evidence = COMPACT_EVIDENCE_PROMPT
+        if fixed_effort:
+            evidence = evidence.replace(
+                'Request routine for a predictable follow-up,\nor deep with actions:[] to think further without acting.',
+                'Use deep with actions:[] for another pass at the same effort.')
+        default_prompts = (COMPACT_SYSTEM_PROMPT,
+                           COMPACT_SYSTEM_PROMPT + evidence + PREMISE_GUIDANCE)
+        if schema_in_prompt is True and system_prompt in default_prompts:
+            shape = {key: value for key, value in result['response_shape'].items()
+                     if key not in _FIELD_GUIDANCE or value != _FIELD_GUIDANCE[key]}
+            if shape:
+                result['response_shape'] = shape
+            else:
+                del result['response_shape']
+            if result.get('response_guidance') == 'Keep notes focused on what matters next. Give brief grounds for the decision.':
+                del result['response_guidance']
     for key in ('previous_execution', 'previous_session'):
         item = result.get(key)
         if isinstance(item, dict) and item.get('action_encoding') == _ACTION_ENCODING:
@@ -170,6 +190,6 @@ and all execution-time checks remain separate and unchanged.
     # only reorders existing keys; every unlisted field remains in the packet.
     order = ('goal', 'action_schema', 'response_shape', 'response_guidance', 'current_dimensions',
              'immediate_comparison', 'spatial_changes', 'previous_execution', 'path_feedback', 'previous_session', 'batch_feedback',
-             'notes', 'working_memory', 'prediction_review', 'recalled_evidence', 'belief_evidence')
+             'notes', 'working_memory', 'note_continuity', 'prediction_review', 'recalled_evidence', 'belief_evidence')
     return {key: result[key] for key in order if key in result} | {
         key: value for key, value in result.items() if key not in order}

@@ -9,6 +9,26 @@ from decimal import Decimal, InvalidOperation, localcontext
 import json
 import re
 
+from .research_status import field_state
+
+
+LEGACY_MEASUREMENT_REASON = 'missing_invalid_or_unit_mismatched_measurement'
+SCREEN_SOURCE_RESOLUTION = 'candidate_then_linked_v1'
+# Only these reasons replace the legacy catch-all. Staleness has always had
+# its own reason and is still checked exactly when replaying saved analyses.
+SCREEN_DETAIL_REASONS = frozenset({
+    'missing_path', 'null_value', 'empty_value', 'non_numeric', 'invalid_timestamp',
+    'unit_mismatch', 'missing_source', 'invalid_source_json', 'missing_source_locator',
+})
+_INVALID_JSON = object()
+
+
+class _UnknownMeasurement(Exception):
+    """Carry a fixed diagnostic code, never a saved value or parser message."""
+
+    def __init__(self, reason):
+        self.reason = reason
+
 
 def _number(value, name):
     if type(value) not in (str, int, float, Decimal):
@@ -22,22 +42,118 @@ def _number(value, name):
     return number
 
 
-def _pointer(value, path):
+def _pointer(value, path, *, reason='missing_path', measurement=False, candidate=False):
+    # An empty pointer selects the root. Retain the original freshness and
+    # citation checks for root measurements, even after a failed JSON parse.
+    if value is _INVALID_JSON and path:
+        raise _UnknownMeasurement('invalid_source_json')
     if not isinstance(path, str) or len(path) > 512 or path and not path.startswith('/'):
-        raise ValueError('Metric pointers must be JSON Pointers.')
+        raise _UnknownMeasurement(reason)
     if not path:
         return value
-    for raw in path[1:].split('/'):
+    parts = path[1:].split('/')
+    for index, raw in enumerate(parts):
         if re.search(r'~(?![01])', raw):
-            raise ValueError('Invalid JSON Pointer escape.')
+            raise _UnknownMeasurement(reason)
         key = raw.replace('~1', '/').replace('~0', '~')
-        if isinstance(value, dict):
+        if measurement:
+            # A present, unusable parent is not permission to replace an
+            # authored value. Report null even for a nested /amount/value.
+            if value is None:
+                raise _UnknownMeasurement('null_value')
+            if candidate and index and field_state(value):
+                raise _UnknownMeasurement('empty_value')
+            if not isinstance(value, (dict, list)):
+                raise _UnknownMeasurement('wrong_pointer')
+            # Selecting a typed measurement's scalar must not discard its
+            # unit or citation. This still requires the exact /value key.
+            if (index == len(parts) - 1 and key == 'value' and isinstance(value, dict)
+                    and value.keys() & {'unit', 'currency', 'evidence_id'}):
+                if 'value' in value:
+                    return value
+                if candidate:
+                    raise _UnknownMeasurement('wrong_pointer')
+        if isinstance(value, dict) and key in value:
             value = value[key]
         elif isinstance(value, list) and re.fullmatch(r'0|[1-9][0-9]*', key):
-            value = value[int(key)]
+            position = int(key)
+            if position >= len(value):
+                raise _UnknownMeasurement(reason)
+            value = value[position]
+        elif measurement and isinstance(value, list):
+            raise _UnknownMeasurement('wrong_pointer')
         else:
-            raise KeyError(path)
+            raise _UnknownMeasurement(reason)
     return value
+
+
+def _linked_measurement(source, candidate, path, *, legacy):
+    try:
+        return _pointer(source, path, measurement=not legacy)
+    except _UnknownMeasurement as exc:
+        if legacy or exc.reason != 'missing_path':
+            raise
+        # Diagnose demonstrable root or preview mistakes only. No alternate
+        # path or reverse lookup ever supplies a measurement.
+        checks = [(candidate, path, 'wrong_source')]
+        if path.startswith('/values/'):
+            checks.append((source, path.removeprefix('/values'), 'wrong_pointer'))
+        for obj, pointer, reason in checks:
+            try:
+                _pointer(obj, pointer)
+            except _UnknownMeasurement:
+                continue
+            raise _UnknownMeasurement(reason) from None
+        raise
+
+
+def _same_currency(source, requested):
+    if source == requested:
+        return True
+    return (isinstance(source, str) and re.fullmatch('[A-Za-z]{3}', source) is not None
+            and re.fullmatch('[A-Za-z]{3}', requested) is not None and source.upper() == requested.upper())
+
+
+def _measurement_number(value, criterion, metric, current, *, legacy=False):
+    from .research_workspace import _timestamp
+    relative = criterion.get('transform') == 'days_until'
+    invalid = 'invalid_timestamp' if relative else 'non_numeric'
+    source_unit = None
+    if isinstance(value, dict):
+        # Only an explicit currency field can identify a currency code.
+        # Ordinary units can be case sensitive even at three characters.
+        source_unit = value.get('unit', value.get('currency') if legacy else None)
+        if not relative and source_unit is not None and source_unit != criterion['unit']:
+            raise _UnknownMeasurement('unit_mismatch')
+        if not relative and not legacy and value.get('currency') is not None:
+            if not _same_currency(value['currency'], criterion['unit']):
+                raise _UnknownMeasurement('unit_mismatch')
+            source_unit = value['currency']
+        if 'value' not in value:
+            raise _UnknownMeasurement(invalid if value else 'empty_value')
+        value = value['value']
+    if not relative:
+        metric['unit_basis'] = 'source' if source_unit is not None else 'declared'
+    if value is _INVALID_JSON:
+        raise _UnknownMeasurement('invalid_source_json')
+    state = field_state(value)
+    if state:
+        raise _UnknownMeasurement(state + '_value')
+    try:
+        if not relative:
+            return _number(value, 'metric')
+        timestamp = _timestamp(value)
+    except ValueError:
+        raise _UnknownMeasurement(invalid) from None
+    delta = timestamp - current
+    with localcontext() as precision:
+        precision.prec = 80
+        seconds = Decimal(delta.days * 86400 + delta.seconds) + Decimal(delta.microseconds) / Decimal(1000000)
+        number = seconds / Decimal(86400)
+    metric['transform'] = 'days_until'
+    metric['timestamp'] = timestamp.isoformat()
+    metric['unit_basis'] = 'calculated_days_from_timestamp'
+    return number
 
 
 def _ratio(numerator, denominator):
@@ -67,7 +183,8 @@ def request_variants():
     common = {'task_id': ident, 'id': ident, 'expected_revision': {'type': 'integer', 'minimum': 0},
               'offset': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}
     criterion = obj(('id', 'source', 'pointer', 'unit'), id=ident,
-                    source={'enum': ['evidence', 'candidate']},
+                    source={'enum': ['evidence', 'candidate'],
+                            'description': 'Evidence addresses the linked source object. Candidate checks its payload first, then only an absent path at the identical pointer in its current linked object. Explicit null or invalid values stay unknown.'},
                     pointer={'type': 'string', 'maxLength': 512, 'pattern': r'^(?:/.*)?$'},
                     transform={'enum': ['identity', 'days_until'], 'default': 'identity',
                                'description': 'days_until converts a timezone-aware source timestamp into signed fractional days from calculation time; requires unit=days.'},
@@ -100,7 +217,7 @@ def _validate(request, mode):
         raise ValueError('Research ' + mode + ': ' + error.message)
 
 
-def build_screen(state, request, *, now, check=None):
+def build_screen(state, request, *, now, check=None, legacy=False):
     from .research_workspace import _latest, _pin, _ds, _timestamp, _freshness, _id
     _validate(request, 'screen')
     current = _timestamp(now) if isinstance(now, str) else now
@@ -123,7 +240,7 @@ def build_screen(state, request, *, now, check=None):
         criteria.append(row)
     identifiers = request.get('candidate_ids', sorted(state['records']['candidates']))
     dependencies, cache, evidence_cache, freshness_cache, missing = {}, {}, {}, {}, set()
-    expirations = []
+    expirations, source_deadlines = [], []
     def observed_expiry(value):
         timestamp = _timestamp(value)
         # A future observation remains unknown; do not manufacture a future
@@ -136,7 +253,10 @@ def build_screen(state, request, *, now, check=None):
                 raise ValueError('Observation expiry is outside the timestamp range.') from exc
         return timestamp
     def evidence(identifier):
-        _id(identifier)
+        try:
+            _id(identifier)
+        except ValueError:
+            raise _UnknownMeasurement('missing_source') from None
         if identifier not in evidence_cache:
             item = _latest(state, 'evidence', identifier)
             evidence_cache[identifier] = item
@@ -144,12 +264,48 @@ def build_screen(state, request, *, now, check=None):
                 dependencies[('evidence', identifier)] = _pin(state, 'evidence', identifier)
             else:
                 missing.add(('evidence', identifier))
+        if evidence_cache[identifier] is None:
+            raise _UnknownMeasurement('missing_source')
         return evidence_cache[identifier]
     def fresh(row):
         key = row['sha256']
         if key not in freshness_cache:
             freshness_cache[key] = _freshness(state, row, current, max_age=request['max_age_seconds'], check_library=False)
         return freshness_cache[key]
+    def linked_object(source, metadata, *, fallback):
+        key = source['sha256']
+        if fallback:
+            if 'source_locator' not in metadata:
+                raise _UnknownMeasurement('missing_source_locator')
+            if 'source_sha256' in metadata and not metadata['source_sha256']:
+                raise _UnknownMeasurement('unverified_source_binding')
+            # An unpinned index cannot identify the same object across
+            # revisions. A declared, unique identity can establish that.
+            if (source['revision'] > 1 and not metadata.get('source_sha256')
+                    and 'source_identity' not in metadata):
+                raise _UnknownMeasurement('unverified_source_binding')
+        if key not in cache:
+            try:
+                cache[key] = _json_content(source['payload']['content'])
+            except (ValueError, TypeError, KeyError, RecursionError, InvalidOperation):
+                cache[key] = _INVALID_JSON
+        document = cache[key]
+        locator = metadata.get('source_locator', '')
+        item = _pointer(document, locator, reason='missing_source_locator')
+        if not legacy:
+            if document is _INVALID_JSON:
+                raise _UnknownMeasurement('invalid_source_json')
+            if 'source_identity' in metadata:
+                from .research_provenance import located_identity_matches
+                try:
+                    matches = located_identity_matches(document, locator, metadata['source_identity'], cache, key)
+                except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+                    matches = False
+                if not matches:
+                    raise _UnknownMeasurement('unverified_source_binding')
+            if fallback and not isinstance(item, dict):
+                raise _UnknownMeasurement('source_not_object')
+        return item
     rows = []
     for identifier in identifiers:
         if check:
@@ -169,30 +325,37 @@ def build_screen(state, request, *, now, check=None):
             metric = {'id': criterion['id'], 'unit': criterion['unit'], 'status': 'unknown', 'value': None}
             try:
                 evidence_id = metadata.get('source_evidence_id')
-                if criterion['source'] == 'evidence':
-                    source_record = evidence(evidence_id) if isinstance(evidence_id, str) else None
-                    if source_record is None:
-                        raise KeyError('missing_source_evidence')
-                    key = source_record['sha256']
-                    if key not in cache:
-                        try:
-                            cache[key] = _json_content(source_record['payload']['content'])
-                        except (ValueError, TypeError, KeyError, RecursionError):
-                            cache[key] = None
-                    source_value = _pointer(cache[key], metadata.get('source_locator', ''))
-                    value = _pointer(source_value, criterion['pointer'])
-                    metric['basis'] = 'source_observation'
-                else:
+                linked = criterion['source'] == 'evidence'
+                if not linked:
                     source_value = candidate
-                    value = _pointer(candidate, criterion['pointer'])
-                    if isinstance(value, dict):
-                        evidence_id = value.get('evidence_id', evidence_id)
-                    source_record = evidence(evidence_id) if isinstance(evidence_id, str) else None
-                    if source_record is None:
-                        raise KeyError('missing_source_evidence')
+                    try:
+                        value = _pointer(candidate, criterion['pointer'], measurement=not legacy, candidate=True)
+                    except _UnknownMeasurement as exc:
+                        if legacy or exc.reason != 'missing_path':
+                            raise
+                        linked = True
+                    else:
+                        if isinstance(value, dict):
+                            evidence_id = value.get('evidence_id', evidence_id)
+                source_record = evidence(evidence_id)
+                if linked:
+                    fallback = criterion['source'] == 'candidate'
+                    if not legacy and (fresh(record) or fresh(source_record)):
+                        metric['evidence_id'] = evidence_id
+                        observed_expiry(source_record['payload'].get('observed_at'))
+                        metric['stale_reasons'] = sorted(set(fresh(record) + fresh(source_record)))
+                        raise _UnknownMeasurement('stale_input')
+                    source_value = linked_object(source_record, metadata, fallback=fallback)
+                    value = _linked_measurement(source_value, candidate, criterion['pointer'], legacy=legacy)
+                    metric['basis'] = 'source_observation'
+                    if fallback:
+                        metric['resolved_source'] = 'evidence'
+                else:
                     metric['basis'] = 'authored_measurement_with_citation'
                 metric['evidence_id'] = evidence_id
-                observed_expiry(source_record['payload']['observed_at'])
+                observed_expiry(source_record['payload'].get('observed_at'))
+                if not legacy and source_record['payload'].get('valid_until'):
+                    source_deadlines.append(_timestamp(source_record['payload']['valid_until']))
                 stale = sorted(set(fresh(record) + fresh(source_record)))
                 metric['freshness_basis'] = 'evidence_observed_at'
                 if 'observed_at_pointer' in criterion:
@@ -205,36 +368,18 @@ def build_screen(state, request, *, now, check=None):
                     metric['reason'] = 'stale_input'
                     metric['stale_reasons'] = stale
                 else:
-                    if criterion.get('transform', 'identity') == 'days_until':
-                        if isinstance(value, dict):
-                            value = value['value']
-                        timestamp = _timestamp(value)
-                        delta = timestamp - current
-                        with localcontext() as precision:
-                            precision.prec = 80
-                            seconds = Decimal(delta.days * 86400 + delta.seconds) + Decimal(delta.microseconds) / Decimal(1000000)
-                            number = seconds / Decimal(86400)
-                        metric['transform'] = 'days_until'
-                        metric['timestamp'] = timestamp.isoformat()
-                        metric['unit_basis'] = 'calculated_days_from_timestamp'
-                    elif isinstance(value, dict):
-                        source_unit = value.get('unit', value.get('currency'))
-                        if source_unit is not None and source_unit != criterion['unit']:
-                            raise ValueError('unit_mismatch')
-                        value = value['value']
-                        metric['unit_basis'] = 'source' if source_unit is not None else 'declared'
-                        number = _number(value, 'metric')
-                    else:
-                        metric['unit_basis'] = 'declared'
-                        number = _number(value, 'metric')
+                    number = _measurement_number(value, criterion, metric, current, legacy=legacy)
                     metric['value'] = _ds(number)
                     passed = (('minimum' not in criterion or number >= criterion['minimum']) and
                               ('maximum' not in criterion or number <= criterion['maximum']))
                     metric['status'] = 'pass' if passed else 'fail'
-            except (ValueError, TypeError, KeyError, IndexError, RecursionError):
-                # Missing/invalid measurements remain unknown. Source text and
-                # exception bodies are not inserted into the compact report.
-                metric['reason'] = 'missing_invalid_or_unit_mismatched_measurement'
+            except _UnknownMeasurement as exc:
+                metric['reason'] = exc.reason
+            except ValueError:
+                # A retained observation or freshness timestamp failed validation.
+                metric['reason'] = 'invalid_timestamp'
+            except (TypeError, KeyError, IndexError, RecursionError):
+                metric['reason'] = 'missing_source'
             metrics.append(metric)
         status = 'fail' if any(m['status'] == 'fail' for m in metrics) else (
                  'unknown' if any(m['status'] == 'unknown' for m in metrics) else 'pass')
@@ -253,11 +398,17 @@ def build_screen(state, request, *, now, check=None):
              'meaning': 'Numerical screening under declared units and thresholds; no candidate eligibility, forecast or rank was changed. '
                         'Scalar units are supplied assumptions, not converted or independently verified. Source truth is unverified.'}
     from .research_screen_validity import screen_recheck_at
+    if not legacy:
+        result['source_resolution'] = SCREEN_SOURCE_RESOLUTION
     recheck = screen_recheck_at(result)
     if recheck is not None:
         result['recheck_at'] = recheck.isoformat()
         result['valid_until'] = min([recheck, *expirations]).isoformat()
         result['time_basis'] = 'Relative-time checks must be recalculated at recheck_at; source freshness is separate.'
+    if source_deadlines and 'valid_until' in result:
+        # The source's own expiry can precede both the chosen TTL and the
+        # first threshold crossing. It never changes the observation time.
+        result['valid_until'] = min(_timestamp(result['valid_until']), min(source_deadlines)).isoformat()
     return result, list(dependencies.values())
 
 

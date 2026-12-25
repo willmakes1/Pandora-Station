@@ -19,7 +19,8 @@ import re
 import subprocess
 import sys
 
-from .config import LLAMA_QWEN4_DEFAULTS
+from .config import DORY_DRAFT_TOKENS_DEFAULT, DORY_DRAFT_WINDOW_MAX_DEFAULT, DORY_PARALLEL_WINDOW_DEFAULT, LLAMA_QWEN4_DEFAULTS
+from .cache import DORY2_MODEL_ID
 
 
 PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinking',
@@ -28,7 +29,8 @@ PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinki
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
     'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',
-    'agent_qwen4_mtp_depth', 'agent_strata_prefill',
+    'agent_qwen4_mtp_depth', 'agent_strata_prefill', 'dory_loops', 'agent_dory_self_draft',
+    'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
     'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens',
     'working_memory_details', 'working_memory_conclusions',
     'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_strata_vision_devices',
@@ -36,7 +38,8 @@ PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinki
     'reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device',
     'speech_models_enabled', 'share_reasoning_voice_gpu', 'live_tts_model', 'tts_model',
     'device', 'image_compute_mode', 'image_model', 'sampling_revision', 'context_budget_revision',
-    'visual_trial_workflow', 'visual_citation_chars')
+    'visual_trial_workflow', 'visual_citation_chars', 'visual_observer_temperature',
+    'visual_observer_image_tokens', 'visual_observer_max_tokens', 'visual_observer_threads')
 SETTINGS_KEYS = PROFILE_KEYS + (
     'conversation_tools_enabled', 'autonomous_decisions', 'conversation_max_tool_calls',
     'fast_spoken_replies', 'coding_specialist_enabled', 'coding_specialist_model',
@@ -58,14 +61,15 @@ PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice
 PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
 RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device', 'prompt_cache',
                        'vision_min_tokens', 'vision_max_tokens', 'mtp_depth', 'strata_prefill',
-                       'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib')
+                       'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib', 'dory_loops', 'dory_self_draft',
+                       'dory_draft_tokens', 'dory_adaptive_draft', 'dory_draft_window_max', 'dory_parallel_draft', 'dory_parallel_window')
 # Both the broader benchmark record and the visual trial identity cover the
 # same decision path. Project-only changes must not alter visual trial identity.
 VISUAL_DECISION_SOURCES = (
     'problem_solving.py', 'prompt_layout.py', 'visual_decision.py', 'visual_workflow.py', 'visual_interaction.py',
     'visual_evidence.py', 'visual_experience_adapter.py', 'visual_memory_projection.py', 'visual_changes.py',
     'visual_memory_commit.py', 'visual_predictions.py', 'visual_prediction_ledger.py',
-    'visual_repetition.py', 'visual_response_schema.py')
+    'visual_repetition.py', 'visual_response_schema.py', 'working_record.py', 'observer_comparison.py')
 SOURCE_FILES = ('benchmark_manifest.py', 'visual_trials.py', 'visual_trials_controller.py',
     'strata_vision.py', 'strata_vision_server.py', 'strata_gpu_plan.py', 'gpu_resource_leases.py', 'image_runtime.py',
     'system_resources.py', 'native_runtime_diagnostics.py', 'inference_failures.py', 'visual_level_stats.py',
@@ -508,6 +512,38 @@ def _runtime(context):
                                                    else 'pandora_default'),
                         vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                         seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
+            elif model == DORY2_MODEL_ID:
+                from . import dory_runtime
+                engine = options.get('runtime_engine', 'auto')
+                cuda = engine == 'strata_dory'
+                strata = engine in ('strata', 'strata_dory')
+                executable = dory_runtime.runtime_files(engine)
+                row.update(implementation=dory_runtime.NATIVE_BACKEND if cuda else
+                    dory_runtime.BACKEND if strata else 'llama.cpp',
+                    runtime_engine=engine if strata else 'llama_cpp_dory2',
+                    executable=_file_identity(executable, hash_small=True),
+                    runtime_attestation={'backend': dory_runtime.NATIVE_BACKEND} if cuda else
+                                        {'source_commit': dory_runtime.COMMIT},
+                    tool_adapter='Strata schema + host validation' if strata else 'budgeted grammar + host validation')
+                kv = dory_runtime.kv_type(effective, native=cuda)
+                row['launch_policy'].update(dory_loops=options.get('dory_loops', 4), recurrent_kv_cache_mode='per_loop',
+                    kv_type_k=kv, kv_type_v=kv, batch_size=512, microbatch_size=512,
+                    flash_attention='on' if kv == 'q8_0' or (strata and gpu) else 'runtime default',
+                    auto_fit=gpu and not strata, mtp_enabled=False,
+                    prefix_cache_mib_at_capture=(256 if options.get('prompt_cache') else 0) if strata else 128)
+                if cuda:
+                    row['runtime_attestation']['cuda_library'] = _file_identity(
+                        dory_runtime.ROOT / 'native' / 'dory_cuda.dll', hash_small=True)
+                    drafting = options.get('dory_self_draft', False) and options.get('dory_loops') != 1
+                    adaptive = drafting and options.get('dory_adaptive_draft', False)
+                    parallel = drafting and options.get('dory_parallel_draft', False)
+                    row['launch_policy'].update(gpu_required=True, flash_attention='native CUDA',
+                        dory_self_draft=drafting,
+                        dory_draft_tokens=options.get('dory_draft_tokens', DORY_DRAFT_TOKENS_DEFAULT) if drafting else 0,
+                        dory_adaptive_draft=adaptive,
+                        dory_draft_window_max=options.get('dory_draft_window_max', DORY_DRAFT_WINDOW_MAX_DEFAULT) if adaptive else 0,
+                        dory_parallel_draft=parallel,
+                        dory_parallel_window=options.get('dory_parallel_window', DORY_PARALLEL_WINDOW_DEFAULT) if parallel else 0)
             elif model == 'qwen36-35b-a3b-q4' and options.get('runtime_engine') == 'strata':
                 from .strata_runtime import VERSION as STRATA_VERSION, ENGINE_VERSION, SOURCE_COMMIT
                 from .strata_qwen36 import runtime_files as q36_runtime_files, VISION_MIN_TOKENS, VISION_MAX_TOKENS

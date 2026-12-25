@@ -132,18 +132,19 @@ def _selection(state, request, latest, kinds, dumps, check, index_key=None):
     if not roots and not diagnostics:
         diagnostics.append({'code': 'selection_required', 'message': 'Provide a query or focus references; no archive content selected.'})
     root_set = set(roots)
-    selected, seen, queue = [], set(), deque(dict.fromkeys(roots))
+    # Mark records on enqueue. Shared dependencies can otherwise fill the
+    # queue once per incoming edge before their first visit.
+    selected, seen, queue = [], root_set.copy(), deque(dict.fromkeys(roots))
     priority = {kind: i for i, kind in enumerate(dict.fromkeys(('assessments', 'candidates', 'evidence', 'rankings', *kinds)))}
     while queue:
         check()
         key = queue.popleft()
-        if key in seen:
-            continue
-        seen.add(key); selected.append(key)
+        selected.append(key)
         targets = links[key] - seen
-        if key in root_set:
-            targets.update(authors.get(key, ()))
-        queue.extend(sorted(targets - seen, key=lambda ref: (priority.get(ref[0], len(priority)), ref)))
+        if key in root_set and key in authors:
+            targets.update(authors[key] - seen)
+        seen.update(targets)
+        queue.extend(sorted(targets, key=lambda ref: (priority.get(ref[0], len(priority)), ref)))
     for origin, target in sorted(missing):
         if origin in seen:
             diagnostics.append({'code': 'missing_dependency', 'from': {'kind': origin[0], 'id': origin[1]},

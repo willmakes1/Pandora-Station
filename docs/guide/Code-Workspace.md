@@ -1,12 +1,12 @@
-# Watch your agent code and try the result
+# Code workspace and live previews
 
-Give your agent a task in **Prompt**, then open **Code** below the conversation. Watch it work, check the console and run a saved build in the same window.
+**Code** combines the project tree, source editor, console and Run/Play controls. Send development requests through the main **Prompt** view; the workspace follows saved file activity without a separate chat panel.
 
 ![Mothlight's Godot project with scripts/main.gd open in Code](../../assets/docs/code-workspace.png)
 
-In **Mothlight**, the goal is to collect 20 lights. Look for `GOAL_MOTES = 20` in the script above, then compare it with the counter in the [running build](#visual-monitor). You can check how a rule in the code translates to the screen without installing a second editor.
+The screenshot shows **Mothlight**, a Godot project built by HarleyQwen. Its [running build](#visual-monitor) demonstrates the native preview; project files are not included in a clean installation.
 
-[Orbit Garden](Orbit-Garden.md) is a ready-made offline example you can import and customize. To watch your agent build from scratch, try the small game prompt below.
+[Import Orbit Garden](Orbit-Garden.md) for an offline example, or use the [game prompt below](#try-a-small-agent-made-game) to start a new project.
 
 ## Set up once
 
@@ -27,7 +27,7 @@ Setup installs coding software, not model weights or your project's dependencies
 
 A pending write is a proposed replacement. **Saved** means the workspace accepted the change. Check **Activity** for recent operations and **Console** for program output.
 
-Pandora can retry a missing or incorrectly formatted action once. In the main stream, **Model** marks generated text and **System** marks problems detected by Pandora. For eligible requests stopped before a tool ran, **Prompt → Chat → Retry response** becomes available. It reuses the original request and task. Otherwise, check Kanban and queued updates.
+Pandora can retry a missing or incorrectly formatted action once. In the main stream, **Gen** marks generated text and **System** marks problems detected by Pandora. For eligible requests stopped before a tool ran, **Prompt → Chat → Retry response** becomes available. It reuses the original request and task. Otherwise, check Kanban and queued updates.
 
 ### Make an edit
 

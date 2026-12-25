@@ -43,7 +43,7 @@ def safe_path(root, value, *, mount='data', existing=False):
         if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
             raise ValueError('Document paths cannot follow symlinks or reparse points')
         if node != target and not stat.S_ISDIR(info.st_mode):
-            raise ValueError('Document path parent is not a directory')
+            raise ValueError('Document path parent /' + mount + '/' + node.relative_to(root).as_posix() + ' must be a directory')
     if not target.resolve().is_relative_to(root.resolve()):
         raise ValueError('Document path escaped its workspace')
     if existing:
@@ -104,15 +104,22 @@ def _write_manifest(root, name, result):
     return result
 
 
-def _build(spec, root, *, source_path=None, source_sha256=None):
-    if not isinstance(spec, dict) or spec.get('format') not in FORMATS:
+def build_paths(spec):
+    """Check both paths before a template is saved or a build is dispatched."""
+    if not isinstance(spec, dict) or not isinstance(spec.get('format'), str) or spec['format'] not in FORMATS:
         raise ValueError('Document specification requires format pdf, docx, pptx or xlsx')
+    if not spec.get('output'):
+        raise ValueError('Document specification requires a new /data output path')
     name = relative(spec.get('output'))
-    target = _new(root, name)
-    manifest_name = name + '.manifest.json'
-    _new(root, manifest_name)
-    if target.suffix.lower() != '.' + spec['format']:
+    if PurePosixPath(name).suffix.lower() != '.' + spec['format']:
         raise ValueError('Document output extension must match format')
+    return name, relative(name + '.manifest.json')
+
+
+def _build(spec, root, *, source_path=None, source_sha256=None):
+    name, manifest_name = build_paths(spec)
+    target = _new(root, name)
+    _new(root, manifest_name)
     spec = dict(spec, output=name)
     if spec['format'] == 'xlsx':
         try:

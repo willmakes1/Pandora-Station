@@ -1,6 +1,7 @@
 """Lazy, on-demand research tools; no scheduler, model calls or extra authority."""
 import json
 import math
+from time import monotonic
 import uuid
 
 
@@ -86,13 +87,15 @@ def parse_request(operation, payload):
 
 
 def execute_research_tool(params, *, activity_id, cancel, controller, store=None, authorize=None,
-                          invocation_source='autonomous', parent_activity_id=None):
+                          invocation_source='autonomous', parent_activity_id=None, validate_page=None):
     # Host provenance, never a field in the model's tool payload. A requested
     # project save does not authorize independent edits to long-term knowledge.
     if invocation_source not in ('autonomous', 'conversation', 'user'):
         raise ValueError('Unknown research invocation source.')
     operation = params['operation']
     request = parse_request(operation, params['payload'])
+    if validate_page is not None and operation != 'research':
+        raise ValueError('A research page guard requires a saved research read.')
     if controller is None:
         raise RuntimeError('Research needs an active local controller.')
     if store is None:
@@ -101,9 +104,20 @@ def execute_research_tool(params, *, activity_id, cancel, controller, store=None
     memory = getattr(controller, 'memory', None)
     if memory is None and (operation == 'research' or request['mode'] == 'capture'):
         raise RuntimeError('Local research storage is unavailable.')
-    def check():
+    next_policy_check = 0.0
+    def check_local():
         if cancel.is_set() or getattr(controller, '_closed', False):
             raise InterruptedError('Research interrupted.')
+        if (getattr(controller, '_group_mode', 'awake') != 'awake'
+                or (invocation_source == 'autonomous'
+                    and (getattr(controller, 'settings', None) or {}).get('operator_activity_hold'))):
+            raise PermissionError('Research is paused by the activity controls.')
+        if getattr(controller, '_visual_trial_token', None) is not None:
+            raise RuntimeError('Research cannot enter or interrupt an active visual trial.')
+
+    def check():
+        nonlocal next_policy_check
+        check_local()
         if authorize is not None:
             authorize()
         state = store.status()
@@ -112,13 +126,20 @@ def execute_research_tool(params, *, activity_id, cancel, controller, store=None
             raise PermissionError('Research is paused by the activity controls.')
         if (state.get('headless') or {}).get('running') is True:
             raise RuntimeError('The joint-work runner currently owns the workspace.')
-        if getattr(controller, '_visual_trial_token', None) is not None:
-            raise RuntimeError('Research cannot enter or interrupt an active visual trial.')
         if research_updates(operation, request['mode']):
             policy = getattr(getattr(getattr(controller, 'idle', None), 'engine', None), 'policy', None)
             permissions = research_permissions(policy, invocation_source=invocation_source)
             if permissions['updates_enabled'] is False:
                 raise PermissionError(permissions['guidance'])
+        next_policy_check = monotonic() + 0.25
+
+    def poll():
+        # Pure computation only. Keep stop signals immediate, without a disk
+        # and activity database read per record. All I/O boundaries use check.
+        check_local()
+        if monotonic() >= next_policy_check:
+            check()
+
     check()
     from .research_continuity import assert_bound_write, execute_bound_research, research_scope
     keys = []
@@ -132,15 +153,17 @@ def execute_research_tool(params, *, activity_id, cancel, controller, store=None
     if operation == 'market_research' and scoped_update:
         from .market_capture import execute_market_capture
         assert_bound_write(memory, keys, request.get('task_id'))
-        result = execute_market_capture(request, memory=memory, cancel=cancel, check=check, scope_keys=keys,
-                                        budget=getattr(controller, 'storage', None))
+        result = execute_market_capture(request, memory=memory, cancel=cancel, check=check, poll=poll,
+                                        scope_keys=keys, budget=getattr(controller, 'storage', None))
     elif operation == 'market_research':
         from .market_research import execute_market_research
-        result = execute_market_research(request, memory=memory, cancel=cancel, check=check,
+        result = execute_market_research(request, memory=memory, cancel=cancel, check=check, poll=poll,
                                          budget=getattr(controller, 'storage', None))
     else:
         result = execute_bound_research(request, memory=memory, scope_keys=keys, cancel=cancel, check=check,
-                                        budget=getattr(controller, 'storage', None))
+                                        poll=poll, validate_page=validate_page, budget=getattr(controller, 'storage', None))
+        if not research_updates(operation, request['mode']):
+            check()
     # Preserve successful effect receipts even if cancellation arrives after a write.
     return {'ok': result.get('ok', True) is True, 'operation': operation, 'result': result,
             'execution_scope': ('public_market_data_and_local_research_workspace' if request['mode'] == 'capture'
@@ -173,7 +196,8 @@ def research_outcome(call, observed):
                 'kind', 'view', 'offset', 'limit', 'returned_count', 'total', 'projection_complete'):
         if key in result and (result[key] is None or type(result[key]) in (str, int, bool)):
             progress[key] = result[key]
-    for key in ('source_evidence_ids', 'counts', 'recent_result_ids', 'saved_exclusion_counts', 'coverage'):
+    for key in ('source_evidence_ids', 'counts', 'recent_result_ids', 'saved_exclusion_counts', 'coverage',
+                'unknown_measurements', 'sample_paths_by_source', 'screen_repeat', 'pointer_basis'):
         if key in result and len(json.dumps(result[key], ensure_ascii=False)) <= 1000:
             progress[key] = result[key]
     if request['mode'] == 'cost' and 'budget' in result:

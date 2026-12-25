@@ -20,18 +20,19 @@ from PyQt6.QtWidgets import (
     QLineEdit, QMainWindow, QPushButton, QScrollArea, QSizePolicy,
     QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit,
     QVBoxLayout, QWidget, QHeaderView, QAbstractItemView, QSlider,
-    QDialog, QDialogButtonBox, QSpinBox, QDoubleSpinBox, QProgressBar, QFileDialog, QSplitter, QTabWidget,
+    QDialog, QDialogButtonBox, QSpinBox, QDoubleSpinBox, QProgressBar, QFileDialog, QSplitter, QTabWidget, QToolButton,
 )
 from .persona import build_default_system_prompt, voice_options
 from .config import (DEFAULTS, STRATA_PREFILL_CHOICES, QWEN4_MTP_DEPTH_CHOICES,
-                     LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS)
-from .cache import QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, SPECS
+                     DORY_LOOP_CHOICES, DORY_DRAFT_TOKEN_CHOICES, DORY_DRAFT_WINDOW_CHOICES, DORY_PARALLEL_WINDOW_CHOICES,
+                     model_tuning_for, LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS)
+from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, SPECS
 from .chat_display import preview as chat_preview, MAX_VISIBLE_MESSAGES
 from .conversation_tools import tool_instruction, conversation_action_names
 from .memory_ui import MemoryPanel
 from .session_commands import is_deactivate_command, desktop_control_command
 from .vision_messages import provider_supports_images
-from .vision_defaults import OBSERVER_CONTEXT
+from .vision_defaults import OBSERVER_CONTEXT, GEMMA_ID, observer_temperature, observer_performance
 
 
 from .ui_theme import STYLE, ensure_fonts
@@ -780,6 +781,11 @@ class MainWindow(QMainWindow):
         self.status_label.setObjectName('status')
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setToolTip("Choose a cached local model to begin.")
+        self.tool_elapsed = HeaderStatus('')
+        self.tool_elapsed.setAccessibleName('Running tool')
+        self.tool_elapsed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.tool_elapsed.setMaximumWidth(280)
+        self.tool_elapsed.hide()
         self._status_activity = None
         self.status_activity_timer = QTimer(self)
         self.status_activity_timer.setInterval(1000)
@@ -803,9 +809,12 @@ class MainWindow(QMainWindow):
             if studio:
                 self.studio_column.insertWidget(1, self.trial_hold_strip)
                 self.studio_notices.insertWidget(0, self.status_label, 2)
+                self.studio_notices.addWidget(self.tool_elapsed, 1)
             else:
                 header_rows.addWidget(self.trial_hold_strip, alignment=Qt.AlignmentFlag.AlignRight)
                 footer.addWidget(self.status_label, 1)
+                footer.addWidget(self.tool_elapsed, 1)
+            self.tool_elapsed.setVisible(bool(self.tool_elapsed.text()))
             self.trial_hold_strip.setVisible(held)
             self.status_label.show()
 
@@ -1570,19 +1579,18 @@ class MainWindow(QMainWindow):
         self.agent_provider.setItemData(self.agent_provider.count() - 1, PROFILE_NOTE, Qt.ItemDataRole.ToolTipRole)
         self.enable_thinking = QCheckBox("Enable reasoning")
         self.enable_thinking.setProperty("nextTurnPreference", True)
-        self.enable_thinking.setToolTip("Allow extended reasoning for supported chat replies and the agent’s next native Qwen work or self-assessment turn. Changes apply on the next turn without refreshing and can increase response time.")
+        self.enable_thinking.setToolTip("Allow reasoning before a reply. Changes apply to the next turn and can increase response time. Dory loops are set separately in Advanced.")
         self.enable_thinking.setChecked(False)
-        # The level menu is the visible control. The hidden checkbox keeps the
-        # on/off state other views follow; OFF turns reasoning off.
+        # The checkbox also serves as Dory's reasoning switch at fixed depth.
         self._agent_reasoning_effort = DEFAULTS['agent_reasoning_effort']
         self.agent_reasoning_level_label = label('Reasoning level', 'muted')
         self.agent_reasoning_level = QComboBox()
         self.agent_reasoning_level.setProperty('nextTurnPreference', True)
         for text, value in (('OFF', 'off'), ('LOW', 'low'), ('HIGH', 'high'), ('XHIGH', 'xhigh')):
             self.agent_reasoning_level.addItem(text, value)
-        self.agent_reasoning_level.setToolTip('OFF answers without extended reasoning. LOW, HIGH and XHIGH set the Qwen4 reasoning level '
-            '(Strata and llama.cpp); other models treat any level as on. Thinking tokens per decision still caps the length. '
-            'Applies on the next turn; higher levels can increase response time.')
+        self.agent_reasoning_level.setToolTip('OFF answers without extended reasoning. LOW, HIGH and XHIGH set the Qwen4 reasoning level. '
+            'With Dory loops on Auto, LOW uses two loops and HIGH or XHIGH use four. Other models treat any level as on. '
+            'Applies on the next turn. Higher levels can increase response time.')
         self.agent_reasoning_level.currentIndexChanged.connect(self._select_reasoning_level)
         self.enable_thinking.toggled.connect(lambda _checked: self._sync_reasoning_level())
         self._sync_reasoning_level()
@@ -2039,6 +2047,8 @@ class MainWindow(QMainWindow):
         self.agent_qwen4_engine.setProperty('nextTurnPreference', True)
         self._agent_qwen4_engine_setting = DEFAULTS['agent_qwen4_engine']
         self._agent_model_engines = {}
+        self._agent_model_tuning = {}
+        self._dory_active = False
         self._agent_runtime_model = None
         self._agent_runtime_provider = None
         self.agent_qwen4_mtp = QCheckBox('Qwen4 MTP accelerator · experimental')
@@ -2098,10 +2108,50 @@ class MainWindow(QMainWindow):
         self.agent_strata_prompt_cache.setChecked(DEFAULTS['agent_strata_prompt_cache'])
         self.agent_strata_prompt_cache.setToolTip('Reuse the matching start of earlier prompts. Qwen4 can use up to 8 GiB of system RAM. '
             'It targets a checkpoint every 1,024 tokens by default, saving only at completed prefill chunks. '
+            'Dory reuses matching prefixes at the same loop depth, including with self-draft. '
             'Qwen3.6 uses its own cache defaults. Off reads each prompt in full. Changes restart Strata on the next request.')
         acceleration_layout.addWidget(self.agent_strata_prompt_cache)
         acceleration_layout.addWidget(self.agent_qwen4_mtp)
+        self.agent_dory_self_draft = QCheckBox('LoopDraft (Experimental)')
+        self.agent_dory_self_draft.setProperty('nextTurnPreference', True)
+        self.agent_dory_self_draft.setChecked(DEFAULTS['agent_dory_self_draft'])
+        self.agent_dory_self_draft.setToolTip(
+            'Propose tokens at one loop, then verify them together at the selected Dory loop depth. '
+            'Draft tokens 3 means three consecutive guesses and one verification batch, not three loops plus one. '
+            'The target sampler decides the output. Uses extra VRAM and may be slower when guesses miss. '
+            'Skipped at one target loop. Applies on the next worker load; existing trials keep their saved settings.')
+        self.agent_dory_adaptive_draft = QCheckBox('Adaptive Draft Window (Experimental)')
+        self.agent_dory_adaptive_draft.setProperty('nextTurnPreference', True)
+        self.agent_dory_adaptive_draft.setChecked(DEFAULTS['agent_dory_adaptive_draft'])
+        self.agent_dory_adaptive_draft.setToolTip(
+            'Adjust the draft length from actual accepted prefixes, starting at 3 tokens. '
+            'The target loop count and sampling stay unchanged. This does not generate parallel branches. '
+            'Off uses the saved fixed Draft tokens setting. Applies on the next worker load.')
+        self.agent_dory_parallel_draft = QCheckBox('Parallel drafting (Experimental)')
+        self.agent_dory_parallel_draft.setProperty('nextTurnPreference', True)
+        self.agent_dory_parallel_draft.setChecked(DEFAULTS['agent_dory_parallel_draft'])
+        self.agent_dory_parallel_draft.setToolTip(
+            'Probe small blocks of one-loop guesses, reusing useful candidates and growing only when windows are consumed. '
+            'Poor probes fall back to fixed drafting; repeated poor probes stop for that generation. '
+            'Target verification and context stay unchanged. Off restores fixed LoopDraft. Applies on the next worker load.')
         for key, title, choices, tip in (
+            ('dory_loops', 'Dory loops', DORY_LOOP_CHOICES,
+             'Dory repeats its shared layers for every token. Fixed 4 is the default. Choose fewer loops for speed. '
+             'A fixed depth stays the same when thinking is switched on or off. '
+             'Auto follows each step’s reasoning level. Off uses 1, low uses 2, high or xhigh use 4. '
+             'Depth changes discard incompatible prompt history. Strata keeps the weights loaded; '
+             'standalone llama.cpp reloads the model.'),
+            ('agent_dory_draft_tokens', 'Draft tokens (Experimental)', DORY_DRAFT_TOKEN_CHOICES,
+             'Maximum consecutive one-loop guesses before a verification batch at the selected target depth. '
+             'Longer drafts can help when proposals match, but cost more when they miss. '
+             'With parallel drafting, this bounds each verification chunk.'),
+            ('agent_dory_draft_window_max', 'Max draft tokens (Experimental)', DORY_DRAFT_WINDOW_CHOICES,
+             'Ceiling for the adaptive window, not a target. It starts at 3 and adjusts from accepted '
+             'prefixes without another model pass. Larger ceilings allocate more GPU memory; '
+             'context and target loop count stay unchanged.'),
+            ('agent_dory_parallel_window', 'Window ceiling (Experimental)', DORY_PARALLEL_WINDOW_CHOICES,
+             'Maximum tentative positions, not a fixed batch size. Starts at 4 and grows only after useful windows. '
+             'Unverified guesses are never emitted. Context and target loop depth stay unchanged.'),
             ('agent_strata_prefill', 'Prefill batch', STRATA_PREFILL_CHOICES,
              'Qwen4 on Strata reads the prompt in batches of this many tokens. Larger batches can '
              'speed up long prompts and use more GPU memory. Lower this if loading fails. '
@@ -2110,22 +2160,32 @@ class MainWindow(QMainWindow):
              'Maximum draft tokens checked together by Qwen4 on llama.cpp. Start with 1 when '
              'experts use system memory. Requires the MTP accelerator and its cached draft model.'),
         ):
+            if key == 'agent_dory_draft_tokens':
+                acceleration_layout.addWidget(self.agent_dory_self_draft)
+            if key == 'agent_dory_parallel_window':
+                acceleration_layout.addWidget(self.agent_dory_parallel_draft)
             row = QHBoxLayout()
             caption = label(title, 'muted')
             field = QComboBox()
             field.setAccessibleName(title)
             field.setProperty('nextTurnPreference', True)
-            for number in choices:
-                field.addItem(str(number), number)
+            for choice in choices:
+                field.addItem('Auto (1–4)' if choice == 'auto' else str(choice), choice)
             field.setCurrentIndex(field.findData(DEFAULTS[key]))
             field.setToolTip(tip + ' Applies on the next worker load. Existing trials keep their saved settings.')
             caption.setToolTip(field.toolTip())
             caption.setBuddy(field)
             row.addWidget(caption)
             row.addWidget(field, 1)
-            acceleration_layout.addLayout(row)
+            if key != 'agent_dory_draft_window_max':
+                acceleration_layout.addLayout(row)
             setattr(self, key, field)
             setattr(self, key + '_label', caption)
+        self.dory_loops.currentIndexChanged.connect(self._sync_reasoning_controls)
+        self.agent_dory_self_draft.toggled.connect(self._sync_qwen4_tuning)
+        self.agent_dory_adaptive_draft.toggled.connect(self._sync_qwen4_tuning)
+        self.agent_dory_parallel_draft.toggled.connect(self._sync_qwen4_tuning)
+        self.dory_loops.currentIndexChanged.connect(self._sync_qwen4_tuning)
         self.agent_qwen4_mtp.toggled.connect(self._sync_qwen4_tuning)
         self.agent_llama_tuning = self._build_llama_tuning()
         acceleration_layout.addWidget(self.agent_llama_tuning)
@@ -2134,6 +2194,14 @@ class MainWindow(QMainWindow):
         reasoning_column.addWidget(self.agent_reasoning_level_label)
         reasoning_column.addWidget(self.agent_reasoning_level)
         reasoning_column.addWidget(self.enable_thinking)
+        self.dory_routine_thinking = QCheckBox('Routine thinking')
+        self.dory_routine_thinking.setProperty('nextTurnPreference', True)
+        self.dory_routine_thinking.setToolTip(
+            'Use thinking for eligible lookups, tool confirmations and read continuations. '
+            'Off skips extended reasoning on those steps; planning still follows Enable thinking. '
+            'Your fixed loop depth does not change. Isolated formatting repairs still skip thinking.')
+        self.dory_routine_thinking.toggled.connect(self._select_dory_routine_thinking)
+        context_column.addWidget(self.dory_routine_thinking)
         decision_row.addLayout(reasoning_column, 1)
         decision_row.addLayout(context_column, 1)
         runtime_layout.addLayout(decision_row)
@@ -2205,20 +2273,63 @@ class MainWindow(QMainWindow):
         self.agent_observer_context.setSingleStep(1024)
         self.agent_observer_context.setValue(OBSERVER_CONTEXT)
         self.agent_observer_context.setToolTip('Context for a separate observer only; the default is 64K tokens. Native vision uses the reasoning model’s own context setting.')
+        self.agent_observer_temperature = QDoubleSpinBox()
+        self.agent_observer_temperature.setRange(0, 2)
+        self.agent_observer_temperature.setDecimals(2)
+        self.agent_observer_temperature.setSingleStep(.01)
+        self.agent_observer_temperature.setToolTip('Sampling temperature for the separate vision observer only. 0 selects the most likely tokens; higher values add variation but do not guarantee better perception. The main reasoning model is unchanged. Gemma starts at 0.99.')
         self.agent_observer_note = label('', 'muted')
         self.agent_observer_note.setWordWrap(True)
         observer_layout.addWidget(self.agent_observer_auto)
         for title, field in (('Vision observer', self.agent_observer_model),
-                             ('Observer device', self.agent_observer_device),
-                             ('Observer context', self.agent_observer_context)):
+                             ('Observer device', self.agent_observer_device)):
             observer_layout.addWidget(label(title, 'muted'))
             observer_layout.addWidget(field)
+        observer_sampling = QGridLayout()
+        for column, (title, field) in enumerate((('Observer context', self.agent_observer_context),
+                                                ('Temperature', self.agent_observer_temperature))):
+            observer_sampling.addWidget(label(title, 'muted'), 0, column)
+            observer_sampling.addWidget(field, 1, column)
+            observer_sampling.setColumnStretch(column, 1)
+        observer_layout.addLayout(observer_sampling)
+        self.agent_observer_advanced = QToolButton()
+        self.agent_observer_advanced.setText('Advanced')
+        self.agent_observer_advanced.setCheckable(True)
+        self.agent_observer_advanced.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.agent_observer_advanced.setArrowType(Qt.ArrowType.RightArrow)
+        self.agent_observer_advanced.setToolTip('Image detail, response budget and CPU threads for the separate observer. Collapsing this section keeps its settings.')
+        observer_layout.addWidget(self.agent_observer_advanced, 0, Qt.AlignmentFlag.AlignLeft)
+        self.agent_observer_advanced_panel = QWidget()
+        observer_speed = QGridLayout(self.agent_observer_advanced_panel)
+        observer_speed.setContentsMargins(0, 0, 0, 0)
+        self.agent_observer_image_tokens = QComboBox()
+        for title, value in (('Model default', 0), ('Fast (70)', 70), ('Balanced (140)', 140), ('Detailed (280)', 280)):
+            self.agent_observer_image_tokens.addItem(title, value)
+        self.agent_observer_image_tokens.setToolTip('Gemma image-token ceiling. Lower detail can be faster but may miss small features. Detailed keeps the current 280-token setting. Other observers use their runtime default.')
+        self.agent_observer_max_tokens = QSpinBox()
+        self.agent_observer_max_tokens.setRange(0, 65536)
+        self.agent_observer_max_tokens.setSingleStep(256)
+        self.agent_observer_max_tokens.setSpecialValueText('Off (context limit)')
+        self.agent_observer_max_tokens.setToolTip('Maximum generated tokens for one observation, not a target. 0 uses the available context. A low budget can cut off evidence; incomplete or invalid output is still rejected. The reasoner’s output budget is unchanged.')
+        self.agent_observer_threads = QSpinBox()
+        self.agent_observer_threads.setRange(1, 32)
+        self.agent_observer_threads.setToolTip('CPU threads for the separate observer, including prompt processing. Useful for CPU layers; more threads are not always faster. The reasoner’s thread settings are unchanged.')
+        for column, (title, field) in enumerate((('Image detail', self.agent_observer_image_tokens),
+                ('Output budget', self.agent_observer_max_tokens), ('CPU threads', self.agent_observer_threads))):
+            observer_speed.addWidget(label(title, 'muted'), 0, column)
+            observer_speed.addWidget(field, 1, column)
+            observer_speed.setColumnStretch(column, 1)
+        self.agent_observer_advanced_panel.hide()
+        self.agent_observer_advanced.toggled.connect(self._toggle_observer_advanced)
+        observer_layout.addWidget(self.agent_observer_advanced_panel)
         observer_layout.addWidget(self.agent_observer_note)
         self.agent_observer_auto.setProperty('nextTurnPreference', True)
         self.agent_observer_auto.toggled.connect(self._remember_vision_observer)
-        for field in (self.agent_observer_model, self.agent_observer_device, self.agent_observer_context):
+        for field in (self.agent_observer_model, self.agent_observer_device, self.agent_observer_context,
+                      self.agent_observer_temperature, self.agent_observer_image_tokens,
+                      self.agent_observer_max_tokens, self.agent_observer_threads):
             field.setProperty('nextTurnPreference', True)
-            signal = field.valueChanged if field is self.agent_observer_context else field.currentIndexChanged
+            signal = field.valueChanged if isinstance(field, (QSpinBox, QDoubleSpinBox)) else field.currentIndexChanged
             signal.connect(self._remember_vision_observer)
         for role in ('reasoning', 'image', 'speech', 'studio'):
             getattr(self, role + '_gpu_device').currentIndexChanged.connect(self._sync_vision_observer_controls)
@@ -2244,6 +2355,7 @@ class MainWindow(QMainWindow):
         self.agent_native_threads = QSpinBox()
         self.agent_native_threads.setRange(1, 256)
         self.agent_native_threads.setValue(DEFAULTS.get("agent_native_threads", 12))
+        self.agent_native_threads.valueChanged.connect(self._sync_vision_observer_controls)
         self.agent_native_batch_threads = QSpinBox()
         self.agent_native_batch_threads.setRange(1, 256)
         self.agent_native_batch_threads.setValue(DEFAULTS.get("agent_native_batch_threads", 8))
@@ -2338,6 +2450,7 @@ class MainWindow(QMainWindow):
         self.agent_max_tokens.setSingleStep(128)
         self.agent_max_tokens.setValue(0)
         self.agent_max_tokens.setToolTip("Zero removes the fixed response limit. Generation continues until completion, Stop, or the available model context is full.")
+        self.agent_max_tokens.valueChanged.connect(self._sync_vision_observer_controls)
         self.agent_context = QSpinBox()
         self.agent_context.setRange(1024, 262144)
         self.agent_context.setSingleStep(1024)
@@ -2347,7 +2460,7 @@ class MainWindow(QMainWindow):
         self.agent_reasoning_budget.setSingleStep(256)
         self.agent_reasoning_budget.setValue(DEFAULTS['agent_reasoning_budget'])
         self.agent_reasoning_budget.setProperty('nextTurnPreference', True)
-        self.agent_reasoning_budget.setToolTip('Cached Qwen: overall thinking-token ceiling per request, not a target. Routing and routine argument budgets can be lower; context/output room may reduce them further. The model can finish early. This does not cap tool steps or task duration. Applies on the next turn.')
+        self.agent_reasoning_budget.setToolTip('Maximum thinking tokens per request for cached Qwen and Dory. Routing, routine calls and available space can lower this ceiling. Applies on the next turn.')
         self.agent_route_reasoning_budget = QSpinBox()
         self.agent_lookup_reasoning_budget = QSpinBox()
         for key, tip in (
@@ -3105,8 +3218,64 @@ class MainWindow(QMainWindow):
             self._sync_agent_controls()
         self._sync_prompt_editors()
 
+    def _current_model_tuning(self):
+        return {'agent_context': self.agent_context.value(),
+                'agent_max_tokens': self.agent_max_tokens.value(),
+                'enable_thinking': self.enable_thinking.isChecked(),
+                'agent_reasoning_effort': self._agent_reasoning_effort,
+                'agent_routine_reasoning_effort': ('inherit' if self.agent_effort_mode.currentData() == 'inherit'
+                                                   else self.agent_routine_reasoning_effort.currentData()),
+                **{key: slider.value() if key == 'agent_top_k' else slider.value() / 100
+                   for key, slider in self.agent_samplers.items()}}
+
+    def _dory_selected(self):
+        return self.agent_provider.currentData() == 'llama_cached' and self.agent_model.currentData() == DORY2_MODEL_ID
+
+    def _sync_model_tuning(self):
+        """Remember the inactive sampling and context profile across model changes."""
+        dory = self._dory_selected()
+        if self._dory_active == dory:
+            return
+        previous = {'agent_model': DORY2_MODEL_ID if self._dory_active else '',
+                    'agent_context': self.agent_context.value(),
+                    'agent_model_tuning': self._agent_model_tuning}
+        tuning = model_tuning_for(previous, DORY2_MODEL_ID if dory else '')
+        self._agent_model_tuning = {'shared' if dory else 'dory': self._current_model_tuning()}
+        self._dory_active = dory
+        self.agent_context.setValue(tuning['agent_context'])
+        self.agent_max_tokens.setValue(tuning['agent_max_tokens'])
+        self._agent_reasoning_effort = tuning['agent_reasoning_effort']
+        self.enable_thinking.setChecked(tuning['enable_thinking'])
+        self._sync_reasoning_level()
+        self._apply_effort_policy(tuning['agent_routine_reasoning_effort'])
+        for key, slider in self.agent_samplers.items():
+            slider.setValue(round(tuning[key] * (1 if key == 'agent_top_k' else 100)))
+
+    def _sync_reasoning_controls(self, *_args):
+        from .qwen_reasoned_tools import QWEN_MODELS
+        provider = self.agent_provider.currentData()
+        dory = self._dory_selected()
+        fixed = dory and self.dory_loops.currentData() != 'auto'
+        show_level = provider != 'gemma_local' and not fixed
+        self.enable_thinking.setEnabled(provider != 'gemma_local')
+        self.enable_thinking.setVisible(fixed)
+        self.enable_thinking.setText('Enable thinking' if fixed else 'Enable reasoning')
+        self.dory_routine_thinking.setVisible(fixed)
+        self.agent_reasoning_level.setEnabled(show_level)
+        self.agent_reasoning_level.setVisible(show_level)
+        self.agent_reasoning_level_label.setVisible(show_level)
+        qwen = provider == 'llama_cached' and self.agent_model.currentData() in QWEN_MODELS
+        for field in (self.agent_reasoning_budget, self.agent_route_reasoning_budget, self.agent_lookup_reasoning_budget):
+            field.setEnabled(qwen or dory)
+        configurable = (qwen or dory) and not fixed
+        self.effort_controls.setEnabled(configurable)
+        self.effort_controls.setVisible(configurable)
+        self._sync_effort_controls()
+
     def _sync_agent_controls(self, *_args):
         provider = self.agent_provider.currentData()
+        if not self._syncing_prompts:
+            self._sync_model_tuning()
         native = provider == "native_steering"
         gemma = provider == 'gemma_local'
         from .omni_profile import PROVIDER as OMNI_PROVIDER, PROFILE_NOTE
@@ -3114,22 +3283,13 @@ class MainWindow(QMainWindow):
         self._sync_omni_voice_controls(omni)
         self._sync_vision_observer_controls()
         self.attach_image_action.setEnabled(self._chat_supports_images() and not self._busy)
-        self.enable_thinking.setEnabled(not gemma)
-        self.agent_reasoning_level.setEnabled(not gemma)
-        self.agent_reasoning_level.setVisible(not gemma)
-        self.agent_reasoning_level_label.setVisible(not gemma)
-        from .qwen_reasoned_tools import QWEN_MODELS
-        self.agent_reasoning_budget.setEnabled(provider == 'llama_cached' and self.agent_model.currentData() in QWEN_MODELS)
-        for field in (self.agent_route_reasoning_budget, self.agent_lookup_reasoning_budget, self.effort_controls):
-            field.setEnabled(self.agent_reasoning_budget.isEnabled())
-        self.effort_controls.setVisible(self.agent_reasoning_budget.isEnabled())
+        self._sync_reasoning_controls()
         qwen4 = provider == 'llama_cached' and self.agent_model.currentData() in QWEN4_MODEL_IDS
         self._sync_agent_runtime_control()
         self._sync_strata_vision_selection()
         self.agent_qwen4_mtp.setEnabled(qwen4 and self.agent_qwen4_engine.currentData() == 'llama_cpp_qwen4')
         self._sync_qwen4_tuning()
         self._sync_vision_device_control()
-        self.agent_strata_prompt_cache.setEnabled(provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata')
         helper_enabled = (provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata'
                           and self.agent_tab_model.currentData() in QWEN4_MODEL_IDS)
         self.agent_strata_helper_gpu_device.setEnabled(helper_enabled)
@@ -3383,6 +3543,7 @@ class MainWindow(QMainWindow):
 
     def _sync_qwen4_tuning(self):
         qwen4 = self.agent_provider.currentData() == 'llama_cached' and self.agent_model.currentData() in QWEN4_MODEL_IDS
+        dory = self._dory_selected()
         engine = self.agent_qwen4_engine.currentData()
         native = qwen4 and engine == 'llama_cpp_qwen4'
         self.agent_llama_tuning.setVisible(native)
@@ -3396,7 +3557,36 @@ class MainWindow(QMainWindow):
         self.agent_llama_moe_cache_mib.setEnabled(cuda)
         self.agent_llama_moe_cpu_share.setEnabled(cuda and self.agent_llama_moe_cache_mib.value() > 0)
         self.agent_qwen4_mtp.setVisible(native)
+        dory_cuda = dory and engine == 'strata_dory'
+        self.agent_dory_self_draft.setVisible(dory_cuda)
+        can_draft = dory_cuda and gpu and self.dory_loops.currentData() != 1
+        self.agent_dory_self_draft.setEnabled(can_draft)
+        self.agent_dory_adaptive_draft.hide()  # Legacy profiles remain readable; the current GUI uses parallel drafting.
+        self.agent_dory_parallel_draft.setVisible(dory_cuda)
+        self.agent_dory_parallel_draft.setEnabled(can_draft and self.agent_dory_self_draft.isChecked())
+        parallel = self.agent_dory_parallel_draft.isChecked()
+        draft_title = 'Verify batch (Experimental)' if parallel else 'Draft tokens (Experimental)'
+        self.agent_dory_draft_tokens_label.setText(draft_title)
+        self.agent_dory_draft_tokens.setAccessibleName(draft_title)
+        draft_tip = (
+            'Proposals checked together at the selected target loop depth. For example, 3 checks three guesses at a time, '
+            'even when the parallel proposal window contains 64 positions. This bounds rollback memory.'
+            if parallel else
+            'Maximum consecutive one-loop guesses before one verification batch at the selected target loop depth. '
+            'Longer drafts can help when guesses match; '
+            'shorter drafts waste less work after a mismatch.')
+        draft_tip += ' Applies on the next worker load. Existing trials keep their saved settings.'
+        self.agent_dory_draft_tokens.setToolTip(draft_tip)
+        self.agent_dory_draft_tokens_label.setToolTip(draft_tip)
+        self.agent_strata_prompt_cache.setEnabled(self.agent_provider.currentData() == 'llama_cached'
+                                                 and (engine == 'strata' or (dory_cuda and gpu)))
         for field, caption, visible, enabled in (
+                (self.dory_loops, self.dory_loops_label, dory, True),
+                (self.agent_dory_draft_tokens, self.agent_dory_draft_tokens_label, dory_cuda,
+                 can_draft and self.agent_dory_self_draft.isChecked()),
+                (self.agent_dory_draft_window_max, self.agent_dory_draft_window_max_label, False, False),
+                (self.agent_dory_parallel_window, self.agent_dory_parallel_window_label, dory_cuda,
+                 can_draft and self.agent_dory_self_draft.isChecked() and self.agent_dory_parallel_draft.isChecked()),
                 (self.agent_strata_prefill, self.agent_strata_prefill_label, qwen4 and engine == 'strata', True),
                 (self.agent_qwen4_mtp_depth, self.agent_qwen4_mtp_depth_label, native, self.agent_qwen4_mtp.isChecked())):
             for widget in (field, caption):
@@ -3412,13 +3602,16 @@ class MainWindow(QMainWindow):
         self.agent_effort_mode.addItem('Auto switching', 'auto')
         self.agent_effort_mode.setToolTip(
             'User setting only keeps your Reasoning level for each reasoning pass. '
-            'Auto switching allows a separate level for routine steps. Trials keep the settings they start with.')
+            'Auto switching allows a lower level for routine steps, capped by your main level. '
+            'Trials keep the settings they start with.')
         self.agent_routine_reasoning_effort = QComboBox()
         for level in ('low', 'high', 'xhigh', 'off'):
             self.agent_routine_reasoning_effort.addItem(level.upper(), level)
         self.agent_routine_reasoning_effort.setToolTip(
             'Auto can use this level for eligible lookups, confirmations and follow-ups. '
-            'OFF skips thinking on those steps. The main OFF setting takes priority. Token limits still apply.')
+            'It cannot exceed your main level. OFF skips thinking on those steps. '
+            'Dory Auto uses 1 loop for OFF, 2 for LOW and 4 for HIGH/XHIGH. '
+            'The main OFF setting takes priority. Token limits still apply.')
         def add_column(column, title, field):
             caption = label(title, 'muted')
             caption.setBuddy(field)
@@ -3435,6 +3628,7 @@ class MainWindow(QMainWindow):
         self.effort_summary = label('', 'muted', True)
         grid.addWidget(self.effort_summary, 1, 1)
         self.agent_effort_mode.currentIndexChanged.connect(self._sync_effort_controls)
+        self.agent_routine_reasoning_effort.currentIndexChanged.connect(self._sync_effort_controls)
         self.agent_reasoning_level.currentIndexChanged.connect(self._sync_effort_controls)
         self.enable_thinking.toggled.connect(self._sync_effort_controls)
         self._apply_effort_policy(DEFAULTS['agent_routine_reasoning_effort'])
@@ -3454,6 +3648,13 @@ class MainWindow(QMainWindow):
     def _sync_effort_controls(self):
         auto = self.agent_effort_mode.currentData() == 'auto'
         thinking = self.enable_thinking.isChecked()
+        # This is a second view of the same saved policy, not another setting.
+        # Preserve existing LOW/HIGH/INHERIT values until the user edits it.
+        with QSignalBlocker(self.dory_routine_thinking):
+            self.dory_routine_thinking.setChecked(
+                not (auto and self.agent_routine_reasoning_effort.currentData() == 'off'))
+        self.dory_routine_thinking.setEnabled(
+            thinking and self._dory_selected() and self.dory_loops.currentData() != 'auto')
         self.routine_level_label.setVisible(auto and thinking)
         self.agent_routine_reasoning_effort.setVisible(auto and thinking)
         self.agent_routine_reasoning_effort.setEnabled(auto and thinking)
@@ -3461,6 +3662,10 @@ class MainWindow(QMainWindow):
         self.effort_summary.setText(
             f'Every reasoning pass uses {self.agent_reasoning_level.currentText()}.' if thinking
             else 'Reasoning is off in both modes.')
+
+    def _select_dory_routine_thinking(self, enabled):
+        if self._dory_selected() and self.dory_loops.currentData() != 'auto':
+            self._apply_effort_policy('inherit' if enabled else 'off')
 
     def _select_reasoning_level(self, _index=None):
         """OFF turns reasoning off; LOW, HIGH and XHIGH turn it on at that level."""
@@ -3485,7 +3690,7 @@ class MainWindow(QMainWindow):
                   and self.reasoning_gpu_device.currentData() != 'cpu'
                   and self.agent_strata_vision_gpu_device.count() > 1)
         self.agent_strata_vision_gpu_device.setEnabled(
-            self.agent_provider.currentData() == 'llama_cached' and (engine == 'strata' or native))
+            self.agent_provider.currentData() == 'llama_cached' and not self._dory_selected() and (engine == 'strata' or native))
 
     def _remember_strata_vision(self, *_args):
         if not self._syncing_prompts and self._strata_vision_model:
@@ -3575,9 +3780,16 @@ class MainWindow(QMainWindow):
                   'visual_observer_overrides': deepcopy(self._vision_observer_overrides)}
         context = getattr(self, 'agent_context', None)
         values['agent_context'] = context.value() if context is not None else DEFAULTS['agent_context']
+        for key in ('agent_native_threads', 'agent_max_tokens'):
+            field = getattr(self, key, None)
+            values[key] = field.value() if field is not None else DEFAULTS.get(key, 8 if key == 'agent_native_threads' else 0)
         for role in ('reasoning', 'image', 'speech', 'studio'):
             values[role + '_gpu_device'] = getattr(self, role + '_gpu_device').currentData() or 'auto'
         return values
+
+    def _toggle_observer_advanced(self, expanded):
+        self.agent_observer_advanced_panel.setVisible(expanded)
+        self.agent_observer_advanced.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
 
     def set_vision_observer_overrides(self, overrides):
         """Synchronize saved trial choices without changing other agent settings."""
@@ -3625,9 +3837,23 @@ class MainWindow(QMainWindow):
             self.agent_observer_device.setCurrentIndex(index)
         with QSignalBlocker(self.agent_observer_context):
             self.agent_observer_context.setValue(selected.get('visual_observer_context', OBSERVER_CONTEXT))
+        with QSignalBlocker(self.agent_observer_temperature):
+            self.agent_observer_temperature.setValue(observer_temperature(model, selected.get('visual_observer_temperature')))
+        performance = observer_performance(model, selected, values)
+        with QSignalBlocker(self.agent_observer_image_tokens):
+            self.agent_observer_image_tokens.setCurrentIndex(self.agent_observer_image_tokens.findData(performance['visual_observer_image_tokens']))
+            self.agent_observer_image_tokens.model().item(0).setEnabled(model != GEMMA_ID)
+        for field, key in ((self.agent_observer_max_tokens, 'visual_observer_max_tokens'),
+                           (self.agent_observer_threads, 'visual_observer_threads')):
+            with QSignalBlocker(field):
+                field.setValue(performance[key])
         self.agent_observer_model.setEnabled(manual is not None)
         self.agent_observer_device.setEnabled(manual is not None and bool(model))
         self.agent_observer_context.setEnabled(manual is not None and bool(model))
+        self.agent_observer_temperature.setEnabled(manual is not None and bool(model))
+        self.agent_observer_image_tokens.setEnabled(manual is not None and model == GEMMA_ID)
+        self.agent_observer_max_tokens.setEnabled(manual is not None and bool(model))
+        self.agent_observer_threads.setEnabled(manual is not None and bool(model))
         self.agent_observer_note.setText(str(resolved.get('description', '')) +
             ' Choices are saved for this reasoning model and apply to future visual requests. Running trials keep their recorded settings.')
         if hasattr(self, 'attach_image_action'):
@@ -3640,10 +3866,20 @@ class MainWindow(QMainWindow):
         if self.agent_observer_auto.isChecked():
             self._vision_observer_overrides.pop(key, None)
         else:
+            if self.sender() is self.agent_observer_model:
+                with QSignalBlocker(self.agent_observer_temperature):
+                    self.agent_observer_temperature.setValue(observer_temperature(self.agent_observer_model.currentData() or ''))
+                with QSignalBlocker(self.agent_observer_image_tokens):
+                    default = observer_performance(self.agent_observer_model.currentData() or '')['visual_observer_image_tokens']
+                    self.agent_observer_image_tokens.setCurrentIndex(self.agent_observer_image_tokens.findData(default))
             self._vision_observer_overrides[key] = {
                 'mode': 'manual', 'visual_observer_model': self.agent_observer_model.currentData() or '',
                 'visual_observer_device': self.agent_observer_device.currentData() or 'auto',
-                'visual_observer_context': self.agent_observer_context.value()}
+                'visual_observer_context': self.agent_observer_context.value(),
+                'visual_observer_temperature': self.agent_observer_temperature.value(),
+                'visual_observer_image_tokens': self.agent_observer_image_tokens.currentData() or 0,
+                'visual_observer_max_tokens': self.agent_observer_max_tokens.value(),
+                'visual_observer_threads': self.agent_observer_threads.value()}
         self._sync_vision_observer_controls()
 
     def _chat_supports_images(self):
@@ -4309,6 +4545,7 @@ class MainWindow(QMainWindow):
                          "qwen36-35b-a3b-q4": "Qwen3.6-35B-A3B · UD-Q4_K_M",
                          QWEN4_MODEL_ID: SPECS[QWEN4_MODEL_ID].name,
                          QWEN4_IQ4_XS_ID: SPECS[QWEN4_IQ4_XS_ID].name,
+                         DORY2_MODEL_ID: SPECS[DORY2_MODEL_ID].name,
                          "qwen38-27b-q4": "Qwen3.8-27B · UD-Q4_K_M · vision · experimental",
                          "qwen38-27b-ai3": "Qwen3.8-27B · llamAmpere AI3 · vision · experimental",
                          "kimi-linear-48b-q4": "Kimi Linear 48B-A3B · Q4_K_M · text",
@@ -4564,8 +4801,27 @@ class MainWindow(QMainWindow):
         self.canvas.set_active(busy)
         self._sync_speech_controls()
 
-    def set_activation_status(self, text, *, activating=False, detail=""):
+    def set_activation_status(self, text, *, activating=False, detail="", running_tool=None):
         self._activating_harley = activating
+        if running_tool and not activating:
+            operation, seconds = running_tool
+            minutes, seconds_part = divmod(seconds, 60)
+            clock = (f'{minutes // 60}:{minutes % 60:02d}:{seconds_part:02d}' if minutes >= 60
+                     else f'{minutes}:{seconds_part:02d}')
+            notice = f'{clock} · {operation} running'
+            if self.tool_elapsed.text() != notice:
+                self.tool_elapsed.setText(notice)
+                self.tool_elapsed.setToolTip(f'{operation} has been running for {clock}. '
+                                             'This clock shows time since the call started. It does not measure progress.')
+                style = 'color:#EDC678;' if minutes >= 2 else ''
+                if self.tool_elapsed.styleSheet() != style:
+                    self.tool_elapsed.setStyleSheet(style)
+                self.activation_status.hide()
+                self.tool_elapsed.show()
+        elif self.tool_elapsed.text():
+            self.tool_elapsed.setText('')
+            self.tool_elapsed.hide()
+            self.activation_status.show()
         if self.activation_status.text() != text:
             self.activation_status.setText(text)
         self.activation_status.setToolTip(detail or text)
@@ -4770,13 +5026,12 @@ class MainWindow(QMainWindow):
             "kokoro_voice": self.kokoro_voice.currentData() or "af_heart",
             "portrayal": self.portrayal.currentText(),
             "agent_provider": self.agent_provider.currentData() or "ollama",
-            "enable_thinking": self.enable_thinking.isChecked(),
-            "agent_reasoning_effort": self._agent_reasoning_effort,
+            **self._current_model_tuning(),
+            "sampling_revision": 1,
+            "agent_model_tuning": deepcopy(self._agent_model_tuning),
             "agent_reasoning_budget": self.agent_reasoning_budget.value(),
             "agent_route_reasoning_budget": self.agent_route_reasoning_budget.value(),
             "agent_lookup_reasoning_budget": self.agent_lookup_reasoning_budget.value(),
-            "agent_routine_reasoning_effort": ('inherit' if self.agent_effort_mode.currentData() == 'inherit'
-                                               else self.agent_routine_reasoning_effort.currentData()),
             "agent_qwen4_engine": self._agent_qwen4_engine_setting,
             "agent_model_engines": dict(self._agent_model_engines),
             "visual_observer_overrides": deepcopy(self._vision_observer_overrides),
@@ -4790,6 +5045,13 @@ class MainWindow(QMainWindow):
             "agent_strata_prompt_cache": self.agent_strata_prompt_cache.isChecked(),
             "agent_strata_prefill": self.agent_strata_prefill.currentData(),
             "agent_qwen4_mtp_depth": self.agent_qwen4_mtp_depth.currentData(),
+            "dory_loops": self.dory_loops.currentData(),
+            "agent_dory_self_draft": self.agent_dory_self_draft.isChecked(),
+            "agent_dory_draft_tokens": self.agent_dory_draft_tokens.currentData(),
+            "agent_dory_adaptive_draft": False,
+            "agent_dory_draft_window_max": self.agent_dory_draft_window_max.currentData(),
+            "agent_dory_parallel_draft": self.agent_dory_parallel_draft.isChecked(),
+            "agent_dory_parallel_window": self.agent_dory_parallel_window.currentData(),
             "agent_llama_batch": self.agent_llama_batch.currentData(),
             "agent_llama_ubatch": self.agent_llama_ubatch.currentData(),
             "agent_llama_reserve_mib": self.agent_llama_reserve_mib.value(),
@@ -4805,12 +5067,6 @@ class MainWindow(QMainWindow):
             "agent_native_threads": self.agent_native_threads.value(),
             "agent_native_batch_threads": self.agent_native_batch_threads.value(),
             "agent_gpu_layers": self.agent_gpu_layers.value(),
-            "agent_temperature": self.agent_samplers["agent_temperature"].value() / 100,
-            "agent_top_p": self.agent_samplers["agent_top_p"].value() / 100,
-            "agent_top_k": self.agent_samplers["agent_top_k"].value(),
-            "agent_min_p": self.agent_samplers["agent_min_p"].value() / 100,
-            "agent_max_tokens": self.agent_max_tokens.value(),
-            "agent_context": self.agent_context.value(),
             "workspace_read_chars": self.limits_panel.legacy_workspace_value(),
             "character_limits": self.limits_panel.values(),
             **self.limits_panel.memory_values(),
@@ -4903,6 +5159,9 @@ class MainWindow(QMainWindow):
                 index = combo.findData(settings[key])
                 if index >= 0:
                     combo.setCurrentIndex(index)
+        self._sync_model_tuning()
+        if isinstance(settings.get('agent_model_tuning'), dict):
+            self._agent_model_tuning = deepcopy(settings['agent_model_tuning'])
         if "asr_language" in settings:
             code = str(settings["asr_language"] or "").strip().lower()
             index = self.asr_language.findData(code)
@@ -4942,7 +5201,15 @@ class MainWindow(QMainWindow):
             self._sync_agent_runtime_control(force=True)
         if 'agent_qwen4_mtp' in settings:
             self.agent_qwen4_mtp.setChecked(bool(settings['agent_qwen4_mtp']))
-        for key in ('agent_strata_prefill', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS):
+        if 'agent_dory_self_draft' in settings:
+            self.agent_dory_self_draft.setChecked(settings['agent_dory_self_draft'] is True)
+        if 'agent_dory_adaptive_draft' in settings:
+            self.agent_dory_adaptive_draft.setChecked(settings['agent_dory_adaptive_draft'] is True)
+        if 'agent_dory_parallel_draft' in settings:
+            self.agent_dory_parallel_draft.setChecked(settings['agent_dory_parallel_draft'] is True)
+        for key in ('agent_strata_prefill', 'agent_qwen4_mtp_depth', 'dory_loops', 'agent_dory_draft_tokens',
+                    'agent_dory_draft_window_max', 'agent_dory_parallel_window',
+                    *LLAMA_QWEN4_DEFAULTS):
             if key in settings:
                 field = getattr(self, key)
                 if isinstance(field, QComboBox):

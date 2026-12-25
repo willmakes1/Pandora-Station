@@ -40,7 +40,7 @@ def _ranking_stale(state, row, now):
     return False
 
 
-def _stored_findings(state, max_chars=None, *, stale_ids=(), conflicts=()):
+def _stored_findings(state, max_chars=None, *, stale_ids=(), conflicts=(), review_ids=()):
     """Retain authored conclusions with exact record reads, never infer them."""
     selected = []
     for kind, fields in (
@@ -61,6 +61,8 @@ def _stored_findings(state, max_chars=None, *, stale_ids=(), conflicts=()):
             row = dict(kind=kind, id=payload['id'], revision=record.get('revision'), values={})
             if (kind, payload['id']) in stale_ids:
                 row['stale'] = True
+            if (kind, payload['id']) in review_ids:
+                row['needs_review'] = True
             if kind == 'assessments' and payload.get('candidate_id') in conflicts:
                 row['conflicting_assessments'] = True
             row['read'] = {'mode': 'read', 'task_id': state.get('task', {}).get('id'),
@@ -109,7 +111,7 @@ def _stored_findings(state, max_chars=None, *, stale_ids=(), conflicts=()):
                 break
             # Include only current authored labels or whole summaries with
             # their caveats. The work binding plus kind/id/revision pins a read.
-            if row.get('stale') or row.get('conflicting_assessments'):
+            if row.get('stale') or row.get('conflicting_assessments') or row.get('needs_review'):
                 continue
             if row['kind'] == 'evidence' and row.get('omitted_fields'):
                 continue
@@ -134,7 +136,9 @@ def reduce_research_recall(context):
     progress = active.get('progress') or {}
     findings = progress.get('saved_findings') or {}
     rows = findings.get('rows') or ()
-    keep = [row for i, row in enumerate(rows) if not i or row.get('stale') or row.get('conflicting_assessments')]
+    cited = {(item.get('kind'), item.get('id')) for item in (progress.get('belief_review') or {}).get('items', ())}
+    keep = [row for i, row in enumerate(rows) if not i or row.get('stale') or row.get('conflicting_assessments')
+            or row.get('needs_review') and (row.get('kind'), row.get('id')) in cited]
     omitted = len(rows) - len(keep) + len(findings.get('compact', ()))
     if not omitted:
         return context
@@ -143,14 +147,15 @@ def reduce_research_recall(context):
     return dict(context, active_research=dict(active, progress=dict(progress, saved_findings=reduced)))
 
 
-def _source_field_inventory(state, max_chars=2000, *, source_states=None):
+def _source_field_inventory(state, max_chars=2000, *, source_states=None, source_cache=None):
     """Describe saved source structure without injecting its contents or claims.
 
     Calculated with the workspace summary cache, not on every inference. Null,
     empty, unavailable sources and fields absent from a valid source differ.
     """
-    from .research_views import _pointer, _source_json
-    cache, fields, unavailable = {}, {}, {}
+    from .research_views import _linked_source
+    cache = {} if source_cache is None else source_cache
+    fields, unavailable = {}, {}
     available = linked = 0
     for revisions in state['records'].get('candidates', {}).values():
         candidate = revisions[-1]['payload']
@@ -160,24 +165,9 @@ def _source_field_inventory(state, max_chars=2000, *, source_states=None):
             continue
         linked += 1
         source_rows = state['records'].get('evidence', {}).get(identifier)
-        source = source_rows[-1]['payload'] if source_rows else None
-        status = 'missing_source'
-        if source is not None:
-            if identifier not in cache:
-                try:
-                    cache[identifier] = _source_json(source.get('content', ''))
-                except (ValueError, TypeError, RecursionError):
-                    cache[identifier] = None
-            status = 'invalid_source_json' if cache[identifier] is None else 'available'
-            if metadata.get('source_sha256') and metadata['source_sha256'] != source.get('source_sha256'):
-                status = 'source_binding_changed'
-            if status == 'available':
-                try:
-                    value = _pointer(cache[identifier], metadata.get('source_locator', ''))
-                    if not isinstance(value, dict):
-                        status = 'source_not_object'
-                except (ValueError, KeyError, IndexError, TypeError):
-                    status = 'missing_source_locator'
+        value, status = _linked_source(source_rows[-1] if source_rows else None, metadata, cache)
+        if status == 'available' and not isinstance(value, dict):
+            status = 'source_not_object'
         if status != 'available':
             if source_states is not None:
                 source_states[candidate['id']] = status
@@ -196,9 +186,8 @@ def _source_field_inventory(state, max_chars=2000, *, source_states=None):
     result = {'source': 'saved_source_structure', 'linked_candidates': linked,
               'available_source_objects': available, 'unavailable_sources': unavailable,
               'fields': {}, 'omitted_fields': len(fields),
-              'meaning': 'Field presence in saved source objects, not current truth or model inspection. '
-                         'Empty values are not absent fields. A field omitted from a prompt is not missing from storage. '
-                         'Read selected evidence columns through research kind=candidates view=source.'}
+              'meaning': 'Saved structure only. Use source=evidence and JSON Pointers relative to the linked object. '
+                         'Read kind=candidates view=source. The preview wraps fields in values. Omitted fields may still exist.'}
     for name, counts in sorted(fields.items()):
         result['fields'][name] = dict(counts, absent=available - counts['present'])
         result['omitted_fields'] -= 1
@@ -212,7 +201,7 @@ def _saved_screen_counts(analyses):
     screens = [row for row in analyses if row.get('analysis_type') == 'screen']
     if not screens:
         return None
-    latest = max(screens, key=lambda row: row.get('as_of', ''))
+    latest = max(screens, key=lambda row: (row.get('as_of', ''), row.get('request', {}).get('expected_revision', -1)))
     rows = latest.get('rows', [])
     return {'id': latest['id'], 'as_of': latest.get('as_of'),
             'candidates_screened': len(rows),
@@ -247,7 +236,10 @@ def _screen_coverage(state, now):
             if payload.get('analysis_type') != 'screen':
                 continue
             criteria = sorted(payload.get('criteria', []), key=lambda row: json.dumps(row, sort_keys=True))
-            key = json.dumps([criteria, payload.get('max_age_seconds')], sort_keys=True, separators=(',', ':'))
+            contract = [criteria, payload.get('max_age_seconds')]
+            if 'source_resolution' in payload:
+                contract.append(payload['source_resolution'])
+            key = json.dumps(contract, sort_keys=True, separators=(',', ':'))
             try:
                 observed = _timestamp(payload.get('as_of', version.get('created_at')))
             except (ValueError, TypeError):
@@ -256,7 +248,7 @@ def _screen_coverage(state, now):
     population = set(state['records']['candidates'])
     if not screens:
         return {'screened': 0, 'current': 0, 'pass': 0, 'fail': 0, 'unknown': 0,
-                'stale': 0, 'unscreened': len(population), 'other_criteria_only': 0}, None
+                'stale': 0, 'unscreened': len(population), 'other_criteria_only': 0}, None, {}
     screens.sort(key=lambda row: row[:3])
     group = screens[-1][3]
     selected, other, deadlines, pages = {}, set(), [], 0
@@ -282,9 +274,10 @@ def _screen_coverage(state, now):
         for row in rows:
             identifier = row.get('candidate_id')
             if identifier in population:
-                selected[identifier] = 'stale' if stale else (
+                status = 'stale' if stale else (
                     row['status'] if row.get('status') in {'pass', 'fail', 'unknown'} else 'unknown')
-    counts = {status: sum(value == status for value in selected.values())
+                selected[identifier] = (status, version)
+    counts = {status: sum(value == status for value, _ in selected.values())
               for status in ('pass', 'fail', 'unknown', 'stale')}
     latest = screens[-1][4]['payload']
     result = {'criteria_key': hashlib.sha256(group.encode()).hexdigest()[:16],
@@ -295,7 +288,7 @@ def _screen_coverage(state, now):
               'other_criteria_only': len((other & population) - selected.keys()),
               'meaning': 'Newest row per candidate for matching criteria and freshness policy. '
                          'Other criteria are separate; numeric pass is not confirmed eligibility.'}
-    return result, min(deadlines) if deadlines else None
+    return result, min(deadlines) if deadlines else None, selected
 
 
 def stored_research_progress(state, *, now=None):
@@ -307,9 +300,9 @@ def stored_research_progress(state, *, now=None):
     candidates = {key: rows[-1]['payload'] for key, rows in records['candidates'].items()}
     assessments = [rows[-1]['payload'] for rows in records['assessments'].values()
                    if rows[-1]['payload'].get('status') != 'superseded']
-    stale_ids = {('assessments', row['payload']['id']) for versions in records['assessments'].values()
+    stale_ids = {('assessments', row['payload']['id']): reasons for versions in records['assessments'].values()
                  for row in versions[-1:] if row['payload'].get('status') != 'superseded'
-                 and _record_stale_reasons(state, row, now)}
+                 and (reasons := _record_stale_reasons(state, row, now))}
     stale_assessments = {item['candidate_id'] for item in assessments
                          if ('assessments', item['id']) in stale_ids}
     decisions = {}
@@ -323,8 +316,8 @@ def stored_research_progress(state, *, now=None):
     assessed.difference_update(conflicts)
     skipped.difference_update(conflicts)
     analyses = [rows[-1]['payload'] for rows in records.get('analyses', {}).values()]
-    source_states = {}
-    fields = _source_field_inventory(state, source_states=source_states)
+    source_states, source_cache = {}, {}
+    fields = _source_field_inventory(state, source_states=source_states, source_cache=source_cache)
     review_states, source_freshness = {}, {}
     for identifier, candidate in candidates.items():
         record = records['candidates'][identifier][-1]
@@ -334,11 +327,11 @@ def stored_research_progress(state, *, now=None):
             source_freshness[source_id] = _record_stale_reasons(state, versions[-1], now) if versions else []
         stale_reasons = _record_stale_reasons(state, record, now) + source_freshness.get(source_id, [])
         if stale_reasons:
-            stale_ids.add(('candidates', identifier))
+            stale_ids['candidates', identifier] = stale_reasons
         label = candidate_review_state(candidate, source_status=source_states.get(identifier),
             stale_reasons=stale_reasons, assessed=identifier in assessed)
         review_states[label] = review_states.get(label, 0) + 1
-    screening, deadline = _screen_coverage(state, now)
+    screening, deadline, selected_screens = _screen_coverage(state, now)
     ranked = {row.get('candidate_id') for versions in records['rankings'].values()
               for version in versions for row in version['payload'].get('rows', [])} & candidates.keys()
     targets = result_directory(state)
@@ -417,6 +410,19 @@ def stored_research_progress(state, *, now=None):
         screen['stale'] = bool(screen_time_validity(payload, now)['stale'] or
             _record_stale_reasons(state, record, now, max_age=payload.get('max_age_seconds')))
         screen['historical_counts'] = True
+        if screen['unknown']:
+            from .research_analytics import screen_feedback
+            feedback = screen_feedback(state, record, source_cache=source_cache)
+            # The old measurement remains historical. Only path existence is
+            # checked in today's saved records, using the inventory's parsed data.
+            paths = feedback.pop('sample_paths_by_source', None)
+            if paths:
+                screen['current_sample_paths_by_source'] = paths
+            screen.update(feedback)
+            if (not latest and not conflicts and not assessments and
+                    screen['unknown'] == screen['candidates_screened'] and feedback):
+                result['next_decision'] = ('All rows were unresolved. Check source, pointer, units and freshness '
+                                           'before reusing criteria. Keep missing measurements unknown.')
         result['latest_screen'] = screen
     if deadline is not None:
         result['recheck_at'] = deadline.isoformat()
@@ -426,8 +432,12 @@ def stored_research_progress(state, *, now=None):
         if (key not in source_freshness and versions
                 and any(versions[-1]['payload'].get(field) for field in ('summary', 'caveats'))):
             source_freshness[key] = _record_stale_reasons(state, versions[-1], now)
-    stale_ids.update(('evidence', key) for key, reasons in source_freshness.items() if reasons)
-    findings = _stored_findings(state, stale_ids=stale_ids, conflicts=conflicts)
+    stale_ids.update({('evidence', key): reasons for key, reasons in source_freshness.items() if reasons})
+    from .belief_review import research_review
+    review, review_ids = research_review(state, stale_ids, selected_screens, source_cache)
+    if review:
+        result['belief_review'] = review
+    findings = _stored_findings(state, stale_ids=stale_ids, conflicts=conflicts, review_ids=review_ids)
     if findings is not None:
         result['saved_findings'] = findings
     if fields is not None:

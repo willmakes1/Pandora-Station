@@ -226,12 +226,12 @@ def drop_purposes(context):
     decision = context.get('decision_context') or {}
     brief = context.get('project_brief') or {}
     checks = brief.get('checklist') or {}
-    if brief.get('decision_review') or brief.get('previous_plan') or checks.get('observed'):
-        brief = {k: v for k, v in brief.items() if k not in ('decision_review', 'previous_plan')}
+    if brief.get('decision_review') or brief.get('previous_plan') or brief.get('output_review') or checks.get('observed'):
+        brief = {k: v for k, v in brief.items() if k not in ('decision_review', 'previous_plan', 'output_review')}
         if checks.get('observed'):
             brief['checklist'] = {k: v for k, v in checks.items() if k != 'observed'}
         context = dict(context, project_brief=brief)
-    if not decision.get('prior_inspections'):
+    if not decision.get('prior_inspections') and not decision.get('belief_review'):
         return context
     return dict(context, decision_context={k: v for k, v in decision.items()
-                                         if k not in ('prior_inspections', 'task_revision', 'continuation')})
+                                         if k not in ('prior_inspections', 'task_revision', 'continuation', 'belief_review')})

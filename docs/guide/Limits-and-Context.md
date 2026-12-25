@@ -38,6 +38,8 @@ The agent uses fewer items when space is tight or only a few findings are releva
 
 For Qwen4 on Strata, open **Limits & Context → Vision**. Both image token settings default to 1,024 per image. Higher values can preserve small details but require more memory and processing time. Save your changes. The next request will reload the worker if either setting changed.
 
+For a separate observer, use **Agent Config → Vision observer → Advanced**. Image detail, output budget and CPU threads have separate controls from the reasoning model. Image detail is available only where the selected observer supports it. ARC setup has matching observer controls; an existing trial retains its saved settings.
+
 Pandora checks text lengths locally. If a field fails a length check, the diagnostic includes the field, its limit and its measured length.
 
 ## Tokens and thinking
@@ -58,6 +60,8 @@ Characters measure returned text. Tokens measure the model's input and generatio
 | Routine steps · tokens | Advanced → Generation tuning | Supported lookup/continuation ceiling; default 16,384 |
 
 The panel's **Model budgets…** shortcut opens the model controls. [Kanban’s Core map](Harness-Quickstart.md#inspect-model-settings) exposes the same settings under **Reasoning** and **Runtime and cache**. [Prompt batch and prefill](Qwen4-Tuning.md#tune-one-setting-at-a-time) control how much input the runtime processes at once. They leave the context window unchanged.
+
+**Dory:** fixed **Dory loops** and **Enable thinking / Routine thinking** are independent. Disabling routine thinking does not lower a fixed loop depth. **Auto** loops remain available in Advanced and map effort to depth. See the [Dory controls](Dory2-Engine.md#controls) before applying the effort examples below.
 
 For a consistent comparison, choose **User setting only**, select a **Reasoning level** and click **Save settings** before starting a trial. Each run keeps its starting level. **Auto switching** lets eligible steps use the **Routine level** instead. Setting the main level to **OFF** turns reasoning off in both modes.
 

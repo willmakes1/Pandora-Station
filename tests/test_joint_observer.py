@@ -1,0 +1,207 @@
+"""Synthetic image pairs only: no inference servers, game logic or live state."""
+import base64
+from copy import deepcopy
+import io
+import json
+import threading
+
+from PIL import Image
+import pytest
+
+from pandora.conversation import LocalServiceError
+from pandora.observer_comparison import image_roles, prepare_pair
+from pandora.trial_models import ImageObserver, ObserverReasonerClient, OBSERVER_SCHEMA
+
+
+class Client:
+    """Offline provider fixture; keep this distributable check self-contained."""
+    def __init__(self, model, value, vision=False):
+        self.model_id = model
+        self.value = value
+        self.supports_images = vision
+        self.sampling = {'context_size': 32768, 'max_tokens': 0}
+        self.enable_thinking = True
+        self.calls = []
+        self.last_metrics = {}
+
+    def stream_structured_chat(self, model, messages, cancel, *, response_schema):
+        self.calls.append((model, deepcopy(messages), deepcopy(response_schema)))
+        self.last_metrics = {'agent_total_seconds': 1, 'agent_output_tokens': 20}
+        yield json.dumps(self.value)
+
+
+def image(color='blue', size=(64, 64)):
+    out = io.BytesIO()
+    Image.new('RGBA', size, color).save(out, format='PNG')
+    return {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(out.getvalue()).decode()}}
+
+
+def messages(first=None, second=None, role='before_previous_sequence'):
+    return [{'role': 'system', 'content': 'PRIVATE GOAL SENTINEL'}, {'role': 'user', 'content': [
+        {'type': 'text', 'text': 'PRIVATE TASK SENTINEL\nReference image: ' + role + '.'}, first or image(),
+        {'type': 'text', 'text': 'Current image. Select the next action sequence from this observation.'}, second or image('red')]}]
+
+
+def evidence(label='square'):
+    return {'description': 'Colored square.', 'elements': [{'label': label, 'appearance': 'solid',
+        'position': 'estimated bbox 0,0,1,1'}], 'visible_text': [], 'uncertainties': []}
+
+
+def pair():
+    return {'image_1': evidence(), 'image_2': evidence(), 'comparison': {'correspondences': [{
+        'image_1_label': 'square', 'image_2_label': 'square', 'change': 'changed',
+        'visible_evidence': 'Color differs.'}], 'uncertainties': []}}
+
+
+def observe(perception, rows, cancel=None):
+    return perception.observe_messages(rows, cancel or threading.Event(), sampling={'context_size': 32768})
+
+
+@pytest.mark.parametrize('reader_images', [1, 2])
+def test_pair_is_one_atomic_call_with_native_pixels_roles_and_exact_receipts(reader_images):
+    rows = messages()
+    before = deepcopy(rows)
+    observer = Client('vision', pair(), True)
+    observer.max_images = reader_images
+    perception = ImageObserver(observer, observer_id='vision')
+    converted, metrics = observe(perception, rows)
+    assert rows == before and len(observer.calls) == 1
+    request = observer.calls[0][1]
+    assert 'PRIVATE' not in str(request)
+    assert 'sha256' not in str(request) and 'joint-visible-evidence-v1' not in str(request)
+    assert 'before_previous_sequence' in str(request) and 'current_observation' in str(request)
+    parts = [p for p in request[-1]['content'] if p['type'] == 'image_url']
+    assert len(parts) == reader_images
+    receipt = metrics['agent_vision_observer_comparisons'][0]
+    if reader_images == 1:
+        assert receipt['sheet']['native_pixels_preserved']
+        with Image.open(io.BytesIO(base64.b64decode(parts[0]['image_url']['url'].split(',')[1]))) as sheet:
+            for cell, source in zip(receipt['sheet']['cells'], (rows[-1]['content'][1], rows[-1]['content'][3])):
+                with Image.open(io.BytesIO(base64.b64decode(source['image_url']['url'].split(',')[1]))) as original:
+                    assert sheet.crop((cell['x'], cell['y'], cell['x'] + cell['width'], cell['y'] + cell['height'])).tobytes() == original.tobytes()
+    else:
+        assert parts == [rows[-1]['content'][1], rows[-1]['content'][3]]
+        assert receipt['transport'] == 'native_two_images'
+    assert [r['image_sha256'] for r in metrics['agent_vision_observer_receipts']] == [r['image_sha256'] for r in receipt['images']]
+    assert all(isinstance(r['content'], str) for r in converted)
+    assert 'IMAGE COMPARISON' in converted[-1]['content']
+    assert not perception._observations  # Joint facts never masquerade as standalone observations.
+
+
+def test_cache_keys_both_ordered_images_and_presentation_roles():
+    observer = Client('vision', pair(), True)
+    perception = ImageObserver(observer, observer_id='vision')
+    first, _ = observe(perception, messages())
+    first[-1]['content'] = 'tampered output'
+    again, metrics = observe(perception, messages())
+    assert len(observer.calls) == 1 and metrics['agent_vision_observer_cache_hits'] == 1
+    assert 'tampered' not in str(again)
+    observe(perception, messages(image('red'), image()))
+    observe(perception, messages(role='previous_session_final'))
+    observe(perception, messages(second=image('green')))
+    assert len(observer.calls) == 4
+    observer.value = evidence()
+    observe(perception, [{'role': 'user', 'content': [{'type': 'text', 'text': 'Image'}, image()]}])
+    assert len(observer.calls) == 5 and observer.calls[-1][2] == OBSERVER_SCHEMA
+
+
+def test_contact_sheet_keeps_inner_reference_and_current_cell_semantics():
+    rows = messages()
+    rows[-1]['content'][0]['text'] = json.dumps({'goal': 'SECRET', 'displayed_evidence': {
+        'before_cell': 1, 'history_cells': [2, 3], 'current_cell': 4}}) + '\n' + (
+        'Contact sheet: reference at displayed_evidence.before_cell when present; historical images at history_cells; '
+        'last cell is current. Cell numbers are display positions, not observation IDs.')
+    observer = Client('vision', pair(), True)
+    _, metrics = observe(ImageObserver(observer, observer_id='vision'), rows)
+    role = metrics['agent_vision_observer_receipts'][0]['input_role']
+    assert role == {'role': 'reference_history_current_contact_sheet', 'reference_cell': 1, 'current_cell': 4}
+    assert 'SECRET' not in str(observer.calls)
+    assert 'whole sheet as one moment' in observer.calls[0][1][0]['content']
+
+
+def test_identical_inputs_are_explicit_and_still_have_two_separate_identities():
+    value = pair()
+    value['comparison']['correspondences'][0]['change'] = 'unchanged'
+    _, metrics = observe(ImageObserver(Client('vision', value, True), observer_id='vision'), messages(image(), image()))
+    assert metrics['agent_vision_observer_comparisons'][0]['same_pixels'] is True
+    assert [r['joint_image_index'] for r in metrics['agent_vision_observer_receipts']] == [1, 2]
+
+
+@pytest.mark.parametrize('problem', ['missing_image', 'bad_reference', 'duplicate_label', 'duplicate_json', 'incomplete'])
+def test_invalid_joint_evidence_never_reaches_reasoner_or_cache(problem):
+    value = pair()
+    if problem == 'missing_image':
+        del value['image_2']
+    elif problem == 'bad_reference':
+        value['comparison']['correspondences'][0]['image_2_label'] = 'invented'
+    elif problem == 'duplicate_label':
+        value['image_1']['elements'] *= 2
+    class Invalid(Client):
+        def stream_structured_chat(self, *args, **kwargs):
+            if problem == 'duplicate_json':
+                yield '{"image_1":{},"image_1":{}}'
+            elif problem == 'incomplete':
+                yield '{"image_1":'
+            else:
+                yield from super().stream_structured_chat(*args, **kwargs)
+    reasoner = Client('text', {})
+    composed = ObserverReasonerClient(reasoner, Invalid('vision', value, True), model_id='text', observer_id='vision')
+    with pytest.raises(LocalServiceError) as error:
+        list(composed.stream_structured_chat('text', messages(), threading.Event(), response_schema={}))
+    assert error.value.failure_kind == 'observer_response_format'
+    assert not reasoner.calls and not composed.perception._comparisons
+
+
+def test_cancellation_discards_complete_or_partial_pair_without_forwarding():
+    cancel = threading.Event()
+    class Cancelled(Client):
+        def stream_structured_chat(self, *args, **kwargs):
+            yield json.dumps(self.value)
+            cancel.set()
+    observer = Cancelled('vision', pair(), True)
+    perception = ImageObserver(observer, observer_id='vision')
+    result, metrics = observe(perception, messages(), cancel)
+    assert result is None and not perception._comparisons
+    assert metrics['agent_vision_observer_receipts'] == []
+    assert metrics['agent_finish_reason'] == 'cancelled'
+
+
+def test_large_pair_preserves_two_native_images_without_resize():
+    rows = messages(image(size=(768, 768)), image('red', (768, 768)))
+    observer = Client('vision', pair(), True)
+    _, metrics = observe(ImageObserver(observer, observer_id='vision'), rows)
+    parts = [p for p in observer.calls[0][1][-1]['content'] if p['type'] == 'image_url']
+    assert parts == [rows[-1]['content'][1], rows[-1]['content'][3]]
+    assert metrics['agent_vision_observer_comparisons'][0]['transport'] == 'native_two_images'
+
+
+def test_webp_pair_uses_lossless_native_pixels_and_preserves_source_identity():
+    out = io.BytesIO()
+    Image.new('RGB', (768, 768), 'blue').save(out, format='WEBP', lossless=True)
+    source = {'type': 'image_url', 'image_url': {'url': 'data:image/webp;base64,' + base64.b64encode(out.getvalue()).decode()}}
+    observer = Client('vision', pair(), True)
+    _, metrics = observe(ImageObserver(observer, observer_id='vision'), messages(source, image('red', (768, 768))))
+    first = observer.calls[0][1][-1]['content'][1]
+    assert first['image_url']['url'].startswith('data:image/png;base64,')
+    with Image.open(io.BytesIO(base64.b64decode(first['image_url']['url'].split(',')[1]))) as decoded:
+        assert decoded.size == (768, 768) and decoded.getpixel((0, 0)) == (0, 0, 255, 255)
+    import hashlib
+    assert metrics['agent_vision_observer_receipts'][0]['image_sha256'] == hashlib.sha256(out.getvalue()).hexdigest()
+
+
+def test_large_pair_single_image_reader_falls_back_without_losing_either_image():
+    observer = Client('vision', evidence(), True)
+    observer.max_images = 1
+    result, metrics = observe(ImageObserver(observer, observer_id='vision'), messages(image(size=(768, 768)), image('red', (768, 768))))
+    assert len(observer.calls) == 2 and len(metrics['agent_vision_observer_receipts']) == 2
+    assert metrics['agent_vision_observer_comparisons'][0]['status'] == 'joint_comparison_unavailable'
+    assert 'JOINT COMPARISON UNAVAILABLE' in result[-1]['content']
+
+
+def test_schema_injection_capability_comes_from_reasoner_not_observer():
+    reasoner, observer = Client('text', {}), Client('vision', pair(), True)
+    observer.response_schema_in_prompt = True
+    wrapped = ObserverReasonerClient(reasoner, observer, model_id='text', observer_id='vision')
+    assert wrapped.response_schema_in_prompt is False
+    reasoner.response_schema_in_prompt = True
+    assert wrapped.response_schema_in_prompt is True

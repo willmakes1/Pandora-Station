@@ -11,8 +11,9 @@ from PyQt6.QtCore import QObject
 from PyQt6.QtWidgets import QApplication
 
 from pandora.contract_validation import ArgumentValidationError, validate_contract
+from pandora.conversation import LocalGenerationError, LocalServiceError
 from pandora.conversation_tools import ConversationToolError
-from pandora.goal_review import preexecution_argument_rejection, review_context
+from pandora.goal_review import context_preflight_diagnostic, preexecution_argument_rejection, review_context
 from pandora.idle_runtime import IdleCoordinator, _argument_preflight_diagnostic, _plan_rejection_feedback
 from pandora.reflection import ReflectionError
 
@@ -145,6 +146,62 @@ def test_planning_failure_persists_proof_of_no_execution(recorder):
     assert recorder.row['result']['planner_rejection']['output_excerpt'] == ''
     assert not recorder.runtime_failures
     assert recorder.events[-1]['idle_id'] == 'failed'
+
+
+def test_context_preflight_preserves_assessed_goal_and_previous_event_across_rejections(recorder):
+    agenda, context, saved = assessed_goal()
+    problem = {'id': 'prior-tool', 'status': 'failed', 'plan': {'action': 'mini_task'}}
+    needed = review_context(agenda, context, [problem, saved], [])
+    saved['context']['goal_assessment'].update(previous_goal=agenda['text'], context_key=needed['context_key'],
+        basis_key=needed['basis_key'], event_marker=needed['event_marker'])
+    # The keep was recorded before final planning failed in this same activity.
+    recorder.row['context'] = saved['context']
+    error = LocalServiceError('The complete request does not fit.', failure_kind='context')
+    recorder._fail(recorder.activity, recorder.cancel, error, planning_output='')
+    detail = recorder.row['result']['planner_rejection']['context_validation']
+    assert detail['action_executed'] is False and detail['plan_accepted'] is False
+    assert _plan_rejection_feedback(recorder.row)['reason'] == str(error)
+    changed = review_context(dict(agenda, text='Check a different deliverable.'), context, [recorder.row], [])
+    assert 'saved_goal_changed' in changed['review_triggers']
+    latest = recorder.row
+    for index in range(16):
+        state = review_context(agenda, context, [latest], [])
+        assert not state['due'] and state['continue_current_goal']
+        assert state['event_marker'] == needed['event_marker']
+        assert state['assessment_anchor']['assessment_activity_id'] == recorder.row['id']
+        assert state['recent_experience'][0]['status'] == 'failed'
+        latest = dict(recorder.row, id=f'retry-{index}', context={'goal_reconsideration': state})
+    assert review_context(agenda, context, [dict(latest, context={})], [])['due']
+    assert review_context(agenda, dict(context, accepted_project_handoff={'activity_id': 'new'}), [latest], [])['due']
+    for change in ({'plan': {'action': 'mini_task'}}, {'status': 'cancelled'}, {'status': 'interrupted'},
+                   {'status': 'completed', 'result': {'status': 'blocked'}}):
+        assert review_context(agenda, context, [dict(latest, **change)], [])['due']
+    partial = deepcopy(latest)
+    partial['result']['planner_rejection']['output_excerpt'] = 'partial'
+    assert review_context(agenda, context, [partial], [])['due']
+    for field, value in (('source', 'model'), ('phase', 'execution'), ('category', 'unknown'),
+                         ('plan_accepted', True), ('action_executed', None)):
+        invalid = deepcopy(latest)
+        invalid['result']['planner_rejection']['context_validation'][field] = value
+        assert review_context(agenda, context, [invalid], [])['due']
+
+
+def test_context_rejection_requires_typed_preflight_and_durable_unaccepted_plan(recorder):
+    from pandora.agent_runtime import NativeContextBudgetError
+    cause = LocalServiceError('Context full.', failure_kind='context')
+    wrapped = LocalGenerationError('Wrapped service error.', finish_reason='service_error')
+    wrapped.__cause__ = cause
+    assert context_preflight_diagnostic(wrapped) == context_preflight_diagnostic(cause)
+    assert context_preflight_diagnostic(NativeContextBudgetError('Full.'))
+    assert context_preflight_diagnostic(LocalGenerationError('Full.', finish_reason='context_capacity'))
+    fake = PermissionError('Context full.')
+    fake.failure_kind, fake.__cause__ = 'context', cause
+    for error in (fake, LocalServiceError('Context full.'), LocalServiceError('Rejected.', failure_kind='configuration'),
+                  LocalGenerationError('Full.', finish_reason='context_capacity', partial_text='partial')):
+        assert context_preflight_diagnostic(error) is None
+    recorder.row['plan'] = {'action': 'mini_task'}
+    recorder._fail(recorder.activity, recorder.cancel, cause, planning_output='')
+    assert 'context_validation' not in recorder.row['result']['planner_rejection']
 
 
 def test_idle_rejection_scopes_correction_to_same_task_and_exact_tool(recorder):

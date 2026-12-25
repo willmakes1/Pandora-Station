@@ -19,7 +19,7 @@ def harness_request_schema():
                        owner_verified={'type': 'boolean'},
                        managed_by={'enum': ['user', 'agent', 'shared'],
                                    'description': 'Only the user can change management of an existing item.'})
-    from .project_brief import brief_schema, checks_schema
+    from .project_brief import brief_schema, checks_schema, brief_change_schema, check_change_schema
     task_fields.update(brief=brief_schema(), checks=checks_schema())
     variants = []
     def mode(name, required=(), **properties):
@@ -43,6 +43,9 @@ def harness_request_schema():
          expected_revision={'type': 'integer', 'minimum': 1})
     mode('save_task', ('fields', 'expected_revision'), expected_revision=revision,
          fields={'type': 'object', 'properties': task_fields, 'additionalProperties': False})
+    existing = {'id': ident, 'expected_revision': {'type': 'integer', 'minimum': 1}}
+    mode('patch_task', ('id', 'expected_revision', 'changes'), **existing, changes=brief_change_schema())
+    mode('update_check', ('id', 'expected_revision', 'check'), **existing, check=check_change_schema())
     from .harness_phases import workflow_phase_schema
     from .harness_bindings import binding_schema
     from .workflow_portability import resource_schema
@@ -79,6 +82,8 @@ def validate_request(request):
         'fork_workflow': ({'mode', 'id', 'revision'}, {'title'}),
         'restore_revision': ({'mode', 'kind', 'id', 'revision', 'expected_revision'}, set()),
         'save_task': ({'mode', 'fields', 'expected_revision'}, set()),
+        'patch_task': ({'mode', 'id', 'expected_revision', 'changes'}, set()),
+        'update_check': ({'mode', 'id', 'expected_revision', 'check'}, set()),
         'save_workflow': ({'mode', 'fields', 'expected_revision'}, set()),
         'focus_task': ({'mode', 'id', 'expected_revision'}, set()),
         'handoff': ({'mode', 'task_id', 'expected_revision', 'fields'}, {'from_run_id', 'from_run_revision'}),
@@ -319,6 +324,14 @@ def execute_harness(memory, request, *, dispatch=None, cancel=None, invocation_i
             from .output_plan import describe
             saved = dict(saved, output_plan=describe(saved))
         return saved
+    if mode in ('patch_task', 'update_check'):
+        saved = memory.patch_work_item(request['id'], expected_revision=request['expected_revision'],
+                                       changes=request.get('changes'), check_change=request.get('check'), source=source)
+        # A checkpoint records an edit. It cannot establish work or satisfy a check.
+        return {'mode': mode, 'id': saved['id'], 'revision': saved['revision'], 'status': saved['status'],
+                'changed': saved['revision'] != request['expected_revision'],
+                **({'check_id': request['check']['id']} if mode == 'update_check'
+                   else {'fields': sorted(request['changes'])}), 'correctness_verified': False}
     if mode == 'save_workflow':
         return memory.save_harness_workflow(request['fields'], expected_revision=request['expected_revision'], source=source)
     if mode == 'history':

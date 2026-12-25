@@ -621,6 +621,13 @@ class KanbanPanel(QWidget):
                 widget.clearSelection()
         if (previous.get('record_type'), previous.get('id')) != (row.get('record_type'), row.get('id')):
             self.inspector.setCurrentIndex(0)
+        self._render_summary(row)
+        self._update_actions()
+        self._raw = ''; self._raw_page = 0; self._page_raw(0); self.raw.setPlainText('Loading saved record…')
+        self._view_request += 1
+        self.requested.emit('record', row | {'_view_request': self._view_request})
+
+    def _render_summary(self, row):
         kind = row.get('record_type', 'record')
         self.selection_label.setText({'task': 'Task details', 'workflow': 'Executable workflow', 'skill': 'Learned skill',
             'run': 'Workflow run', 'activity': 'Activity receipt', 'trial': 'Visual trial', 'agenda': 'Saved agenda'}.get(kind, 'Details'))
@@ -684,6 +691,9 @@ class KanbanPanel(QWidget):
         if row.get('verification_source'):
             lines.append('<p><b>Verification</b><br>' + escape(str(row['verification_source']).replace('_', ' ')) + '</p>')
         if kind in {'activity', 'run'}:
+            if row.get('observed'):
+                label = 'Recent workflow steps' if kind == 'run' else 'Observed result'
+                lines.append(f'<p><b>{label}</b><br>' + escape(row['observed']).replace('\n', '<br>') + '</p>')
             lines.append('<p>Execution receipts describe what ran. Completion of a run does not by itself verify the whole project.</p>')
         if kind == 'run' and row.get('status') in {'failed', 'uncertain'}:
             lines.append('<p>Inspect this run before creating a revised workflow run.</p>')
@@ -692,10 +702,6 @@ class KanbanPanel(QWidget):
         if row.get('updated_at'):
             lines.append('<p style="color:#91a4be">Updated ' + escape(str(row['updated_at'])) + '</p>')
         self.summary.setHtml(''.join(lines))
-        self._update_actions()
-        self._raw = ''; self._raw_page = 0; self._page_raw(0); self.raw.setPlainText('Loading saved record…')
-        self._view_request += 1
-        self.requested.emit('record', row | {'_view_request': self._view_request})
 
     def set_record(self, request, raw):
         if request == self._view_request and self.selected:
@@ -710,6 +716,7 @@ class KanbanPanel(QWidget):
         self.raw_previous.setEnabled(self._raw_page > 0); self.raw_next.setEnabled(self._raw_page < last)
 
     def set_snapshot(self, snapshot):
+        previous_activities = self.snapshot.get('activities', [])
         self.snapshot = snapshot
         self.agent_name = str(snapshot.get('agent_name') or self.agent_name or 'Agent')
         self.origin_filter.setItemText(self.origin_filter.findData('agent'), self.agent_name)
@@ -761,6 +768,12 @@ class KanbanPanel(QWidget):
             widget.blockSignals(False)
         if selected_item and self.selected != old_selection:
             self._select(selected_item)
+        elif selected_item and selected[0] == 'task' and previous_activities != snapshot.get('activities', []):
+            # Receipts can arrive without a task edit. Keep Record open at its
+            # current page and update only the already loaded task summary.
+            position = self.summary.verticalScrollBar().value()
+            self._render_summary(self.selected)
+            self.summary.verticalScrollBar().setValue(position)
         elif old_selection and not selected_item:
             self._clear_selection()
         offset = snapshot.get('task_offset', 0); count = len(snapshot.get('tasks', []))

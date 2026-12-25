@@ -74,14 +74,21 @@ def compact_routine_messages(messages):
             original = json.loads(message['content'])
         except (ValueError, TypeError, KeyError):
             continue
+        # The argument packet can pass through here before final planner
+        # projection. Refresh it before creating references to old receipts.
+        refreshed = False
+        if isinstance(original, dict) and original.get('self_chosen_step') and original.get('context'):
+            from .planning_snapshot import project_current_work
+            refreshed = project_current_work(original)
         compact = compact_text_reuse(original)
-        if compact is original:
+        if compact is original and not refreshed:
             continue
         encoded = json.dumps(compact, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-        if len(encoded) + len(PROMPT_REUSE_RULE) >= len(message['content']):
+        if not refreshed and len(encoded) + len(PROMPT_REUSE_RULE) >= len(message['content']):
             continue
         result[index] = dict(message, content=encoded)
-        if result and result[0].get('role') == 'system' and PROMPT_REUSE_RULE not in result[0]['content']:
+        if (compact is not original and result and result[0].get('role') == 'system'
+                and PROMPT_REUSE_RULE not in result[0]['content']):
             result[0] = dict(result[0], content=result[0]['content'] + ' ' + PROMPT_REUSE_RULE)
     return result
 

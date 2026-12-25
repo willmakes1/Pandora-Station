@@ -97,26 +97,22 @@ def _plan_rejection_feedback(row):
         'output_excerpt': str(saved.get('output_excerpt', ''))[:1500],
         'truncated': bool(saved.get('truncated', False))}
     if isinstance(saved.get('response_validation'), dict):
-        feedback['response_validation'] = saved['response_validation']
-        detail = saved['response_validation']
-        if detail.get('category') == 'invalid_json':
-            feedback['recovery'] = (
-                'Multiple outputs or trailing data rejected. Return only the single object for this step. '
-                'Stop at its closing brace.' if detail.get('syntax_issue') == 'extra_data' else
-                'Return one JSON object starting with { and ending with }. Omit prose and tool markup.')
-            if detail.get('protocol_mismatch') == 'empty_public_output':
-                feedback['recovery'] = ('No public answer arrived. Nothing ran. Choose a smaller checkable step '
-                                        'or another method and return the complete requested object.')
+        from .generation_diagnostics import argument_feedback
+        detail = argument_feedback(saved['response_validation'])
+        feedback['response_validation'] = detail
+        correction = detail.pop('correction', None)
+        if correction:
+            feedback['recovery'] = correction
     target = saved.get('rejected_selection')
     if (isinstance(target, dict) and row.get('status') == 'failed' and not row.get('plan')
             and saved.get('provenance') == 'assistant_generated_untrusted_diagnostic'
             and ('planner_rejection' in result or saved.get('executed') is False)):
         feedback['rejected_selection'] = target
         feedback['task_id'] = row.get('harness_work_item_id') or row.get('harness_agenda_id', '')
-        feedback['recovery'] = (
-            'The same call failed validation again. Nothing ran. Change method or split the work '
-            'into smaller steps before retrying.' if target.get('retried') else
-            'Nothing ran. Correct the format for one small complete step or choose another method.')
+        prefix = ('The same tool choice failed validation again. Nothing ran. Change method or split the work '
+                  'into smaller steps before retrying.' if target.get('retried') else 'Nothing ran.')
+        feedback['recovery'] = prefix + ' ' + feedback.get('recovery',
+            'Correct the format for one small complete step or choose another method.')
     from .goal_review import preexecution_argument_rejection
     if preexecution_argument_rejection(row):
         feedback['argument_validation'] = dict(saved['argument_validation'])
@@ -764,6 +760,13 @@ class IdleCoordinator(QObject):
                                                    inspection_result=context.get('inspection_result'))
                 if research:
                     context['active_research'] = research
+                    if project_brief and agenda['id'] == original_agenda.get('id'):
+                        from .decision_context import output_review
+                        gap = output_review(project_brief, inspection_history, research=research,
+                                            agenda_id=agenda['id'], eligibility=work_eligibility)
+                        if gap:
+                            project_brief = dict(project_brief, output_review=gap)
+                            context['project_brief'] = project_brief
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 context['active_research'] = {'error': str(exc)[:240],
                     'guidance': 'Inspect existing research; do not create a replacement to conceal a local read error.'}
@@ -1666,6 +1669,20 @@ class IdleCoordinator(QObject):
                                 client, cycle_messages, self.controller.memory, followthrough)
                         planning_catalog = dict(catalog, required_draft_parent=followthrough['draft_id'], skill_outputs=[])
                     if targeted_plan is None:
+                        edit = None
+                        if (phase == 'agenda_arguments' and cycle_actions == ['mini_task']
+                                and getattr(cycle_actions, 'payload_mode', None) is not None):
+                            from .task_edits import selected_edit
+                            edit = selected_edit(client, cycle_actions.operation, cycle_actions.payload_mode,
+                                                 context.get('project_brief'),
+                                                 bound_id=activity.get('harness_work_item_id') or '')
+                            if edit and cycle_messages[0].get('role') == 'system':
+                                # Replace the host's plan envelope only. Keep the original task,
+                                # steering, permissions and tool evidence in the user message.
+                                cycle_messages = [dict(cycle_messages[0], content=edit.instruction()),
+                                                  *cycle_messages[1:]]
+                            else:
+                                edit = None
                         model_messages = compact_messages(cycle_messages)
                         observe(phase, model_messages)
                         if phase == 'agenda_arguments' and len(cycle_actions) == 1:
@@ -1681,7 +1698,16 @@ class IdleCoordinator(QObject):
                             from .routing_effort import same_rejected_selection
                             if same_rejected_selection(context, client.generation_progress_context):
                                 client.generation_progress_context['argument_recovery'] = True
-                        output_stream = grounded(settings['agent_model'], model_messages, cancel, catalog=planning_catalog, actions=cycle_actions)
+                        def before_next_batch(submitted):
+                            # Each generation remains interruptible by pending
+                            # steering and keeps the original selector binding.
+                            binding = client.generation_progress_context
+                            observe(phase, submitted)
+                            client.generation_progress_context = binding
+                        output_stream = (edit.stream(client, settings['agent_model'], model_messages, cancel,
+                                                     idle=True, before_next=before_next_batch)
+                                         if edit else grounded(settings['agent_model'], model_messages, cancel,
+                                                               catalog=planning_catalog, actions=cycle_actions))
                     else:
                         output_stream = (json.dumps(targeted_plan, ensure_ascii=False),)
                 else:
@@ -1811,9 +1837,11 @@ class IdleCoordinator(QObject):
                         detail = getattr(exc, 'response_validation_summary', None)
                         if isinstance(detail, dict):
                             result['planner_rejection']['response_validation'] = detail
+                        from .goal_review import context_preflight_diagnostic
                         argument_error = _argument_preflight_diagnostic(exc)
+                        context_error = context_preflight_diagnostic(exc)
                         rejected = getattr(exc, 'rejected_selection', None)
-                        if argument_error is not None or rejected:
+                        if argument_error is not None or context_error is not None or rejected:
                             # Verify durable state, not a stale worker snapshot:
                             # an accepted/executing call must keep normal failure
                             # review even if a validator later raises this type.
@@ -1823,8 +1851,18 @@ class IdleCoordinator(QObject):
                                 if argument_error is not None:
                                     result['planner_rejection']['argument_validation'] = dict(
                                         argument_error, plan_accepted=False, action_executed=False)
+                                if context_error is not None:
+                                    result['planner_rejection']['context_validation'] = dict(
+                                        context_error, plan_accepted=False, action_executed=False)
                                 if rejected:
-                                    result['planner_rejection']['rejected_selection'] = dict(rejected)
+                                    # An included user update or stale brief can keep full effort
+                                    # across several cycles. A second rejection still counts.
+                                    from .routing_effort import matches_rejected_route
+                                    task = current.get('harness_work_item_id') or current.get('harness_agenda_id')
+                                    target = dict(rejected)
+                                    if matches_rejected_route(activity.get('context') or {}, dict(target, task_id=task)):
+                                        target['retried'] = True
+                                    result['planner_rejection']['rejected_selection'] = target
                         if edit_operation is not None:
                             result['selected_edit_operation'] = edit_operation
                         self.controller.memory.transition_activity(activity['id'], now=time.time(),
@@ -1978,6 +2016,19 @@ class IdleCoordinator(QObject):
                 elif action == 'mini_task':
                     from .mini_task import execute_mini_task
                     from .reflection import allowed_actions
+                    candidate = (activity.get('context') or {}).get('routine_read')
+                    pinned = None
+                    if (primitive is None and isinstance(candidate, dict)
+                            and candidate.get('next_read') == {'action': action, 'parameters': params}):
+                        from .idle_read_continuation import PinnedPageRead
+                        pinned = PinnedPageRead(candidate)
+                    # Check a pinned research page against the verified file being
+                    # read. Never reload the entire workspace from a progress poll.
+                    page_options = {}
+                    if pinned and params.get('operation') == 'research':
+                        def validate_page(state):
+                            pinned.bind(self.controller.memory, ['mini_task'], research_state=state)
+                        page_options['validate_page'] = validate_page
                     def authorize_workspace_step():
                         if cancel.is_set() or getattr(self.controller, '_closed', False):
                             raise ReflectionError('Workspace activity interrupted.')
@@ -1987,17 +2038,14 @@ class IdleCoordinator(QObject):
                             if 'mini_task' not in allowed_actions(self.engine.policy):
                                 raise ReflectionError('VM work is disabled by the current capability settings.')
                             self.engine._active(activity['id'], activity['run_token'], time.time())
-                            candidate = (activity.get('context') or {}).get('routine_read')
-                            if (primitive is None and isinstance(candidate, dict)
-                                    and candidate.get('next_read') == {'action': action, 'parameters': params}):
-                                from .idle_read_continuation import PinnedPageRead
-                                PinnedPageRead(candidate).bind(self.controller.memory, ['mini_task'])
+                            if pinned and not page_options:
+                                pinned.bind(self.controller.memory, ['mini_task'])
                     from .skill_workspace import step_activity_id
                     index = (activity.get('result') or {}).get('next_step', 0) if primitive is not None else None
                     result = execute_mini_task(params, activity_id=step_activity_id(activity['id'], index),
                                               parent_activity_id=activity['id'],
                                               cancel=cancel, controller=self.controller,
-                                              authorize=authorize_workspace_step)
+                                              authorize=authorize_workspace_step, **page_options)
                 elif action in {'code_assist','compare_plan'}:
                     result = self.controller.code_assist_service.submit(dict(params,operation='compare') if action=='compare_plan' else params, cancel=cancel)
                 elif action == 'repair_skill':
@@ -2241,11 +2289,12 @@ class IdleCoordinator(QObject):
                 self.next_check = 0.
         self.refresh()
 
-    def close(self):
+    def close(self, *, keep_storage=False):
         self.timer.stop()
         try:
             self.interrupt('Application closed; checkpoint retained.')
         finally:
             self.closed = True; self.pending.clear()
-            self.storage.stop()
+            if not keep_storage:
+                self.storage.stop()
             if QApplication.instance(): QApplication.instance().removeEventFilter(self)

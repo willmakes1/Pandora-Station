@@ -1,8 +1,8 @@
 # Pandora Station guide
 
-Pandora Station runs a local AI agent alongside its files, tools and progress. The starter agent is **HarleyQwen**, shown as **Harley** in the sidebar. Change its name in **Persona Lab** or create another profile.
+Pandora Station integrates local inference, persistent memory, sandbox tools and editable workflows. **HarleyQwen** is the default agent; rename it in **Persona Lab** or create a separate profile.
 
-[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.1.0](Release-v2.1.0.md)
+[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.2.0](Release-v2.2.0.md)
 
 ![Main workspace with Prompt on the left and the full-height model stream on the right](../../assets/docs/station.png)
 
@@ -12,6 +12,7 @@ Pandora Station runs a local AI agent alongside its files, tools and progress. T
 | --- | --- |
 | Give the agent a task and find its files | [First task](Getting-Started.md) · [Everyday controls](Using-Pandora.md) |
 | Choose a Qwen4 download or tune memory use | [Model and runtime settings](Qwen4-Tuning.md) |
+| Configure Dory loops, thinking or LoopDraft | [Dory 2.0 CUDA engine](Dory2-Engine.md) |
 | Set reasoning effort and read limits | [Effort modes](Qwen4-Tuning.md#choose-reasoning-effort) · [Limits and context](Limits-and-Context.md) |
 | Watch an agent code, then play a build | [Mothlight and live previews](Code-Workspace.md) · [Visual tour](Feature-Showcase.md) |
 | Import an offline example | [Orbit Garden](Orbit-Garden.md) |
@@ -33,8 +34,12 @@ The **harness** is the part of Pandora Station that connects the model to tools,
 
 ![Agent loop from a request and saved context to the model, checked tool calls, observed results and a decision to revise, pause or finish](../../assets/docs/harness.svg)
 
-For a game, the model might propose a file edit. Pandora checks the request against the tool's rules and the saved revision. A successful save means the file changed. A run checks whether it opens. Playing the build can reveal a problem the console missed. Each result gives the agent something specific to work on next.
+The model proposes an action. Pandora validates its arguments, permissions and relevant revisions, executes the tool and returns the result. Saved files, observations and compact working memory support the next decision. Execution success and task completion are tracked separately.
 
 Open **Kanban** to see the current task. The **Core map** shows how the built-in stages connect. For repeatable work, use the workflow editor to connect supported operations.
 
-[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.1.0.md#release-history)
+[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.2.0.md#release-history)
+
+## Dory 2.0 on CUDA
+
+v2.2.0 adds a **Windows x64 / NVIDIA CUDA** engine with configurable loop depth, independent thinking controls and **LoopDraft (Experimental)**. The Windows installer includes the runtime; model weights are a separate download. macOS/Linux support for this custom engine is TBD. [Settings and measured performance](Dory2-Engine.md).

@@ -10,12 +10,16 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from .cache import DORY2_MODEL_ID
 from .config import LLAMA_QWEN4_DEFAULTS
 from .limits_policy import WORKING_MEMORY_DEFAULTS
 
 FORMAT = 'pandora-harness'
 VERSION = 1
 MAX_PACKAGE_BYTES = 32 * 1024**2
+_QWEN_RUNTIME_SETTINGS = frozenset({'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_qwen4_mtp_depth',
+    'agent_strata_prompt_cache', 'agent_strata_helper_cache_mib', 'agent_strata_vision_min_tokens',
+    'agent_strata_vision_max_tokens', 'agent_strata_prefill', *LLAMA_QWEN4_DEFAULTS})
 PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_enabled',
     *WORKING_MEMORY_DEFAULTS,
     'agent_reusable_lessons_enabled', 'agent_improvement_mode',
@@ -23,14 +27,14 @@ PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_ena
     'reflection_allow_images', 'reflection_allow_knowledge', 'reflection_allow_research', 'enable_thinking',
     'agent_context', 'agent_reasoning_budget', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget',
     'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature',
-    'agent_top_p', 'agent_top_k', 'agent_min_p', 'agent_qwen4_engine', 'agent_strata_prompt_cache', 'agent_strata_helper_cache_mib',
-    'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens',
-    'agent_strata_prefill', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS,
-    'agent_qwen4_mtp', 'agent_reasoning_effort', 'visual_trial_workflow', 'character_limits', 'workspace_read_chars'})
+    'agent_top_p', 'agent_top_k', 'agent_min_p', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
+    *_QWEN_RUNTIME_SETTINGS,
+    'agent_reasoning_effort', 'visual_trial_workflow', 'character_limits', 'workspace_read_chars'})
 TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_workflow', 'visual_evidence', 'structured_response', 'schema_correction',
     'blender_scene_contract', 'design_contract', 'document_contract', 'fabrication_contract',
     'action_sequences', 'workspace_sequences', 'planning_reasoning', 'idle_evidence', 'prompt_layout'})
 _HASH = re.compile(r'[a-f0-9]{64}')
+_PRE_PATCH_HARNESS_SHA256 = '994c9b1effe02c9f2c4dc55d3fba67a0cfff6792594a375f75fc4074a90a2435'
 _BLOCKED_KEYS = frozenset({'agenda_id', 'project_id', 'session_id', 'speaker_id', 'activity_id',
     'activity_ids', 'evidence_ids', 'reference_id', 'reference_ids', 'image_id', 'image_ids',
     'input_ref', 'from_test', 'from_tests', 'proposal_id', 'api_key', 'password', 'token',
@@ -60,6 +64,19 @@ def _json(value):
 
 def _hash(value):
     return hashlib.sha256(_json(value).encode('utf8')).hexdigest()
+
+
+def legacy_harness_modes(contract, fingerprint):
+    """Recognize the exact earlier contract only while its full schema is unchanged."""
+    if fingerprint != _PRE_PATCH_HARNESS_SHA256:
+        return frozenset()
+    previous = deepcopy(contract)
+    content = previous['properties']['payload']['contentSchema']
+    content['oneOf'] = [variant for variant in content['oneOf']
+                        if variant['properties']['mode']['const'] not in ('patch_task', 'update_check')]
+    if _hash(previous) != fingerprint:
+        return frozenset()
+    return frozenset(variant['properties']['mode']['const'] for variant in content['oneOf'])
 
 
 def _scan(value, path=''):
@@ -174,7 +191,17 @@ def inventory(memory, settings, *, scan_content=True):
             if not row.get('override_active'):
                 rows[-1].update(eligible=False, default_selected=False,
                     issues=rows[-1]['issues'] + [{'code': 'template_source_changed', 'path': '/source_hash'}])
-    for key in sorted(PORTABLE_SETTINGS & settings.keys()):
+    # Only export the active controls. Never copy private model maps, inactive
+    # sampling profiles or another runtime's launch preferences with Dory.
+    dory = settings.get('agent_provider') == 'llama_cached' and settings.get('agent_model') == DORY2_MODEL_ID
+    dormant = _QWEN_RUNTIME_SETTINGS if dory else {'dory_loops'}
+    engines = settings.get('agent_model_engines', {})
+    active_engine = engines.get(DORY2_MODEL_ID) if dory and isinstance(engines, dict) else None
+    if active_engine in ('strata', 'strata_dory'):
+        dormant = dormant - {'agent_strata_prompt_cache'}
+    if active_engine != 'strata_dory':
+        dormant = dormant | {'agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window'}
+    for key in sorted((PORTABLE_SETTINGS & settings.keys()) - dormant):
         add('setting', key, settings[key], 0)
     rows.sort(key=lambda row: row['id'])
     return {'snapshot': _hash({'definitions': [{key: row[key] for key in ('id', 'source_revision', 'content_sha256')} for row in rows],
@@ -372,6 +399,7 @@ def _preview_package(memory, settings, package, digest, *, scan_content=True):
         raise ValueError('Invalid explicit minimum context requirement.')
     from .workspace_registry import operation_schema
     from .capability_registry import parameter_schema
+    legacy_modes = frozenset()
     for section, schema in [('workspace_operations', operation_schema), ('primitive_actions', parameter_schema)]:
         expected = required.get(section, {})
         if not isinstance(expected, dict):
@@ -380,14 +408,26 @@ def _preview_package(memory, settings, package, digest, *, scan_content=True):
             if not isinstance(fingerprint, str) or not _HASH.fullmatch(fingerprint):
                 raise ValueError('Tool requirements need SHA-256 contract fingerprints.')
             try:
-                actual = _hash(schema(name))
-                if actual != fingerprint:
+                contract = schema(name)
+                if _hash(contract) != fingerprint:
+                    if section == 'workspace_operations' and name == 'harness':
+                        legacy_modes = legacy_harness_modes(contract, fingerprint)
+                        if legacy_modes:
+                            continue
                     incompatible.append({'id': section + ':' + name, 'reason': 'Host tool contract changed; review against this app version.'})
             except (KeyError, ValueError):
                 incompatible.append({'id': section + ':' + name, 'reason': 'Required tool implementation is unavailable; nothing will be installed.'})
     for entry in package['items']:
         try:
             _validate_entry(entry, settings, templates, scan_content=scan_content)
+            if legacy_modes and entry['kind'] == 'skill':
+                # Fixed calls must also fit the declared contract. Dynamic JS
+                # still requires the ordinary runtime action and permission checks.
+                for step in entry['value'].get('steps', []):
+                    params = step['parameters']
+                    if (step['action'] == 'mini_task' and params['operation'] == 'harness'
+                            and json.loads(params['payload'])['mode'] not in legacy_modes):
+                        raise ValueError('This skill needs a newer harness contract than the package declares.')
             if entry['id'] in seen:
                 raise ValueError('Duplicate portable item identifier.')
             seen.add(entry['id'])
@@ -411,6 +451,8 @@ def _preview_package(memory, settings, package, digest, *, scan_content=True):
         items.append(result)
     try:
         actual_requirements = _requirements([r for r in package['items'] if isinstance(r, dict)])
+        if legacy_modes and 'harness' in actual_requirements['workspace_operations']:
+            actual_requirements['workspace_operations']['harness'] = _PRE_PATCH_HARNESS_SHA256
         if (any(actual_requirements.get(key) != required.get(key) for key in actual_requirements)
                 or actual_requirements.get('workflow_features', {}) != features):
             incompatible.append({'id': 'manifest', 'reason': 'Declared requirements do not match the included definitions.'})

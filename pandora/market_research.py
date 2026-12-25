@@ -404,7 +404,8 @@ def _cache_scope(params):
             if params['mode'] == 'markets' else None}
 
 
-def execute_market_research(request, config=None, memory=None, *, cancel=None, check=None, data_root=None, budget=None):
+def execute_market_research(request, config=None, memory=None, *, cancel=None, check=None, data_root=None, budget=None,
+                            poll=None):
     """Read one exact page, reusing validated source data only within its TTL.
 
     config/memory match host operation signatures but do not grant web access.
@@ -413,7 +414,7 @@ def execute_market_research(request, config=None, memory=None, *, cancel=None, c
     if isinstance(request, dict) and request.get('mode') == 'capture':
         from .market_capture import execute_market_capture
         return execute_market_capture(request, config=config, memory=memory, cancel=cancel,
-                                      check=check, data_root=data_root, budget=budget)
+                                      check=check, data_root=data_root, budget=budget, poll=poll)
     result = {'ok': False, 'operation': 'market_research', 'schema_version': SCHEMA_VERSION,
               'provider': 'polymarket_us', 'api_version': 'v1', 'execution_scope': 'public_web_read',
               'source_trust': 'untrusted_public_web', 'correctness_verified': False,

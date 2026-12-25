@@ -6,6 +6,7 @@ Verification checks saved inputs and arithmetic, never the truth of a forecast.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 import csv
 from datetime import datetime, timezone
@@ -26,7 +27,8 @@ from .research_read_limits import record_page_schema, context_page_schema, read_
 
 METHOD = 'binary_contract_ev_v1'
 QUANTITY_METHOD = 'binary_quantity_ev_v2'
-MAX_FILE_BYTES = 32 * 1024**2
+MAX_FILE_BYTES = 128 * 1024**2
+MAX_ARTIFACT_BYTES = 32 * 1024**2
 MAX_RECORDS = 2000
 BASE_KINDS = ('candidates', 'evidence', 'assessments', 'rankings')
 KINDS = (*BASE_KINDS, 'analyses', 'forecasts', 'resolutions')
@@ -163,7 +165,7 @@ def _append(state, kind, payload, dependencies, now):
 def _load(path):
     path = _clean(path, directory=False)
     if path.stat().st_size > MAX_FILE_BYTES:
-        raise ValueError('Research workspace exceeds its 32 MiB storage bound.')
+        raise ValueError(f'Research workspace exceeds its {MAX_FILE_BYTES // 1024**2} MiB storage bound.')
     state = json.loads(path.read_text('utf8'))
     _fields(state, {'schema_version', 'task', 'revision', 'records', 'sha256', 'updated_at'})
     if state['schema_version'] != 1 or state['task']['id'] != path.stem or state['sha256'] != _hash({k: v for k, v in state.items() if k != 'sha256'}):
@@ -186,9 +188,33 @@ def _load(path):
     return state
 
 
-def _atomic_bytes(path, data):
-    if len(data) > MAX_FILE_BYTES:
-        raise ValueError('Research artifact exceeds its 32 MiB storage bound.')
+@contextmanager
+def _workspace_state(path, mode, validate_page):
+    """Use one integrity-checked snapshot under _LOCK for the whole operation."""
+    if validate_page is None:
+        yield None if mode == 'create' else _load(path)
+        return
+
+    def identity():
+        stat = _clean(path, directory=False).stat()
+        return stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size
+
+    before = identity()
+    state = _load(path)
+    validate_page(state)
+    yield state
+    # Active work, ownership and the saved receipt may change during a long
+    # read. Never deliver a page from a superseded file or agenda.
+    validate_page(state)
+    if identity() != before:
+        from .decision_context import NoEffectError
+        raise NoEffectError('Research changed while reading. Replan from the current revision.',
+                            code='stale_revision', fields=('expected_revision',))
+
+
+def _atomic_bytes(path, data, *, maximum=MAX_ARTIFACT_BYTES):
+    if len(data) > maximum:
+        raise ValueError(f'Research artifact exceeds its {maximum // 1024**2} MiB storage bound.')
     path = _clean(path, directory=False)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = _clean(path.with_suffix('.tmp-' + uuid.uuid4().hex), directory=False)
@@ -206,13 +232,16 @@ def _atomic_bytes(path, data):
 def _save(path, state, *, budget=None, check=None):
     state['sha256'] = _hash({k: v for k, v in state.items() if k != 'sha256'})
     data = _json(state).encode('utf8')
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError(f'Research workspace would exceed {MAX_FILE_BYTES // 1024**2} MiB. '
+                         'No data was replaced. Split further work into a separate workspace.')
     before = path.stat().st_size if path.exists() else 0
     reservation = budget.reserve(len(data)) if budget is not None else None
     written = False
     try:
         if check is not None:
             check()
-        _atomic_bytes(path, data)
+        _atomic_bytes(path, data, maximum=MAX_FILE_BYTES)
         written = True
     finally:
         if reservation is not None:
@@ -403,7 +432,10 @@ def _freshness(state, row, now, *, memory=None, data_root=None, max_age=None, ch
         elif source['payload'].get('source_sha256') != metadata['source_sha256']:
             reasons.append('source_binding_changed:' + source_id)
     if value.get('analysis_type') == 'screen':
-        from .research_screen_validity import screen_time_validity
+        from .research_screen_validity import screen_source_validity, screen_time_validity
+        source_problem = screen_source_validity(state, value)
+        if source_problem:
+            reasons.append(source_problem)
         validity = screen_time_validity(value, now)
         if validity.get('stale'):
             reasons.append(validity.get('reason') or 'time_boundary_crossed')
@@ -635,13 +667,17 @@ def _project(memory, state, path):
 def rebuild_research_projection(memory, *, data_root=None):
     """Rebuild missing derived records from canonical task files after recovery."""
     root = research_root(memory, data_root)
-    with _LOCK:
-        entries = [(path, _load(path)) for path in sorted(root.glob('*.json'))] if root.exists() else []
-    return [{'task_id': state['task']['id'], **_project(memory, state, path)} for path, state in entries]
+    results = []
+    for path in sorted(root.glob('*.json')):
+        with _LOCK:
+            state = _load(path)
+        results.append({'task_id': state['task']['id'], **_project(memory, state, path)})
+        del state
+    return results
 
 
 def capture_research_records(task_id, expected_revision, evidence, candidates, *, memory=None, data_root=None,
-                             budget=None, cancel=None, check=None, now=None):
+                             budget=None, cancel=None, check=None, now=None, poll=None):
     """Atomically capture observed sources and new candidate inventory.
 
     Existing candidate decisions, prices, and assessments are never replaced by
@@ -677,14 +713,15 @@ def capture_research_records(task_id, expected_revision, evidence, candidates, *
         changed_evidence, created, existing, refreshed = 0, 0, 0, 0
         refresh_skipped = {}
         source_cache = {}
+        progress = checked if poll is None else poll
         for record in evidence:
-            checked()
+            progress()
             value = _evidence(record, memory, data_root)
             before = _latest(state, 'evidence', value['id'])
             row = _append(state, 'evidence', value, [], current.isoformat())
             changed_evidence += before is None or before['sha256'] != row['sha256']
         for record in candidates:
-            checked()
+            progress()
             value = _candidate(record)
             previous = _latest(state, 'candidates', value['id'])
             if previous is not None:
@@ -810,9 +847,13 @@ def research_request_schema():
     mode('rank', ('task_id', 'id', 'policy', 'expected_revision'), task_id=ident, id=ident,
          expected_revision=revision, policy=policy, **page)
     from .research_views import projection_schema
+    from .data_exploration import exploration_schema
     mode('read', task_id=ident, kind={'enum': list(KINDS)}, id=ident, revision={'type': 'integer', 'minimum': 1},
          expected_revision={'type': 'integer', 'minimum': 1, 'description': 'Pin the workspace revision when continuing collection pages.'},
-         columns=projection_schema(), budget_chars=dict(record_page_schema(), description='Budget for whole candidate source-view rows; omitted cells are explicit, saved data stays intact.'),
+         view={'enum': ['summary', 'source', 'index', 'explore'],
+               'description': 'summary pages a saved analysis. source projects candidate fields (default). index lists IDs. explore counts distinct values and groups over all saved candidates.'},
+         columns=projection_schema(), **exploration_schema(),
+         budget_chars=dict(record_page_schema(), description='Budget for whole candidate source rows or groups. Omitted cells are explicit.'),
          content_offset={'type': 'integer', 'minimum': 0,
                          'description': 'Character offset in one saved record; requires task_id, kind and an observed record id. Collection reads use offset/limit.'},
           content_limit=record_page_schema(), **page)
@@ -823,6 +864,10 @@ def research_request_schema():
     variants[-1]['dependentRequired'] = {'kind': ['task_id'], 'id': ['kind', 'task_id'], 'revision': ['id', 'kind', 'task_id'],
                                          'content_offset': ['id', 'kind', 'task_id'], 'content_limit': ['id', 'kind', 'task_id'],
                                          'expected_revision': ['task_id'], 'columns': ['task_id', 'kind'], 'budget_chars': ['task_id', 'kind']}
+    variants[-1]['if'] = {'anyOf': [{'required': ['view'], 'properties': {'view': {'const': 'explore'}}},
+                                    {'required': ['group_by']}, {'required': ['filters']}]}
+    variants[-1]['then'] = {'required': ['view', 'kind', 'task_id', 'columns'], 'not': {'required': ['id']},
+                            'properties': {'view': {'const': 'explore'}, 'kind': {'const': 'candidates'}}}
     reference = obj(('kind', 'id'), kind={'enum': list(KINDS)}, id=ident)
     known = obj(('kind', 'id', 'revision'), kind={'enum': list(KINDS)}, id=ident,
                 revision={'type': 'integer', 'minimum': 1})
@@ -838,13 +883,11 @@ def research_request_schema():
     mode('publish', ('task_id', 'id'), task_id=ident, id=dict(ident, description='Exact saved ranking ID.'))
     from .research_analytics import request_variants
     variants.extend(request_variants())
-    for variant in variants:
-        if variant['properties']['mode']['const'] == 'read':
-            variant['properties']['view'] = {'enum': ['summary', 'source', 'index'], 'description': 'summary pages a saved analysis; source projects candidate-linked observations (candidate default); index lists identities only.'}
     return {'oneOf': variants, 'description': 'Task-scoped cited records. All forecasts are supplied estimates; verify checks provenance freshness and arithmetic only.'}
 
 
-def execute_research(request, config=None, memory=None, *, cancel=None, check=None, data_root=None, budget=None, now=None):
+def execute_research(request, config=None, memory=None, *, cancel=None, check=None, data_root=None, budget=None, now=None,
+                     validate_page=None, poll=None):
     """Execute a task operation. Mutations require task expected_revision.
 
     create uses task={id,title,scope?,expected_count?,metadata?}. upsert accepts
@@ -869,16 +912,29 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
         if check is not None:
             check()
     checked()
+    # In-memory loops poll for cancellation and policy changes. Boundaries
+    # (including every commit) always use the full authorization callback.
+    progress = checked if poll is None else poll
     current = _timestamp(now) if isinstance(now, str) else now or datetime.now(timezone.utc)
     if current.tzinfo is None:
         raise ValueError('Research clock must have a timezone.')
     mode = request.get('mode')
+    if validate_page is not None and (mode not in {'read', 'context'} or not request.get('task_id')):
+        raise ValueError('A pinned page must read one saved research workspace.')
     from .research_analytics import BUILDERS
     common = {'mode', 'task_id'}
     allowed = {'create': {'task', 'expected_revision', 'separate_workspace'}, 'upsert': {'kind', 'records', 'expected_revision', 'update_mode'},
                'assess': {'records', 'expected_revision'}, 'rank': {'id', 'policy', 'expected_revision', 'offset', 'limit'},
                'read': {'kind', 'id', 'revision', 'offset', 'limit', 'content_offset', 'content_limit', 'view', 'expected_revision', 'columns', 'budget_chars'}, 'verify': {'id', 'kind'},
                'publish': {'id'}, 'context': {'query', 'focus', 'known', 'offset', 'limit', 'budget_chars', 'expected_revision'}}
+    if mode == 'read' and (request.get('view') == 'explore' or request.keys() & {'group_by', 'filters'}):
+        # Direct local callers must satisfy the same collection-only contract as the tool.
+        from jsonschema import Draft202012Validator
+        schema = next(item for item in research_request_schema()['oneOf'] if item['properties']['mode']['const'] == mode)
+        error = next(Draft202012Validator(schema).iter_errors(request), None)
+        if error is not None:
+            raise ValueError('Research exploration: ' + error.message)
+        allowed[mode] = set(schema['properties'])
     if mode in BUILDERS:
         from .research_analytics import request_variants
         from jsonschema import Draft202012Validator
@@ -894,11 +950,11 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
     if mode == 'read' and 'task_id' not in request:
         with _LOCK:
             selected = _page(sorted(root.glob('*.json')) if root.exists() else [], request.get('offset', 0), request.get('limit', 20))
-            tasks = [_load(path) for path in selected['rows']]
-        return dict(selected, rows=[dict(_receipt(state), task=state['task']) for state in tasks])
+            tasks = [dict(_receipt(state), task=state['task']) for state in map(_load, selected['rows'])]
+        return dict(selected, rows=tasks)
     task_id = request.get('task_id') or (request.get('task') or {}).get('id')
     path = _path(root, task_id)
-    with _LOCK:
+    with _LOCK, _workspace_state(path, mode, validate_page) as state:
         if mode == 'create':
             if 'separate_workspace' in request and type(request['separate_workspace']) is not bool:
                 raise ValueError('separate_workspace must be a boolean.')
@@ -917,15 +973,13 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 raise ValueError('Research task already exists; read its current revision.')
             state = {'schema_version': 1, 'task': task, 'revision': 0, 'records': {kind: {} for kind in KINDS},
                      'updated_at': current.isoformat()}
-        else:
-            state = _load(path)
         if mode == 'read' and 'expected_revision' in request and (type(request['expected_revision']) is not int or request['expected_revision'] != state['revision']):
             from .decision_context import NoEffectError
             raise NoEffectError('Research workspace revision changed; restart the collection read before continuing.',
                                 code='stale_revision', fields=('expected_revision',), options=(state['revision'],))
         if mode == 'context':
             from .research_context import context_packet
-            return context_packet(state, request, now=current, memory=memory, data_root=data_root, check=checked,
+            return context_packet(state, request, now=current, memory=memory, data_root=data_root, check=progress,
                                   index_key=(str(path), state['sha256']))
         if mode in {'create', 'upsert', 'assess', 'rank'} or mode in BUILDERS:
             if type(request.get('expected_revision')) is not int or request['expected_revision'] != state['revision']:
@@ -933,9 +987,15 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 raise NoEffectError('Research revision changed; supply current expected_revision (zero for creation).',
                                     code='stale_revision', fields=('expected_revision',), options=(state['revision'],))
         if mode == 'read':
+            if request.get('view') == 'explore':
+                from .research_views import explore_page
+                return explore_page(state, request, now=current, memory=memory, data_root=data_root, check=progress)
             if request.get('view') == 'summary' and (request.get('kind') != 'analyses'
                     or 'id' not in request or set(request) & {'content_offset', 'content_limit', 'columns', 'budget_chars'}):
-                raise ValueError('Summary reads require an analysis id and record paging only.')
+                from .decision_context import NoEffectError
+                raise NoEffectError('Summary reads require an analysis id and record paging only. '
+                                    'For candidate fields use kind=candidates, view=source without id.',
+                                    code='invalid_read_view', fields=('kind', 'view', 'id'))
             if 'view' in request and request['view'] not in {'source', 'index', 'summary'}:
                 raise ValueError('Unknown research read view.')
             if (request.get('view') == 'source' or set(request) & {'columns', 'budget_chars'}) and (
@@ -953,7 +1013,7 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 raise ValueError('Unknown research record kind.')
             if kind == 'candidates' and 'id' not in request and request.get('view') != 'index':
                 from .research_views import candidate_page
-                return candidate_page(state, request, now=current, memory=memory, data_root=data_root, check=checked)
+                return candidate_page(state, request, now=current, memory=memory, data_root=data_root, check=progress)
             if 'id' in request:
                 revisions = state['records'][kind].get(_id(request['id']), [])
                 number = request.get('revision', len(revisions))
@@ -1012,11 +1072,11 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 raise ValueError('Provide 1–2000 research records.')
             seen, source_cache = set(), {}
             if kind == 'assessments':
-                changes = _assessment_batch(state, records, current.isoformat(), checked)
+                changes = _assessment_batch(state, records, current.isoformat(), progress)
                 if changes['unchanged_decisions'] == len(records) and not changes['retired_duplicates']:
                     return dict(_receipt(state), **changes, reused=True, projection='unchanged')
             for record in records if kind != 'assessments' else ():
-                checked()
+                progress()
                 if not isinstance(record, dict) or record.get('id') in seen:
                     raise ValueError('Duplicate or invalid research record.')
                 seen.add(_id(record.get('id')))
@@ -1050,7 +1110,7 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
                 _append(state, kind, value, dependencies, current.isoformat())
             if kind == 'evidence':
                 from .research_provenance import refresh_evidence_bindings
-                source_refresh = refresh_evidence_bindings(state, seen, current.isoformat(), check=checked)
+                source_refresh = refresh_evidence_bindings(state, seen, current.isoformat(), check=progress)
         if mode == 'rank':
             value, dependencies = _calculate(state, _policy(request.get('policy')), current, memory, data_root)
             value['id'] = _id(request.get('id'))
@@ -1060,7 +1120,7 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
             kind = BUILDERS[mode][2]
             if kind in {'forecasts', 'resolutions'} and _latest(state, kind, request['id']) is not None:
                 raise ValueError('Frozen forecasts and resolutions are immutable; use a new ID.')
-            value, dependencies, kind = build(state, request, now=current, check=checked)
+            value, dependencies, kind = build(state, request, now=current, check=progress)
             if kind == 'analyses':
                 value['request'] = deepcopy(request)
                 value.setdefault('as_of', current.isoformat())
@@ -1068,7 +1128,7 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
         if mode == 'verify' and request.get('kind') == 'analyses':
             from .research_analytics import verify_analysis
             row = _require_output(state, 'analyses', request.get('id'))
-            return verify_analysis(state, row, now=current, check=checked, memory=memory, data_root=data_root)
+            return verify_analysis(state, row, now=current, check=progress, memory=memory, data_root=data_root)
         if mode == 'verify' and request.get('kind', 'rankings') != 'rankings':
             raise ValueError('Verification supports rankings or analyses.')
         if mode in {'verify', 'publish'}:
@@ -1118,7 +1178,8 @@ def execute_research(request, config=None, memory=None, *, cancel=None, check=No
         if mode in BUILDERS:
             if kind == 'analyses':
                 from .research_analytics import result_page
-                result = result_page(state, saved_analytics, offset=request.get('offset', 0), limit=request.get('limit', 20))
+                result = result_page(state, saved_analytics, offset=request.get('offset', 0),
+                                     limit=request.get('limit', 20), just_saved=True)
             else:
                 result.update(saved=True, record_kind=kind, record_id=value['id'], record_revision=saved_analytics['revision'],
                               read_request={'mode': 'read', 'task_id': task_id, 'kind': kind, 'id': value['id']})

@@ -106,8 +106,21 @@ def route_menu_page(choices, effects, request, *, receipts=(), context=None, pre
             recent.append('project')
         if context.get('active_research'):
             recent.append('research')
+            # Keep the underlying work reachable after a series of file edits.
+            # Rank only existing choices, without selecting or authorizing one.
+            active = context['active_research']
+            if (brief.get('output_review') and not context.get('user_updates')
+                    and active.get('source') == 'host_task_binding'
+                    and active.get('task_id') == (decision.get('workspace') or {}).get('task_id')):
+                priority.update(('vm_research_read', 'vm_research_assess'))
+                if (active.get('progress') or {}).get('latest_screen'):
+                    priority.add('vm_research_screen')
         if brief:
             priority.update(('vm_harness_brief', 'vm_harness_save_task'))
+            if not brief.get('brief_scope_changed'):
+                priority.add('vm_harness_patch_task')
+            if (brief.get('checklist') or {}).get('total') and not brief['checklist'].get('scope_changed'):
+                priority.add('vm_harness_update_check')
             plan = brief.get('plan') or {}
             if plan or not (brief.get('brief') or {}).get('milestone') or (brief.get('decision_review') or {}).get('signals'):
                 priority.update(('vm_harness_plan', 'vm_harness_discover'))

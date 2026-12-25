@@ -1,12 +1,14 @@
 # Build and edit workflows
 
-Use **Kanban** to follow your agent's work, inspect its Harness, or build a reusable sequence of tools. Start with one saved file and one operation; add branching after the first run works.
+**Kanban** combines task tracking, Harness inspection and executable workflow graphs. This guide covers model settings, tool nodes, input bindings, checkpoints and sharing.
 
 ![Kanban Harness editor with a selected node and its controls](../../assets/docs/harness.png)
 
 *Actual interface with demonstration data. This screenshot shows the core map, not a completed agent project.*
 
-## Three things you can see in Kanban
+<a id="three-things-you-can-see-in-kanban"></a>
+
+## Kanban views
 
 | Area | Purpose | What an edit changes |
 | --- | --- | --- |
@@ -30,14 +32,14 @@ Review the proposed changes before applying them. To test the effect, start a [n
 
 ## First workflow: inspect a saved file
 
-This small example reads an existing artifact and stops for review. It needs a working sandbox and a real file under `/data`; use **VM Files** to find one. It does not create the file.
+This example reads an existing `/data` artifact and stops for review. It requires a working sandbox and a saved file; select one in **VM Files**. The workflow does not create that input.
 
 1. Open **Kanban → New workflow**. Give it a short title, such as `Inspect an output`.
 2. In **Blocks**, search for **Inspect artifact** (`inspect_artifact`). Double-click it or drag it onto the canvas.
 3. Select the node. In **Details**, set `path` to your existing artifact's sandbox path. Keep **Start here** checked for this first node.
 4. Add a **Checkpoint**. Give it a description such as `Review the saved-file result`.
 5. Drag from the operation's **next** output to the checkpoint's input.
-6. Open **Settings…**. Keep **Managed by → User** while learning. Set **Lifecycle → Active**, then close Settings with **OK**.
+6. Open **Settings…**. Set **Managed by → User** and **Lifecycle → Active**, then close Settings with **OK**.
 7. Click **Save**. Saving validates the graph and tool fields; wait for the saved confirmation.
 8. Switch to **Basic → Workflows**, select the workflow, then **Run**. Leave **Task → Standalone run**. This fixed-path version needs no linked inputs; the run dialog's **Basic** view says so.
 9. Open **Runs**, select the resulting record and inspect **Overview**, **Record** or **Open**. Check the actual result and path.

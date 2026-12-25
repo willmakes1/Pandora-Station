@@ -19,6 +19,19 @@ DOCUMENT_OPERATIONS = {
 }
 
 
+DOCUMENT_RECOVERY = {
+    'missing_spec': 'Use list to locate the saved /work JSON, or save it with write or document_template before document_build.',
+    'invalid_spec': 'Read the saved /work JSON and correct the specification before building.',
+    'invalid_template': 'Use document_help topic=templates to choose a starter and a matching output extension.',
+    'source_conflict': 'Use list to find a new /work path whose parents are directories.',
+    'invalid_output': 'Choose a new /data path with a matching extension and room for its .manifest.json file.',
+    'output_conflict': 'Choose a new /data revision for both the output and its manifest. Preserve existing files.',
+    'missing_directory': 'Use list_artifacts from the /data root to locate the saved output, or build it before inspection.',
+    'missing_document': 'Use list_artifacts to locate the saved /data document, or build it before inspection.',
+    'invalid_document': 'Select a saved, regular PDF, DOCX, PPTX or XLSX file under /data.',
+}
+
+
 def document_schema(operation):
     row = DOCUMENT_OPERATIONS[operation]
     fields = {

@@ -59,12 +59,19 @@ class ConfigArtifactMixin:
             rows=_rows(conn,'MATCH (c:ConfigArtifact) RETURN c.record_json AS record_json ORDER BY c.id')
         return validate_artifacts([json.loads(row['record_json']) for row in rows])
 
-    def import_config_artifacts(self,rows):
-        """Exact trusted restore/upsert; existing baselines may never be replaced."""
+    def import_config_artifacts(self,rows,*,sync_current=False):
+        """Strict restore by default. A live mirror seeds only missing originals.
+
+        A restored graph can have been initialized before its local disk mirror.
+        They each own their immutable originals. Neither replaces the other's
+        history when refreshing the current settings.
+        """
         from .memory import _rows
         rows=validate_artifacts(rows)
         with self._operation(write=True) as conn:
             current={row['id']:json.loads(row['record_json']) for row in _rows(conn,'MATCH (c:ConfigArtifact) RETURN c.id AS id,c.record_json AS record_json')}
+            if sync_current:
+                rows=[row for row in rows if row['version']!='baseline' or row['id'] not in current]
             for row in rows:
                 if row['version']=='baseline' and row['id'] in current and current[row['id']]!=row:
                     raise ValueError('Immutable configuration baseline differs; refusing replacement.')

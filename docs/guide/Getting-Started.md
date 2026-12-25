@@ -1,6 +1,6 @@
 # Start with Pandora Station
 
-Pandora Station runs a local agent with your chosen model, saved memory and tools. **Harley** is the starter agent name; change it in **Persona Lab**. Start with conversation, then add the capabilities you need.
+Pandora Station runs a local agent with your chosen model, saved memory and tools. **Harley** is the starter name; change it in **Persona Lab**. Install a model first, then enable the sandbox and optional capabilities required for your work.
 
 ## 1. Install and choose a model
 
@@ -13,7 +13,7 @@ Use the package and launcher for your computer: [Windows installation](Installat
 
 For independent background work, enable **Settings → Activity → Run autonomous activity**. That saved setting also resumes eligible work at startup. Leave it off for conversation only. Import and trial pauses remain in force until you explicitly clear them.
 
-Speech, image generation and mesh models are optional for text conversation. Keep the recommended settings for your first message. If you use local Qwen4, see [model downloads and tuning](Qwen4-Tuning.md).
+Speech, image generation and mesh models are optional for text conversation. Keep the recommended settings for your first message. Runtime guides: [Qwen4](Qwen4-Tuning.md) · [Dory 2.0](Dory2-Engine.md).
 
 ## 2. Give it a small, checkable task
 
@@ -24,6 +24,8 @@ With the sandbox installed, try:
 If the active profile has no sandbox, close Pandora, reopen its launcher and choose **Manage agents → Set up sandbox**. New or imported inactive profiles can be set up directly from the app's **Manage agents** window. The default is a separate **32 GiB** artifact disk; review its size and software downloads before proceeding.
 
 Use **Attach → File…** or **Image…** for a project input. **Attach → Analyze file privately…** opens a separate temporary session. For passwords, use the credential manager instead of attaching a document.
+
+File attachments include PDF, DOCX, XLSX and PPTX. Office files are copied intact for the document tools; attaching one does not execute formulas or macros.
 
 **Kanban** shows queued, active and completed work. Manage independent background work in **Settings → Activity**. A normal chat request does not require that schedule. **Stop** cancels the current work. Review queued clarifications in **Memory → Queued updates…**.
 

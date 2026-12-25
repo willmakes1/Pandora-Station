@@ -563,7 +563,7 @@ def plan_progress_note(receipts):
 def routing_messages(messages, actions, *, selected=None, catalog=None, creator_context=None, max_chars=24000, max_turns=12,
                      scoped_prohibitions=False, argument_error=None, operation_choices=False, operation=None,
                      structured_history=False, allow_reconsider=False, tool_argument_format='tagged',
-                     payload_modes=False, payload_mode=None, route_page=None):
+                     payload_modes=False, payload_mode=None, route_page=None, task_edit=None):
     """Keep current conversation/evidence as data; exclude persona output rules."""
     if type(scoped_prohibitions) is not bool: raise ValueError('Routing scope policy must be boolean.')
     if type(operation_choices) is not bool: raise ValueError('Operation choice mode must be boolean.')
@@ -807,7 +807,11 @@ def routing_messages(messages, actions, *, selected=None, catalog=None, creator_
             'Keep this phase focused on the selected call; reconsider goals and later steps after its result.\n'
             + instruction
         )
-        if allow_reconsider:
+        if task_edit is not None:
+            if selected != 'mini_task' or operation != task_edit.operation or payload_mode != task_edit.mode:
+                raise ValueError('Task edit must match its selected operation.')
+            instruction = task_edit.instruction(reconsider=allow_reconsider)
+        elif allow_reconsider:
             from .tool_reconsideration import REASONS
             reconsider = json.dumps({'reason': REASONS[0], 'detail': 'brief public explanation'}, separators=(',', ':'))
             reconsider = ('{"reconsider":' + reconsider + '}' if tool_argument_format == 'json'

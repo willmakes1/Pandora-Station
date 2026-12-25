@@ -25,11 +25,11 @@ class TurnExperience:
         self.loop = DecisionLoop()
 
     def observe(self, call, response):
-        if (not isinstance(response, dict) or response.get('status') != 'completed'
+        if (not isinstance(response, dict) or response.get('status') not in ('completed', 'failed')
                 or not isinstance(call, dict) or response.get('action') != call.get('action')):
             self.loop = DecisionLoop()
             return
-        events = project_events([{'id': response.get('activity_id'), 'status': 'completed',
+        events = project_events([{'id': response.get('activity_id'), 'status': response['status'],
                                   'plan': call, 'result': response.get('result')}])
         if events:
             self.loop.observe(events[0])
@@ -76,12 +76,13 @@ def bound_history(brief, history, eligibility, agenda_id=''):
     return bound
 
 
-def _observations(brief, history, eligibility, agenda_id='', *, unwrap_checkpoints=False, bound=None):
+def _observations(brief, history, eligibility, agenda_id='', *, unwrap_checkpoints=False,
+                  review_failures=False, bound=None):
     if bound is None:
         bound = bound_history(brief, history, eligibility, agenda_id)
     if unwrap_checkpoints:
         bound = [row for i, row in enumerate(bound)
-                 if i + 1 == len(bound) or not _checkpoint_wrapper(row, bound[i + 1])]
+                 if i + 1 == len(bound) or not _checkpoint_wrapper(row, bound[i + 1], review_failures)]
     loop = DecisionLoop(project_events(bound))
     last = next((row for row in bound if row.get('id') == loop.latest.ref), {}) if loop.latest else {}
     return loop, last
@@ -90,7 +91,8 @@ def _observations(brief, history, eligibility, agenda_id='', *, unwrap_checkpoin
 def project_review(brief, history, eligibility, *, agenda_id='', bound=None):
     """Use the very same activity page that supplied the saved work checkpoint."""
     history = list(history)
-    loop, last = _observations(brief, history, eligibility, agenda_id, unwrap_checkpoints=True, bound=bound)
+    loop, last = _observations(brief, history, eligibility, agenda_id, unwrap_checkpoints=True,
+                               review_failures=True, bound=bound)
     review = loop.review()
     current = bool(last and history and isinstance(history[0], dict) and last.get('id') == history[0].get('id'))
     snapshots = {}
@@ -175,21 +177,29 @@ def _same_context(row, agenda_id, project):
             and (not project or not row.get('project_id') or row['project_id'] == project))
 
 
-def _checkpoint_wrapper(row, child):
-    """A successful batch summary can precede its exact endpoint in updated-time order."""
+def _checkpoint_wrapper(row, child, review_failures=False):
+    """Only a freshly executed, matching failed child may stand in for its wrapper in review."""
     _, receipt = _host_receipt(row) or ({}, {})
-    if receipt.get('operation') != 'action_sequence' or receipt.get('ok') is not True:
+    if receipt.get('operation') != 'action_sequence':
         return False
     batch = receipt.get('result')
-    if not isinstance(batch, dict) or batch.get('status') not in ('checkpoint', 'completed'):
+    if not isinstance(batch, dict):
         return False
     endpoint = batch.get('checkpoint_result')
     _, observed = _host_receipt(child) or ({}, {})
     context = child.get('context')
-    return (isinstance(endpoint, dict) and endpoint.get('status') == 'completed'
-            and row.get('status') == child.get('status') == 'completed'
-            and isinstance(context, dict) and context.get('origin') == 'action_sequence_step'
-            and observed.get('ok') is True and endpoint.get('receipt') == observed)
+    if (not isinstance(endpoint, dict) or not observed or endpoint.get('receipt') != observed
+            or not isinstance(context, dict) or context.get('origin') != 'action_sequence_step'):
+        return False
+    if review_failures and batch.get('status') == 'failed':
+        return (receipt.get('ok') is False and observed.get('ok') is False
+                and type(batch.get('executed_this_call')) is int and batch['executed_this_call'] > 0
+                and not batch.get('deduplicated') and not batch.get('continuation_blocked')
+                and endpoint.get('operation') == observed['operation']
+                and endpoint.get('status') == child.get('status') == 'failed')
+    return (receipt.get('ok') is True and batch.get('status') in ('checkpoint', 'completed')
+            and endpoint.get('status') == row.get('status') == child.get('status') == 'completed'
+            and observed.get('ok') is True)
 
 
 def _preview_history(memory, activity_id, *, source=None):

@@ -40,7 +40,7 @@ def _constraint(value, source, *, conditional=False):
 
 def runtime_tuning_manifest(settings, *, env=None):
     """Return a safe recipe and fingerprint; this result is never applied as knobs."""
-    from .cache import QWEN4_MODEL_IDS, SPECS
+    from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS, SPECS
     from .model_runtimes import runtime_engine_for
     from .config import (QWEN4_MTP_DEPTH_DEFAULT, STRATA_PREFILL_DEFAULT, effective_llama_tuning, validate_llama_qwen4,
                          validate_qwen4_mtp_depth, validate_strata_prefill)
@@ -51,7 +51,7 @@ def runtime_tuning_manifest(settings, *, env=None):
     model = settings.get('agent_model', '')
     provider = settings.get('agent_provider', 'llama_cached')
     provider = provider if provider in {'llama_cached', 'ollama', 'gemma_local', 'omni_local'} else 'other'
-    family = ('qwen4' if model in QWEN4_MODEL_IDS else 'qwen35moe' if model == 'qwen36-35b-a3b-q4'
+    family = ('dory2' if model == DORY2_MODEL_ID else 'qwen4' if model in QWEN4_MODEL_IDS else 'qwen35moe' if model == 'qwen36-35b-a3b-q4'
               else 'ampere_ai3' if model == llamampere_runtime.MODEL_ID else 'other_or_custom')
     notes = ['Configuration-derived recipe; no running worker, hardware or installed binary was probed.',
              'Import compares these constraints; it does not install engines, replay commands or change environment variables.',
@@ -93,7 +93,27 @@ def runtime_tuning_manifest(settings, *, env=None):
     context, threads, batch_threads = values['agent_context'], values['agent_native_threads'], values['agent_native_batch_threads']
     gpu = settings.get('reasoning_gpu_device') != 'cpu'
     native_qwen4 = family == 'qwen4' and engine == 'llama.cpp'
-    if engine == 'strata' or (native_qwen4 and gpu and sys.platform == 'win32'):
+    if family == 'dory2':
+        from .config import (DORY_LOOPS_DEFAULT, validate_dory_loops, DORY_DRAFT_TOKENS_DEFAULT, validate_dory_draft_tokens,
+                             DORY_DRAFT_WINDOW_MAX_DEFAULT, validate_dory_draft_window_max,
+                             DORY_PARALLEL_WINDOW_DEFAULT, validate_dory_parallel_window, validate_dory_draft_modes)
+        values['dory_loops'] = validate_dory_loops(settings.get('dory_loops', DORY_LOOPS_DEFAULT))
+        values.pop('agent_qwen4_mtp')
+        if engine == 'strata_dory':
+            values['agent_dory_self_draft'] = _boolean(settings, 'agent_dory_self_draft')
+            values['agent_dory_draft_tokens'] = validate_dory_draft_tokens(
+                settings.get('agent_dory_draft_tokens', DORY_DRAFT_TOKENS_DEFAULT))
+            values['agent_dory_adaptive_draft'] = _boolean(settings, 'agent_dory_adaptive_draft')
+            values['agent_dory_draft_window_max'] = validate_dory_draft_window_max(
+                settings.get('agent_dory_draft_window_max', DORY_DRAFT_WINDOW_MAX_DEFAULT))
+            values['agent_dory_parallel_draft'] = _boolean(settings, 'agent_dory_parallel_draft')
+            values['agent_dory_parallel_window'] = validate_dory_parallel_window(
+                settings.get('agent_dory_parallel_window', DORY_PARALLEL_WINDOW_DEFAULT))
+            validate_dory_draft_modes(values['agent_dory_adaptive_draft'], values['agent_dory_parallel_draft'])
+        elif engine != 'strata':
+            values.pop('agent_strata_prompt_cache')
+        vision_placement = 'separate_observer'
+    elif engine == 'strata' or (native_qwen4 and gpu and sys.platform == 'win32'):
         vision_placement = _placement((settings.get('agent_strata_vision_devices') or {}).get(
             model, settings.get('agent_strata_vision_gpu_device', 'cpu')))
     else:
@@ -121,7 +141,55 @@ def runtime_tuning_manifest(settings, *, env=None):
     exported_environment = {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1',
                             'ignored_external_prefixes': ['LLAMA_ARG_'], 'secrets_and_device_identifiers': 'excluded'}
     cli = []
-    if engine == 'strata':
+    if family == 'dory2' and engine in ('llama.cpp', 'strata', 'strata_dory'):
+        from . import dory_runtime
+        cuda = engine == 'strata_dory'
+        kv = dory_runtime.kv_type(context, native=cuda)
+        if not cuda:
+            versions.update(source_commit=dory_runtime.COMMIT)
+        loops = values['dory_loops']
+        effective.update(dory_loops=loops, expert_helper_placement='off', expert_helper_cache_mib=None,
+                         kv_cache=kv, recurrent_kv_cache_mode='per_loop',
+                         mtp_enabled=False, backend=dory_runtime.NATIVE_BACKEND if cuda else
+                         dory_runtime.BACKEND if engine == 'strata' else 'llama_cpp_dory2')
+        constraints['weight_quantization'] = _constraint('Q8_0', 'Dory catalog')
+        if loops == 'auto':
+            notes.append('Loop depth follows the pass effort. Off uses 1, low uses 2, high and xhigh use 4.')
+        count = '<PASS_LOOPS>' if loops == 'auto' else str(loops)
+        if engine in ('strata', 'strata_dory'):
+            versions.update(frontend=strata_runtime.VERSION)
+            cli = ['<PYTHON>', '-I', '<DORY_STRATA_SERVER>', '--model', '<MODEL>', '--loops',
+                   '4' if loops == 'auto' else count, '--ctx-size', str(context), '--kv-type', kv]
+            if cuda:
+                cli.append('--native')
+                constraints['actual_gpu_layers'] = _constraint('all', 'Dory CUDA')
+                constraints['gpu_required'] = _constraint('NVIDIA CUDA', 'Dory CUDA')
+                effective['dory_self_draft'] = values['agent_dory_self_draft'] and loops != 1
+                effective['dory_draft_tokens'] = values['agent_dory_draft_tokens'] if effective['dory_self_draft'] else 0
+                effective['dory_adaptive_draft'] = values['agent_dory_adaptive_draft'] and effective['dory_self_draft']
+                effective['dory_draft_window_max'] = values['agent_dory_draft_window_max'] if effective['dory_adaptive_draft'] else 0
+                effective['dory_parallel_draft'] = values['agent_dory_parallel_draft'] and effective['dory_self_draft']
+                effective['dory_parallel_window'] = values['agent_dory_parallel_window'] if effective['dory_parallel_draft'] else 0
+                if effective['dory_self_draft']:
+                    cli.extend(['--self-draft', '--draft-tokens', str(effective['dory_draft_tokens'])])
+                    if effective['dory_adaptive_draft']:
+                        cli.extend(['--adaptive-draft', '--draft-window-max', str(effective['dory_draft_window_max'])])
+                        notes.append('Adaptive Draft Window is experimental. It starts at 3 tokens and adjusts below the selected ceiling; fixed Draft tokens is dormant.')
+                    if effective['dory_parallel_draft']:
+                        cli.extend(['--parallel-draft', '--parallel-window', str(effective['dory_parallel_window'])])
+                        notes.append('Parallel drafting is experimental. One-loop proposals are refined together; target verification uses bounded chunks without lowering context.')
+                if not gpu:
+                    notes.append('This configuration requires a reasoning GPU. CPU selection prevents startup.')
+            if loops == 'auto':
+                cli.append('--adaptive')
+            cache = values['agent_strata_prompt_cache']
+            effective.update(prompt_cache=cache, conversation_cache_mib=256 if cache else 0)
+            if cache:
+                cli.append('--prompt-cache')
+        else:
+            cli = ['<LLAMA_SERVER>', '--offline', '-m', '<MODEL>', '--override-kv', 'dory2.num_loops=int:' + count,
+                   '-c', str(context), '--cache-type-k', kv, '--cache-type-v', kv]
+    elif engine == 'strata':
         versions.update(frontend=strata_runtime.VERSION, engine=strata_runtime.ENGINE_VERSION,
                         source_commit=strata_runtime.SOURCE_COMMIT, archive_sha256=strata_runtime.ARCHIVE_SHA256)
         cache = values['agent_strata_prompt_cache']
@@ -245,6 +313,8 @@ def runtime_tuning_manifest(settings, *, env=None):
         notes.append('Provider-specific binary defaults are not inferred. The provider owns unsupported tuning controls.')
     code_names = ('cached_llama.py', 'model_runtimes.py', 'strata_runtime.py', 'strata_qwen36.py',
                   'alternative_runtime.py', 'llamampere_runtime.py', 'qwen_reasoned_tools.py', 'strata_tools.py')
+    if family == 'dory2':
+        code_names += ('dory_runtime.py',)
     source = Path(__file__).parent
     source_hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in code_names}
     result = {'schema_version': 1, 'engine': engine, 'model_family': family, 'provider': provider,

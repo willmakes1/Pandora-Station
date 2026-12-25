@@ -134,6 +134,40 @@ def _research(event, body, result, session):
     return event
 
 
+def _outcome_target(params, body, session, signature):
+    """Keep the checked subject stable across edits, paging and retry IDs."""
+    op = params['operation']
+    if op == 'research' and body.get('task_id'):
+        return _key(op, body['task_id'], body.get('mode'), body.get('kind'),
+                    body.get('id'), body.get('revision'))
+    if op == 'project' and body.get('project_path'):
+        return _key(session, op, body['project_path'], body.get('mode'), body.get('path'))
+    if params.get('path'):
+        return _key(session, op, params.get('area'), params['path'], params.get('kind'))
+    return signature
+
+
+def _observed_outcome(event, params, body, receipt, result):
+    """Only explicit host outcomes. Never classify stdout, logs or assistant text."""
+    op = params['operation']
+    if op == 'action_sequence' or body.get('mode') in ('logs', 'status', 'preview'):
+        return None
+    target = _outcome_target(params, body, receipt['session_id'], event.operation)
+    issue = ''
+    if event.check is False:
+        detail = {key: d[key] for d in (result, receipt)
+                  for key in ('failure_stage', 'error_type', 'error_code', 'failure', 'error',
+                              'document_preflight', 'stderr', 'inputs_current', 'arithmetic_reproducible')
+                  if key in d and d[key] is not None and d[key] != ''}
+        if detail:
+            issue = _key('failed', detail)
+    elif result.get('found') is False:
+        issue = _key('not_found')
+    elif body.get('mode') != 'read' and (result.get('full_fill') is False or result.get('stale') is True):
+        issue = _key('unresolved', result.get('full_fill'), result.get('stale'))
+    return target, issue
+
+
 def _mini_task(row, ref):
     # Executed sequence children can have failed status with a full host
     # receipt. Planned suffixes in a parent sequence are never expanded here.
@@ -142,9 +176,12 @@ def _mini_task(row, ref):
         from .decision_context import precondition
         miss = precondition(row)
         if miss:
-            op, body = _operation(row['plan']['parameters'], '')
+            params = row['plan']['parameters']
+            op, body = _operation(params, '')
             if body.get('task_id') == miss['request']['task_id']:
-                return Experience(ref, op, check=False)
+                return Experience(ref, op, check=False, outcome=(
+                    _outcome_target(params, body, '', op),
+                    _key('precondition', miss['code'], miss.get('fields'), miss.get('current_revision'))))
         return None
     if not bound:
         return None
@@ -182,9 +219,15 @@ def _mini_task(row, ref):
         return Experience(ref, signature, complete=False)
     event = Experience(ref, signature, check=check)
     if op == 'project':
-        return _project(event, body, result, session)
-    if op in ('research', 'market_research'):
-        return _research(event, body, result, session)
+        event = _project(event, body, result, session)
+    elif op in ('research', 'market_research'):
+        event = _research(event, body, result, session)
+    try:
+        event = replace(event, outcome=_observed_outcome(event, params, body, receipt, result))
+    except (ValueError, TypeError, RecursionError):
+        pass  # An oversized diagnostic must not discard a verified transition.
+    if op in ('project', 'research', 'market_research'):
+        return event
     before, after = _workspace(receipt, 'before'), _workspace(receipt, 'after')
     if before or after:
         return replace(event, before=before, after=after)

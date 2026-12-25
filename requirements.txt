@@ -10,6 +10,8 @@ faster-whisper==1.2.1; sys_platform != 'darwin'
 ctranslate2==4.8.5; sys_platform != 'darwin'
 scipy>=1.14,<2
 huggingface-hub>=0.34,<3
+# Native Dory uses the cached GGUF vocabulary directly.
+tokenizers>=0.22,<0.24; sys_platform == 'win32'
 filelock>=3.12,<4
 jsonschema==4.25.1
 yt-dlp[default]>=2026.10.26

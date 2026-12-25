@@ -54,9 +54,12 @@ def available():
 
 @tracked_tool
 def execute_mini_task(params, *, activity_id, cancel, controller=None, client=None, store=None, config_path=None,
-                      authorize=None, on_sequence_step=None, parent_activity_id=None, invocation_source='autonomous'):
+                      authorize=None, on_sequence_step=None, parent_activity_id=None, invocation_source='autonomous',
+                      validate_page=None):
     """Called from an existing action worker; remote identity is host-injected."""
     params = validate_mini_task(params)
+    if validate_page is not None and params['operation'] != 'research':
+        raise ValueError('A research page guard requires a saved research read.')
     if invocation_source not in ('autonomous', 'conversation', 'user'):
         raise ValueError('Unknown workspace invocation source.')
     if not isinstance(activity_id, str) or not 1 <= len(activity_id) <= 140:
@@ -97,7 +100,7 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
         from .research_tools import execute_research_tool
         return execute_research_tool(params, activity_id=activity_id, cancel=cancel, controller=controller,
                                      store=store, authorize=authorize, invocation_source=invocation_source,
-                                     parent_activity_id=parent_activity_id)
+                                     parent_activity_id=parent_activity_id, validate_page=validate_page)
     if params['operation'] == 'browser_action' and params['kind'] == 'controller':
         from .agent_web_policy import require_access
         require_access(interaction=True)
@@ -1204,6 +1207,27 @@ def task_outcome(call, observed):
                 outcome['next_page'] = {'action': 'mini_task', 'parameters': {
                     'operation': 'blender_inspect', 'path': params.get('path'), 'detail': 'summary', 'offset': 0, 'limit': 100}}
     elif str(observed.get('operation', '')).startswith('document_'):
+        if failed and observed.get('failure_stage') == 'document_preflight':
+            from .document_contract import DOCUMENT_RECOVERY
+            try:
+                requested = validate_mini_task(call.get('parameters'))
+            except (TypeError, ValueError):
+                requested = {}
+            check = observed.get('document_preflight')
+            if (requested.get('operation') in {'document_build', 'document_template', 'document_inspect'}
+                    and isinstance(check, dict) and check.get('source') == 'pandora.documents'
+                    and check.get('operation') == observed.get('operation') == requested.get('operation')
+                    and check.get('path') == observed.get('path') == requested.get('path')
+                    and observed.get('ok') is False and observed.get('execution_started') is False
+                    and observed.get('artifact_created') is False and observed.get('code_executed') is False
+                    and observed.get('before_manifest') == observed.get('after_manifest')
+                    and observed.get('data_before') == observed.get('data_after')
+                    and isinstance(check.get('status'), str) and check['status'] in DOCUMENT_RECOVERY):
+                # Use local guidance only. Never forward a suggested action from a VM receipt.
+                outcome.update(execution_started=False, artifact_created=False,
+                    document_preflight={key: check[key] for key in ('operation', 'path', 'status')},
+                    diagnostic=str(observed.get('error', ''))[:400], recovery=DOCUMENT_RECOVERY[check['status']])
+                return outcome
         doc = observed.get('document_tool') if isinstance(observed.get('document_tool'), dict) else {}
         outcome['document'] = {k: doc[k] for k in ('operation', 'output', 'format', 'artifacts', 'manifest_path',
             'page_count', 'next_offset', 'calculation_verified', 'formula_results_verified') if k in doc}

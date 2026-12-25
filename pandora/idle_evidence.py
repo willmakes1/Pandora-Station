@@ -31,8 +31,10 @@ def eligible_planning_context(memory, context):
     execution = brief.get('code_execution') or {}
     review = brief.get('decision_review') or {}
     pending = context.get('decision_context') or {}
-    projected_facts = brief.get('previous_plan') or (brief.get('checklist') or {}).get('observed')
-    if execution or review or pending.get('prior_inspections') or projected_facts:
+    has_readback = pending.get('prior_inspections') or pending.get('belief_review')
+    projected_facts = (brief.get('previous_plan') or brief.get('output_review')
+                       or (brief.get('checklist') or {}).get('observed'))
+    if execution or review or has_readback or projected_facts:
         from .inspection_continuity import drop_purposes
         from .work_eligibility import assert_goal_eligible
         try:
@@ -47,7 +49,7 @@ def eligible_planning_context(memory, context):
                 if not saved_brief or saved_brief.get('status') != 'in_progress':
                     raise ValueError('Saved execution context is no longer active work.')
             reset = current.get('reset_at')
-            if projected_facts or review or pending.get('prior_inspections'):
+            if projected_facts or review or has_readback:
                 from .work_eligibility import _before
                 revision = (saved_brief or {}).get('revision')
                 if (not saved_brief or brief.get('task_id') != task
@@ -56,7 +58,7 @@ def eligible_planning_context(memory, context):
                         or context.get('work_eligibility', {} if reset else current) != current
                         or context.get('working_agenda_id') and context['working_agenda_id'] != memory.current_agenda().get('id')
                         or projected_facts and brief.get('revision') != revision
-                        or pending.get('prior_inspections') and (
+                        or has_readback and (
                             pending.get('work_item_id') != task or pending.get('task_revision') != revision)
                         or review and (review.get('task_id') != task or review.get('revision') != revision
                                        or _before(review.get('observed_at', ''), reset))):
@@ -423,6 +425,40 @@ def context_reductions(context):
             # operation receives the complete original source separately.
             checks = [{k: v for k, v in check.items() if k != 'evidence'} for check in review['checks']]
             yield dict(reduced, draft_followthrough=dict(work, review=dict(review, checks=checks)))
+
+
+def fit_plan_evidence(content, max_chars):
+    """Page optional history after the provider has priced its actual contract.
+
+    This applies only to the host's idle envelope. Return the original when
+    nothing fits so the ordinary complete-request check rejects it unchanged.
+    """
+    from .prompt_layout import has_prompt_reference, planner_json
+    from .reflection import _unique_object
+    if not isinstance(content, str) or len(content) <= max_chars or max_chars <= 0:
+        return content
+    try:
+        data = json.loads(content, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        return content
+    if (not isinstance(data, dict) or data.get('type') != 'untrusted_reflection_context'
+            or not isinstance(data.get('context'), dict) or has_prompt_reference(data)):
+        # A second projection could remove the target of a prompt-local pointer.
+        return content
+    context = data['context']
+    # Do not page user turns, answers, steering, the current goal, operation
+    # inputs or live receipts at this late boundary. Only the history fields
+    # of goal_reconsideration and last_plan_rejection are excerpted below.
+    optional = {key: context[key] for key in (
+        'goal_reconsideration', 'historical_recall', 'last_plan_rejection',
+        'self_architecture', 'configuration_lookup_ids', 'skill_output_sources',
+        'owned_artifacts', 'self_controls') if key in context}
+    required = {key: value for key, value in context.items() if key not in optional}
+    for reduced in context_reductions(optional):
+        encoded = planner_json(dict(data, context=required | reduced))
+        if len(encoded) <= max_chars:
+            return encoded
+    return content
 
 
 def completed_skill_run(activity):

@@ -20,7 +20,7 @@ import time
 from .config import ROOT, DATA, SHARED_DATA
 from .conversation import LlamaCppClient, LocalServiceError, bounded_messages, validated_sampling, conversation_budget
 from .storage_budget import StorageBudget, _network_path
-from .gpu_devices import resolve_gpu, validate_selector, worker_gpu_environment, memory_snapshot
+from .gpu_devices import resolve_gpu, validate_selector, worker_gpu_environment
 
 PROFILE_ID = 'gemma4-e2b-huihui-qat'
 RUNTIME_REVISION = 'be4a6a63e'
@@ -42,6 +42,7 @@ CACHED_RUNTIME_SOURCE = external_cache_path('tools/llama.cpp', SHARED_DATA/'runt
 # microbatch crashed on desktop screenshots despite small image fixtures passing.
 # Keep both batch sizes above the image-token cap (with room for image framing).
 VISION_MAX_TOKENS = 280
+VISION_TOKEN_CHOICES = (70, 140, VISION_MAX_TOKENS)
 MULTIMODAL_BATCH_SIZE = 512
 # CPU x64 fallback plus the AVX2 backend used by the local Threadripper. No CUDA,
 # RPC, Vulkan, web UI, downloader or executable plugin is copied.
@@ -118,9 +119,12 @@ def prepare_cached_runtime(source=CACHED_RUNTIME_SOURCE, *, budget=None):
 
 
 def _options(*, num_threads=8, context_size=4096, temperature=0., top_p=.9,
-             top_k=20, max_tokens=512, enable_thinking=False, gpu=False, gpu_device='auto'):
+             top_k=20, max_tokens=512, enable_thinking=False, gpu=False, gpu_device='auto',
+             vision_max_tokens=VISION_MAX_TOKENS):
     if type(num_threads) is not int or not 1 <= num_threads <= 32:
         raise ValueError('num_threads must be an integer from 1 to 32.')
+    if type(vision_max_tokens) is not int or vision_max_tokens not in VISION_TOKEN_CHOICES:
+        raise ValueError('Gemma vision_max_tokens must be 70, 140 or 280.')
     if type(enable_thinking) is not bool:
         raise ValueError('enable_thinking must be a boolean.')
     if enable_thinking:
@@ -133,7 +137,8 @@ def _options(*, num_threads=8, context_size=4096, temperature=0., top_p=.9,
     sampling = validated_sampling(temperature, top_p, top_k, max_tokens, context_size,
                                   enable_thinking=enable_thinking)
     sampling['context_size'] = min(sampling['context_size'], MODEL_CONTEXT)
-    return dict(num_threads=num_threads, enable_thinking=enable_thinking, gpu=gpu, gpu_device=gpu_device, **sampling)
+    return dict(num_threads=num_threads, enable_thinking=enable_thinking, gpu=gpu, gpu_device=gpu_device,
+                vision_max_tokens=vision_max_tokens, **sampling)
 
 
 class GemmaAgentClient:
@@ -160,7 +165,7 @@ class GemmaAgentClient:
     def configure(self, **changes):
         """Validated keys are exactly _options' signature; no paths or neurons.
 
-        Sampling changes apply on the next request. Thread/context changes restart
+        Sampling changes apply on the next request. Thread/context/image-detail changes restart
         the owned process at the next warm/request. Normal turns keep it loaded.
         """
         unknown = set(changes)-set(self.options)
@@ -242,10 +247,12 @@ class GemmaAgentClient:
                 '--threads-batch', str(options['num_threads']), '--ctx-size', str(options['context_size']),
                 '--parallel', '1', '--batch-size', str(MULTIMODAL_BATCH_SIZE),
                 '--ubatch-size', str(MULTIMODAL_BATCH_SIZE),
-                '--image-min-tokens', '70', '--image-max-tokens', str(VISION_MAX_TOKENS),
+                '--image-min-tokens', '70', '--image-max-tokens', str(options['vision_max_tokens']),
                 '--cache-ram', '0', '--no-webui', '--no-webui-mcp-proxy',
                 '--reasoning', 'off', '--reasoning-budget', '0']
         if options['gpu']:
+            # Let the loader fit GPU layers and retain the rest on CPU. The
+            # explicit context stays fixed; keep headroom for vision scratch.
             command += ['--device', 'CUDA0', '--split-mode', 'none', '--main-gpu', '0',
                         '--fit', 'on', '--fit-target', '1536']
         else:
@@ -266,20 +273,14 @@ class GemmaAgentClient:
         if selected:
             options['gpu_device'] = selected['uuid']
         self._verify(options)
-        key = (options['num_threads'], options['context_size'], options['gpu'], options['gpu_device'])
+        key = (options['num_threads'], options['context_size'], options['gpu'], options['gpu_device'],
+               options['vision_max_tokens'])
         with self._process_lock:
             if self._process and (self._process.poll() is not None or key != self._launch_key):
                 self._stop()
             if not self._process:
-                if selected:
-                    free = memory_snapshot(selected['uuid'])['free']
-                    required = sum(row[0] for row in MODEL_FILES.values()) + 1536 * 1024**2
-                    if free < required:
-                        raise LocalServiceError(
-                            f"The selected GPU ({selected['name']}) lacks free memory for Gemma: "
-                            f'{free / 1024**3:.2f} GiB free; minimum startup reserve {required / 1024**3:.2f} GiB. '
-                            'Choose another inference GPU or CPU, or unload unused models on this GPU.',
-                            failure_kind='resource')
+                # File sizes are not a GPU admission test: --fit accounts for
+                # context/KV memory and can place only part of the model on GPU.
                 with socket.socket() as sock:
                     sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
                 secret = secrets.token_urlsafe(32)

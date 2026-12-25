@@ -21,6 +21,19 @@ STRATA_PREFILL_CHOICES = (256, 512, 1024, 2048, 4096)
 STRATA_PREFILL_DEFAULT = 4096
 QWEN4_MTP_DEPTH_CHOICES = (1, 2, 3)
 QWEN4_MTP_DEPTH_DEFAULT = 1
+DORY_LOOP_CHOICES = (1, 2, 3, 4, 'auto')
+DORY_LOOPS_DEFAULT = 4
+DORY_DRAFT_TOKEN_CHOICES = (1, 2, 3, 4)
+DORY_DRAFT_TOKENS_DEFAULT = 2
+DORY_DRAFT_WINDOW_CHOICES = (4, 8, 16)
+DORY_DRAFT_WINDOW_MAX_DEFAULT = 8
+DORY_PARALLEL_WINDOW_CHOICES = (16, 32, 64)
+DORY_PARALLEL_WINDOW_DEFAULT = 64
+DORY_TUNING_DEFAULTS = {
+    'agent_max_tokens': 0, 'agent_temperature': 1.0, 'agent_top_p': .95,
+    'agent_top_k': 0, 'agent_min_p': 0., 'enable_thinking': True, 'agent_reasoning_effort': 'high',
+    'agent_routine_reasoning_effort': 'low',
+}
 
 # Keep the existing native launch on unconfigured machines. These are specific
 # to the cached Qwen4 llama.cpp backend, never Strata or an external server.
@@ -87,8 +100,62 @@ def validate_qwen4_mtp_depth(value):
     return value
 
 
+def validate_dory_loops(value):
+    if type(value) not in (int, str) or value not in DORY_LOOP_CHOICES:
+        raise ValueError('Dory loops must be an integer from 1 to 4 or auto.')
+    return value
+
+
+def validate_dory_self_draft(value):
+    if type(value) is not bool:
+        raise ValueError('Dory self-draft must be true or false.')
+    return value
+
+
+def validate_dory_draft_tokens(value):
+    if type(value) is not int or value not in DORY_DRAFT_TOKEN_CHOICES:
+        raise ValueError('Dory draft tokens must be an integer from 1 to 4.')
+    return value
+
+
+def validate_dory_adaptive_draft(value):
+    if type(value) is not bool:
+        raise ValueError('Dory adaptive draft window must be true or false.')
+    return value
+
+
+def validate_dory_draft_window_max(value):
+    if type(value) is not int or value not in DORY_DRAFT_WINDOW_CHOICES:
+        raise ValueError('Dory draft window maximum must be 4, 8 or 16 tokens.')
+    return value
+
+
+def validate_dory_parallel_draft(value):
+    if type(value) is not bool:
+        raise ValueError('Dory parallel drafting must be true or false.')
+    return value
+
+
+def validate_dory_parallel_window(value):
+    if type(value) is not int or value not in DORY_PARALLEL_WINDOW_CHOICES:
+        raise ValueError('Dory parallel window must be 16, 32 or 64 tokens.')
+    return value
+
+
+def validate_dory_draft_modes(adaptive, parallel):
+    if adaptive and parallel:
+        raise ValueError('Choose either adaptive or parallel drafting, not both.')
+
+
 _LAUNCH_VALIDATORS = {'agent_strata_prefill': validate_strata_prefill,
-                      'agent_qwen4_mtp_depth': validate_qwen4_mtp_depth}
+                      'agent_dory_self_draft': validate_dory_self_draft,
+                      'agent_dory_draft_tokens': validate_dory_draft_tokens,
+                      'agent_dory_adaptive_draft': validate_dory_adaptive_draft,
+                      'agent_dory_parallel_draft': validate_dory_parallel_draft,
+                      'agent_dory_parallel_window': validate_dory_parallel_window,
+                      'agent_dory_draft_window_max': validate_dory_draft_window_max,
+                      'agent_qwen4_mtp_depth': validate_qwen4_mtp_depth,
+                      'dory_loops': validate_dory_loops}
 
 
 def validate_strata_vision_tokens(minimum, maximum):
@@ -188,6 +255,11 @@ DEFAULTS = {
     "agent_qwen4_engine": "llama_cpp_qwen4" if sys.platform == 'darwin' else "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
     "agent_strata_prefill": STRATA_PREFILL_DEFAULT,
     "agent_qwen4_mtp_depth": QWEN4_MTP_DEPTH_DEFAULT,
+    "dory_loops": DORY_LOOPS_DEFAULT, "agent_dory_self_draft": False,
+    "agent_dory_draft_tokens": DORY_DRAFT_TOKENS_DEFAULT,
+    "agent_dory_parallel_draft": False, "agent_dory_parallel_window": DORY_PARALLEL_WINDOW_DEFAULT,
+    "agent_dory_adaptive_draft": False, "agent_dory_draft_window_max": DORY_DRAFT_WINDOW_MAX_DEFAULT,
+    "agent_model_tuning": {},
     **LLAMA_QWEN4_DEFAULTS,
     "agent_strata_vision_gpu_device": "cpu",
     "agent_strata_vision_devices": {},
@@ -247,6 +319,40 @@ DEFAULTS = {
     "voice_sliders": {"guidance": 33, "steps": 50, "speed": 50, "volume": 67,
                       "style_intensity": 65, "pause_ms": 20},
 }
+
+
+def model_tuning_for(settings, model_id):
+    """Return overrides only when switching between Dory and the existing shared controls.
+
+    The active profile always lives in the ordinary top-level settings. An
+    inactive profile can only restore sampling, thinking and context fields.
+    """
+    from .cache import DORY2_MODEL_ID
+    target_dory = model_id == DORY2_MODEL_ID
+    if target_dory == (settings.get('agent_model') == DORY2_MODEL_ID):
+        return {}
+    defaults = DORY_TUNING_DEFAULTS if target_dory else DEFAULTS
+    values = {key: defaults[key] for key in DORY_TUNING_DEFAULTS}
+    # The first selection inherits the active context. Subsequent visits
+    # restore the user's own context for that profile, like the samplers.
+    values['agent_context'] = settings.get('agent_context', DEFAULTS['agent_context'])
+    profiles = settings.get('agent_model_tuning')
+    saved = profiles.get('dory' if target_dory else 'shared') if isinstance(profiles, dict) else None
+    if isinstance(saved, dict):
+        for key, low, high in (('agent_context', 1024, 262144), ('agent_max_tokens', 0, 65536),
+                               ('agent_temperature', 0, 2),
+                               ('agent_top_p', .01, 1), ('agent_top_k', 0, 100), ('agent_min_p', 0, .5)):
+            item = saved.get(key)
+            types = (int,) if key in ('agent_context', 'agent_top_k', 'agent_max_tokens') else (int, float)
+            if type(item) in types and low <= item <= high:
+                values[key] = item
+        if type(saved.get('enable_thinking')) is bool:
+            values['enable_thinking'] = saved['enable_thinking']
+        if saved.get('agent_reasoning_effort') in ('low', 'high', 'xhigh'):
+            values['agent_reasoning_effort'] = saved['agent_reasoning_effort']
+        if saved.get('agent_routine_reasoning_effort') in ('inherit', 'low', 'high', 'xhigh', 'off'):
+            values['agent_routine_reasoning_effort'] = saved['agent_routine_reasoning_effort']
+    return values
 
 
 def read_json(path: Path, default):

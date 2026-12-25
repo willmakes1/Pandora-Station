@@ -330,8 +330,20 @@ class HarnessStoreMixin:
 
     @after_work_change
     def save_work_item(self, fields, *, expected_revision=0, source='user', restored_from=None, source_message_id=None):
+        return self._save_work_item(fields, expected_revision=expected_revision, source=source,
+                                    restored_from=restored_from, source_message_id=source_message_id)
+
+    def patch_work_item(self, ident, *, expected_revision, changes=None, check_change=None, source='agent'):
+        """Edit one brief or existing check. An identical patch returns the original revision."""
+        # No status, project or agenda can change here. Avoid a second scan
+        # of all tasks to rebuild the unchanged website lifecycle index.
+        return self._save_work_item({'id': ident}, expected_revision=expected_revision, source=source,
+                                    patch=(changes, check_change))
+
+    def _save_work_item(self, fields, *, expected_revision, source, restored_from=None, source_message_id=None, patch=None):
         from .memory import _now, _rows
-        if source not in {'user', 'agent'} or not isinstance(fields, dict):
+        from .work_eligibility import assert_work_eligible, hold_work, release_work
+        if source not in ('user', 'agent') or not isinstance(fields, dict):
             raise ValueError('Invalid work-item source or fields.')
         allowed = {'id', 'title', 'goal', 'status', 'priority', 'dependencies', 'project_id', 'workflow_id', 'activity_ids', 'completion_note', 'owner_verified', 'agenda_id', 'managed_by', 'brief', 'checks'}
         if set(fields) - allowed:
@@ -339,9 +351,18 @@ class HarnessStoreMixin:
         ident = identifier(fields.get('id', uuid.uuid4().hex))
         with self._operation(write=True) as conn:
             old = _load(conn, 'WorkItem', ident)
+            if patch is not None and not old:
+                raise ValueError('Choose an existing task to patch.')
             if type(expected_revision) is not int or expected_revision != (old or {}).get('revision', 0):
                 raise ValueError('This task changed; refresh before editing.')
             metadata = _authored(old, source, fields)
+            if patch is not None:
+                from .project_brief import patch_fields
+                if old['status'] == 'completed':
+                    raise ValueError('Reopen the completed task before patching it.')
+                if source == 'agent':
+                    assert_work_eligible(self, work_item_id=ident, conn=conn)
+                fields = patch_fields(old, *patch)
             row = dict(old or {'id': ident, 'status': 'queued', 'priority': 0, 'dependencies': [], 'activity_ids': [], 'created_at': _now()}, **_copy(fields))
             if not isinstance(row.get('title'), str) or not row['title'].strip() or not isinstance(row.get('goal', ''), str):
                 raise ValueError('Provide a title and text goal.')
@@ -360,7 +381,8 @@ class HarnessStoreMixin:
             from .project_brief import validate_fields, require_checks
             validate_fields(row, fields, old, source=source, lookup=lambda aid: _load(conn, 'Activity', aid),
                             restoring=restored_from is not None)
-            from .work_eligibility import assert_work_eligible, hold_work, release_work
+            if patch is not None and row == old:
+                return old
             if source == 'agent':
                 # Metadata edits are permitted, but cannot release an owner hold.
                 if not old or row['status'] != old['status'] or row.get('project_id') != old.get('project_id'):

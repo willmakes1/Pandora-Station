@@ -20,7 +20,7 @@ _NUMBERS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_ch
             'agent_first_server_event_seconds', 'agent_template_seconds', 'agent_submitted_text_characters',
             'agent_schema_text_characters', 'agent_context_capacity', 'agent_requested_reasoning_budget_tokens',
             'agent_route_choice_count',
-            'agent_reasoning_budget_tokens',
+            'agent_reasoning_budget_tokens', 'agent_dory_loops',
             'agent_generation_seconds', 'agent_prompt_eval_seconds', 'agent_prompt_tokens_per_second',
             'agent_reused_prefix_tokens', 'agent_processed_prompt_tokens', 'agent_draft_tokens',
             'agent_accepted_draft_tokens', 'agent_worker_pid', 'agent_worker_load_seconds',

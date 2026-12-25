@@ -36,7 +36,7 @@ PDF_OUTPUT = 512 * 1024
 PDF_MEMORY = 512 * 1024 * 1024
 WORKER = Path(__file__).with_name('reference_worker.py').resolve()
 TEXT_EXTENSIONS = frozenset('.txt .md .rst .csv .json .jsonl .yaml .yml .toml .ini .cfg .log .py .js .ts .css .html .xml .sql .sh .bat .ps1 .c .h .cpp .java .go .rs'.split())
-BINARY_EXTENSIONS = frozenset('.blend .glb .gltf .stl .step .stp .3mf .obj .fbx .ply .gcode .bgcode .png .jpg .jpeg .webp .svg .exr .hdr .wav .mp3 .mp4'.split())
+BINARY_EXTENSIONS = frozenset('.blend .glb .gltf .stl .step .stp .3mf .obj .fbx .ply .gcode .bgcode .png .jpg .jpeg .webp .svg .exr .hdr .wav .mp3 .mp4 .docx .xlsx .pptx'.split())
 ID_PATTERN = re.compile(r'ref-([0-9a-f]{16})-([0-9a-f]{64})(?:\.m([0-9a-f]{16}))?(?:\.p([1-9][0-9]{0,9}))?\Z')
 
 

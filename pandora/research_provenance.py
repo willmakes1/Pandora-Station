@@ -22,7 +22,7 @@ def _identity_descriptor(value):
 
 def _identity_matches(state, payload, descriptor, cache):
     """Check the pinned object and uniqueness in its source collection."""
-    from .research_views import _pointer, _source_json
+    from .research_views import _source_json
     metadata = payload.get('metadata') or {}
     rows = state['records']['evidence'].get(metadata.get('source_evidence_id'), [])
     digest = metadata.get('source_sha256')
@@ -34,8 +34,13 @@ def _identity_matches(state, payload, descriptor, cache):
     key = (metadata['source_evidence_id'], source['revision'], source['sha256'])
     if key not in cache:
         cache[key] = _source_json(source['payload'].get('content', ''))
-    document = cache[key]
-    locator = metadata.get('source_locator', '')
+    return located_identity_matches(cache[key], metadata.get('source_locator', ''), descriptor, cache, key)
+
+
+def located_identity_matches(document, locator, descriptor, cache, key):
+    """Check the exact located item, never search for a substitute row."""
+    from .research_views import _pointer
+    descriptor = _identity_descriptor(descriptor)
     item = _pointer(document, locator)
     identity = _pointer(item, descriptor['pointer'])
     if type(identity) is not type(descriptor['value']) or identity != descriptor['value']:

@@ -296,10 +296,11 @@ def operation_schema(operation):
     if operation in DOCUMENT_OPERATIONS:
         return document_schema(operation)
     if operation == 'action_sequence':
+        payload = {'type': 'string', 'minLength': 2, 'contentMediaType': 'application/json',
+                   'description': 'One or more ordered workspace steps. JSON object with mode start or preview, '
+                                  'steps and optional bindings/checkpoints/label; status or continue uses id.'}
         return {'type': 'object', 'properties': {
-            'operation': {'enum': ['action_sequence']},
-            'payload': {'type': 'string', 'minLength': 2,
-                        'description': 'Use a JSON object with mode preview or start, steps and optional bindings, checkpoints and label. Preview executes nothing. Use status or continue with id. See tool_help for the payload contract.'}},
+            'operation': {'const': 'action_sequence'}, 'payload': payload},
             'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation == 'visual_interact':
         return {'type':'object', 'properties':{

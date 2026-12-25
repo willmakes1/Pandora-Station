@@ -192,7 +192,7 @@ Exact record reads return a complete record when it fits the default 12,000-char
 
 These modes are editable in the existing Kanban research-node payload form. Phase starters expose the same schemas; Harness export/import carries definitions and compatibility requirements, not private research data or new host implementations. A receiving installation must support these modes.
 
-Project wipe removes task research and phase journals while retained expertise and reusable workflows follow the existing separate retention choices. History has no fixed revision-count cutoff; the current JSON workspace has a 32 MiB per-file safety bound and uses the application storage budget. Long-running large research needs separate task workspaces; it is not yet an unlimited event store.
+Project wipe removes task research and phase journals. Retained expertise and reusable workflows follow their own retention settings. Each research workspace can hold up to 128 MiB of JSON, including revision history, within the app storage budget. If a save would exceed that limit, the previous revision stays intact. Use a separate workspace for further work.
 
 ## Research reads and continuation
 

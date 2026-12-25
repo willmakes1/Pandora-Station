@@ -589,6 +589,93 @@ def test_idle_plan_checks_selected_actions_and_appraisal_before_emission():
              catalog={'skills': [], 'tasks': []}, actions=['read_self']))
 
 
+def test_idle_full_catalog_fits_with_all_evidence_after_goal_review():
+    from jsonschema import Draft202012Validator
+    from pandora.conversation import conversation_budget
+    from pandora.prompt_layout import planner_json
+    from pandora.reflection import validate_plan
+    raw = {'intent': 'Inspect memory.', 'action': 'read_self', 'parameters': {'section': 'state'},
+           'appraisal': {}, 'summary': 'Read current state.'}
+    client = FakeClient(json.dumps(raw), context_size=98304)
+    catalog = {'skills': [{'id': 'skill_' + str(i), 'name': 'Saved', 'revision': 1, 'enabled': True}
+                          for i in range(12)], 'tasks': [],
+               'knowledge_targets': [{'kind': kind, 'id': kind + str(i).zfill(26)}
+                                     for kind in ('claim', 'entity') for i in range(24)]}
+    data = {'type': 'untrusted_reflection_context', 'agenda': {'text': 'Check all saved evidence.'},
+            'context': {'source_messages': [{'role': 'user', 'content': 'Keep this request.'}],
+                        'workspace_receipts': []}}
+    # Reproduce the system and evidence sizes of the fallback with no pinned
+    # action. The old repeated five-field envelopes overflowed this window.
+    data['context']['workspace_receipts'].append('r' * (69296 - len(planner_json(data)) - 2))
+    messages = [{'role': 'system', 'content': 's' * 30297}, {'role': 'user', 'content': planner_json(data)}]
+    before = deepcopy(messages)
+    output = ''.join(client.stream_grounded_plan(MODEL, messages, Event(), catalog=catalog))
+    assert json.loads(output) == validate_plan(raw)
+    assert len(client.requests) == 1 and messages == before
+    body = client.requests[0][1]
+    assert body['messages'][1] == before[1] and body['messages'][0]['content'].startswith(before[0]['content'])
+    total = sum(len(row['content']) for row in body['messages'])
+    assert total <= conversation_budget(client.sampling)['max_chars'] == 269568
+    assert total + client.last_metrics['agent_schema_characters_saved'] > 269568
+    validator = Draft202012Validator(request_schema(body))
+    assert validator.is_valid(raw)
+    assert validator.is_valid(dict(raw, action='mini_task', parameters={'operation': 'read', 'path': 'work.txt'}))
+    assert not validator.is_valid(dict(raw, action='read_self', parameters={'seconds': 1}))
+    assert not validator.is_valid(dict(raw, action='remove_knowledge',
+                                       parameters=dict(catalog['knowledge_targets'][0], kind='entity')))
+
+
+def test_idle_plan_reserves_final_schema_without_shortening_steering_or_current_evidence():
+    from pandora.conversation import conversation_budget
+    from pandora.prompt_layout import planner_json
+    from pandora.reflection import validate_plan
+    raw = {'intent': 'Inspect memory.', 'action': 'read_self', 'parameters': {'section': 'state'},
+           'appraisal': {}, 'summary': 'Read current state.'}
+    client = FakeClient(json.dumps(raw), context_size=4096)
+    budget = conversation_budget(client.sampling)['max_chars']
+    data = {'type': 'untrusted_reflection_context', 'agenda': {'text': 'Verify the work.'},
+            'activity_preferences': 'Keep evidence attributable.', 'user_updates': [{'text': 'Preserve notes.'}],
+            'context': {'source_messages': [{'role': 'user', 'content': 'Keep this request.'}],
+                        'user_updates': [{'id': 'now', 'text': 'Use the newest results.'}],
+                        'owner_request': {'text': 'Review every item.'},
+                        'question_state': {'answered': [{'answer': 'Complete answer. ' * 50}]},
+                        'workspace_runs': [{'activity_id': 'current', 'exit_code': 1}],
+                        'inspection_result': {'content': 'Latest observation.'},
+                        'historical_recall': {'records': [{'id': 'old', 'excerpt': ''}]}}}
+    system = {'role': 'system', 'content': 'Keep every current instruction.'}
+    data['context']['historical_recall']['records'][0]['excerpt'] = 'x' * (
+        budget - len(system['content']) - len(planner_json(data)))
+    messages = [system, {'role': 'user', 'content': planner_json(data)}]
+    before = deepcopy(messages)
+    output = ''.join(client.stream_grounded_plan(MODEL, messages, Event(),
+                     catalog={'skills': [], 'tasks': []}, actions=['read_self']))
+    assert json.loads(output) == validate_plan(raw) and len(client.requests) == 1 and messages == before
+    sent = client.requests[0][1]['messages']
+    assert sum(len(row['content']) for row in sent) <= budget
+    assert sent[0]['content'].startswith(system['content'])
+    actual = json.loads(sent[1]['content'])
+    history = actual['context'].pop('historical_recall')
+    assert history['records'][0]['id'] == 'old' and 'excerpt' in history['records'][0]['truncated_fields']
+    assert history['history_read']
+    data['context'].pop('historical_recall')
+    assert actual == data
+
+
+@pytest.mark.parametrize('alias', [None, {'_prompt_parts': [{'_prompt_ref': '/context/self_controls'}]},
+                                    {'_context_ref': '/self_controls'}])
+def test_idle_plan_refuses_to_cut_user_text_or_break_local_references(alias):
+    client = FakeClient(context_size=4096)
+    context = {'owner_request': {'text': 'x' * 8000}} if alias is None else {
+        'self_controls': 'x' * 8000, 'inspection_result': alias}
+    messages = [{'role': 'system', 'content': 'Plan.'}, {'role': 'user', 'content': json.dumps(
+        {'type': 'untrusted_reflection_context', 'context': context})}]
+    before = deepcopy(messages)
+    with pytest.raises(LocalServiceError) as failure:
+        list(client.stream_grounded_plan(MODEL, messages, Event(),
+             catalog={'skills': [], 'tasks': []}, actions=['read_self']))
+    assert failure.value.failure_kind == 'context' and client.requests == [] and messages == before
+
+
 def test_idle_selected_operation_uses_small_schema_and_existing_lookup_reasoning_policy():
     from pandora.operation_routes import PinnedOperationActions
     raw = {'intent': 'Read the saved source.', 'action': 'mini_task',
@@ -724,7 +811,7 @@ def test_finite_generation_budget_preserves_sampling_and_reserves_public_answer(
     assert (body['temperature'], body['min_p'], body['top_k']) == (.6, .02, 17)
 
 
-@pytest.mark.parametrize('policy,expected', [('low', 'low'), ('high', 'high'), ('xhigh', 'xhigh'),
+@pytest.mark.parametrize('policy,expected', [('low', 'low'), ('high', 'high'), ('xhigh', 'high'),
                                           ('inherit', 'high'), ('off', 'none')])
 def test_configurable_routine_effort_and_large_stage_budgets_do_not_leak(policy, expected):
     client = FakeClient(tool(section='state'), reasoning_effort='high', reasoning_budget_tokens=90000,
@@ -732,6 +819,7 @@ def test_configurable_routine_effort_and_large_stage_budgets_do_not_leak(policy,
     client.generation_progress_context = {'phase': 'arguments', 'action': 'read_self'}
     assert json.loads(''.join(client.stream_tool(MODEL, MESSAGES, Event(), 'read_self'))[6:])['action'] == 'read_self'
     body = client.requests[-1][1]
+    # Routine requests retain the configured main effort as their ceiling.
     assert body['reasoning_effort'] == body['chat_template_kwargs']['reasoning_effort'] == expected
     assert body['chat_template_kwargs']['enable_thinking'] is (policy != 'off')
     if policy != 'off': assert body['reasoning_budget_tokens'] == 16384
@@ -1019,17 +1107,18 @@ def test_host_schema_prompt_matches_pinned_upstream_template_input(system):
     expected, _ = structured['prepare_format']({'type': 'json_schema', 'json_schema': {
         'name': 'pandora_response', 'strict': True, 'schema': DIAGNOSTIC_SCHEMA}}, converted, with_tools=bool(tools))
     actual, _, _ = frontend['openai_to_messages']({'messages': _schema_prompt_messages(messages, DIAGNOSTIC_SCHEMA)})
-    # The host adapter intentionally distinguishes schema JSON from native
-    # XML tool calls. Upstream's generic template predates this instruction;
-    # all remaining formatting and original message contents must still match.
-    host_rule = 'This is JSON data, not a native tool invocation: do not use XML or tool-call markers. '
-    quoting_rule = 'Use double quotes for property names and string values; emit the object itself, not an escaped string or Python representation. '
-    assert actual[0]['content'].count(host_rule) == 1
-    assert host_rule not in expected[0]['content']
-    actual[0]['content'] = actual[0]['content'].replace(host_rule, '', 1)
-    assert actual[0]['content'].count(quoting_rule) == 1
-    actual[0]['content'] = actual[0]['content'].replace(quoting_rule, '', 1)
-    assert actual == expected and messages == original
+    # Host wording is shorter and distinguishes schema JSON from native tool
+    # calls. Schema, caller instructions and remaining messages still match.
+    host_prefix, host_format = actual[0]['content'].split('OUTPUT FORMAT REQUIREMENT: ', 1)
+    upstream_prefix, upstream_format = expected[0]['content'].split('OUTPUT FORMAT REQUIREMENT: ', 1)
+    assert host_prefix == upstream_prefix
+    assert json.loads(host_format.split('JSON Schema:\n', 1)[1]) == json.loads(
+        upstream_format.split('JSON Schema:\n', 1)[1])
+    assert all(rule in host_format for rule in ('double quotes', 'not XML/tool-call markers',
+        'Python syntax', 'escaped JSON string', 'No Markdown', 'only allowed fields'))
+    assert {k: v for k, v in actual[0].items() if k != 'content'} == {
+        k: v for k, v in expected[0].items() if k != 'content'}
+    assert actual[1:] == expected[1:] and messages == original
 
 
 @pytest.mark.parametrize('bad', [

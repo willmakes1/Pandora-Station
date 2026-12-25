@@ -1,6 +1,6 @@
-# A visual tour
+# Workspace overview
 
-Two views are worth opening together. **Code** shows the saved project. **Monitor** lets you try the result.
+The main workspace brings together prompts, model output and project tools. **Code** shows saved source; **Monitor** displays the running application.
 
 ## The agent workspace
 
@@ -16,13 +16,13 @@ Send the task in **Prompt** and follow model output and system notices on the ri
 
 ![The Godot scene and main script for Mothlight open in the built-in editor](../../assets/docs/code-workspace.png)
 
-HarleyQwen built **Mothlight** in Godot. The source above sets the goal at 20 lights. In this early run the moth has collected one. Choose **Take control** to try a supported build. **History** lets you compare saved frames.
+**Mothlight** is a real Godot project built by HarleyQwen. Choose **Take control** to interact with a supported build or **History** to review captured frames. The screenshots show development in progress; personal projects are not included in a new installation.
 
 ![Mothlight running with a score of one out of twenty lights](../../assets/docs/mothlight.png)
 
 [Set up live previews](Code-Workspace.md) · [Import Orbit Garden](Orbit-Garden.md)
 
-## See the Harness
+## Inspect and edit the Harness
 
 Select a stage to inspect its supported settings and instructions. The core map explains installed behavior; separate executable workflow graphs let you connect registered operations, branches and checkpoints. Labels and colors distinguish code, settings, prompts, schemas and tools.
 
@@ -30,7 +30,7 @@ Select a stage to inspect its supported settings and instructions. The core map 
 
 [Edit a workflow](Harness-Quickstart.md) · [Share it with another user](Sharing.md) · [Read the detailed reference](Harness.md)
 
-## Keep connections explicit
+## Connection permissions
 
 Web access, website interaction, email and knowledge retrieval have separate controls. Start with no external permissions, then add the sources and accounts needed for a task. Basic settings stay compact; Advanced retains credentials and detailed options.
 
@@ -38,7 +38,7 @@ Web access, website interaction, email and knowledge retrieval have separate con
 
 [Set up browser access and credentials](Connections.md)
 
-## Separate agents, reuse models
+## Agent profiles
 
 Create a clean profile or import a private backup as a new inactive agent. Its saved work stays separate, while installed model files and reusable runtimes can be shared. Configure the imported sandbox and review access before resuming work.
 
@@ -46,7 +46,7 @@ Create a clean profile or import a private backup as a new inactive agent. Its s
 
 [Back up or restore an agent](Agent-Profiles.md) · [Compare sharing formats](Sharing.md#what-travels-with-a-package)
 
-## Run inspectable visual experiments
+## Visual benchmarks
 
 Choose a protocol, model, vision path and memory policy. Watch observations and actions, then compare recorded outcomes, moves and timing. The trial configuration is saved with the run; an image of this setup page is not a benchmark result.
 

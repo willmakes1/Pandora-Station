@@ -234,7 +234,8 @@ def inspection_routes(context, choices):
     return {route for _, route, _ in _targets(context, choices)}.union(_edit_candidates(context, choices))
 
 
-def choose_inspection(client, model, cancel, actions, choices, context, prompt, observe, *, budget=None):
+def choose_inspection(client, model, cancel, actions, choices, context, prompt, observe, *, budget=None,
+                      next_page=None):
     """Return a checked plan, an ordinary route label, or decline before dispatch."""
     stream = getattr(client, 'stream_agenda_decision', None)
     if not callable(stream) or cancel.is_set():
@@ -249,7 +250,9 @@ def choose_inspection(client, model, cancel, actions, choices, context, prompt, 
     options.update(writes)
     launch = _launch_option(context, choices)
     options.update(launch)
-    if not options:
+    if next_page is not None and next_page.menu_route() not in choices:
+        next_page = None
+    if not options and next_page is None:
         return None
     from .conversation import LocalServiceError
     from .structured_json import parse_structured_json
@@ -263,13 +266,21 @@ def choose_inspection(client, model, cancel, actions, choices, context, prompt, 
     hinted.update(r['operation'] for r in context['decision_context'].get('operations_newest_first', ()))
     menu['tools'] = {k: v for k, v in menu['tools'].items() if k in (
         'vm_action_sequence', 'read_self', 'read_knowledge', 'update_agenda', 'vm_tool_help', 'wait', 'more_tools',
-        'vm_harness_plan', 'vm_harness_discover')
+        'vm_harness_plan', 'vm_harness_discover', 'vm_harness_patch_task', 'vm_harness_update_check')
         or (k == 'vm_harness_save_task' and (review.get('rechecked') or review.get('unchanged_run_reads')
             or any(item.get('already_covered') for item in review.get('covered_files', ()))))
         or OPERATION_ROUTES.get(k) in hinted or PAYLOAD_MODE_ROUTES.get(k, (None,))[0] in hinted}
     names = sorted(set(choices) | {'reply'})
     menu['other_routes'] = [k for k in names if k not in menu['tools']]
     branches = [_object({'route': {'type': 'string', 'enum': names}})]
+    if next_page is not None:
+        # The immutable request never comes from the model or from page text.
+        # PinnedPageRead.bind rechecks the original receipt, agenda and revision.
+        page = next_page.candidate['page']
+        cursor = page.get('coverage') or page.get('saved_activity') or page
+        menu['next_page'] = {'route': next_page.menu_route(), 'activity_id': next_page.candidate['activity_id'],
+                             'offset': next_page.candidate.get('checked_offset', cursor.get('next_offset'))}
+        branches.append(_object({'next_page': {'type': 'boolean', 'const': True}}))
     from .inspection_continuity import finding_source
     offer_finding = finding_source(context)
     menu['read_now'] = {}
@@ -298,6 +309,9 @@ def choose_inspection(client, model, cancel, actions, choices, context, prompt, 
         '{"call":"name","inputs":{},"intent":"brief purpose"} with only the listed input fields. '
         'Fixed values are already bound. For reads, say briefly in intent what the answer will decide. '
         'Use observed IDs only. No commentary.')
+    if next_page is not None:
+        instructions += (' Return {"next_page":true} only if the exact next page of this same selection '
+                         'would help. Otherwise choose a step using the evidence already available.')
     if offer_finding:
         instructions += (' On read_now only, optionally add "finding" with one short takeaway from '
                          'the last result if it settles a question. Omit routine status.')
@@ -326,6 +340,8 @@ def choose_inspection(client, model, cancel, actions, choices, context, prompt, 
             return None
         if 'route' in value:
             return value['route']
+        if next_page is not None and value.get('next_page') is True:
+            return next_page
         return _assemble(value, options, actions)
     except (TypeError, ValueError, RecursionError):
         # An invalid proposal has no effect. The original planner may still

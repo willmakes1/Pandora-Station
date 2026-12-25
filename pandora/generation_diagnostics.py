@@ -35,7 +35,7 @@ _LABEL_FIELDS = ('generation_id', 'model', 'provider', 'phase', 'generation_pass
 _NUMBER_FIELDS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_characters',
                   'context_capacity', 'prompt_tokens', 'output_tokens', 'tokens_per_second', 'context_remaining',
                   'agent_generation_seconds', 'agent_prompt_eval_seconds', 'agent_first_token_seconds',
-                  'agent_reasoning_budget_tokens', 'agent_requested_context', 'agent_native_context',
+                  'agent_reasoning_budget_tokens', 'agent_dory_loops', 'agent_requested_context', 'agent_native_context',
                   'agent_argument_max_characters', 'agent_argument_characters')
 
 
@@ -45,7 +45,7 @@ def validation_summary(detail, schema):
     Object keys not declared by the host schema become '*'. This matters for
     dictionary-valued fields whose keys may themselves contain private data.
     """
-    from .structured_response import JSON_SYNTAX_ISSUES, JSON_TOKEN_KINDS
+    from .structured_response import JSON_SYNTAX_ISSUES, JSON_TOKEN_KINDS, json_pointer
     fields, pending = set(), [schema]
     while pending:
         node = pending.pop()
@@ -79,18 +79,103 @@ def validation_summary(detail, schema):
             result['path'] = [part if (type(part) is int and 0 <= part <= 1000000)
                              or (isinstance(part, str) and part in fields) else '*'
                              for part in path[:12]]
+            if path and len(path) <= 12:
+                result['pointer'] = json_pointer(result['path'])
         for key in ('line', 'column', 'offset'):
             if type(row.get(key)) is int and 0 <= row[key] <= 100000000:
                 result[key] = row[key]
-        missing = row.get('missing_fields')
-        if isinstance(missing, list):
-            result['missing_fields'] = [key for key in missing[:8] if isinstance(key, str) and key in fields]
+        validator = result.get('validator')
+        if validator == 'required' and isinstance(row.get('missing_fields'), list):
+            result['missing_fields'] = [k for k in row['missing_fields'][:8] if isinstance(k, str) and k in fields]
+            if len(row['missing_fields']) > 8 or row.get('more_missing_fields') is True:
+                result['more_missing_fields'] = True
+        if validator == 'additionalProperties':
+            # A declared name used at the wrong nesting level is useful.
+            # An unknown key can itself be private, even if it looks like an identifier.
+            for label in ('extra_fields', 'allowed_fields'):
+                names = row.get(label)
+                if isinstance(names, list):
+                    result[label] = [k if isinstance(k, str) and k in fields else '*' for k in names[:12]]
+                    if len(names) > 12 or row.get('more_' + label) is True:
+                        result['more_' + label] = True
+        if validator == 'type':
+            types = ('object', 'array', 'string', 'number', 'integer', 'boolean', 'null')
+            for label in ('expected_type', 'received_type'):
+                kind = row.get(label)
+                if kind in types or (label == 'expected_type' and isinstance(kind, list)
+                                     and 0 < len(kind) <= len(types) and all(t in types for t in kind)):
+                    result[label] = kind
+        if validator in ('minLength', 'maxLength', 'minItems', 'maxItems', 'minimum', 'maximum',
+                         'exclusiveMinimum', 'exclusiveMaximum'):
+            limit = row.get('constraint')
+            if type(limit) in (int, float) and abs(limit) <= 10**15:
+                result['constraint'] = limit
+            size = row.get('received_characters')
+            if validator in ('minLength', 'maxLength') and type(size) is int and 0 <= size <= 100000000:
+                result['received_characters'] = size
         return result
     result = location(detail)
     if isinstance(detail, dict) and isinstance(detail.get('errors'), list):
         result['errors'] = [location(row) for row in detail['errors'][:4] if isinstance(row, dict)]
         result['more_errors'] = len(detail['errors']) > 4 or detail.get('more_errors') is True
     return result
+
+
+def _correction_instruction(detail):
+    """Fixed guidance for a failed request. Its filtered receipt supplies the location."""
+    if detail.get('category') == 'invalid_json':
+        if detail.get('protocol_mismatch') == 'empty_public_output':
+            return 'No public answer arrived. Supply a smaller complete object or choose another method.'
+        if detail.get('syntax_issue') == 'extra_data':
+            return 'Multiple outputs or trailing data rejected. Return a single object and stop at its closing brace.'
+        return 'Return one complete JSON object. Use double quotes and omit prose and tool markup.'
+    if detail.get('category') != 'schema_violation':
+        return ''
+    validator = detail.get('validator')
+    if validator == 'additionalProperties':
+        hidden = ' * hides an unknown key.' if '*' in (detail.get('extra_fields') or []) else ''
+        return 'Check the nesting. Use only keys declared for this object.' + hidden
+    if validator == 'required':
+        return 'Supply the missing fields at this object using current evidence.'
+    if validator == 'type':
+        return 'Use the required JSON type at this location.'
+    if validator in ('const', 'enum'):
+        return 'Use an exact value permitted at this location by the selected schema.'
+    if 'constraint' in detail:
+        return 'Respect the indicated limit at this location.'
+    return ''
+
+
+def argument_feedback(detail):
+    """Fit a schema-filtered receipt into the shared 480-character failure reason."""
+    # Idle can be reading a previous version's saved receipt. Keep new
+    # instructions host-authored, even if an old record has free-form fields.
+    detail = _recheck_summary(detail)
+    # Keep the primary error and as many distinct complete locations as fit.
+    # Never slice a serialized diagnostic in the middle of a field name.
+    primary = {k: v for k, v in detail.items() if k not in ('errors', 'more_errors')}
+    rows = [row for row in detail.get('errors', []) if isinstance(row, dict) and
+            any(primary.get(k) != v for k, v in row.items())]
+    correction = _correction_instruction(primary)
+    if correction:
+        primary['correction'] = correction
+    while True:
+        packet = dict(primary, errors=rows) if rows else primary
+        text = json.dumps(packet, separators=(',', ':'))
+        if len(text) <= 480:
+            return packet
+        if rows:
+            rows.pop()
+        elif 'pointer' in primary and 'path' in primary:
+            primary.pop('path')
+        elif any(len(primary.get(k, [])) > 1 for k in ('allowed_fields', 'extra_fields', 'missing_fields')):
+            key = max(('allowed_fields', 'extra_fields', 'missing_fields'), key=lambda k: len(primary.get(k, [])))
+            primary[key] = primary[key][:-1]
+            primary['more_' + key] = True
+        elif 'correction' in primary:
+            primary.pop('correction')
+        else:
+            return {k: v for k, v in primary.items() if k in ('category', 'validator', 'phase')}
 
 
 def argument_rejection(error):
@@ -102,19 +187,7 @@ def argument_rejection(error):
         detail = validation_summary(getattr(error, 'response_validation', None), {})
     if detail.get('protocol_mismatch') == 'empty_public_output':
         return 'No public tool arguments were returned. Supply a complete call or reconsider if available.'
-    # Keep the primary error and as many distinct complete locations as fit.
-    # Never slice a serialized diagnostic in the middle of a field name.
-    primary = {k: v for k, v in detail.items() if k not in ('errors', 'more_errors')}
-    rows = [row for row in detail.get('errors', []) if row and
-            any(primary.get(k) != v for k, v in row.items())]
-    while True:
-        packet = dict(primary, errors=rows) if rows else primary
-        text = json.dumps(packet, separators=(',', ':'))
-        if len(text) <= 500:
-            return text
-        if not rows:
-            return json.dumps({k: v for k, v in primary.items() if k in ('category', 'validator', 'phase')})
-        rows.pop()
+    return json.dumps(argument_feedback(detail), separators=(',', ':'))
 
 
 def record_structured_result(client, *, error=None, schema=None):
@@ -195,18 +268,26 @@ def _validation_receipt(value, result):
     if state in ('accepted', 'rejected'):
         result['agent_structured_validation'] = state
     detail = value.get('agent_response_validation_summary', value.get('response_validation'))
-    if not isinstance(detail, dict):
-        return
+    if isinstance(detail, dict):
+        result['response_validation'] = _recheck_summary(detail)
+
+
+def _recheck_summary(detail):
     # Revalidate the already-sanitized shape; no arbitrary nested payload fields.
     rows = [detail, *(detail.get('errors', []) if isinstance(detail.get('errors'), list) else [])]
     fields = set()
     for row in rows[:5]:
         if isinstance(row, dict):
-            for key in ('path', 'missing_fields'):
+            for key in ('path', 'missing_fields', 'allowed_fields', 'extra_fields'):
+                # Only the filtered closed-object receipt carries displayable
+                # misplaced keys. Raw validator errors still have schema_path.
+                if key == 'extra_fields' and ('schema_path' in row or 'message' in row
+                        or row.get('validator') != 'additionalProperties' or not isinstance(row.get('allowed_fields'), list)):
+                    continue
                 if isinstance(row.get(key), list):
                     fields.update(part for part in row[key][:12] if isinstance(part, str)
                                   and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,79}', part))
-    result['response_validation'] = validation_summary(detail, {'properties': dict.fromkeys(fields, {})})
+    return validation_summary(detail, {'properties': dict.fromkeys(fields, {})})
 
 
 def persist_failure(snapshot, metrics=None, *, provider=None, recoverable=None, exception_type=None):

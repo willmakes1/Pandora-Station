@@ -92,6 +92,13 @@ class History:
                     db.execute('CREATE TABLE IF NOT EXISTS images (hash TEXT PRIMARY KEY, image BLOB, thumb BLOB, n INTEGER)')
                     db.execute('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, '
                                'stamp REAL, image TEXT, meta TEXT, review TEXT)')
+                elif {row[0] for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('images','events')")} != {'images', 'events'}:
+                    # The capture worker can create the file before publishing
+                    # both tables. Display readers see an empty history until
+                    # setup finishes; they never initialize or repair storage.
+                    yield None
+                    return
                 yield db
         finally:
             if allocation is not None:
@@ -171,6 +178,8 @@ class History:
         if not self.path.exists() or state not in ('failed', 'lost', 'timeout', 'stopped', 'exited'):
             return
         with self._db() as db:
+            if db is None:
+                return
             for ident, raw in db.execute('SELECT id,meta FROM events ORDER BY id DESC'):
                 item = json.loads(raw)
                 if item.get('session_id') == session and item.get('run_id') == run_id:

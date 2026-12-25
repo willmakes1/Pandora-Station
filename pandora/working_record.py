@@ -36,6 +36,42 @@ def _pointer(parts):
     return '/' + '/'.join(str(part).replace('~', '~0').replace('/', '~1') for part in parts)
 
 
+def model_note_continuity(records, *, current_notes, scope_id, max_chars, visible_notes=(), limit=2):
+    """Select a small verbatim history, never synthesize or promote a claim.
+
+    Callers supply newest-first committed records and their exact read handles.
+    The archive remains the persistence layer. This detached view is optional
+    context, not another response contract, memory write or inference step.
+    An empty current note deliberately clears this automatic continuity view.
+    """
+    if not current_notes or not scope_id or max_chars <= 0 or limit <= 0:
+        return None
+    seen = {current_notes, *visible_notes}
+    items, remaining = [], max_chars
+    for row in records:
+        text = row.get('notes')
+        if (row.get('scope_id') != scope_id or row.get('source') != 'model'
+                or row.get('deferred_memory') or not row.get('id') or not row.get('read_full')
+                or not isinstance(text, str) or not text.strip() or text in seen):
+            continue
+        seen.add(text)
+        # Never cut a sentence or lose its qualification to fit a preview.
+        # Oversized records stay available through the caller's archive index.
+        if len(text) > remaining:
+            continue
+        items.append({key: deepcopy(row[key]) for key in
+                      ('id', 'notes', 'observation_id', 'read_full', 'notes_timing') if key in row})
+        remaining -= len(text)
+        if len(items) == limit:
+            break
+    if not items:
+        return None
+    return {'source': 'model', 'verified': False, 'status': 'historical_notes',
+            'meaning': 'Earlier authored understanding/plans, not current facts or observed outcomes. '
+                       'Current evidence and revised claims take precedence.',
+            'items': items}
+
+
 def compact_working_record(context):
     """Return a smaller presentation, with local references only when worthwhile.
 
@@ -294,6 +330,9 @@ def compact_planner_messages(messages):
         focused = argument_planning_evidence(data)
         if focused is not data:
             data, changed = focused, True
+        from .planning_snapshot import project_current_work
+        if project_current_work(data):
+            required_rewrite = changed = True
         for name in ('context', 'evidence', 'work_evidence'):
             current = data.get(name)
             if not isinstance(current, dict):

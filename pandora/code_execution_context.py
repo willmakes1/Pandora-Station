@@ -507,12 +507,16 @@ def with_execution_context(memory, brief, *, history=None, agenda_id=''):
     if not isinstance(history, (list, tuple)):
         history = list(history)
     from .project_decision import bound_history, project_review
-    from .decision_context import reconcile_checkpoint
+    from .decision_context import output_review, reconcile_checkpoint
     eligibility = eligibility_context(memory, limit=None)
     context = execution_context(history, brief['task_id'], eligibility=eligibility)
     bound = bound_history(brief, history, eligibility, agenda_id)
     review = project_review(brief, history, eligibility, agenda_id=agenda_id, bound=bound)
     value = dict(brief, decision_review=review) if review else brief
+    if bound:
+        gap = output_review(brief, bound, agenda_id=agenda_id)
+        if gap:
+            value = dict(value, output_review=gap)
     if context:
         if (brief.get('brief') or {}).get('milestone') and not brief.get('brief_scope_changed'):
             context['compare_to'] = 'project_brief.brief.milestone'

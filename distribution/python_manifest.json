@@ -277,6 +277,12 @@
       "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
       "bytes": 135717,
       "source": "https://pypi.org/project/urllib3/2.8.0/"
+    },
+    {
+      "path": "payloads/wheels/tokenizers-0.23.3-cp310-abi3-win_amd64.whl",
+      "sha256": "1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3",
+      "bytes": 2872101,
+      "source": "https://pypi.org/project/tokenizers/0.23.3/"
     }
   ],
   "packages": [
@@ -549,6 +555,12 @@
       "version": "2.8.0",
       "license": "MIT",
       "source": "https://pypi.org/project/urllib3/2.8.0/"
+    },
+    {
+      "name": "tokenizers",
+      "version": "0.23.3",
+      "license": "Apache-2.0",
+      "source": "https://pypi.org/project/tokenizers/0.23.3/"
     }
   ],
   "speech_runtimes_included": false

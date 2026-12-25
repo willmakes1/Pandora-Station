@@ -342,6 +342,13 @@ def installation_readiness(plan, *, project_root=None, cache=None):
         server = native_llama_server(data)
         files_status('reasoning', 'Native llama.cpp (Metal/CPU)', [server],
                      external=not server.is_relative_to(data))
+    elif engine == 'strata_dory':
+        from .dory_runtime import COMMIT
+        folder = data / 'runtime/dory2'
+        files_status('reasoning', 'Strata · Dory CUDA',
+                     [folder / 'native/dory_cuda.dll', folder / 'native/manifest.json',
+                      folder / COMMIT[:7] / 'cublas64_12.dll', folder / COMMIT[:7] / 'cublasLt64_12.dll',
+                      folder / COMMIT[:7] / 'manifest.json'])
     elif engine == 'strata':
         from .strata_runtime import VERSION, derived_directory
         folder = data / 'runtime/alternative/strata' / VERSION

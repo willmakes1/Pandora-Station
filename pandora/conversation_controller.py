@@ -868,7 +868,11 @@ class ConversationControllerMixin:
                 # all user-authored fields byte-for-byte intact.
                 hint = ('Save the milestone and next step by current revision before substantial work. '
                         'Update after a check or change of direction.')
-                if 'vm_harness_save_task' in kwargs['route_page'].choices:
+                if checkpoint.get('brief_scope_changed') or (checkpoint.get('checklist') or {}).get('scope_changed'):
+                    hint = checkpoint.get('update') or 'Check the current goal before reusing earlier notes.'
+                elif 'vm_harness_patch_task' in kwargs['route_page'].choices:
+                    hint = 'vm_harness_patch_task: send only changed brief fields. Update after a meaningful change.'
+                elif 'vm_harness_save_task' in kwargs['route_page'].choices:
                     hint = 'vm_harness_save_task: ' + hint
                 task_note = ('\nPrefer direct methods. For missing inputs, discover by output and plan backward. '
                              'Verify results and revise. Saved task checkpoint: ' +
@@ -982,6 +986,17 @@ class ConversationControllerMixin:
             argument_error = None
             correcting_arguments = False
             allow_reconsider = getattr(client, 'supports_tool_reconsideration', False) is True
+            task_edit = None
+            if selected == 'mini_task' and payload_mode is not None:
+                from .task_edits import BatchEdit, selected_edit
+                task_edit = selected_edit(client, operation, payload_mode, checkpoint,
+                                          bound_id=getattr(completion, 'task_id', '') or None)
+            def before_next_batch(_submitted):
+                if epoch != self.chat_epoch or cancel.is_set():
+                    return False
+                boundary = getattr(self, 'conversation_user_update_boundary', None)
+                if boundary is not None:
+                    boundary(epoch)
             from .tool_reconsideration import SelectionReconsideration
             started = time.perf_counter()
             try:
@@ -989,18 +1004,24 @@ class ConversationControllerMixin:
                     working = build_routing_messages(messages, actions, selected=selected, catalog=catalog,
                                                      creator_context=creator, scoped_prohibitions=scope_policy,
                                                      argument_error=argument_error, operation=operation,
-                                                     payload_mode=payload_mode, allow_reconsider=allow_reconsider)
+                                                     payload_mode=payload_mode, allow_reconsider=allow_reconsider,
+                                                     **({'task_edit': task_edit} if task_edit else {}))
                     # Both attempts keep the original user request anchored.
                     try: normalized = bounded_messages(working, **routing_budget)
                     except LocalServiceError as exc: raise ConversationContextError(str(exc)) from exc
                     if normalized != working:
                         raise ConversationContextError('Tool argument context would be truncated before inference; the request and evidence were not sent.')
                     parser = ConversationToolStream([selected], allow_plain_reply=False, allow_reconsider=allow_reconsider)
-                    stream = self._conversation_generation_stream(client, client.stream_tool(settings['agent_model'], working, cancel, selected,
-                                                **({'catalog':catalog} if catalog is not None else {}),
-                                                **({'operation':operation} if operation is not None else {}),
-                                                **({'payload_mode':payload_mode} if payload_mode is not None else {}),
-                                                **({'allow_reconsider':True} if allow_reconsider else {})),
+                    if task_edit:
+                        generated = task_edit.stream(client, settings['agent_model'], working, cancel,
+                            idle=False, reconsider=allow_reconsider, before_next=before_next_batch)
+                    else:
+                        generated = client.stream_tool(settings['agent_model'], working, cancel, selected,
+                                                       **({'catalog':catalog} if catalog is not None else {}),
+                                                       **({'operation':operation} if operation is not None else {}),
+                                                       **({'payload_mode':payload_mode} if payload_mode is not None else {}),
+                                                       **({'allow_reconsider':True} if allow_reconsider else {}))
+                    stream = self._conversation_generation_stream(client, generated,
                         epoch, 'arguments', action=selected, operation=operation, payload_mode=payload_mode,
                         decision_review=decision_review or bool(argument_error),
                         argument_recovery=correcting_arguments)
@@ -1049,7 +1070,9 @@ class ConversationControllerMixin:
                     except IncompleteToolGeneration:
                         raise
                     except ConversationToolError as exc:
-                        if attempt or cancel.is_set(): raise
+                        # A batch already corrected its failed part in place.
+                        # Starting over would discard all accepted entries.
+                        if attempt or cancel.is_set() or (task_edit and isinstance(task_edit, BatchEdit)): raise
                         correcting_arguments = bool(getattr(exc, 'rejected_selection', None))
                         argument_error = str(exc)
             finally:

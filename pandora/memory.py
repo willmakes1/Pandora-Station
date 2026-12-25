@@ -610,6 +610,7 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
                               and r.get('status') == 'in_progress'), None)
                 if bound:
                     activity['harness_work_item_id'] = bound['id']
+                    activity['harness_work_item_revision'] = bound['revision']
                     activity['harness_agenda_id'] = current[0]['id']
                     if bound.get('project_id'):
                         activity['project_id'] = bound['project_id']

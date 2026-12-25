@@ -1,8 +1,8 @@
 # Share workflows and project examples
 
-You can give another Pandora Station user a reusable workflow, a complete project example, or a backup of an entire agent. Choose the package that matches what you want them to receive.
+Pandora Station has three portable formats: reusable Harness definitions, Project Examples with files, and private full-agent backups.
 
-| What you want to share | Where to start | File |
+| Content | Export location | File |
 | --- | --- | --- |
 | A reusable method: workflows, skills, selected prompts and tuning | **Kanban → Share → Export Harness…** | `.pandora-harness.json` |
 | A project or workflow together with its input files, scripts and saved work | **Kanban → Share → Export project as example…** | `.pandora-project.zip` |
@@ -10,13 +10,13 @@ You can give another Pandora Station user a reusable workflow, a complete projec
 
 Use a Harness package when the recipient supplies their own inputs. Use a Project Example when they also need files. Neither option installs Pandora Station, downloads models, or starts work on import.
 
-For a small supplied package and a prompt to try, follow [Orbit Garden](Orbit-Garden.md).
+[Orbit Garden](Orbit-Garden.md) provides an offline example package and start prompt.
 
 ![Three sharing formats: Harness definitions, Project Example files, or private Agent Backup](../../assets/docs/sharing-guide.svg)
 
 ## Share a reusable Harness
 
-For example, you might share a workflow that reads a set of documents, compares them, and produces a report. Each person supplies their own documents and request.
+Harness exports contain reusable definitions and selected settings. Recipients supply their own task inputs.
 
 1. Open **Kanban → Share → Export Harness…**.
 2. Review the checked definitions and settings. Eligible items start selected; uncheck anything unrelated. Select a row to inspect its exact content. The filter only hides rows; it does not change what is selected.
@@ -35,7 +35,7 @@ The package records required tool contracts and supported workflow features. Mat
 
 ## Share a project with its files
 
-This is useful for a report template with sample documents, a Blender workflow with helper scripts, or a small game project with assets.
+Project Examples include selected files, such as sample documents, helper scripts or game assets, alongside reusable definitions.
 
 1. Select the saved task in **Kanban**, then choose **Share → Export project as example…**. You can also choose a saved workflow in the export window's selector.
 2. In **Prompt**, give the example a clear name and check its starting request. Edit the request so the recipient knows which inputs to replace and what result to expect.

@@ -220,14 +220,35 @@ def _route_candidate(value, names):
     return value[key]
 
 
+_ROUTE_CALL_FIELDS = {'route', 'tool', 'name', 'arguments', 'parameters', 'inputs', 'actions', 'tool_calls'}
+
+
 def _missing_route(value):
     """A completed answer with no selection, never a call or competing choices."""
     if not isinstance(value, dict) or not all(map(_scalar, value.values())):
         return False
-    if value.keys() & {'route', 'tool', 'name', 'arguments', 'parameters', 'inputs', 'actions', 'tool_calls'}:
+    if value.keys() & _ROUTE_CALL_FIELDS:
         return False
     action = value.get('action')
     return action is None or isinstance(action, str) and not action.strip()
+
+
+def _extra_route_fields_only(value, diagnostic, names):
+    """A flat, overfilled selector may be discarded, never reduced to a call."""
+    if (diagnostic.get('category') != 'schema_violation'
+            or diagnostic.get('validator') != 'additionalProperties' or diagnostic.get('path') != []
+            or diagnostic.get('more_errors') or len(diagnostic.get('errors', ())) != 1
+            or not isinstance(value, dict) or len(value) < 2 or value.get('action') not in names):
+        return False
+    for key, item in value.items():
+        if key == 'action':
+            continue
+        field = key.strip().casefold()
+        if field in _ROUTE_CALL_FIELDS or field in ('action', 'tool_call', 'function_call') or not _scalar(item):
+            return False
+        if isinstance(item, str) and (item.strip() in names or _registered_route(item.strip())):
+            return False
+    return True
 
 
 def _reselection_messages(original):
@@ -252,17 +273,22 @@ def route_rejection(client, diagnostic, schema):
     return error
 
 
+def _registered_route(name):
+    from .conversation_tools import CONVERSATION_ACTIONS
+    from .operation_routes import OPERATION_ROUTES, PAYLOAD_MODE_ROUTES
+    return (name in OPERATION_ROUTES or name in PAYLOAD_MODE_ROUTES
+            or name in CONVERSATION_ACTIONS or name in ('reply', 'more_tools'))
+
+
 def _plain_route_miss(client, raw, offered):
     """A completed single selector token may justify one new choice, never a call."""
     if (not offered or client.last_metrics.get('agent_provider_finish_reason') not in _COMPLETE
             or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*[.!?]?', raw.strip())):
         return False
-    from .conversation_tools import CONVERSATION_ACTIONS
-    from .operation_routes import OPERATION_ROUTES, PAYLOAD_MODE_ROUTES
     name = raw.strip().rstrip('.!?')
     # No revision of an explicitly unavailable action. A short or unknown
     # label is never resolved to an operation by the host.
-    if name in OPERATION_ROUTES or name in PAYLOAD_MODE_ROUTES or name in CONVERSATION_ACTIONS or name in ('reply', 'more_tools'):
+    if _registered_route(name):
         return name in offered
     return True
 
@@ -329,10 +355,8 @@ def recover_route(client, model, value, schema, cancel, *, original, rejection, 
         # response, and that response can only confirm the same selection.
         candidate = raw.strip().rstrip('.!?')
     reselect = candidate is None
-    if reselect and not plain_miss and not _missing_route(value):
-        return None
-    # A recognizable choice can only be confirmed, never changed. With no
-    # choice, ask afresh under the original (possibly operator-narrowed) menu.
+    # Keep same-name confirmations separate from fresh decisions. A fresh
+    # decision receives the original evidence and never any rejected fields.
     contract = compile_schema(schema)
     if offered:
         # Keep both the original provider menu and any newer operator restrictions.
@@ -344,6 +368,9 @@ def recover_route(client, model, value, schema, cancel, *, original, rejection, 
             contract = deepcopy(contract)
             contract['properties']['action']['enum'] = narrowed
     if reselect:
+        if not (plain_miss or _missing_route(value)
+                or _extra_route_fields_only(value, diagnostic, contract['properties']['action']['enum'])):
+            return None
         messages = _reselection_messages(original)
         confirmation = contract
     else:

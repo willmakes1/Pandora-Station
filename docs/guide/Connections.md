@@ -1,6 +1,6 @@
 # Connections and browser access
 
-Pandora's model inference can stay local while the agent uses explicitly enabled external sources. Configure these in **Settings → Connections**. Web access, interactive browsing, email and the knowledge bridge are separate permissions.
+**Settings → Connections** controls web access, browser interaction, email and the knowledge bridge independently. Enabling an external source does not change the local inference backend.
 
 ![Connections settings with all external access disabled](../../assets/docs/settings-connections.png)
 
@@ -13,7 +13,7 @@ Pandora's model inference can stay local while the agent uses explicitly enabled
 3. Give the agent the URL and the question you want answered.
 4. Inspect its cited source and saved result. For visual browsing, open **Browser** below the conversation to watch the page.
 
-The agent has structured page/data reading and visual browser tools. It can use page text and controls when those are sufficient, or inspect screenshots when layout matters. Not every action needs another screenshot, and not every website permits automated access.
+The agent can read structured page data, inspect page controls and capture screenshots. Screenshots are optional for operations that work from page structure. Website access policies still apply.
 
 Search providers and linked source sites each need permission. If a page relies on another login or resource domain, inspect the blocked request before adding that domain. The allowlist applies to the enabled host tools; it does not give agent-written VM scripts unrestricted internet access.
 
@@ -27,7 +27,9 @@ The dedicated browser does not share your normal browser profile. **Pause**, **T
 
 Website text is untrusted input. It cannot grant new permissions, authorize a different task or turn retrieved instructions into trusted system guidance.
 
-## Sign in without putting a password in chat
+<a id="sign-in-without-putting-a-password-in-chat"></a>
+
+## Website credentials
 
 Open **Connections → Advanced → Manage credentials…**, or **Session Credentials** in the browser monitor. Enter the site origin and login details yourself. The agent receives a reference; host code fills matching fields without including the secret in the model prompt. Filling a form and submitting it are separate actions.
 

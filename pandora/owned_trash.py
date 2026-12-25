@@ -84,9 +84,11 @@ def _clean(path, *, directory=None):
         except FileNotFoundError: continue
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024):
             raise ValueError("Owned artifact paths cannot contain symlinks or junctions.")
-    if path.exists() and directory is not None:
-        if directory and not path.is_dir(): raise ValueError("Expected an owned directory.")
-        if not directory and not path.is_file(): raise ValueError("Expected an owned regular file.")
+        if part == path and directory is not None:
+            # Validate the same stat observation. Transient files (for example
+            # SQLite journals) can disappear between exists() and is_file().
+            if directory and not stat.S_ISDIR(info.st_mode): raise ValueError("Expected an owned directory.")
+            if not directory and not stat.S_ISREG(info.st_mode): raise ValueError("Expected an owned regular file.")
     return path
 
 

@@ -19,7 +19,7 @@ from pathlib import Path
 from .conversation import LocalServiceError, OllamaClient, bounded_messages, conversation_budget
 from .generation_diagnostics import tracked_generation
 from .harness_templates import compile_provider_request
-from .cache import QWEN4_MODEL_IDS
+from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS
 from .model_runtimes import QWEN36_MODEL_ID, runtime_choices
 
 GEMMA_ID = 'gemma4-e2b-huihui-qat'
@@ -80,6 +80,9 @@ def trial_model_catalog(settings=None, *, include_ollama=True):
         row['model_file'] = {'name': path.name, 'bytes': path.stat().st_size if path.is_file() else None,
                              'manifest_revision': spec.revision if spec else '',
                              'manifest_sha256': spec.sha256 if spec else ''}
+        if identifier == DORY2_MODEL_ID:
+            row['thinking'] = True
+            row['model_file']['manifest_sha256'] = spec.files[0][2]
         if projector is not None:
             row['projector_file'] = {'name': Path(projector).name,
                                     'bytes': Path(projector).stat().st_size if Path(projector).is_file() else None}
@@ -113,7 +116,9 @@ def trial_model_catalog(settings=None, *, include_ollama=True):
 
 
 def selected_profile(settings, model_id, *, engine=None):
+    from .config import model_tuning_for
     profile = dict(settings, agent_provider='llama_cached', agent_model=model_id)
+    profile.update(model_tuning_for(settings, model_id))
     if model_id == GEMMA_ID:
         profile.update(agent_provider='gemma_local', enable_thinking=False)
     elif model_id.startswith('ollama:'):
@@ -276,9 +281,10 @@ class ImageObserver:
     def __init__(self, observer, *, observer_id):
         self.observer, self.observer_id = observer, observer_id
         self._observations = OrderedDict()
+        self._comparisons = OrderedDict()
         self.last_metrics = {}
 
-    def _generate_evidence(self, part, cancel):
+    def _generate_evidence(self, part, cancel, *, schema=None, prompt=None, input_text=None, validate=None):
         from .agent_runtime import planning_reasoning
         from .observer_repetition import RepetitionDetector
         from .structured_json import parse_structured_json, StructuredJSONError
@@ -286,14 +292,20 @@ class ImageObserver:
         started = time.perf_counter()
         self.observer.last_metrics = {}
         stream, chunks, detector = None, [], RepetitionDetector()
-        request = [{'role': 'system', 'content': OBSERVER_PROMPT}, {'role': 'user', 'content': [
-            {'type': 'text', 'text': 'Describe this image. Return structured visible evidence.'}, deepcopy(part)]}]
+        schema = OBSERVER_SCHEMA if schema is None else schema
+        image_parts = part if isinstance(part, list) else [part]
+        content = []
+        for index, image_part in enumerate(image_parts):
+            content += [{'type': 'text', 'text': (input_text or 'Describe this image. Return structured visible evidence.')
+                         + ('\nIMAGE 1.' if len(image_parts) > 1 else '')
+                         if index == 0 else f'IMAGE {index + 1}.'}, deepcopy(image_part)]
+        request = [{'role': 'system', 'content': prompt or OBSERVER_PROMPT}, {'role': 'user', 'content': content}]
         try:
             # A reasoner's enclosing planning scope must never turn perception
             # into a second reasoning pass. Restore it before the real decision.
             with planning_reasoning(False):
                 stream = self.observer.stream_structured_chat(self.observer_id, request, cancel,
-                                                               response_schema=OBSERVER_SCHEMA)
+                                                               response_schema=schema)
                 try:
                     for chunk in stream:
                         if cancel.is_set():
@@ -315,8 +327,10 @@ class ImageObserver:
                 return None, {}, time.perf_counter() - started
             try:
                 evidence = parse_structured_json(''.join(chunks)).value
-                Draft202012Validator(OBSERVER_SCHEMA).validate(evidence)
-            except (StructuredJSONError, ValidationError) as exc:
+                Draft202012Validator(schema).validate(evidence)
+                if validate is not None:
+                    validate(evidence)
+            except (StructuredJSONError, ValidationError, ValueError) as exc:
                 detail = {'validator': getattr(exc, 'validator', 'json'),
                           'path': list(getattr(exc, 'absolute_path', []))}
                 # Do not echo image descriptions or an invalid instance value.
@@ -352,16 +366,85 @@ class ImageObserver:
                 failure.metrics['agent_repetition_diagnostic'] = exc.repetition_diagnostic
             raise failure from exc
 
+    def _joint_evidence(self, content, cancel):
+        from .observer_comparison import (PAIR_PROMPT, image_roles, prepare_pair,
+            pair_schema, validate_pair_references)
+        images = [part for part in content if part.get('type') == 'image_url']
+        packed, metadata, key = prepare_pair(images, image_roles(content),
+            max_images=getattr(self.observer, 'max_images', 2))
+        if key in self._comparisons:
+            self._comparisons.move_to_end(key)
+            return deepcopy(self._comparisons[key]), metadata, 0., True
+        # Only identities, dimensions and presentation roles reach perception;
+        # goals, actions, previous notes and evaluator state never enter this call.
+        presentation = {'images': [{key: value for key, value in image.items()
+            if key not in ('image_sha256', 'rgba_sha256')} for image in metadata['images']],
+            'same_pixels': metadata['same_pixels']}
+        if 'sheet' in metadata:
+            presentation['sheet'] = metadata['sheet']
+        evidence, _, elapsed = self._generate_evidence(packed, cancel,
+            schema=pair_schema(OBSERVER_SCHEMA), prompt=PAIR_PROMPT,
+            input_text='Compare IMAGE 1 and IMAGE 2 using these presentation identities: '
+                       + json.dumps(presentation, separators=(',', ':')), validate=validate_pair_references)
+        if evidence is not None and not cancel.is_set():
+            self._comparisons[key] = deepcopy(evidence)
+            while len(self._comparisons) > 128:
+                self._comparisons.popitem(last=False)
+        return evidence, metadata, elapsed, False
+
     def observe_messages(self, messages, cancel, *, sampling):
+        from .observer_comparison import PairDoesNotFit
         transformed, observations, elapsed, cache_hits = [], [], 0., 0
+        comparisons = []
         self.last_metrics = dict(agent_vision_observer_model=self.observer_id,
             agent_vision_observer_seconds=0., agent_vision_observer_cache_hits=0,
             agent_vision_observer_receipts=[], agent_visual_system='observer_plus_reasoner',
-            agent_vision_observer_thinking_enabled=False)
+            agent_vision_observer_thinking_enabled=False, agent_vision_observer_comparisons=[])
+        def cancelled():
+            self.last_metrics.update(dict(self.observer.last_metrics))
+            self.last_metrics.update(agent_failure_stage='vision_observer',
+                agent_failure_model=self.observer_id, agent_finish_reason='cancelled',
+                agent_total_seconds=elapsed, agent_vision_observer_seconds=elapsed,
+                agent_vision_observer_cache_hits=cache_hits,
+                agent_vision_observer_receipts=deepcopy(observations),
+                agent_vision_observer_comparisons=deepcopy(comparisons))
+            return None, dict(self.last_metrics)
+        def failed(exc, identity):
+            nonlocal elapsed
+            elapsed += exc.metrics.get('agent_vision_observer_call_seconds', 0.)
+            self.last_metrics.update(exc.metrics)
+            self.last_metrics.update(agent_vision_observer_seconds=elapsed,
+                agent_total_seconds=elapsed, agent_vision_observer_cache_hits=cache_hits,
+                agent_vision_observer_receipts=deepcopy(observations),
+                agent_vision_observer_comparisons=deepcopy(comparisons),
+                agent_vision_observer_failed_image_sha256=identity)
+            exc.metrics = dict(self.last_metrics)
         for row in messages:
+            if cancel.is_set():
+                return cancelled()
             if not isinstance(row.get('content'), list):
                 transformed.append(deepcopy(row)); continue
             parts = []
+            joint, joint_metadata, joint_index = None, None, 0
+            image_parts = [part for part in row['content'] if part.get('type') == 'image_url']
+            if len(image_parts) == 2:
+                try:
+                    joint, joint_metadata, duration, hit = self._joint_evidence(row['content'], cancel)
+                except PairDoesNotFit as exc:
+                    fallback = {'status': 'joint_comparison_unavailable', 'reason': str(exc)}
+                    comparisons.append(fallback)
+                    parts.append('JOINT COMPARISON UNAVAILABLE: ' + json.dumps(fallback, separators=(',', ':')))
+                except LocalServiceError as exc:
+                    failed(exc, 'joint_image_pair')
+                    raise
+                else:
+                    elapsed += duration
+                    cache_hits += int(hit)
+                    if joint is None or cancel.is_set():
+                        return cancelled()
+                    comparison = dict(joint_metadata, status='unverified_model_comparison',
+                                      evidence=deepcopy(joint['comparison']))
+                    comparisons.append(comparison)
             for part in row['content']:
                 if part.get('type') == 'text':
                     parts.append(part['text']); continue
@@ -371,7 +454,10 @@ class ImageObserver:
                 if not url.startswith('data:image/'):
                     raise ValueError('The observer accepts local inline images only.')
                 digest = hashlib.sha256(base64.b64decode(url.split(',', 1)[1], validate=True)).hexdigest()
-                if digest in self._observations:
+                if joint is not None:
+                    joint_index += 1
+                    evidence = joint[f'image_{joint_index}']
+                elif digest in self._observations:
                     evidence = self._observations[digest]
                     self._observations.move_to_end(digest)
                     cache_hits += 1
@@ -379,33 +465,30 @@ class ImageObserver:
                     try:
                         evidence, _, duration = self._generate_evidence(part, cancel)
                     except LocalServiceError as exc:
-                        elapsed += exc.metrics.get('agent_vision_observer_call_seconds', 0.)
-                        self.last_metrics.update(exc.metrics)
-                        self.last_metrics.update(agent_vision_observer_seconds=elapsed,
-                            agent_total_seconds=elapsed, agent_vision_observer_cache_hits=cache_hits,
-                            agent_vision_observer_receipts=deepcopy(observations),
-                            agent_vision_observer_failed_image_sha256=digest)
-                        exc.metrics = dict(self.last_metrics)
+                        failed(exc, digest)
                         raise
                     elapsed += duration
                     if evidence is None or cancel.is_set():
-                        self.last_metrics.update(dict(self.observer.last_metrics))
-                        self.last_metrics.update(agent_failure_stage='vision_observer',
-                            agent_failure_model=self.observer_id, agent_finish_reason='cancelled',
-                            agent_total_seconds=elapsed, agent_vision_observer_seconds=elapsed,
-                            agent_vision_observer_cache_hits=cache_hits,
-                            agent_vision_observer_receipts=deepcopy(observations))
-                        return None, dict(self.last_metrics)
+                        return cancelled()
                     self._observations[digest] = deepcopy(evidence)
                     while len(self._observations) > 128:
                         self._observations.popitem(last=False)  # Re-creatable perception cache, not agent memory.
                 record = {'image_sha256': digest, 'observer': self.observer_id,
                           'status': 'unverified_model_observation', 'evidence': evidence}
+                if joint is not None:
+                    record['joint_image_index'] = joint_index
+                    record['input_role'] = {key: value for key, value in joint_metadata['images'][joint_index - 1].items()
+                                           if key not in ('image_sha256', 'rgba_sha256', 'width', 'height')}
                 observations.append(record)
                 parts.append('IMAGE OBSERVATION (model interpretation, not direct pixels): ' + json.dumps(record, separators=(',', ':')))
+                if joint is not None and joint_index == 2:
+                    parts.append('IMAGE COMPARISON (model interpretation, not verified world effects): '
+                                 + json.dumps({'same_pixels': joint_metadata['same_pixels'],
+                                               'evidence': joint['comparison']}, separators=(',', ':')))
             transformed.append({**deepcopy(row), 'content': '\n'.join(parts)})
         self.last_metrics.update(agent_vision_observer_seconds=elapsed,
-            agent_vision_observer_cache_hits=cache_hits, agent_vision_observer_receipts=observations)
+            agent_vision_observer_cache_hits=cache_hits, agent_vision_observer_receipts=observations,
+            agent_vision_observer_comparisons=comparisons)
         if bounded_messages(transformed, **conversation_budget(sampling)) != transformed:
             raise LocalServiceError('Observer evidence does not fit the reasoner context.', failure_kind='context')
         return transformed, dict(self.last_metrics)
@@ -414,6 +497,10 @@ class ImageObserver:
 class _ReasonerEffort:
     """Forward request-local effort through wrappers without mutating the resident provider."""
     _reasoner_attr = 'reasoner'
+
+    @property
+    def response_schema_in_prompt(self):
+        return bool(getattr(getattr(self, self._reasoner_attr), 'response_schema_in_prompt', False))
 
     @property
     def supports_reasoning_effort(self):
@@ -507,13 +594,17 @@ class OwnedImageObserver:
         return self.identity[1] if self.identity[1] not in ('auto', 'cpu') else None
 
     def prepare(self, settings, defaults, messages, cancel):
-        from .vision_defaults import vision_model_key, native_observer_is_redundant
+        from .vision_defaults import (vision_model_key, native_observer_is_redundant, observer_temperature,
+                                      observer_performance, OBSERVER_PERFORMANCE_KEYS)
         observer_id = defaults.get('visual_observer_model', '')
         if not observer_id or native_observer_is_redundant(settings, (vision_model_key(settings),), [], observer_id):
             self.close()
             return messages, {}
         profile = dict(settings, **{key: defaults[key] for key in (
             'visual_observer_model', 'visual_observer_device', 'visual_observer_context')})
+        profile['visual_observer_temperature'] = observer_temperature(
+            observer_id, defaults.get('visual_observer_temperature'))
+        profile.update(observer_performance(observer_id, defaults, settings))
         if not observer_id.startswith('ollama:'):
             from .gpu_devices import resolve_gpu
             selector = profile['visual_observer_device']
@@ -523,7 +614,8 @@ class OwnedImageObserver:
             profile['visual_observer_device'] = selected['uuid'] if selected else 'cpu'
         identity = (observer_id, profile['visual_observer_device'], profile['visual_observer_context'],
                     profile.get('agent_native_threads', 8), profile.get('agent_max_tokens', 0),
-                    vision_model_key(settings))
+                    vision_model_key(settings), profile['visual_observer_temperature'],
+                    *(profile[key] for key in OBSERVER_PERFORMANCE_KEYS))
         with self._lock:
             if identity != self.identity:
                 self.close()
@@ -548,13 +640,18 @@ def build_client(settings, model_id, *, resources, reasoning_client=None, server
     """Return an owned local client. Ownership is explicit, with no eager loading."""
     profile = selected_profile(settings, model_id)
     if observer:
-        from .vision_defaults import OBSERVER_CONTEXT
+        from .vision_defaults import OBSERVER_CONTEXT, observer_temperature, observer_performance
+        performance = observer_performance(model_id, settings, profile)
         device = settings.get('visual_observer_device', settings.get('image_gpu_device', 'cpu'))
         if device == 'auto':
             device = settings.get('image_gpu_device', 'cpu')
         profile.update(reasoning_gpu_device=device, image_gpu_device=device, enable_thinking=False,
                        agent_strata_vision_gpu_device=device, agent_qwen4_mtp=False, agent_strata_helper_gpu_device='cpu',
-                       agent_context=settings.get('visual_observer_context', OBSERVER_CONTEXT), agent_temperature=0.)
+                       agent_context=settings.get('visual_observer_context', OBSERVER_CONTEXT),
+                       agent_temperature=observer_temperature(model_id, settings.get('visual_observer_temperature')),
+                       agent_max_tokens=performance['visual_observer_max_tokens'],
+                       agent_native_threads=performance['visual_observer_threads'],
+                       agent_native_batch_threads=performance['visual_observer_threads'])
         profile['agent_strata_vision_devices'] = dict(profile.get('agent_strata_vision_devices') or {}, **{model_id: device})
     sampler = {'temperature': profile.get('agent_temperature', 0), 'top_p': profile.get('agent_top_p', .9),
                'top_k': profile.get('agent_top_k', 20), 'max_tokens': profile.get('agent_max_tokens', 0),
@@ -579,6 +676,7 @@ def build_client(settings, model_id, *, resources, reasoning_client=None, server
             client = reasoning_client(profile)
         else:
             client = GemmaAgentClient(**sampler, num_threads=min(32, profile.get('agent_native_threads', 8)),
+                **({'vision_max_tokens': performance['visual_observer_image_tokens']} if observer else {}),
                 gpu=profile.get('reasoning_gpu_device', 'auto') != 'cpu', gpu_device=profile.get('reasoning_gpu_device', 'auto'))
             resources.callback(client.close)
         return GemmaTrialClient(client)
@@ -611,7 +709,7 @@ class TrialPlannerFactory:
                              'or use a cached GGUF/Gemma observer for an explicit device.')
         from .model_runtimes import runtime_engine_for
         for identifier in config.model_ids:
-            if identifier in QWEN4_MODEL_IDS or identifier == QWEN36_MODEL_ID:
+            if identifier in QWEN4_MODEL_IDS or identifier in (QWEN36_MODEL_ID, DORY2_MODEL_ID):
                 profile = selected_profile(settings, identifier, engine=config.model_engines.get(identifier))
                 active_engine = runtime_engine_for(profile, identifier)
                 if active_engine not in {choice[0] for choice in self.catalog[identifier]['engines']}:
@@ -631,6 +729,10 @@ class TrialPlannerFactory:
         observer = self._observer_for(model_id)
         from .cached_llama import cached_runtime_options
         return {**{key: profile.get(key) for key in PROFILE_KEYS},
+            'visual_observer_temperature': self.config.visual_observer_temperature if observer else None,
+            'visual_observer_image_tokens': self.config.visual_observer_image_tokens if observer else None,
+            'visual_observer_max_tokens': self.config.visual_observer_max_tokens if observer else None,
+            'visual_observer_threads': self.config.visual_observer_threads if observer else None,
             'visual_workflow': workflow_metadata(self.config.visual_workflow),
             'visual_citation_chars': VisualDecisionLimits.from_settings(profile).citation_chars,
             'harness_templates': deepcopy(self.template_snapshot),
@@ -642,6 +744,10 @@ class TrialPlannerFactory:
             'observer': observer or None, 'observer_device': self.config.visual_observer_device if observer else None,
             'observer_capabilities': self.catalog.get(observer), 'observer_prompt': OBSERVER_PROMPT if observer else None,
             'observer_context': self.config.visual_observer_context if observer else None,
+            'observer_temperature': self.config.visual_observer_temperature if observer else None,
+            'observer_image_tokens': self.config.visual_observer_image_tokens if observer else None,
+            'observer_max_tokens': self.config.visual_observer_max_tokens if observer else None,
+            'observer_threads': self.config.visual_observer_threads if observer else None,
             'observer_placement_policy': ('ollama_service_or_cpu' if observer.startswith('ollama:') else 'explicit_local_device') if observer else None,
             'observer_cache_policy': 'exact-image-per-observer-session' if observer else None,
             'external_memory_input': False, 'observer_status': 'unverified_model_interpretation' if observer else None}}
@@ -657,7 +763,11 @@ class TrialPlannerFactory:
         if observer_id:
             if self.observer is None:
                 observer_settings = dict(self.settings, visual_observer_device=self.config.visual_observer_device,
-                                         visual_observer_context=self.config.visual_observer_context)
+                                         visual_observer_context=self.config.visual_observer_context,
+                                         visual_observer_temperature=self.config.visual_observer_temperature,
+                                         visual_observer_image_tokens=self.config.visual_observer_image_tokens,
+                                         visual_observer_max_tokens=self.config.visual_observer_max_tokens,
+                                         visual_observer_threads=self.config.visual_observer_threads)
                 self.observer = build_client(observer_settings, observer_id, resources=self.resources,
                     observer=True, capabilities=self.catalog[observer_id])
             client = ObserverReasonerClient(client, self.observer, model_id=model_id, observer_id=observer_id)
@@ -704,7 +814,7 @@ class AliasedClient(_ReasonerEffort):
 
 def build_visual_planner(settings, model_id=None, *, server=None, limits=None, reasoning_client=None, workflow='standard'):
     from .visual_trials import TrialConfig
-    from .vision_defaults import resolve_settings_vision, OBSERVER_CONTEXT
+    from .vision_defaults import resolve_settings_vision, OBSERVER_CONTEXT, observer_performance
     selected_default = model_id is None
     model_id = model_id or settings.get('agent_model')
     if selected_default and settings.get('agent_provider') == 'ollama' and not model_id.startswith('ollama:'):
@@ -716,7 +826,9 @@ def build_visual_planner(settings, model_id=None, *, server=None, limits=None, r
             visual_workflow=workflow,
             visual_observer_model=vision.get('visual_observer_model', ''),
             visual_observer_device=vision.get('visual_observer_device', 'auto'),
-            visual_observer_context=vision.get('visual_observer_context', OBSERVER_CONTEXT))
+            visual_observer_context=vision.get('visual_observer_context', OBSERVER_CONTEXT),
+            visual_observer_temperature=vision.get('visual_observer_temperature'),
+            **observer_performance(vision.get('visual_observer_model', ''), vision, settings))
         factory = TrialPlannerFactory(settings, config, resources, server=server, reasoning_client=reasoning_client)
         planner = factory(model_id, limits=limits)
         planner.close = resources.close

@@ -14,7 +14,7 @@ from .asset_import import safe_asset_name
 from .reference_library import _source, _kind, _locator, _file_digest, MAX_SOURCE
 
 PICKER_FILTER = ('CAD and documents (*.stl *.step *.stp *.3mf *.obj *.blend *.glb *.gltf '
-                 '*.fbx *.ply *.zip *.pdf *.txt *.md *.json *.csv *.py);;All files (*)')
+                 '*.fbx *.ply *.zip *.pdf *.docx *.xlsx *.pptx *.txt *.md *.json *.csv *.py);;All files (*)')
 
 
 def stage_file(path, *, data_root=None, budget=None, cancel=None):

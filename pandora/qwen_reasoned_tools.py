@@ -6,11 +6,13 @@ reach the shared provider tracker/parser; tools remain host-validated.
 import json
 import re
 
-from .cache import QWEN4_MODEL_IDS
+from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS
 from .conversation import LlamaCppClient, LocalServiceError, bounded_messages, conversation_budget
 from .conversation_grammar import selected_tool_grammar
+from .routing_effort import bounded_routine_effort
 
 QWEN_MODELS = frozenset({'qwen35-9b-q4', 'qwen36-35b-a3b-q4', 'qwen38-27b-q4', 'qwen38-27b-ai3', *QWEN4_MODEL_IDS})
+_GENERATE_OPENING = {'qwen38-27b-ai3', DORY2_MODEL_ID}
 LOOKUP_OPERATIONS = frozenset({'list', 'list_artifacts', 'read', 'read_lines', 'inspect_artifact',
     'design_list', 'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api', 'improvement_list'})
 LOOKUP_MODES = {'research': {'read', 'context', 'verify'}, 'project': {'list', 'inspect', 'status', 'logs', 'capabilities'},
@@ -145,7 +147,7 @@ class QwenReasonedToolClient(LlamaCppClient):
     def _effective_reasoning_effort(self):
         effort = getattr(self, 'reasoning_effort', 'high')
         if getattr(self, '_routine_reasoning_scope', None) and self.routine_reasoning_effort != 'inherit':
-            return self.routine_reasoning_effort
+            return bounded_routine_effort(effort, self.routine_reasoning_effort)
         return effort
 
     def _reasoning_budget(self, max_tokens=None):
@@ -218,8 +220,8 @@ class QwenReasonedToolClient(LlamaCppClient):
     def _stream_reasoned_structure(self, model, messages, cancel, grammar, *, idle_plan=False):
         if cancel.is_set():
             return
-        if model not in QWEN_MODELS:
-            raise LocalServiceError('This reasoning protocol requires a registered cached Qwen model.')
+        if model not in QWEN_MODELS and model != DORY2_MODEL_ID:
+            raise LocalServiceError('This reasoning protocol requires a registered thinking template.')
         # Host-only receipt/request metadata is intentionally absent on the
         # wire. Its removal is not loss of model-visible task evidence.
         visible = [{'role': row.get('role'), 'content': row.get('content', '')} for row in messages]
@@ -227,7 +229,7 @@ class QwenReasonedToolClient(LlamaCppClient):
             raise LocalServiceError('The complete task and evidence must fit before structured reasoning.')
         reasoning_grammar(grammar)  # Validate before any transport/template call.
         self._reasoned_tool_grammar = grammar
-        self._reasoned_tool_filter = _PublicToolFilter(generated_opening=model == 'qwen38-27b-ai3')
+        self._reasoned_tool_filter = _PublicToolFilter(generated_opening=model in _GENERATE_OPENING)
         self._active_cancel = cancel
         prior_progress = getattr(self, 'generation_progress_context', None)
         self.generation_progress_context = dict(prior_progress or {}, generation_pass='reasoned_structure')
@@ -243,7 +245,8 @@ class QwenReasonedToolClient(LlamaCppClient):
             self._reasoned_tool_grammar = None
             self._active_cancel = None
             self.generation_progress_context = prior_progress
-            self.last_metrics['agent_structured_reasoning_protocol'] = 'qwen_budgeted_grammar'
+            self.last_metrics['agent_structured_reasoning_protocol'] = (
+                'dory_budgeted_grammar' if model == DORY2_MODEL_ID else 'qwen_budgeted_grammar')
 
     def _completion_request(self, payload, cancel):
         grammar = getattr(self, '_reasoned_tool_grammar', None)
@@ -275,10 +278,10 @@ class QwenReasonedToolClient(LlamaCppClient):
         prompt = result.get('prompt') if isinstance(result, dict) else None
         if not isinstance(prompt, str) or not prompt.rstrip().endswith('<|im_start|>assistant\n<think>'):
             self.last_metrics['agent_failure_stage'] = 'thinking_prefix_mismatch'
-            raise LocalServiceError('The installed Qwen template did not provide the expected thinking prefix.')
-        generated_opening = payload['model'] == 'qwen38-27b-ai3'
+            raise LocalServiceError('The installed model template did not provide the expected thinking prefix.')
+        generated_opening = payload['model'] in _GENERATE_OPENING
         if generated_opening:
-            # llamAmpere v0.7.5.1 parses the budget/tag fields on /completion,
+            # AI3 and Dory parse the budget/tag fields on /completion,
             # but its request schema does not read generation_prompt. Its
             # budget sampler would remain IDLE when <think> is only prefilled.
             # Preserve the template's assistant role prefix and make the eager

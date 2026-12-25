@@ -54,7 +54,10 @@ def _restricts(narrow, broad, definitions):
 def _compact_union(schema):
     """Factor only closed object branches with the same fields, keeping stricter rules."""
     union = next((key for key in ('anyOf', 'oneOf') if key in schema), None)
-    if union is None or set(schema) - {'$defs', '$schema', 'title', 'description', union}:
+    # Grounded idle plans also declare the object type at the root. It is
+    # redundant only when each branch is itself a closed object (checked below).
+    if (union is None or schema.get('type', 'object') != 'object'
+            or set(schema) - {'$defs', '$schema', 'title', 'description', 'type', union}):
         return schema
     branches = schema[union]
     if not isinstance(branches, list) or len(branches) < 2:

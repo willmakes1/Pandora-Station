@@ -3,6 +3,7 @@ from contextvars import ContextVar
 from contextlib import closing
 from functools import wraps
 from statistics import median
+from threading import Lock
 import hashlib
 import json
 import math
@@ -252,6 +253,56 @@ def _tool_metadata(event, params, result):
         event['inspection_key'] = hashlib.sha256(json.dumps(signature, sort_keys=True, default=str).encode()).hexdigest()
 
 
+class LiveToolStatus:
+    """Transient per-controller clock. No arguments, receipts or worker-to-Qt calls."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._active = {}
+        self._step = None
+
+    def begin(self, params, started, cancel):
+        from .generation_diagnostics import _PRIVATE_GENERATION
+        from .workspace_registry import WORKSPACE_REGISTRY
+        op = params.get('operation') if isinstance(params, dict) else None
+        if _PRIVATE_GENERATION.get() or not isinstance(op, str) or op not in WORKSPACE_REGISTRY:
+            return None
+        key = object()
+        with self._lock:
+            self._active[key] = (op, started, cancel)
+        return key
+
+    def end(self, key):
+        with self._lock:
+            self._active.pop(key, None)
+
+    def elapsed(self, idle, now):
+        # Poll from the existing GUI clock. Nested tools take precedence over
+        # the parent sequence. Also cover background actions outside mini_task.
+        activity = idle.activity if idle.phase == 'executing' else None
+        if not activity or idle.cancel.is_set():
+            self._step = None
+        elif self._step is None or self._step[0] != activity.get('run_token'):
+            self._step = (activity.get('run_token'), now)
+        with self._lock:
+            active = next(reversed(self._active.values()), None)
+        if active:
+            name, started, cancel = active
+            if cancel is not None and cancel.is_set():
+                return None
+        elif self._step is not None:
+            from .reflection import ALLOWED_ACTIONS
+            name = (activity.get('plan') or {}).get('action')
+            if name == 'mini_task' or not isinstance(name, str) or name not in ALLOWED_ACTIONS:
+                return None
+            started = self._step[1]
+        else:
+            return None
+        seconds = int(now - started)
+        if seconds >= 30:
+            return name.replace('_', ' ').capitalize(), seconds
+
+
 def tracked_tool(method):
     @wraps(method)
     def run(params, *args, **kwargs):
@@ -260,8 +311,15 @@ def tracked_tool(method):
         token = _IN_SEQUENCE.set(sequence_step or (isinstance(params, dict) and params.get('operation') == 'action_sequence'))
         result, failed = None, True
         task = ''
+        clock_key = None
         try:
             controller = kwargs.get('controller')
+            clock = getattr(controller, 'live_tools', None)
+            if isinstance(clock, LiveToolStatus):
+                try:
+                    clock_key = clock.begin(params, started, kwargs.get('cancel'))
+                except Exception:
+                    pass  # Presentation must never prevent execution.
             active = getattr(getattr(controller, 'idle', None), 'activity', None)
             if isinstance(active, dict):
                 task = active.get('harness_work_item_id') or active.get('harness_agenda_id') or ''
@@ -276,6 +334,8 @@ def tracked_tool(method):
             failed = isinstance(result, dict) and result.get('ok') is False
             return result
         finally:
+            if clock_key is not None:
+                clock.end(clock_key)
             _IN_SEQUENCE.reset(token)
             try:
                 from .generation_diagnostics import _PRIVATE_GENERATION

@@ -58,6 +58,9 @@ def parameter_schema(action, *, operation=None, catalog=None, idle=False):
       'email_owner':variants(obj({'operation':enum('send'),'subject':S,'body':S},{'attachments':arr(O,maximum=8)}),obj({'operation':enum('status')},{'receipt_id':S})),
     }[action]
     schema=deepcopy(schema)
+    if action == 'mini_task' and operation == 'action_sequence':
+        from .operation_routes import operation_schema as selected_operation_schema
+        schema = selected_operation_schema(operation)
     if idle and action=='generate_image':
         schema=obj({'prompt':text()})
     if action=='read_self' and catalog is not None:

@@ -395,6 +395,7 @@ def export_example(memory, settings, destination, *, project_id, expected_snapsh
 
 
 def preview_import(memory, settings, path):
+    from .harness_packages import legacy_harness_modes
     from .project_example_archive import inspect_archive
     from .project_example_definitions import preview_import as preview_definitions
     packet = inspect_archive(path)
@@ -411,7 +412,9 @@ def preview_import(memory, settings, path):
         if not isinstance(name, str) or not isinstance(expected, str) or len(expected) != 64:
             raise ValueError('Malformed project tool requirement.')
         try:
-            if _hash(operation_schema(name)) != expected: errors.append('Tool contract changed: ' + name)
+            contract = operation_schema(name)
+            if _hash(contract) != expected and not (name == 'harness' and legacy_harness_modes(contract, expected)):
+                errors.append('Tool contract changed: ' + name)
         except (KeyError, ValueError): errors.append('Required tool is unavailable: ' + name)
     conflicts = [row['id'] for row in definitions['items'] if row.get('status') == 'conflict']
     return {'name': manifest['name'], 'start_prompt': manifest['start_prompt'], 'files': manifest['files'],

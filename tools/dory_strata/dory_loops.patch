@@ -1,0 +1,65 @@
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -185,6 +185,7 @@
+ 
+     uint32_t n_input = 0, n_recurrent = 0, n_output = 0, n_loops = 0;
+     uint32_t n_cond = 0, max_loops = 0, adapter_rank = 0;
++    uint32_t active_loops = 0; // zero selects the original GGUF/override count
+     bool input_mixing = false;
+     std::string pattern;
+     std::vector<uint32_t> physical;
+--- a/src/models/dory2.cpp
++++ b/src/models/dory2.cpp
+@@ -176,15 +176,31 @@
+     return build_linear(model.cond_down, ggml_silu(ctx0, cur));
+ }
+ 
++
++// The Dory adapter exclusively owns this model. Change the active graph
++// only between contexts, never while any context still references it.
++extern "C" LLAMA_API bool llama_dory2_set_active_loops(llama_model * model, uint32_t loops) {
++    if (!model || model->arch != LLM_ARCH_DORY2 || loops == 0) {
++        return false;
++    }
++    auto * dory = static_cast<llama_model_dory2 *>(model);
++    if (loops > dory->n_loops || loops > dory->max_loops) {
++        return false;
++    }
++    dory->active_loops = loops;
++    return true;
++}
++
+ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph_params & params) :
+     llm_build_delta_net_base(params), model(model) {
+     auto * cur = build_inp_embd(model.tok_embd);
+     auto * out_ids = build_inp_out_ids();
+     auto * inp = build_inp_mem_hybrid();
+-    const float budget = float(std::min(model.n_loops, model.max_loops))/model.max_loops;
++    const uint32_t loops = model.active_loops ? model.active_loops : model.n_loops;
++    const float budget = float(std::min(loops, model.max_loops))/model.max_loops;
+     std::vector<ggml_tensor *> conditions;
+-    for (uint32_t k = 0; k < model.n_loops; ++k) {
+-        conditions.push_back(build_condition(float(k + 1)/model.n_loops, budget));
++    for (uint32_t k = 0; k < loops; ++k) {
++        conditions.push_back(build_condition(float(k + 1)/loops, budget));
+     }
+     auto * alpha = ggml_softplus(ctx0, model.state_alpha);
+     int il = 0;
+@@ -193,7 +209,7 @@
+     }
+     auto * input_h = cur;
+     auto * state = cur;
+-    for (uint32_t k = 0; k < model.n_loops; ++k) {
++    for (uint32_t k = 0; k < loops; ++k) {
+         auto * c = conditions[k];
+         auto * loop_input = ggml_add(ctx0, state, input_h);
+         cur = loop_input;
+@@ -214,6 +230,8 @@
+         state = ggml_add(ctx0, state, ggml_mul(ctx0, ggml_sub(ctx0, new_state, state), gate));
+     }
+     cur = state;
++    // Output layers follow all allocated loops, including any skipped ones.
++    il = int(model.n_input + model.n_loops*model.n_recurrent);
+     for (uint32_t i = 0; i < model.n_output; ++i) {
+         cur = build_layer(inp, cur, conditions.back(), il++);
+     }

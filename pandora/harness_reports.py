@@ -14,11 +14,13 @@ PROFILE_FIELDS = ('agent_model', 'agent_provider', 'runtime_engine', 'agent_qwen
     'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens', 'visual_citation_chars',
     'working_memory_details', 'working_memory_conclusions',
     'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_gpu_layers', 'agent_reasoning_effort', 'agent_cpu',
-    'agent_qwen4_mtp', 'agent_qwen4_mtp_depth', 'agent_strata_prefill',
+    'agent_qwen4_mtp', 'agent_qwen4_mtp_depth', 'agent_strata_prefill', 'dory_loops', 'agent_dory_self_draft',
+    'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
     'agent_model_variant', 'sampling_revision', 'context_budget_revision')
 PROTOCOL_FIELDS = ('model_ids', 'environment_ids', 'repetitions', 'carry_notes', 'competition_mode',
     'competition_rehearsal', 'seed', 'max_actions', 'visual_observer_model', 'visual_observer_device',
-    'visual_observer_context', 'model_engines')
+    'visual_observer_context', 'visual_observer_temperature', 'visual_observer_image_tokens',
+    'visual_observer_max_tokens', 'visual_observer_threads', 'model_engines')
 _OUTCOMES = {'win', 'loss', 'incomplete', 'error'}
 
 
@@ -126,7 +128,9 @@ def _configuration(saved):
             if tuning:
                 row['cached_runtime_options']['llama_tuning'] = tuning
         row['model_system'] = _selected(profile.get('model_system'),
-            ('mode', 'reasoner', 'observer', 'observer_device', 'observer_context', 'observer_placement_policy', 'observer_cache_policy'))
+            ('mode', 'reasoner', 'observer', 'observer_device', 'observer_context', 'observer_temperature',
+             'observer_image_tokens', 'observer_max_tokens', 'observer_threads',
+             'observer_placement_policy', 'observer_cache_policy'))
         # Customized prompt contents remain private, but comparisons detect changes.
         row['profile_sha256'] = _digest(profile)
         profiles[name] = row

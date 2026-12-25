@@ -24,7 +24,7 @@ _BLUE = QColor('#69aeff')
 _DIM = QColor('#64768f')
 _NOTICE = QColor('#ffbf74')
 _SOURCES = {'reasoning': ('Think', QColor('#c3a6ff')),
-            'output': ('Model', _BLUE),
+            'output': ('Gen', _BLUE),
             'team': ('Team', QColor('#53dac8')),
             'peer': ('Peer', QColor('#b0baff')),
             'system': ('System', _NOTICE)}
@@ -55,7 +55,7 @@ class GenerationRain(QWidget):
         self._observed_window = None
         self.setObjectName('generationRain')
         self.setAccessibleName('Live local model generation waterfall')
-        self.setToolTip('Think shows local reasoning. Model shows raw generated text, which can include invented errors. '
+        self.setToolTip('Think shows local reasoning. Gen shows raw generated text, which can include invented errors. '
                         'System shows failures detected by the app.\n'
                         'Hover to freeze the display. Right-click for controls. '
                         'The readout keeps up to 32K characters in memory while visible.')

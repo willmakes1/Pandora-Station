@@ -55,6 +55,30 @@ def _time_dependent(payload):
         for row in payload.get('criteria', []))
 
 
+def screen_source_validity(state, payload):
+    """Flag old unresolved lookups and newly available records without replay."""
+    from .research_analysis import LEGACY_MEASUREMENT_REASON, SCREEN_SOURCE_RESOLUTION
+    from .research_workspace import _latest
+    if any(_latest(state, ref['kind'], ref['id']) for ref in payload.get('missing_refs', ())):
+        return 'screen_missing_input_available'
+    if 'source_resolution' in payload:
+        if payload['source_resolution'] != SCREEN_SOURCE_RESOLUTION:
+            return 'unknown_screen_source_resolution'
+        return None
+    candidates = {c['id'] for c in payload.get('criteria', ()) if c.get('source') == 'candidate'}
+    if candidates:
+        for item in payload.get('rows', ()):
+            if not any(m.get('id') in candidates and m.get('status') == 'unknown' and
+                       m.get('reason') in ('missing_path', LEGACY_MEASUREMENT_REASON) and not m.get('basis')
+                       for m in item.get('metrics', ())):
+                continue
+            row = _latest(state, 'candidates', item['candidate_id'])
+            metadata = (row['payload'].get('metadata') or {}) if row else {}
+            if metadata.get('source_evidence_id') and 'source_locator' in metadata:
+                return 'screen_source_resolution_changed'
+    return None
+
+
 def screen_recheck_at(payload):
     """Earliest future threshold crossing relative to this screen's as_of.
 

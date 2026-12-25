@@ -19,7 +19,7 @@ import uuid
 
 from .arc_scoring import score_attempt, score_statistics, scorecards, METHODOLOGY_VERSION
 from .visual_level_stats import LevelTracker, compare_levels
-from .vision_defaults import OBSERVER_CONTEXT
+from .vision_defaults import OBSERVER_CONTEXT, observer_temperature, observer_performance, OBSERVER_PERFORMANCE_KEYS
 
 INFERENCE_RETRY_DELAYS = (1., 2.)
 RECOVERY_PAUSE_THRESHOLD = 3
@@ -44,6 +44,11 @@ class TrialConfig:
     model_engines: dict[str, str] = field(default_factory=dict)
     # Old saved configs omit this field. New runs explicitly use the GUI preference.
     visual_workflow: str = 'standard'
+    # Missing values use the observer's own default, not the reasoner's sampler.
+    visual_observer_temperature: float | None = None
+    visual_observer_image_tokens: int | None = None
+    visual_observer_max_tokens: int = 0
+    visual_observer_threads: int = 8
 
     def __post_init__(self):
         from .visual_workflow import validate_workflow
@@ -73,6 +78,12 @@ class TrialConfig:
         validate_selector(self.visual_observer_device)
         if type(self.visual_observer_context) is not int or not 2048 <= self.visual_observer_context <= 131072:
             raise ValueError('Visual observer context must be from 2048 to 131072 tokens.')
+        object.__setattr__(self, 'visual_observer_temperature',
+                           observer_temperature(self.visual_observer_model, self.visual_observer_temperature))
+        performance = observer_performance(self.visual_observer_model,
+                                          {key: getattr(self, key) for key in OBSERVER_PERFORMANCE_KEYS})
+        for key, value in performance.items():
+            object.__setattr__(self, key, value)
         if (not isinstance(self.model_engines, dict) or any(key not in self.model_ids or not isinstance(value, str)
                 for key, value in self.model_engines.items())):
             raise ValueError('Runtime choices must map selected model IDs to runtime identifiers.')

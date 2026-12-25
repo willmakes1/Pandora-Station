@@ -1,7 +1,7 @@
 """Model-specific runtime choices; no discovery, downloads or inference."""
 import sys
 
-from .cache import QWEN4_MODEL_ID, QWEN4_MODEL_IDS
+from .cache import DORY2_MODEL_ID, QWEN4_MODEL_ID, QWEN4_MODEL_IDS
 
 QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
 
@@ -10,6 +10,14 @@ def runtime_choices(model):
     """Return (stored value, display label) pairs for supported combinations."""
     if isinstance(model, str) and model.startswith('ollama:'):
         return (('ollama', 'Ollama · installed local model'),)
+    if model == DORY2_MODEL_ID:
+        from .dory_runtime import hybrid_available, native_available
+        choices = (('auto', 'llama.cpp · Dory 2.0'),)
+        if hybrid_available():
+            choices += (('strata', 'Strata · llama.cpp graph'),)
+        if native_available():
+            choices += (('strata_dory', 'Strata · Dory CUDA'),)
+        return choices
     if sys.platform == 'darwin':
         if model in {'qwen38-27b-ai3', 'gemma4-e2b-huihui-qat'}:
             return ()  # Their packaged custom runtimes are Windows-specific.
@@ -55,6 +63,10 @@ def runtime_engine_for(settings, model=None):
 
 
 def runtime_tooltip(model):
+    if model == DORY2_MODEL_ID:
+        return ('The Dory CUDA engine runs on a single NVIDIA GPU with Q8 KV. '
+                'The llama.cpp graph is available directly or through Strata. '
+                'Image tasks use the separate vision observer. Existing trials retain their selected runtime.')
     if sys.platform == 'darwin':
         return ('macOS uses a locally installed native llama.cpp server with Metal or CPU. '
                 'Strata, RustingStrata and llamAmpere are not supported by this Mac package. '

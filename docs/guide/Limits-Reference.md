@@ -11,6 +11,7 @@ This guide covers ordinary chat, autonomous work and research. ARC trial contrac
 | Location | Controls |
 |---|---|
 | **Agent Config → Basic → Reasoning model** | Reasoning level, Effort mode, Routine level and Context window · tokens |
+| **Dory: Basic / Advanced → Runtime and cache** | Independent thinking switches / fixed or Auto loop depth and experimental LoopDraft; [details](Dory2-Engine.md#controls) |
 | **Agent Config → Advanced → Generation tuning** | Maximum generated tokens, Thinking tokens · per decision, Action selection · tokens, Routine steps · tokens and sampling controls |
 | **Agent Config → Advanced → Limits & context** | All optional character budgets listed below; each offers Default, Custom and Off |
 | **Agent Config → Basic → Limits & Context…** | Shortcut to the same Limits & context panel |
@@ -33,6 +34,8 @@ Pandora estimates the space left after reserving room for generation. It uses ro
 
 **Limits & Context → Vision** controls the minimum and maximum token budget per image for Qwen4 on Strata. Both default to 1,024. The supported range is 8–16,384. A changed budget takes effect on the next worker load.
 
+Separate-observer controls live in **Agent Config → Vision observer → Advanced** and ARC setup's Advanced view. **Image detail** applies to supported observers, **Output budget** limits observer generation and **CPU threads** controls its CPU execution. The observer keeps its own context and temperature settings, independent of the reasoning model.
+
 ## Thinking and generation
 
 | Control | Meaning | Default or saved preference |
@@ -47,6 +50,8 @@ Pandora estimates the space left after reserving room for generation. It uses ro
 | Context window · tokens | Total available space for input, thinking and public output | Existing preference is retained |
 
 For supported **Local GGUF models**, open **Agent Config → Basic → Reasoning model**, choose an **Effort mode** and click **Save settings**. If the controls are missing, check the selected provider and model. A running or resumed trial keeps the settings it started with. Use a [new batch to compare modes](ARC-Benchmarks.md#compare-runs).
+
+**Dory:** fixed loop depth is independent of reasoning-text generation. **Enable thinking** and **Routine thinking** do not change a fixed depth. **Auto** loops use the effort mapping; changing depth discards incompatible prompt history. [Dory configuration](Dory2-Engine.md) covers these model-specific controls.
 
 - **User setting only** uses **Reasoning level** for every reasoning pass. An extra deliberation pass keeps that level.
 - **Auto switching** shows **Routine level** when thinking is on. Try **HIGH** for the main level and **LOW** for eligible lookups, confirmations and continuations. **OFF** in the routine field skips thinking on eligible steps. **OFF** in the main field disables thinking in both modes.
@@ -148,7 +153,7 @@ Not every remaining guard is a GUI preference. The table below identifies additi
 | Research context focus/known references | Up to 100 entries each | Reference-list shape, not a cap on stored knowledge |
 | Research record identifiers | Up to 64 characters | Exact reference contract; shortening IDs is not text summarization |
 | Research write batches/reference arrays | Up to 2,000 entries | `research_workspace`; per-request/data-shape guard, not the top-N target |
-| Saved research workspace | 32 MiB serialized file | Storage/serialization guard |
+| Saved research workspace | 128 MiB per JSON file, including revision history | Also counts toward the app storage budget. A rejected save leaves the last revision intact. |
 | Workspace text source | 16 MiB total source bundle | `mini_task_executor`; separate from model context |
 | Workspace data artifact | 4 GiB per file | Artifact transport/storage guard |
 | Source line read | 200 lines per page | `workspace_registry`; page again for more |

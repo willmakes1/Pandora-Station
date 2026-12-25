@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 
-from .cache import QWEN4_MODEL_IDS
+from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS
 from .cached_llama import CachedLlamaClient, cached_models, cached_runtime_options
 from .coding_specialist import choose_specialist
 from .qwen_reasoned_tools import QWEN_MODELS
@@ -137,16 +137,25 @@ class SpecialistSessionClient:
             route_reasoning_budget_tokens=getattr(self.primary, 'route_reasoning_budget_tokens', 65536),
             lookup_reasoning_budget_tokens=getattr(self.primary, 'lookup_reasoning_budget_tokens', 16384),
             routine_reasoning_effort=getattr(self.primary, 'routine_reasoning_effort', 'low'))
-        if model in QWEN4_MODEL_IDS:
-            # Recompute placement controls for the target model: AI3's smaller
-            # reserve and runtime do not apply to the Qwen4 worker.
-            runtime = cached_runtime_options(dict(self.settings, agent_model=model,
+        profile = dict(self.settings, agent_model=model)
+        thinking = self.primary.enable_thinking
+        if DORY2_MODEL_ID in (model, self.settings.get('agent_model')):
+            from .config import model_tuning_for
+            profile.update(model_tuning_for(self.settings, model))
+            thinking = profile.get('enable_thinking', thinking)
+            for field in ('temperature', 'top_p', 'top_k', 'min_p', 'max_tokens', 'context_size'):
+                key = 'agent_context' if field == 'context_size' else 'agent_' + field
+                if key in profile:
+                    sampling[field] = profile[key]
+        if model in QWEN4_MODEL_IDS or model == DORY2_MODEL_ID:
+            # Recompute placement and engine controls for the target worker.
+            runtime = cached_runtime_options(dict(profile,
                 agent_native_threads=self.primary.threads, agent_native_batch_threads=self.primary.threads_batch))
         return CachedLlamaClient(self.primary.server, model_id=model,
             gpu=self.primary.gpu, gpu_device=self.primary.gpu_device, threads=self.primary.threads,
             **runtime,
             reasoning_budget_tokens=self.primary.reasoning_budget_tokens,
-            **sampling, enable_thinking=self.primary.enable_thinking,
+            **sampling, enable_thinking=thinking,
             timeout=self.primary.timeout)
 
     def _consider(self, action, operation, messages):
@@ -236,7 +245,7 @@ class SpecialistSessionClient:
         # Keep full private Qwen reasoning, then constrain its exact selected
         # tool envelope. Public JSON still passes ordinary host validation.
         source_operation = operation in {'write', 'append', 'edit', 'replace_lines', 'execute_code', 'replace_lines_and_run'}
-        if (self.handoff and self.model_id in QWEN_MODELS
+        if (self.handoff and (self.model_id in QWEN_MODELS or self.model_id == DORY2_MODEL_ID)
                 and self.active.enable_thinking and action == 'mini_task' and source_operation):
             yield from self._forward('stream_reasoned_tool', messages, cancel, action, catalog=catalog, operation=operation, **reconsider)
         else:
@@ -273,6 +282,9 @@ class SpecialistSessionClient:
 
     def stream_goal_assessment(self, model, messages, cancel, choices, evidence_ids):
         yield from self._forward('stream_goal_assessment', messages, cancel, choices, evidence_ids)
+
+    def stream_agenda_decision(self, model, messages, cancel, schema):
+        yield from self._forward('stream_agenda_decision', messages, cancel, schema)
 
     def stream_draft_review(self, model, messages, cancel, criteria_count, passage_count):
         yield from self._forward('stream_draft_review', messages, cancel, criteria_count, passage_count)

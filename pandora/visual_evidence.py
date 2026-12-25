@@ -737,6 +737,23 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         result['beliefs_omitted'] = max(0, len(self._rows['beliefs']) - latest_beliefs)
         return deepcopy(result)
 
+    def recent_note_records(self, *, limit=12):
+        """Bounded committed prose from this start, without copying image metadata.
+
+        Older starts remain explicitly retrievable, not automatic working notes.
+        There is no new persistence format; these are detached archive records.
+        """
+        self._nonnegative(limit, 'limit')
+        result = []
+        for row in islice(reversed(self._rows['decisions'].values()), limit):
+            if row['start_id'] != self._start_id:
+                break
+            if row.get('deferred_memory'):
+                continue
+            result.append({key: deepcopy(row[key]) for key in
+                ('id', 'start_id', 'source', 'notes', 'notes_timing', 'observation_id') if key in row})
+        return result
+
     def reference_catalog(self):
         """Detached IDs accepted by reference validators, without record content.
 

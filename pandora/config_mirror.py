@@ -155,6 +155,8 @@ class ConfigurationCapture:
         self._rows={row['id']:row for row in load_preserved_config_artifacts(self.data_root)}
         self._graph_dirty=bool(self._rows)
         self._derived={};self._file_cache={};self._copy_cache={};self._queue=queue.Queue(maxsize=128);self._state_lock=threading.RLock()
+        self._stopping=False
+        self._stop_queued=False
         self._paths={os.path.normcase(str(self.data_root/relative)):key for key,(relative,_) in DATA_FILES.items()}
         self._subscription=subscribe([self.data_root/v[0] for v in DATA_FILES.values()],self._observe)
         self._worker=threading.Thread(target=self._work,name='Pandora configuration capture',daemon=True);self._worker.start()
@@ -178,10 +180,11 @@ class ConfigurationCapture:
         self._status('Capture stopped: '+self.error)
 
     def _enqueue(self,kind,payload,*,event_context=None,capture_id=None):
-        if self.closed:return
-        context={'observed_at':_now(),'session_id':self._session,'prompt_id':self._prompt,**(event_context or provenance())}
-        try:self._queue.put_nowait((kind,payload,context,self._capture_id if capture_id is None and self.enabled else (capture_id or '')))
-        except queue.Full:self._fail('Configuration capture queue is full; completed saves are unaffected.')
+        with COMMIT_LOCK:
+            if self._stopping or self.closed:return
+            context={'observed_at':_now(),'session_id':self._session,'prompt_id':self._prompt,**(event_context or provenance())}
+            try:self._queue.put_nowait((kind,payload,context,self._capture_id if capture_id is None and self.enabled else (capture_id or '')))
+            except queue.Full:self._fail('Configuration capture queue is full; completed saves are unaffected.')
 
     def _observe(self,event):
         try:
@@ -262,6 +265,7 @@ class ConfigurationCapture:
     def sync(self,settings=None,runtime=None,effective_prompts=None,gui_parameters=None,source='application'):
         try:
             with COMMIT_LOCK:
+                if self._stopping or self.closed:return self._status()
                 for key,value,title in (('effective.settings',settings,'Effective merged settings'),
                     ('effective.runtime',runtime,'Observed runtime state'),('effective.prompts',effective_prompts,'Effective composed prompts'),
                     ('effective.gui_parameters',gui_parameters,'All exposed GUI parameters')):
@@ -274,8 +278,8 @@ class ConfigurationCapture:
         return self._status()
 
     def start(self,session_id='',prompt_id=''):
-        if self.closed:raise RuntimeError('Configuration capture is closed.')
         with COMMIT_LOCK:
+            if self._stopping or self.closed:raise RuntimeError('Configuration capture is closed.')
             if self.error:raise RuntimeError('Resolve the capture error before restarting: '+self.error)
             if self.enabled:return self._status()
             context=provenance(source='capture.start',session_id=session_id,prompt_id=prompt_id)
@@ -377,7 +381,7 @@ class ConfigurationCapture:
         if len(encoded)>MAX_MANIFEST_BYTES:raise ValueError('Configuration manifest exceeds the disk bound.')
         temporary=self.folder/'manifest.json.tmp';temporary.write_bytes(encoded);os.replace(temporary,self.folder/'manifest.json')
         self._graph_dirty=True
-        self.memory.import_config_artifacts(rows)
+        self.memory.import_config_artifacts(rows,sync_current=True)
         self._graph_dirty=False
         # Current content-addressed files make manifest publication atomic. Keep
         # only the committed generation, never an unbounded off-mode history.
@@ -461,18 +465,44 @@ class ConfigurationCapture:
                 self._queue.task_done()
 
     def flush(self,timeout=15):
-        if self.closed:return not self.error
-        ready=threading.Event()
-        try:self._queue.put(('barrier',ready,{},''),timeout=timeout)
-        except queue.Full:self._fail('Configuration capture could not drain.');return False
+        with COMMIT_LOCK:
+            if self.closed:return not self.error
+            ready=None
+            if not self._stopping:
+                ready=threading.Event()
+                try:self._queue.put(('barrier',ready,{},''),timeout=timeout)
+                except queue.Full:self._fail('Configuration capture could not drain.');return False
+        if ready is None:
+            self._worker.join(timeout=timeout)
+            return not self._worker.is_alive() and not self.error
         if not ready.wait(timeout):self._fail('Configuration capture did not finish before its drain deadline.');return False
         return not self.error
 
+    def begin_close(self):
+        """Fence new commits, then poll one ordered stop marker without blocking Qt."""
+        with COMMIT_LOCK:
+            if self.closed:return True
+            if not self._stopping:
+                self.stop()
+                unsubscribe(self._subscription)
+                self._stopping=True
+            if not self._stop_queued:
+                try:self._queue.put_nowait(None)
+                except queue.Full:return False  # Retry on a later event turn.
+                self._stop_queued=True
+        return not self._worker.is_alive()
+
     def close(self):
         if self.closed:return
-        self.stop();unsubscribe(self._subscription);self.flush()
-        try:self._queue.put(None,timeout=1)
-        except queue.Full:raise RuntimeError('Configuration worker has not drained; keep its memory store open.')
+        # The FIFO marker itself drains earlier commits. A flush barrier here
+        # could be queued behind an earlier stop, with nobody left to signal it.
+        self.begin_close()
+        if not self._stop_queued:
+            with COMMIT_LOCK:
+                if not self._stop_queued:
+                    try:self._queue.put(None,timeout=1)
+                    except queue.Full:raise RuntimeError('Configuration worker has not drained; keep its memory store open.')
+                    self._stop_queued=True
         self._worker.join(timeout=15)
         if self._worker.is_alive():raise RuntimeError('Configuration worker is still draining; keep its memory store open.')
         self.closed=True

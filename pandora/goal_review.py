@@ -99,7 +99,7 @@ def _objective_identity(agenda, changes):
     return identifier
 
 
-def _key(agenda, context, objective_id=None):
+def _constraints_key(agenda, context, objective_id=None):
     follow = context.get('draft_followthrough') or {}
     # Revision bytes, ordinary critique and progress are next-step evidence,
     # not new reasons to reconsider the whole goal. Preserve real user input,
@@ -112,8 +112,7 @@ def _key(agenda, context, objective_id=None):
              sorted(context.get('capabilities') or []),
              context.get('creator_mission') or {}, context.get('goal_constraints') or {},
              context.get('work_eligibility') or {},
-             [[row.get('id'), row.get('text')] for row in context.get('user_updates', ())
-              if isinstance(row, dict) and row.get('source') == 'explicit_user_update'],
+             [],  # Preserve the existing identity for goals without inbox updates.
              {key: project[key] for key in ('id', 'goal', 'criteria', 'target_image_id',
                  'required_views', 'view_targets') if key in project},
              bool(follow.get('unavailable')), (follow.get('review') or {}).get('verdict') == 'blocked',
@@ -121,18 +120,50 @@ def _key(agenda, context, objective_id=None):
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
-def preexecution_argument_rejection(row):
+def _key(agenda, context, objective_id=None, *, constraints_key=None):
+    # Rebind only the inbox at the planning boundary. By then the prompt can
+    # omit capabilities and page earlier messages, although the host checked
+    # the full records when it built this cycle's review_context.
+    constraints = constraints_key or _constraints_key(agenda, context, objective_id)
+    updates = [[row.get('id'), row.get('text')] for row in context.get('user_updates', ())
+               if isinstance(row, dict) and row.get('source') == 'explicit_user_update']
+    if not updates:
+        return constraints
+    return hashlib.sha256(json.dumps([constraints, updates], sort_keys=True).encode()).hexdigest()
+
+
+def context_preflight_diagnostic(error):
+    """Accept only typed prompt-capacity checks and their generation wrapper."""
+    from .conversation import LocalGenerationError, LocalServiceError
+    from .agent_runtime import NativeContextBudgetError
+    if type(error) is LocalGenerationError and not error.partial_text and error.finish_reason == 'service_error':
+        error = error.__cause__
+    if (type(error) is NativeContextBudgetError
+            or type(error) is LocalServiceError and error.failure_kind == 'context' and error.status_code is None
+            or type(error) is LocalGenerationError and error.finish_reason == 'context_capacity'
+            and not error.partial_text):
+        return {'source': 'host_context_budget', 'category': 'context_limit', 'phase': 'preflight'}
+    return None
+
+
+def _preexecution_validation(row, field):
     """Only host-recorded validation before plan acceptance can preserve a goal."""
     result = row.get('result')
     rejection = result.get('planner_rejection') if isinstance(result, dict) else None
-    detail = rejection.get('argument_validation') if isinstance(rejection, dict) else None
-    return bool(row.get('status') == 'failed' and not row.get('plan')
-        and isinstance(rejection, dict)
-        and rejection.get('provenance') == 'assistant_generated_untrusted_diagnostic'
-        and isinstance(detail, dict) and detail.get('source') == 'host_argument_validator'
-        and detail.get('category') == 'invalid_arguments' and detail.get('phase') == 'preflight'
-        and detail.get('validator') in {'registry_schema', 'project_request'}
-        and detail.get('plan_accepted') is False and detail.get('action_executed') is False)
+    detail = rejection.get(field) if isinstance(rejection, dict) else None
+    if (row.get('status') == 'failed' and not row.get('plan')
+            and isinstance(detail, dict) and rejection.get('provenance') == 'assistant_generated_untrusted_diagnostic'
+            and detail.get('phase') == 'preflight'
+            and detail.get('plan_accepted') is False and detail.get('action_executed') is False):
+        return detail
+    return {}
+
+
+def preexecution_argument_rejection(row):
+    detail = _preexecution_validation(row, 'argument_validation')
+    return (detail.get('source') == 'host_argument_validator'
+            and detail.get('category') == 'invalid_arguments'
+            and detail.get('validator') in {'registry_schema', 'project_request'})
 
 
 def _disruption(row):
@@ -140,7 +171,10 @@ def _disruption(row):
     result = row.get('result') or {}
     rejection = result.get('planner_rejection') if isinstance(result, dict) else None
     validation = rejection.get('response_validation') if isinstance(rejection, dict) else None
-    if preexecution_argument_rejection(row):
+    budget = _preexecution_validation(row, 'context_validation')
+    if (preexecution_argument_rejection(row) or
+            budget.get('source') == 'host_context_budget' and budget.get('category') == 'context_limit'
+            and not rejection.get('output_excerpt')):
         # Keep the failed field/request in next-step evidence; a rejected call
         # did not execute and supplies no new evidence against the saved goal.
         return None
@@ -194,6 +228,41 @@ def _assessment_in(row, objective_id):
     return None
 
 
+def _review_key(basis, marker):
+    return hashlib.sha256(json.dumps([basis, marker], sort_keys=True).encode()).hexdigest() if marker else basis
+
+
+def _committed_selection(row, agenda, context, objective_id, basis):
+    """Bind a validated choice to the revision created *after* that decision.
+
+    A new objective gets a new host ID at commit. Check the exact commit and
+    recompute the original decision key with today's inputs before carrying it.
+    A matching title, proposed plan or unrelated earlier decision never suffices.
+    """
+    if (agenda.get('source') != 'reflection' or not agenda.get('activity_id')
+            or agenda['activity_id'] != row['id'] or row.get('status') != 'completed'
+            or (row.get('plan') or {}).get('action') != 'update_agenda'):
+        return None
+    prior = row.get('context') or {}
+    saved = prior.get('goal_assessment') or {}
+    result = row.get('result') or {}
+    choice = saved.get('choice')
+    old_id = (prior.get('goal_reconsideration') or {}).get('objective_id', saved.get('agenda_id'))
+    if (choice not in ('choose', 'revise') or saved.get('source') != 'model_goal_assessment'
+            or not isinstance(old_id, str) or old_id == objective_id
+            or not isinstance(result, dict) or result.get('disposition') != choice
+            or result.get('previous_agenda_id') != saved.get('agenda_id')
+            or saved.get('goal') != agenda.get('text')
+            or any(result.get(k) != agenda.get(k) for k in ('id', 'text', 'source', 'activity_id'))):
+        return None
+    old_basis = _key(agenda, context, old_id)
+    marker = saved.get('event_marker')
+    if saved.get('basis_key') != old_basis or saved.get('context_key') != _review_key(old_basis, marker):
+        return None
+    return dict(saved, objective_id=objective_id, assessment_activity_id=row['id'],
+                basis_key=basis, context_key=_review_key(basis, marker))
+
+
 def review_context(agenda, context, history, changes, *, candidate_history=None, eligibility=None):
     """Use existing activity records; no inference, invented outcomes or random triggers."""
     if eligibility is None:
@@ -212,7 +281,8 @@ def review_context(agenda, context, history, changes, *, candidate_history=None,
         history = [row for row in history if row['id'] in candidate_ids]
         changes = [row for row in changes if eligible_evidence(row)]
     objective_id = _objective_identity(agenda, changes)
-    basis = _key(agenda, context, objective_id)
+    constraints_key = _constraints_key(agenda, context, objective_id)
+    basis = _key(agenda, context, objective_id, constraints_key=constraints_key)
     recent = []
     previous = None
     disruption = None
@@ -223,7 +293,8 @@ def review_context(agenda, context, history, changes, *, candidate_history=None,
         reason = None if first_miss(row, history[index+1:]) else _disruption(row)
         if reason and disruption is None:
             disruption = {'activity_id': row['id'], 'reason': reason}
-        saved = _assessment_in(row, objective_id)
+        saved = (_committed_selection(row, agenda, context, objective_id, basis)
+                 or _assessment_in(row, objective_id))
         if len(recent) < 6:
             plan = row.get('plan') or {}
             # Only host outcomes and authored intents are exposed. Raw generation is never evidence.
@@ -242,7 +313,7 @@ def review_context(agenda, context, history, changes, *, candidate_history=None,
             break
     eligible = not agenda.get('text') or agenda.get('source') in {'reflection', 'user'}
     marker = disruption or (previous or {}).get('event_marker')
-    key = hashlib.sha256(json.dumps([basis, marker], sort_keys=True).encode()).hexdigest() if marker else basis
+    key = _review_key(basis, marker)
     triggers = []
     if not agenda.get('text'):
         triggers.append('no_active_goal')
@@ -259,6 +330,10 @@ def review_context(agenda, context, history, changes, *, candidate_history=None,
         current_hash = hashlib.sha256(agenda.get('text', '').encode()).hexdigest()
         if previous.get('goal_sha256') and previous['goal_sha256'] != current_hash:
             triggers.append('saved_goal_changed')
+    elif (previous and previous.get('agenda_id') == agenda.get('id')
+          and 'previous_goal' in previous and previous['previous_goal'] != agenda.get('text', '')):
+        # A fresh keep followed by a rejected prompt has no carried anchor yet.
+        triggers.append('saved_goal_changed')
     if context.get('accepted_project_handoff'):
         # The pending projection contains only work not durably reconciled yet.
         triggers.append('accepted_foreground_project_pending')
@@ -288,12 +363,12 @@ def review_context(agenda, context, history, changes, *, candidate_history=None,
                       source='host_carried_goal_assessment', anchor_agenda_id=agenda.get('id'),
                       goal_sha256=hashlib.sha256(agenda.get('text', '').encode()).hexdigest())
     return {'due': due, 'current_goal': agenda, 'objective_id': objective_id,
-            'context_key': key, 'basis_key': basis, 'event_marker': marker,
+            'context_key': key, 'basis_key': basis, 'constraints_key': constraints_key, 'event_marker': marker,
             'review_triggers': triggers, 'continue_current_goal': continuation,
             'assessment_anchor': anchor, 'recent_experience': records,
             **({'eligible_activity_ids': candidate_ids} if candidate_ids is not None else {}),
-            'continuation_scope': 'Retain the authored goal; choose the next tool from current results. '
-                'No previous mutation is replayed and no deliverable is accepted by this continuity check.',
+            **({'continuation_scope': 'Retain the authored goal. Choose the next tool from current results. '
+                'This check never replays a mutation or accepts a deliverable.'} if continuation else {}),
             'recent_goal_changes': compact_changes, 'prior_assessment': previous_summary,
             'available_choices': list((('revise', 'park', 'abandon', 'wait') if held_goal else
                                       ('keep', 'revise', 'park', 'abandon', 'wait')) if agenda.get('text')
@@ -398,6 +473,11 @@ def _workspace_review_evidence(context):
         if len(json.dumps([*runs, projected], allow_nan=False)) <= MAX_CONTEXT_CHARS:
             runs.append(deepcopy(projected))
     evidence = {'workspace_runs': runs} if runs else {}
+    # A factual reminder only when the scoped output review is already
+    # active. It never triggers an assessment or supplies a completion ID.
+    reminder = (context.get('project_brief') or {}).get('output_review')
+    if reminder and not context.get('user_updates') and not context.get('accepted_project_handoff'):
+        evidence['output_review'] = reminder
     # Already bounded by the scene/index presenters. Keep their saved IDs,
     # hashes and read coverage when choosing a goal; no new history scan and
     # no raw source/scene payload are needed at this decision boundary.
@@ -524,10 +604,11 @@ def assess_goal(client, model, data, cancel, actions, observe, record):
     if updates and state:
         # Pending inputs are included at the planning boundary, after the saved
         # context/cadence may have been built. Reassess that actual new input.
-        basis = _key(agenda, context, state.get('objective_id', agenda.get('id', '')))
+        basis = _key(agenda, context, state.get('objective_id', agenda.get('id', '')),
+                     constraints_key=state.get('constraints_key'))
         if basis != state.get('basis_key', state.get('context_key')):
             marker = state.get('event_marker')
-            key = hashlib.sha256(json.dumps([basis, marker], sort_keys=True).encode()).hexdigest() if marker else basis
+            key = _review_key(basis, marker)
             state = dict(state, due=True, continue_current_goal=False, assessment_anchor=None,
                          basis_key=basis, context_key=key,
                          review_triggers=[*state.get('review_triggers', ()), 'explicit_user_update'])

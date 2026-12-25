@@ -29,9 +29,11 @@ def profile_with_layout(settings, path=None):
 
 def receipt_card(row, kind):
     """Do not copy large code/context/receipt trees into Qt list-item values."""
+    from .task_progress import receipt_progress
     result = {key: row[key] for key in ('id', 'revision', 'status', 'updated_at', 'workflow_revision', 'reason', 'error') if key in row}
     result['title'] = row.get('title') or (row.get('plan') or {}).get('summary') or (row.get('plan') or {}).get('action') or row['id']
     result['_record_ref'] = kind
+    result.update(receipt_progress(row, kind))
     return result
 
 
@@ -620,7 +622,8 @@ class KanbanController(QObject):
             if conflicts:
                 raise ValueError('Pending controls changed: ' + ', '.join(conflicts) + '. Open Pending changes to review or discard.')
             validate_profile_changes(current, changes)
-            if set(changes) & {'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_qwen4_engine', 'agent_model_engines', 'agent_qwen4_mtp'}:
+            if set(changes) & {'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_qwen4_engine',
+                               'agent_model_engines', 'agent_qwen4_mtp', 'agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window'}:
                 from .harness_profiles import validate_import_context
                 report = validate_import_context(current, changes)
                 if not report['valid']:

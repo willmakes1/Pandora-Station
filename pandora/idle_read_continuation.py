@@ -142,7 +142,8 @@ def _unreviewed_updates(context, agenda):
         return False
     from .goal_review import _key
     state = context.get('goal_reconsideration') or {}
-    basis = _key(agenda, context, state.get('objective_id', agenda.get('id', '')))
+    basis = _key(agenda, context, state.get('objective_id', agenda.get('id', '')),
+                 constraints_key=state.get('constraints_key'))
     return basis != state.get('basis_key', state.get('context_key'))
 
 
@@ -190,7 +191,17 @@ def attach_read_candidate(context, activity, agenda):
 class PinnedPageRead:
     candidate: dict
 
-    def bind(self, memory, actions):
+    def menu_route(self):
+        """Use only an enabled route from the same decision menu."""
+        request = self.candidate['next_read']
+        if request['action'] == 'read_self':
+            return 'read_self'
+        params = request['parameters']
+        if params['operation'] == 'research':
+            return 'vm_research_' + json.loads(params['payload'])['mode']
+        return 'vm_' + params['operation']
+
+    def bind(self, memory, actions, *, research_state=None):
         from .reflection import ReflectionError, validate_plan
         action = (self.candidate.get('next_read') or {}).get('action')
         if action not in {'mini_task', 'read_self'} or action not in actions:
@@ -203,14 +214,17 @@ class PinnedPageRead:
             from .research_continuity import active_research_context
             try:
                 history = memory.list_activities(limit=64)
-                active = active_research_context(memory, agenda_id=current['agenda_id'], history=history)
+                active = active_research_context(memory, agenda_id=current['agenda_id'], history=history,
+                                                 verified_state=research_state)
                 current = _with_checked_cursor(current, active or {})
             except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
                 raise ReflectionError('The saved read coverage changed. Replan from current data.') from exc
         if current != self.candidate:
             raise ReflectionError('The agenda or pinned read changed before continuation.')
         if current.get('research_pin'):
-            _validate_research_pin(memory, current['agenda_id'], current['research_pin'])
+            _validate_research_pin(memory, current['agenda_id'], current['research_pin'], state=research_state)
+        elif research_state is not None:
+            raise ReflectionError('The selected page has no research pin.')
         if current.get('history_pin'):
             _validate_history_pin(memory, activity, current)
         return validate_plan(json.dumps({**current['next_read'], 'appraisal': {},
@@ -241,7 +255,7 @@ def _validate_history_pin(memory, activity, candidate):
         raise ReflectionError('The saved source or active work changed before continuation; replan from current data.') from exc
 
 
-def _validate_research_pin(memory, agenda_id, pin):
+def _validate_research_pin(memory, agenda_id, pin, *, state=None):
     """Recheck active task ownership and the saved revision before every dispatch."""
     from .reflection import ReflectionError
     from .research_continuity import research_scope, _bound
@@ -251,28 +265,96 @@ def _validate_research_pin(memory, agenda_id, pin):
         if not keys or _bound(memory, keys) != pin['task_id']:
             raise ValueError('The active task research binding changed.')
         with _LOCK:
-            state = _load(_path(research_root(memory), pin['task_id']))
-            if (state['revision'] != pin['workspace_revision']
+            if state is None:
+                state = _load(_path(research_root(memory), pin['task_id']))
+            if (state['task']['id'] != pin['task_id']
+                    or state['revision'] != pin['workspace_revision']
                     or state['sha256'] != pin.get('workspace_sha256')):
                 raise ValueError('The saved research revision changed.')
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         raise ReflectionError('The research workspace or active task changed before continuation; replan from current data.') from exc
 
 
-def choose_read(client, model, data, cancel, actions, observe):
-    """Return a pinned read only after a non-executing model choice."""
+def _page_needs_review(candidate, research):
+    """A disputed row on this page deserves the full decision menu."""
+    pin = candidate.get('research_pin')
+    if not pin or pin.get('task_id') != research.get('task_id') or (
+            pin.get('workspace_revision') != research.get('revision')):
+        return False
+    reviews = ((research.get('progress') or {}).get('belief_review') or {}).get('items', ())
+    if not reviews:
+        return False
+    page = candidate['page']['research']
+    kind = page.get('kind')
+    ids = {row['id'] for row in page.get('rows', ()) if isinstance(row, dict) and isinstance(row.get('id'), str)}
+    ids.update(page[key] for key in ('id', 'record_id') if isinstance(page.get(key), str))
+    return any((item.get('kind') == kind and item.get('id') in ids)
+               or (kind == 'candidates' and item.get('candidate_id') in ids) for item in reviews)
+
+
+def _eligible_read(data, actions):
     context = data.get('context') or {}
     candidate = context.get('routine_read')
     continuity = context.get('goal_reconsideration') or {}
-    selector = getattr(client, 'stream_route', None)
     read_action = ((candidate.get('next_read') or {}).get('action') if isinstance(candidate, dict) else None)
-    if (not isinstance(candidate, dict) or not callable(selector)
+    if (not isinstance(candidate, dict)
             or read_action not in {'mini_task', 'read_self'} or read_action not in actions
             or _unreviewed_updates(context, data.get('agenda') or {}) or context.get('accepted_project_handoff')
             or continuity.get('due') is not False or continuity.get('continue_current_goal') is not True
             or candidate.get('agenda_id') != (data.get('agenda') or {}).get('id')
-            or continuity.get('current_goal') != data.get('agenda')):
+            or continuity.get('current_goal') != data.get('agenda')
+            or _page_needs_review(candidate, context.get('active_research') or {})):
         return None
+    review = (context.get('decision_context') or {}).get('belief_review') or {}
+    if candidate.get('activity_id') and any(item.get('evidence_activity_id') == candidate['activity_id']
+                                             for item in review.get('items', ())):
+        return None
+    return candidate
+
+
+def combined_page(client, data, actions):
+    """Share one decision when its inspection already contains the full source page."""
+    context = data.get('context') or {}
+    decision = context.get('decision_context') or {}
+    if (not context.get('routine_read') or getattr(client, 'supports_operation_routes', False) is not True
+            or not callable(getattr(client, 'stream_agenda_decision', None))
+            or not callable(getattr(client, 'stream_route', None)) or 'mini_task' not in actions
+            or any(context.get(k) for k in ('last_plan_rejection', 'draft_followthrough', 'design_recovery',
+                                             'user_updates', 'accepted_project_handoff'))):
+        return None
+    candidate = _eligible_read(data, actions)
+    inspection = context.get('inspection_result') or {}
+    if not candidate or not candidate.get('activity_id') or decision.get('agenda_id') != candidate['agenda_id']:
+        return None
+    page = candidate['page']
+    if candidate.get('history_pin'):
+        # For self-inspection "truncated" means more records exist. Check
+        # page_values_complete, both hashes and every delivered row instead.
+        shown, expected = inspection, page['saved_activity']
+    else:
+        receipt = inspection.get('result')
+        if (inspection.get('truncated') or inspection.get('activity_id') != candidate['activity_id']
+                or not isinstance(receipt, dict)
+                or not isinstance(receipt.get('result'), dict)):
+            return None
+        if candidate.get('research_pin'):
+            shown, expected = receipt['result'].get('result'), page['research']
+        else:
+            shown, expected = receipt['result'], page
+    if not isinstance(shown, dict) or not expected or any(
+            k not in shown or shown[k] != v for k, v in expected.items()):
+        return None
+    return PinnedPageRead(candidate)
+
+
+def choose_read(client, model, data, cancel, actions, observe):
+    """Return a pinned read only after a non-executing model choice."""
+    context = data.get('context') or {}
+    candidate = _eligible_read(data, actions)
+    selector = getattr(client, 'stream_route', None)
+    if candidate is None or not callable(selector):
+        return None
+    read_action = candidate['next_read']['action']
     from .idle_agenda import _decision_text, _planner_budget
     from .conversation_router import validate_route
     from .harness_templates import resolve_prompt

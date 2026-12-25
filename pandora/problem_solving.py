@@ -42,6 +42,9 @@ class Experience:
     # Repeated identical polls are context for review, never proof a live
     # process stopped or that refreshing should be disabled.
     live_poll: bool = False
+    # Opaque (target, unresolved result). An empty result clears a previous
+    # issue for that target. This is never used for path predictions.
+    outcome: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -92,7 +95,9 @@ class Review:
             return {}
         return {'signals': list(self.flags), 'evidence': list(self.refs),
                 **({'period': self.period} if self.period else {}),
-                'meaning': 'Review the premise or seek new evidence. Repetition alone proves no failure.'}
+                'meaning': ('Same unresolved result. Check the prerequisite or change the approach before retrying.'
+                            if 'repeated_issue' in self.flags else
+                            'Review the premise or seek new evidence. Repetition alone proves no failure.')}
 
     def effort(self, *, routine=False, changed=False, requested='auto', unresolved=False,
                already_shown=(), checked_followup=False, consecutive_checks=0):
@@ -249,6 +254,12 @@ class DecisionLoop:
         flags, refs = [], []
         if last.check is False:
             flags.append('check_failed')
+        if last.outcome and last.outcome[1]:
+            prior = next((r for r in reversed(rows[-9:-1]) if r.outcome
+                          and r.outcome[0] == last.outcome[0]), None)
+            if prior and prior.outcome == last.outcome and prior.ref != last.ref:
+                flags.append('repeated_issue')
+                refs.append(prior.ref)
         if last.expected and last.after and last.expected != last.after:
             flags.append('prediction_mismatch')
         same = [r for r in rows[:-1] if r.complete and r.before and r.before == last.before

@@ -151,6 +151,13 @@ def assert_bound_write(memory, keys, task_id):
 def execute_bound_research(request, *, memory, scope_keys, **kwargs):
     from .research_workspace import execute_research
     from .research_tools import parse_request, research_updates
+    if kwargs.get('validate_page') is not None:
+        # Pinned reads can recheck a coverage cursor. Keep the same lock order
+        # as creation and capture (task binding, then canonical workspace).
+        if request.get('mode') not in {'context', 'read'} or not request.get('task_id'):
+            raise ValueError('A pinned page must read one saved research workspace.')
+        with _LOCK:
+            return execute_research(request, memory=memory, **kwargs)
     if request.get('mode') != 'create' or not scope_keys:
         if scope_keys and research_updates('research', request.get('mode')):
             with _LOCK:
@@ -180,7 +187,7 @@ def execute_bound_research(request, *, memory, scope_keys, **kwargs):
         return result
 
 
-def active_research_context(memory, *, agenda_id, history=(), inspection_result=None):
+def active_research_context(memory, *, agenda_id, history=(), inspection_result=None, verified_state=None):
     """One pointer/count receipt, without raw data or history in every prompt."""
     keys = research_scope(memory, agenda_id=agenda_id)
     if not keys:
@@ -190,6 +197,8 @@ def active_research_context(memory, *, agenda_id, history=(), inspection_result=
         task_id = _bound(memory, keys)
         if not task_id:
             return None
+        if verified_state is not None and verified_state['task']['id'] != task_id:
+            raise ValueError('Research binding changed during the saved read.')
         from .research_workspace import _path, _load, _receipt, research_root
         path = _path(research_root(memory), task_id)
         stat = path.stat()
@@ -200,8 +209,9 @@ def active_research_context(memory, *, agenda_id, history=(), inspection_result=
         cached = _SUMMARIES.get(str(path))
         now = _summary_now()
         if (cached is None or cached[0] != signature or len(cached) < 5
+                or verified_state is not None and cached[2]['sha256'] != verified_state['sha256']
                 or now < cached[3] or now >= cached[4]):
-            state = _load(path)
+            state = verified_state if verified_state is not None else _load(path)
             receipt = _receipt(state)
             from .research_progress import stored_research_progress
             from .research_observations import assessment_pins

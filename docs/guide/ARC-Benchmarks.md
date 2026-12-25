@@ -21,6 +21,8 @@ Model inference stays local in all three modes. The online environment service i
 3. Choose native vision, or explicitly enable **Separate vision observer** with a compatible local observer. An observer plus reasoner is a composed system; record both models and their costs.
 4. Start the run deliberately. **Watch** shows observations and progress; **Results** shows outcomes and recorded metrics. No trial starts merely from opening the window.
 
+The compact Watch strip shows level, inputs, inference time and elapsed time. Resize the window as needed; Advanced setup options remain accessible by scrolling.
+
 Fresh attempts clear working evidence between full attempts. **Carry notes + feedback** retains the agent's own experience within the same model/game batch; it is a learning experiment, not independent repetition. Memory remains isolated across models and environments. Trials pin their configuration and template snapshot. Project work pauses during trials and resumes only when requested.
 
 New batches use **Compact** instructions to reduce repeated request text. The model, action contract, evidence, thinking policy and scoring rules are unchanged. **Set up → Advanced → Workflow** retains Standard as a fallback. Kanban's **Visual trials** graph shows the loop; select **Visual decision** to edit the workflow setting and its prompts. These edits apply to new batches. Historical runs without a recorded workflow retain Standard, and results record the selected workflow for comparison. Compact does not guarantee fewer reasoning tokens or better scores; compare measured results.
@@ -46,6 +48,8 @@ flowchart LR
 ```
 
 The agent chooses its actions and may choose a sequence. Checkpoints stop execution when the environment requires a fresh decision, including a level transition. The harness supplies observations and validates actions; it does not supply a game solution. Saved notes and beliefs are model-authored claims, not guaranteed facts.
+
+Separate observers compare paired images together, keeping correspondence and uncertainty explicit. Image identities and action receipts remain independent of that interpretation. A small, source-linked history of earlier notes accompanies current notes; findings and questions can be retained through incremental belief updates. Historical notes are not current facts. Prompt-based providers avoid repeating field guidance already present in their schema; validation stays unchanged.
 
 ## Read results accurately
 

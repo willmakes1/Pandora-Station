@@ -172,6 +172,86 @@ def reconcile_checkpoint(brief, bound):
     return value
 
 
+def output_review(brief, rows, *, research=None, agenda_id='', eligibility=None):
+    """Flag sustained output housekeeping beside a separate, observable gap.
+
+    Only classify host operations. Filenames, extensions and model-written
+    summaries cannot tell us what the user wanted or whether it was achieved.
+    """
+    from .project_brief import fresh_receipt
+    from .work_eligibility import assert_activity_eligible
+    task = brief.get('task_id')
+    if not task or brief.get('status') != 'in_progress':
+        return
+    if research is not None:
+        progress = research.get('progress') or {}
+        if (research.get('source') != 'host_task_binding' or not research.get('task_id')
+                or type(research.get('revision')) is not int or not research.get('workspace_sha256')
+                or progress.get('workspace_revision') != research['revision']
+                or not progress.get('unassessed_candidates') or progress.get('latest_ranking')):
+            return
+        # A changed checklist cannot prove a requirement. A separately bound
+        # workspace can still show that the underlying records did not change.
+        message = ('Recent file work left unassessed records unchanged. If analysis is still required, '
+                   'check the saved inputs and unresolved measurements before revising the report again.')
+    else:
+        # Callers supply the same validated, current-revision page as project_review.
+        checks = brief.get('checklist') or {}
+        if (brief.get('brief_scope_changed') or checks.get('scope_changed')
+                or not (checks.get('unresolved') or (brief.get('plan') or {}).get('next'))):
+            return
+        message = ('Recent file edits and reads alone may not address the open requirements. '
+                   'Check the underlying result if it still needs verification.')
+
+    writes, seen = 0, set()
+    saved_paths, read_paths = set(), set()
+    for row in rows[:16]:
+        if (not isinstance(row, dict) or row.get('harness_work_item_id') != task
+                or agenda_id and row.get('harness_agenda_id') != agenda_id
+                or brief.get('project_id') and row.get('project_id') != brief['project_id']):
+            break
+        previous = row.get('context') or {}
+        if (not isinstance(previous, dict) or previous.get('user_updates') or previous.get('accepted_project_handoff')
+                or agenda_id and previous.get('working_agenda_id', agenda_id) != agenda_id
+                or (previous.get('question_state') or {}).get('parked_agenda_id')):
+            break
+        if research is not None:
+            prior = previous.get('active_research') or {}
+            if not isinstance(prior, dict) or any(
+                    prior.get(k) != research[k] for k in ('task_id', 'revision', 'workspace_sha256')):
+                break
+            try:
+                assert_activity_eligible(row, eligibility or {}, source_refs=(task,))
+            except ValueError:
+                break
+        result = row.get('result') or {}
+        rejection = result.get('planner_rejection') if isinstance(result, dict) else None
+        if (row.get('status') == 'failed' and not row.get('plan') and isinstance(rejection, dict)
+                and rejection.get('provenance') == 'assistant_generated_untrusted_diagnostic'):
+            continue  # No operation took place between these receipts.
+        params, receipt = fresh_receipt(row) or ({}, {})
+        if not receipt or receipt.get('activity_id', row['id']) != row['id']:
+            break
+        identity = (receipt['session_id'], receipt['request_id'])
+        if identity in seen:
+            break
+        seen.add(identity)
+        op = receipt['operation']
+        path = params.get('path')
+        if not isinstance(path, str) or not path or path != receipt.get('path'):
+            break
+        target = (receipt['session_id'], path)
+        if op in ('read', 'read_lines', 'document_inspect'):
+            read_paths.add(target)
+        elif op in ('write', 'edit', 'append', 'replace_lines', 'document_build', 'document_edit', 'document_render'):
+            writes += 1
+            saved_paths.add(target)
+        else:
+            break  # A test, calculation, retrieval or other work resets the signal.
+        if len(seen) >= 4 and writes >= (1 if research is not None else 2) and saved_paths & read_paths:
+            return message
+
+
 def decision_memory(agenda, context, rows, *, working_memory=None):
     """Rebuild observed facts and separately labelled tentative plans from saved activities."""
     brief = context.get('project_brief') or {}
@@ -223,9 +303,15 @@ def decision_memory(agenda, context, rows, *, working_memory=None):
                                limit=min(2, budget.conclusions), workspace=research)
         if plans:
             value['prior_inspections'] = plans
-            value['task_revision'] = brief.get('revision')
             value['continuation'] = ('Prior purposes are questions. Findings are tentative. '
                                      'Use observed answers and revise on new evidence.')
+        from .belief_review import task_review
+        comparison = task_review(rows[:budget.details], brief, agenda['id'], context.get('work_eligibility') or {},
+                                 plans, research, context.get('inspection_result'))
+        if comparison:
+            value['belief_review'] = comparison
+        if plans or comparison:
+            value['task_revision'] = brief.get('revision')
         # Make room for readback by grouping routine receipts. Retain the
         # latest ID per operation and never collapse precondition failures.
         review = brief.get('decision_review') or {}
@@ -253,7 +339,11 @@ def reduce_recall(context):
     reduced = context
     decision = context.get('decision_context') or {}
     if len(decision.get('prior_inspections', ())) > 1:
-        reduced = dict(context, decision_context=dict(decision, prior_inspections=decision['prior_inspections'][:1]))
+        plans = decision['prior_inspections']
+        cited = {item['id'] for item in (decision.get('belief_review') or {}).get('items', ())
+                 if item.get('kind') == 'tentative_finding'}
+        linked = next((plan for plan in plans if plan.get('activity_id') in cited and plan.get('tentative_finding')), None)
+        reduced = dict(context, decision_context=dict(decision, prior_inspections=[linked or plans[0]]))
     brief = context.get('project_brief') or {}
     review = brief.get('decision_review') or {}
     if review.get('unchanged_reads') or review.get('unchanged_run_reads') or review.get('covered_files'):

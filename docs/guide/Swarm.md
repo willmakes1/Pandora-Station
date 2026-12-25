@@ -1,10 +1,12 @@
-# Swarm preview · two agents, one brief
+# Team review · paired text agents
 
-Get a second opinion from another machine while your local agent keeps working. **Team** appears beside Voice when you start Pandora Station with a paired endpoint. [Set up a peer](SWARM_SETUP.md) first.
+**Team** sends an approved brief to a paired text worker and optionally compares its reply with a local answer. The tab appears beside Voice when Pandora Station starts with a paired endpoint. [Configure the peer](SWARM_SETUP.md) first.
 
 ![The Team tab shows two answers, their comparison and token counts. The stream shows the handoff and the local model calls.](../../assets/docs/team-review.png)
 
-## Try it
+<a id="try-it"></a>
+
+## Run a comparison
 
 1. Open **Team** and select **Both agents** and **Extract**.
 2. Click **Example**. Read the text before sending it. You can replace it with your own short brief.
@@ -12,7 +14,7 @@ Get a second opinion from another machine while your local agent keeps working. 
 
 > Return only the code of the ready sample. K3 is on hold. R7 is ready. P2 is archived.
 
-Both agents should return **R7**. The local model compares the two answers. They can agree and still be wrong, so check the original record before acting.
+Expected answer: **R7**. The local model compares both responses; agreement is not an independent correctness check.
 
 ```mermaid
 flowchart LR
@@ -28,7 +30,7 @@ flowchart LR
 
 ## Follow a run
 
-The newest event is at the top. **Team** shows checks, handoffs and status changes. **Peer** identifies the endpoint and its returned answer. **Model** shows local output. The peer sends its final answer only.
+The newest event is at the top. **Team** shows checks, handoffs and status changes. **Peer** identifies the endpoint and its returned answer. **Gen** shows local output. The peer sends its final answer only.
 
 **Show usage** displays each call’s input tokens, output tokens and duration. A dash means the provider gave no count. **Copy usage** exports JSON with the peer job ID, role, outcome, UTC start, total elapsed time, model details and reported calls. It leaves out the brief and answers.
 

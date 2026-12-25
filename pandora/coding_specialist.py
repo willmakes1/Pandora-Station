@@ -1,11 +1,12 @@
 """Pure policy for a cached, turn-pinned coding specialist; never loads weights."""
 from pathlib import PurePosixPath
 
-from .cache import QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID
+from .cache import DORY2_MODEL_ID, QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID
 
 
 DEFAULT_SPECIALIST_MODEL = 'qwen36-35b-a3b-q4'
 SPECIALIST_MODELS = {
+    DORY2_MODEL_ID: 'Nemotron Labs Dory 2.0 4B · Q8_0',
     QWEN4_MODEL_ID: 'Qwen4-35B-A3B · UD-Q4 · experimental',
     QWEN4_IQ4_XS_ID: 'Qwen4-35B-A3B · UD-IQ4_XS · experimental',
     'qwen38-27b-q4': 'Qwen3.8-27B · UD-Q4 · experimental',

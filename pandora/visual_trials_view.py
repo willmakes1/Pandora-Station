@@ -9,13 +9,14 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QUrl, QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QPixmap
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QMessageBox, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+    QLabel, QMessageBox, QPushButton, QSpinBox, QDoubleSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
     QScrollArea, QSizePolicy, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .llamampere_runtime import MODEL_ID as MODEL_27B
 from .config import DATA
 from .visual_level_stats import compare_levels, derive_level_results
-from .vision_defaults import OBSERVER_CONTEXT, native_observer_is_redundant
+from .vision_defaults import (OBSERVER_CONTEXT, GEMMA_ID, native_observer_is_redundant,
+                              observer_temperature, observer_performance)
 from .visual_workflow import WORKFLOW_LABELS, validate_workflow
 
 MODEL_9B = 'qwen35-9b-q4'
@@ -246,7 +247,7 @@ class VisualTrialsView(QDialog):
     def __init__(self, parent=None, *, current_model=MODEL_27B):
         super().__init__(parent)
         self.setWindowTitle('Pandora Station · Visual trials')
-        self.resize(940, 640)
+        self.resize(920, 620)
         self.setMinimumSize(640, 460)
         self.setSizeGripEnabled(True)
         self.setWindowState(Qt.WindowState.WindowNoState)
@@ -275,16 +276,19 @@ class VisualTrialsView(QDialog):
             QDialog#visualTrials { background: #0b1019; color: #edf2fa; }
             QDialog#visualTrials QLabel { color: #edf2fa; background: transparent; }
             QDialog#visualTrials QLabel[muted="true"] { color: #9aa8be; }
+            QDialog#visualTrials QCheckBox { color: #edf2fa; spacing: 6px; }
+            QDialog#visualTrials QCheckBox:disabled { color: #6e7c92; }
             QDialog#visualTrials QFrame[panel="true"] {
                 background: #121b29; border: 1px solid #2b374c; border-radius: 9px;
             }
             QDialog#visualTrials QTabWidget::pane { border: 0; }
             QDialog#visualTrials QTabBar::tab {
-                background: transparent; color: #9aa8be; padding: 7px 16px;
+                background: transparent; color: #9aa8be; padding: 5px 14px;
                 border-bottom: 2px solid transparent;
             }
             QDialog#visualTrials QTabBar::tab:selected { color: #edf2fa; border-bottom-color: #ee4259; }
             QDialog#visualTrials QComboBox, QDialog#visualTrials QSpinBox,
+            QDialog#visualTrials QDoubleSpinBox,
             QDialog#visualTrials QPushButton, QDialog#visualTrials QToolButton {
                 color: #edf2fa; background: #192436; border: 1px solid #35445c;
                 border-radius: 6px; padding: 4px 8px; min-height: 18px;
@@ -293,7 +297,8 @@ class VisualTrialsView(QDialog):
                 border-color: #74afff; background: #20314a;
             }
             QDialog#visualTrials QPushButton:disabled, QDialog#visualTrials QComboBox:disabled,
-            QDialog#visualTrials QSpinBox:disabled { color: #6e7c92; background: #131b28; }
+            QDialog#visualTrials QSpinBox:disabled,
+            QDialog#visualTrials QDoubleSpinBox:disabled { color: #6e7c92; background: #131b28; }
             QDialog#visualTrials QPushButton[primary="true"] { background: #a72f48; border-color: #d64761; }
             QDialog#visualTrials QPushButton[primary="true"]:disabled { background: #33232d; border-color: #48333e; }
             QDialog#visualTrials QScrollArea { background: transparent; border: 0; }
@@ -308,7 +313,7 @@ class VisualTrialsView(QDialog):
         ''')
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
         self.mode = QComboBox()
         self.workflow = QComboBox()
         for value in ('compact', 'standard'):
@@ -350,7 +355,24 @@ class VisualTrialsView(QDialog):
         self.observer_context.setSingleStep(1024)
         self.observer_context.setValue(OBSERVER_CONTEXT)
         self.observer_context.setToolTip('Context available to a separate observer; the default is 64K tokens. Native vision uses the reasoning model’s own context. The complete observer request must fit; images are never silently dropped.')
-        self.recommended_vision_button = QPushButton('Use recommended vision')
+        self.observer_temperature = QDoubleSpinBox()
+        self.observer_temperature.setRange(0, 2)
+        self.observer_temperature.setDecimals(2)
+        self.observer_temperature.setSingleStep(.01)
+        self.observer_temperature.setToolTip('Sampling temperature for the separate vision observer only. 0 selects the most likely tokens; higher values add variation but do not guarantee better perception. Gemma starts at 0.99. Saved with this run; the main reasoning model is unchanged.')
+        self.observer_image_tokens = QComboBox()
+        for title, value in (('Model default', 0), ('Fast (70)', 70), ('Balanced (140)', 140), ('Detailed (280)', 280)):
+            self.observer_image_tokens.addItem(title, value)
+        self.observer_image_tokens.setToolTip('Gemma image-token ceiling. Lower detail can be faster but may miss small features. Detailed preserves the current 280-token setting. Other observers use their runtime default.')
+        self.observer_max_tokens = QSpinBox()
+        self.observer_max_tokens.setRange(0, 65536)
+        self.observer_max_tokens.setSingleStep(256)
+        self.observer_max_tokens.setSpecialValueText('Off (context limit)')
+        self.observer_max_tokens.setToolTip('Maximum generated tokens per observation, not a target. 0 uses available context. Low budgets can truncate evidence; validation still rejects incomplete output. Does not change the reasoner’s output budget.')
+        self.observer_threads = QSpinBox()
+        self.observer_threads.setRange(1, 32)
+        self.observer_threads.setToolTip('CPU threads for the separate observer and its prompt processing. More is not always faster. Does not change the reasoner’s thread settings.')
+        self.recommended_vision_button = QPushButton('Recommended vision')
         self.recommended_vision_button.setToolTip('Restore automatic vision model and device choices for the selected reasoning model. Manual choices for other models are preserved.')
         self.recommended_vision_button.clicked.connect(self._restore_recommended_vision)
         self.vision_description = self._label('')
@@ -398,11 +420,12 @@ class VisualTrialsView(QDialog):
         self.clock.setProperty('muted', True)
         self.level_progress = self._label('Level progress will appear after the first observation.')
         self.level_progress.setWordWrap(True)
-        status_panel, status_layout = self._panel()
+        # Keep the live status compact; recovery details have their own scroll area.
         status_row = QHBoxLayout()
+        status_row.setContentsMargins(2, 0, 2, 0)
         status_row.addWidget(self.status, 1)
         status_row.addWidget(self.clock)
-        status_layout.addLayout(status_row)
+        layout.addLayout(status_row)
         self.recovery_details = self._label('')
         self.recovery_details.setWordWrap(True)
         self.recovery_details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -414,8 +437,7 @@ class VisualTrialsView(QDialog):
         self.recovery_box.setMaximumHeight(100)
         self.recovery_box.setMinimumHeight(56)
         self.recovery_box.hide()
-        status_layout.addWidget(self.recovery_box)
-        layout.addWidget(status_panel)
+        layout.addWidget(self.recovery_box)
 
         self.tabs = QTabWidget()
         self.setup_page, self.watch_page, self.results_page = QWidget(), QWidget(), QWidget()
@@ -426,15 +448,15 @@ class VisualTrialsView(QDialog):
 
         setup_layout = QVBoxLayout(self.setup_page)
         setup_layout.setContentsMargins(0, 4, 0, 0)
-        setup_scroll = QScrollArea()
-        setup_scroll.setWidgetResizable(True)
+        self.setup_scroll = QScrollArea()
+        self.setup_scroll.setWidgetResizable(True)
         setup_content = QWidget()
         setup_content.setStyleSheet('background: transparent;')
-        setup_scroll.setWidget(setup_content)
-        setup_layout.addWidget(setup_scroll)
-        setup_columns = QHBoxLayout(setup_content)
-        setup_columns.setContentsMargins(0, 0, 0, 0)
-        setup_columns.setSpacing(10)
+        self.setup_scroll.setWidget(setup_content)
+        setup_layout.addWidget(self.setup_scroll)
+        setup_stack = QVBoxLayout(setup_content)
+        setup_stack.setContentsMargins(0, 0, 0, 0)
+        setup_stack.setSpacing(0)
         form_panel, form = self._panel()
         self.protocol_note = self._label('')
         self.protocol_note.setWordWrap(True)
@@ -443,12 +465,12 @@ class VisualTrialsView(QDialog):
         form.addWidget(self.protocol_note)
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
+        grid.setVerticalSpacing(6)
         grid.addWidget(self._field('Reasoning model', self.model), 0, 0)
-        grid.addWidget(self._field('Game catalog', self.environment), 0, 1)
-        grid.addWidget(self._field('Full attempts', self.episodes), 1, 0)
-        grid.addWidget(self._field('Memory between attempts', self.learning), 1, 1)
-        grid.addWidget(self._field('Trial engine', self.model_engine), 2, 0)
+        grid.addWidget(self._field('Trial engine', self.model_engine), 0, 1)
+        grid.addWidget(self._field('Game catalog', self.environment), 1, 0)
+        grid.addWidget(self._field('Full attempts', self.episodes), 1, 1)
+        grid.addWidget(self._field('Memory between attempts', self.learning), 2, 0)
         grid.addWidget(self.observer_enabled, 2, 1)
         grid.addWidget(self._field('Vision observer', self.observer_model), 3, 0)
         grid.addWidget(self._field('Observer device', self.observer_device), 3, 1)
@@ -462,64 +484,69 @@ class VisualTrialsView(QDialog):
         self.memory_note.setProperty('muted', True)
         form.addWidget(self.memory_note)
         self.advanced_toggle = QToolButton()
-        self.advanced_toggle.setText('Advanced settings')
+        self.advanced_toggle.setText('Advanced')
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self.advanced_toggle.setCheckable(True)
-        self.advanced_toggle.setToolTip('Workflow fallback, move cutoff, seed and observer context. Settings keep their values when this section is collapsed.')
-        form.addWidget(self.advanced_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self.advanced_toggle.setToolTip('Workflow, move cutoff, seed and observer settings. Collapsing this section keeps its values.')
+        settings_actions = QHBoxLayout()
+        settings_actions.addWidget(self.advanced_toggle)
+        settings_actions.addStretch()
+        self.local_models_button = QPushButton('Local model folder')
+        self.local_models_button.setToolTip('Drop a GGUF in user_data/models/custom/<name> and reopen this dialog to refresh. '
+            'An optional model.json may contain model, name and projector filenames. Pair a native projector explicitly; '
+            'otherwise enable a separate vision observer. Unknown architectures stay unavailable; no download is started.')
+        self.local_models_button.clicked.connect(self._open_local_models)
+        settings_actions.addWidget(self.local_models_button)
+        form.addLayout(settings_actions)
         self.advanced_panel = QWidget()
         advanced = QGridLayout(self.advanced_panel)
         advanced.setContentsMargins(0, 0, 0, 0)
         advanced.addWidget(self._field('Workflow', self.workflow), 0, 0, 1, 2)
         advanced.addWidget(self._field('Optional move cutoff', self.max_actions), 1, 0)
         advanced.addWidget(self._field('Local seed', self.seed), 1, 1)
-        advanced.addWidget(self._field('Observer context', self.observer_context), 2, 0, 1, 2)
+        advanced.addWidget(self._field('Observer context', self.observer_context), 2, 0)
+        advanced.addWidget(self._field('Observer temperature', self.observer_temperature), 2, 1)
+        advanced.addWidget(self._field('Image detail', self.observer_image_tokens), 3, 0, 1, 2)
+        advanced.addWidget(self._field('Observer output budget', self.observer_max_tokens), 4, 0)
+        advanced.addWidget(self._field('Observer CPU threads', self.observer_threads), 4, 1)
+        self.setup_summary = self._label('')
+        self.setup_summary.setWordWrap(True)
+        self.setup_summary.setProperty('muted', True)
+        self.setup_summary.setToolTip('Hardware, engine, model and inference settings are saved with each run. '
+            'Changing display tabs does not change a run or its protocol.')
+        advanced.addWidget(self.setup_summary, 5, 0, 1, 2)
         self.advanced_panel.hide()
         self.advanced_toggle.toggled.connect(self._toggle_advanced)
         form.addWidget(self.advanced_panel)
         form.addStretch()
-        setup_columns.addWidget(form_panel, 3)
-        summary_panel, summary = self._panel()
-        summary_title = self._label('At a glance')
-        summary_title.setStyleSheet('font-weight: 600; font-size: 12px;')
-        summary.addWidget(summary_title)
-        self.setup_summary = self._label('')
-        self.setup_summary.setWordWrap(True)
-        summary.addWidget(self.setup_summary)
-        reproducibility = self._label('Hardware, engine, model and inference settings are saved with each run.')
-        reproducibility.setWordWrap(True)
-        reproducibility.setProperty('muted', True)
-        reproducibility.setToolTip('Saved benchmark metadata records the actual configuration used by the runner. Changing display tabs does not change a run or its protocol.')
-        summary.addWidget(reproducibility)
-        self.local_models_button = QPushButton('Local model folder')
-        self.local_models_button.setToolTip('Drop a GGUF in user_data/models/custom/<name> and reopen this dialog to refresh. '
-            'An optional model.json may contain model, name and projector filenames. Pair a native projector explicitly; '
-            'otherwise enable a separate vision observer. Unknown architectures stay unavailable; no download is started.')
-        self.local_models_button.clicked.connect(self._open_local_models)
-        summary.addWidget(self.local_models_button)
-        summary.addStretch()
-        setup_columns.addWidget(summary_panel, 1)
+        setup_stack.addWidget(form_panel)
 
         watch = QVBoxLayout(self.watch_page)
         watch.setContentsMargins(0, 4, 0, 0)
         watch.setSpacing(6)
         watch.addWidget(self.counters)
-        metrics = QHBoxLayout()
+        self.metrics_strip = QFrame()
+        self.metrics_strip.setProperty('panel', True)
+        metrics = QHBoxLayout(self.metrics_strip)
+        metrics.setContentsMargins(10, 5, 10, 5)
+        metrics.setSpacing(16)
         self.level_metrics = {}
         for key, caption in (('level', 'Level'), ('total_actions', 'Inputs'),
                              ('inference_seconds', 'Inference'), ('elapsed_seconds', 'Elapsed')):
-            card, column = self._panel()
+            column = QHBoxLayout()
+            column.setSpacing(6)
             label = self._label(caption)
             label.setProperty('muted', True)
             value = self._label('—')
-            value.setStyleSheet('font-size: 16px; font-weight: 600;')
+            value.setStyleSheet('font-size: 12px; font-weight: 600;')
             value.setToolTip('Measured for the current level attempt. Inputs include resets. Inference is charged to the level where planning began; elapsed time includes pauses and recovery.')
             column.addWidget(label)
             column.addWidget(value)
+            column.addStretch()
             self.level_metrics[key] = value
-            metrics.addWidget(card, 1)
-        watch.addLayout(metrics)
+            metrics.addLayout(column, 1)
+        watch.addWidget(self.metrics_strip)
         split = QSplitter(Qt.Orientation.Horizontal)
         self.frame = TrialFrame()
         self.frame.setToolTip('Latest actual environment observation. Pixels are scaled without smoothing; opening this view does not request another model analysis.')
@@ -534,7 +561,7 @@ class VisualTrialsView(QDialog):
         decision_layout = QVBoxLayout(decision_content)
         decision_layout.setContentsMargins(0, 0, 8, 0)
         decision_layout.addWidget(self.level_progress)
-        activity_title = self._label('Current decision')
+        activity_title = self._label('Latest decision')
         activity_title.setProperty('muted', True)
         decision_layout.addWidget(activity_title)
         self.action = self._label('')
@@ -620,6 +647,10 @@ class VisualTrialsView(QDialog):
         self.observer_model.currentIndexChanged.connect(self._vision_control_changed)
         self.observer_device.currentIndexChanged.connect(self._vision_control_changed)
         self.observer_context.valueChanged.connect(self._vision_control_changed)
+        self.observer_temperature.valueChanged.connect(self._vision_control_changed)
+        self.observer_image_tokens.currentIndexChanged.connect(self._vision_control_changed)
+        self.observer_max_tokens.valueChanged.connect(self._vision_control_changed)
+        self.observer_threads.valueChanged.connect(self._vision_control_changed)
         self.episodes.valueChanged.connect(self._update_setup_summary)
         for label in (self.status, self.counters, self.level_progress, self.totals, self.hold):
             label.setMinimumWidth(0)
@@ -635,8 +666,8 @@ class VisualTrialsView(QDialog):
             screen = self.screen()
             if screen is not None:
                 available = screen.availableGeometry()
-                self.resize(max(self.minimumWidth(), min(940, int(available.width() * .85))),
-                            max(self.minimumHeight(), min(640, int(available.height() * .85))))
+                self.resize(max(self.minimumWidth(), min(920, int(available.width() * .85))),
+                            max(self.minimumHeight(), min(620, int(available.height() * .85))))
         super().showEvent(event)
 
     @staticmethod
@@ -652,7 +683,7 @@ class VisualTrialsView(QDialog):
         field = QWidget()
         layout = QVBoxLayout(field)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(2)
         label = self._label(caption)
         label.setProperty('muted', True)
         label.setBuddy(widget)
@@ -674,13 +705,13 @@ class VisualTrialsView(QDialog):
     def _update_setup_summary(self, *_args):
         mode = self.mode.currentData()
         self.protocol_note.setText(
-            'Official online environments and one shared scorecard. Requires ARC_API_KEY; no local fallback.' if mode is True else
-            'Fresh evaluation across cached games. Offline rehearsal is not an official server submission.' if mode == 'rehearsal' else
-            'Choose a cached game and independent or learning attempts. Results describe a local experiment.')
+            'Official service · ARC_API_KEY required · no local fallback' if mode is True else
+            'Cached games · offline rehearsal · not an official submission' if mode == 'rehearsal' else
+            'Cached games · local evaluation')
         carry = not mode and bool(self.learning.currentData())
         self.memory_note.setText(
-            'Carries notes and feedback between full attempts in this batch, model and game.' if carry else
-            'Each full attempt starts fresh. Experience within the current attempt is retained.')
+            'Notes and feedback carry within this batch, model and game.' if carry else
+            'Fresh between attempts · evidence within an attempt is retained.')
         native = all(self._catalog_rows.get(identifier, {}).get('native_vision', True)
                      for identifier in tuple(self.model.currentData() or ()))
         vision = ('separate observer + reasoner' if self.observer_enabled.isChecked() else
@@ -769,6 +800,11 @@ class VisualTrialsView(QDialog):
         self.observer_model.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.observer_device.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.observer_context.setEnabled(not self._running and self.observer_enabled.isChecked())
+        self.observer_temperature.setEnabled(not self._running and self.observer_enabled.isChecked())
+        self.observer_image_tokens.setEnabled(not self._running and self.observer_enabled.isChecked()
+                                             and self.observer_model.currentData() == GEMMA_ID)
+        self.observer_max_tokens.setEnabled(not self._running and self.observer_enabled.isChecked())
+        self.observer_threads.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.recommended_vision_button.setEnabled(not self._running and bool(self.model.currentData()))
         ollama_observer = str(self.observer_model.currentData() or '').startswith('ollama:')
         self.observer_device.setItemText(0, 'Ollama service default' if ollama_observer else 'App image GPU')
@@ -822,7 +858,11 @@ class VisualTrialsView(QDialog):
         if self.observer_enabled.isChecked():
             values.update(visual_observer_model=self.observer_model.currentData() or '',
                           visual_observer_device=self.observer_device.currentData(),
-                          visual_observer_context=self.observer_context.value())
+                          visual_observer_context=self.observer_context.value(),
+                          visual_observer_temperature=self.observer_temperature.value(),
+                          visual_observer_image_tokens=self.observer_image_tokens.currentData() or 0,
+                          visual_observer_max_tokens=self.observer_max_tokens.value(),
+                          visual_observer_threads=self.observer_threads.value())
         if len(values['model_ids']) == 1 and self.model_engine.currentData() is not None:
             values['model_engines'] = {values['model_ids'][0]: self.model_engine.currentData()}
         return values
@@ -876,7 +916,9 @@ class VisualTrialsView(QDialog):
         resolved = self._resolved_vision()
         self._applying_vision_defaults = True
         blockers = [QSignalBlocker(widget) for widget in
-                    (self.observer_enabled, self.observer_model, self.observer_device, self.observer_context)]
+                    (self.observer_enabled, self.observer_model, self.observer_device, self.observer_context,
+                     self.observer_temperature, self.observer_image_tokens, self.observer_max_tokens,
+                     self.observer_threads)]
         try:
             observer = resolved['visual_observer_model']
             identifiers = tuple(self.model.currentData() or ())
@@ -909,6 +951,12 @@ class VisualTrialsView(QDialog):
                 self.observer_device.model().item(index).setEnabled(False)
             self.observer_device.setCurrentIndex(index)
             self.observer_context.setValue(resolved['visual_observer_context'])
+            self.observer_temperature.setValue(observer_temperature(observer, resolved.get('visual_observer_temperature')))
+            performance = observer_performance(observer, resolved, self._vision_settings)
+            self.observer_image_tokens.setCurrentIndex(self.observer_image_tokens.findData(performance['visual_observer_image_tokens']))
+            self.observer_image_tokens.model().item(0).setEnabled(observer != GEMMA_ID)
+            self.observer_max_tokens.setValue(performance['visual_observer_max_tokens'])
+            self.observer_threads.setValue(performance['visual_observer_threads'])
             self.vision_description.setText(resolved['description'])
         finally:
             del blockers
@@ -918,10 +966,22 @@ class VisualTrialsView(QDialog):
     def _vision_control_changed(self, *_args):
         if self._running or self._applying_vision_defaults:
             return
+        if (self.sender() is self.observer_model or
+                (self.sender() is self.observer_enabled and self.observer_enabled.isChecked())):
+            with QSignalBlocker(self.observer_temperature):
+                self.observer_temperature.setValue(observer_temperature(self.observer_model.currentData() or ''))
+            with QSignalBlocker(self.observer_image_tokens):
+                default = observer_performance(self.observer_model.currentData() or '')['visual_observer_image_tokens']
+                self.observer_image_tokens.setCurrentIndex(self.observer_image_tokens.findData(default))
         choice = dict(mode='manual',
             visual_observer_model=(self.observer_model.currentData() or '') if self.observer_enabled.isChecked() else '',
             visual_observer_device=self.observer_device.currentData() or 'auto',
-            visual_observer_context=self.observer_context.value())
+            visual_observer_context=self.observer_context.value(),
+            visual_observer_temperature=self.observer_temperature.value(),
+            visual_observer_image_tokens=(self.observer_image_tokens.currentData() or 0)
+                if self.observer_enabled.isChecked() else 0,
+            visual_observer_max_tokens=self.observer_max_tokens.value(),
+            visual_observer_threads=self.observer_threads.value())
         overrides = self._vision_settings.setdefault('visual_observer_overrides', {})
         for identifier in tuple(self.model.currentData() or ()):
             overrides[identifier] = deepcopy(choice)

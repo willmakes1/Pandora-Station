@@ -1,11 +1,6 @@
 # Agents, backups and restores
 
-An **agent profile** keeps one agent's persona, settings, memory and saved work.
-Pandora Station supplies the application and built-in tools; installed models
-and reusable runtimes are shared separately.
-
-Use a private backup to move your agent to another computer or recover its work.
-Use a Harness bundle or project example when you want to share a capability.
+An **agent profile** owns its persona, settings, memory and saved work. Application tools, installed models and reusable runtimes are shared separately. A private backup transfers eligible profile data and durable workspace files; Harness and Project Example packages share selected capabilities.
 
 ![Agent manager showing a separate imported demonstration profile](../../assets/docs/agent-profiles.png)
 
@@ -13,7 +8,7 @@ Use a Harness bundle or project example when you want to share a capability.
 
 ## Choose what to share
 
-| You want to… | Use | What the recipient gets |
+| Operation | Control | Result |
 | --- | --- | --- |
 | Start an independent agent | **Manage agents… → New agent** | A clean profile using application defaults |
 | Back up or move your whole agent | **Manage agents… → Export…** | A private `.pandora-agent` archive of eligible profile data and durable sandbox files |
@@ -21,10 +16,7 @@ Use a Harness bundle or project example when you want to share a capability.
 | Share a project's starting prompt, workflows, tools and files | **Kanban → Share → Export project as example…** | A project example with components selected by the exporter |
 | Add or update built-in application tools | Install the compatible Pandora Station release | Application code and supported runtime integrations |
 
-See [sharing workflows and projects](Sharing.md) for package tutorials and
-[project examples](Project-Examples.md) for ideas. A private agent backup is **not**
-a cleaned public template: conversations, documents, instructions and projects
-are part of the backup. Narrower packages also need review before sharing.
+See [package tutorials](Sharing.md) and [project examples](Project-Examples.md). Private backups include conversations, documents, instructions and projects. Review all packages before sharing; a full backup is not a sanitized public template.
 
 ## Back up an agent
 

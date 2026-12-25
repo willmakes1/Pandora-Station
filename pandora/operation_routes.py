@@ -24,7 +24,7 @@ SELECTOR_PURPOSES = {**OPERATION_PURPOSES,
     'geometry_check': 'Measure saved STEP/STL validity, size and optional thickness/components; not proof of physical strength.',
     'design_create': 'Create a major-design image history with subject type, subject and a new or existing project slug.',
     'harness': 'Share tasks/workflows with the user; edit/fork/archive/restore revisions, hand off phases or run pinned flows.',
-    'research': 'Read saved research (payload mode=read), inspect source fields, screen, save assessments, rank and verify; create only when needed.',
+    'research': 'Read saved research (payload mode=read), group or filter fields, screen, save assessments, rank and verify; create only when needed.',
     'read': 'Read /work source/text. /data output text/JSON uses inspect_artifact; saved research uses research mode=read.',
     'execute_code': 'Save and run one small headless Python/CAD/Blender step that exits. Use project save/launch for interactive apps.',
     'replace_lines_and_run': 'Patch a range at its file hash and run a finite headless script. Use project launch for interactive apps.',
@@ -34,7 +34,7 @@ SELECTOR_PURPOSES = {**OPERATION_PURPOSES,
     'design_update': 'Update criteria, verified source-geometry bindings, targets and status; supplied geometry governs.',
     'design_generate_component': "Generate one declared component's isolated concept image for its own mesh; declare components first.",
     'run_blender': 'Run saved bpy/Python in sandbox Blender; optional scene_output saves/reopens a new /data .blend.',
-    'action_sequence': 'Preview steps against saved evidence or execute them with checkpoints. Bind paths, IDs and revisions from receipts.',
+    'action_sequence': 'Run one or more known workspace operations in order from one decision; optional preview, checkpoints and receipt bindings.',
     'avatar_behavior_save': 'Save or replace an avatar performance/emotion preset with clip, expression and presentation controls.',
     'benchmark_report': 'Read/compare saved benchmark metrics/configuration; no game hints, execution or agenda changes.',
     'slice_model': 'Slice saved /data geometry with installed printer/material/process profiles; save G-code, never print.',
@@ -75,7 +75,9 @@ _MODE_PURPOSES = {
         'discover': 'Find tools and inputs for a desired output.',
         'plan': 'Plan missing prerequisites backward or revise one step.',
         'history': 'Read revisions of a saved task or workflow.',
-        'save_task': 'Save task fields, milestone, next step or checks using its current revision.',
+        'patch_task': 'Update only changed brief fields such as milestone or next step.',
+        'update_check': 'Update one existing check or link observed evidence.',
+        'save_task': 'Create a task, edit task properties or deliberately replace the full brief or checklist.',
         'save_workflow': 'Save an owned workflow definition using its current revision.',
         'fork_workflow': 'Copy an observed workflow revision into an agent-managed workflow.',
         'restore_revision': 'Restore an owned task/workflow revision using its current revision.',
@@ -86,7 +88,7 @@ _MODE_PURPOSES = {
     },
     'research': {
         'create': 'Create a research workspace only when no suitable saved one exists.',
-        'read': 'Read saved research records, source fields or coverage by page.',
+        'read': 'Read saved records or use kind=candidates view=explore with columns to count, group and filter.',
         'context': 'Retrieve saved research relevant to a query or focus.',
         'upsert': 'Save sourced evidence, candidates or conclusions in existing research.',
         'assess': 'Assess or skip once per candidate. Revise the same ID when evidence changes.',
@@ -251,9 +253,17 @@ def _mode_schema(operation, mode):
 def operation_schema(operation, *, payload_mode=None):
     validate_selected_operation('mini_task', operation)
     schema = _registry_schema(operation)
+    if operation == 'action_sequence':
+        # Expand only this selected operation, not the general tool directory.
+        # Providers can encode this object without inventing or dropping steps;
+        # the existing per-step validator remains authoritative.
+        from .workspace_sequences import sequence_payload_schema
+        schema['properties']['payload']['contentSchema'] = sequence_payload_schema()
     if payload_mode is not None:
         schema = deepcopy(schema)
         schema['properties']['payload']['contentSchema'] = deepcopy(_mode_schema(operation, payload_mode))
+        if operation == 'harness' and payload_mode in ('patch_task', 'update_check'):
+            schema['properties']['payload']['description'] = 'Only the selected edit, with the observed task id and revision.'
     return schema
 
 
@@ -299,9 +309,14 @@ def operation_argument_guide(operation, *, payload_mode=None):
                      'artifact if ambiguous. Reopen to recheck. Links never prove completion.')
         elif operation == 'harness' and payload_mode == 'discover':
             hint += 'Name the desired result, not an entire project. Suggestions grant no permission.'
+        elif operation == 'harness' and payload_mode in ('patch_task', 'update_check'):
+            hint += ('Use the observed task id and revision. ' +
+                     ('Put changed brief fields directly in changes. Omitted fields stay saved. Supplied lists replace their field.'
+                      if payload_mode == 'patch_task' else
+                      'Use check.id from the checklist. Link only observed task activity IDs. Evidence links append.'))
         elif operation == 'harness':
-            hint += ('Put the task id and edits inside fields, milestone and next_step inside fields.brief. '
-                     'Use the current task revision or 0 for creation.' if payload_mode == 'save_task' else
+            hint += ('Put the task id and edits inside fields. Supplied brief and checks replace whole sections. '
+                     'Never copy excerpts into them. Use the current task revision or 0 for creation.' if payload_mode == 'save_task' else
                      'Use observed identifiers and current revisions. Respect ownership and permissions.')
         else:
             hint += ('Use observed workspace IDs and current revisions where needed. Keep evidence and estimates '
@@ -309,9 +324,10 @@ def operation_argument_guide(operation, *, payload_mode=None):
         return {'use_when': use, 'verification': hint}
     if operation == 'harness':
         return {'use_when': SELECTOR_PURPOSES[operation], 'verification': (
-            'payload is a JSON-encoded object. For save_task its top-level keys are mode, '
-            'expected_revision and fields. Put the observed task id and changed brief/checks inside fields; '
-            'put milestone and next_step inside fields.brief. expected_revision is the observed current '
+            'payload is a JSON-encoded object. patch_task uses changes for edited brief fields. '
+            'update_check uses check for a single existing criterion. Both require id and expected_revision. '
+            'save_task uses mode, expected_revision and fields. Put the task id inside fields. '
+            'Supplying fields.brief or fields.checks replaces the whole section. expected_revision is the observed current '
             'task revision, or 0 only for creation. Read mode=brief/list if the id/revision is unknown. '
             'A saved checkpoint is not proof of completed work. Ownership, dependencies and exact revisions '
             'remain enforced; saving never changes permissions.')}
@@ -334,7 +350,8 @@ def operation_argument_guide(operation, *, payload_mode=None):
             'Read knowledge bridge is independent. If a save is disabled, do not retry unchanged; read-only modes remain available. '
             'research mode=read without task_id discovers existing workspaces; create one if needed before saving. '
             'For saved candidates, mode=read with task_id and kind=candidates returns compact source fields; '
-            'columns selects exact fields, view=index only lists identities. context needs query or focus. '
+            'columns selects exact fields, view=index only lists identities. view=explore counts distinct values '
+            'with optional group_by and filters on named columns. context needs query or focus. '
             'market_research mode=capture '
             'stores a whole normalized page with source evidence and unknown-eligibility candidate records; '
             'follow its returned continuation with the observed workspace revision. Read the exact payload schema. '
@@ -344,7 +361,8 @@ def operation_argument_guide(operation, *, payload_mode=None):
             'Keep observations, estimates, unknown values and computed results distinct. '
             'read_self workflows id=research.phases describes optional phase handoffs.')}
     if operation == 'action_sequence':
-        return {'use_when': 'Use mode=preview to compare proposed steps with past observations. '
+        return {'use_when': 'Choose one or more known steps to run in order without another model call between them. '
+            'Use mode=preview to compare proposed steps with past observations. '
             'Preview executes zero steps and creates no sequence journal. A match does not verify the current outcome. '
             'Use mode=start separately to execute known steps with the same payload fields. '
             'The JSON payload takes the form {"mode":"start","steps":[existing mini_task parameter objects],'

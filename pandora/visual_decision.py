@@ -861,6 +861,20 @@ class CachedVisualDecisionAdapter:
             recalled_rows = page.get('items', []) + page.get('decisions', [])
             recalled_ids = {row['id'] for row in recalled_rows if isinstance(row, dict) and 'id' in row}
             summary = data['evidence_summary']
+            # Keep a little committed, model-authored continuity without making
+            # the model re-fetch its own recent notes or write another schema.
+            # The ledger remains the archive; never infer findings from prose.
+            from .working_record import model_note_continuity
+            recent_notes = evidence_ledger.recent_note_records()
+            continuity = model_note_continuity((dict(row, scope_id=row['start_id'],
+                read_full={'kind': 'decisions', 'ids': [row['id']], 'limit': 1})
+                for row in recent_notes if row['id'] not in recalled_ids),
+                current_notes=notes, scope_id=summary['current_start_id'],
+                max_chars=max(0, self.limits.notes_chars - len(data['notes'])),
+                visible_notes=(row['notes'] for row in recalled_rows
+                               if isinstance(row, dict) and isinstance(row.get('notes'), str)))
+            if continuity:
+                data['note_continuity'] = continuity
             displayed_beliefs = list(data['working_memory']['items'])
             if page.get('kind') in ('beliefs', 'belief_revisions'):
                 displayed_beliefs += page.get('items', [])
@@ -1096,7 +1110,9 @@ class CachedVisualDecisionAdapter:
             packet = data
             if self.workflow == 'compact':
                 from .visual_workflow import compact_packet
-                packet = compact_packet(data, fixed_effort=fixed_effort)
+                packet = compact_packet(data, fixed_effort=fixed_effort,
+                    schema_in_prompt=getattr(self.client, 'response_schema_in_prompt', False) is True,
+                    system_prompt=system_prompt)
             original_size = len(visual_json(packet))
             if use_routine:
                 packet = _continuation_packet(packet)
@@ -1148,9 +1164,14 @@ class CachedVisualDecisionAdapter:
                     if (getattr(exc, 'failure_kind', None) != 'context'
                             or not (data.get('belief_evidence', {}).get('records')
                                     or data.get('working_memory', {}).get('supported_context')
+                                    or data.get('note_continuity')
                                     or _optional_details(data))):
                         raise
                     fits_context = False
+                if not fits_context and data.pop('note_continuity', None):
+                    packet_text = request_text()
+                    content[0]['text'] = packet_text + '\n' + first_image_label
+                    continue
                 if not fits_context and data.get('working_memory', {}).pop('supported_context', None):
                     memory_metrics['supported_context_paged'] = True
                     packet_text = request_text()

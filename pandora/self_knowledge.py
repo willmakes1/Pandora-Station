@@ -94,7 +94,7 @@ def architecture_cards(settings):
           ('pandora/visual_experience_adapter.py', 'class VisualExperience'),
           ('pandora/visual_memory_projection.py', 'def compact_visual_memory')]),
         ('project-workbench', 'Briefs, checks, lessons and measured improvement',
-         'Kanban WorkItems hold optional authored brief and evidence-linked checks. harness mode=brief reads them; save_task revisions preserve ownership. '
+         'Kanban WorkItems hold optional authored briefs and evidence-linked checks. harness brief reads them, patch_task edits brief fields, update_check edits one check. save_task replaces supplied sections. '
          'Harness discover finds ways to produce an output. Plan links task steps by need, records alternatives and flags changed inputs. '
          'Substantial projects can keep goals and next steps compact without another planning pass. Host checks resolve same-task activity evidence; model assessment is not universal proof. '
          'Existing adoption/rollback checks and permissions still apply. '

@@ -125,6 +125,11 @@ def task_progress_html(row, activities=()):
             checkpoint += ' · checkpoint revision ' + str(phase['revision'])
         rows.append(('Checkpoint', checkpoint))
 
+    from .task_progress import recent_task_progress
+    observed = recent_task_progress(row, activities)
+    if observed:
+        rows.append(('Recent observations', observed))
+
     linked = {identifier for check in checks for identifier in check.get('evidence_ids', [])}
     cards = [item for item in activities if item.get('id') in linked]
     latest = max(cards, key=lambda item: str(item.get('updated_at') or ''), default=None)

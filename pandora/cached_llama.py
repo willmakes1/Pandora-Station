@@ -13,7 +13,12 @@ import sys
 from pathlib import Path
 
 from .background_coder import CACHE, MODEL, MODEL_BYTES, SERVER, available_memory
-from .cache import CacheMissing, ModelCache, SPECS, QWEN4_MODEL_ID, QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID
+from .cache import CacheMissing, ModelCache, SPECS, QWEN4_MODEL_ID, QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID, DORY2_MODEL_ID
+from .config import (DORY_LOOPS_DEFAULT, DORY_DRAFT_TOKENS_DEFAULT, validate_dory_draft_tokens,
+                     validate_dory_loops, validate_dory_self_draft,
+                     DORY_DRAFT_WINDOW_MAX_DEFAULT, validate_dory_adaptive_draft, validate_dory_draft_window_max,
+                     DORY_PARALLEL_WINDOW_DEFAULT, validate_dory_parallel_draft, validate_dory_parallel_window,
+                     validate_dory_draft_modes)
 from .config import (DATA, SHARED_DATA, profile_environment, STRATA_VISION_TOKEN_DEFAULT,
                      STRATA_PREFILL_DEFAULT, QWEN4_MTP_DEPTH_DEFAULT, validate_strata_vision_tokens,
                      validate_strata_prefill, validate_qwen4_mtp_depth, LLAMA_QWEN4_DEFAULTS,
@@ -34,8 +39,8 @@ SHARED_MODELS = {
     "nemotron-3-super-120b": (MODEL, MODEL_BYTES),
 }
 QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
-STRATA_MODELS = {*QWEN4_MODEL_IDS, QWEN36_MODEL_ID}
-PANDORA_MODELS = (QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID, "qwen35-9b-q4", "qwen36-35b-a3b-q4", "qwen38-27b-q4", AMPERE_MODEL_ID, "gpt-oss-20b-mxfp4", "devstral-small-2-q4",
+STRATA_MODELS = {*QWEN4_MODEL_IDS, QWEN36_MODEL_ID, DORY2_MODEL_ID}
+PANDORA_MODELS = (QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID, "qwen35-9b-q4", "qwen36-35b-a3b-q4", "qwen38-27b-q4", AMPERE_MODEL_ID, DORY2_MODEL_ID, "gpt-oss-20b-mxfp4", "devstral-small-2-q4",
                   "kimi-linear-48b-q4", "kimi-vl-thinking-q4")
 VISION_PROJECTORS = {**dict.fromkeys(QWEN4_MODEL_IDS, 'qwen4-projector-f16'), "kimi-vl-thinking-q4": "kimi-vl-projector-f16",
                      QWEN36_MODEL_ID: 'qwen36-35b-projector-f16',
@@ -89,6 +94,30 @@ def cached_runtime_options(settings):
             tuning = effective_llama_tuning(settings, gpu=settings.get('reasoning_gpu_device') != 'cpu')
             result.update(llama_tuning=tuning,
                           gpu_reserve_mib=max(result['gpu_reserve_mib'], tuning['agent_llama_reserve_mib']))
+    elif settings.get('agent_model') == DORY2_MODEL_ID:
+        from .model_runtimes import runtime_engine_for
+        result.update(runtime_engine=runtime_engine_for(settings), mtp_enabled=False,
+                      reasoning_effort=settings.get('agent_reasoning_effort', 'high'),
+                      dory_loops=validate_dory_loops(settings.get('dory_loops', DORY_LOOPS_DEFAULT)))
+        if result['runtime_engine'] == 'strata_dory':
+            draft = validate_dory_self_draft(settings.get('agent_dory_self_draft', False))
+            result['dory_self_draft'] = draft and result['dory_loops'] != 1
+            if result['dory_self_draft']:
+                result['dory_draft_tokens'] = validate_dory_draft_tokens(
+                    settings.get('agent_dory_draft_tokens', DORY_DRAFT_TOKENS_DEFAULT))
+                result['dory_adaptive_draft'] = validate_dory_adaptive_draft(
+                    settings.get('agent_dory_adaptive_draft', False))
+                result['dory_parallel_draft'] = validate_dory_parallel_draft(settings.get('agent_dory_parallel_draft', False))
+                validate_dory_draft_modes(result['dory_adaptive_draft'], result['dory_parallel_draft'])
+                if result['dory_parallel_draft']:
+                    result['dory_parallel_window'] = validate_dory_parallel_window(
+                        settings.get('agent_dory_parallel_window', DORY_PARALLEL_WINDOW_DEFAULT))
+                if result['dory_adaptive_draft']:
+                    result['dory_draft_window_max'] = validate_dory_draft_window_max(
+                        settings.get('agent_dory_draft_window_max', DORY_DRAFT_WINDOW_MAX_DEFAULT))
+        if result['runtime_engine'] in ('strata', 'strata_dory'):
+            result['prompt_cache'] = settings.get('agent_strata_prompt_cache') is True
+        return result
     elif settings.get('agent_model') == QWEN36_MODEL_ID:
         from .model_runtimes import runtime_engine_for
         engine = runtime_engine_for(settings)
@@ -175,17 +204,21 @@ def cached_models():
     result = {}
     cache = ModelCache()
     for name in PANDORA_MODELS:
-        if sys.platform == 'darwin' and not legacy_runtime:
+        if sys.platform == 'darwin' and not legacy_runtime and name != DORY2_MODEL_ID:
             continue
         if sys.platform == 'darwin' and name == AMPERE_MODEL_ID:
             continue  # This artifact requires a CUDA-only patched runtime.
-        if not legacy_runtime and name not in QWEN4_MODEL_IDS and name != AMPERE_MODEL_ID:
+        if not legacy_runtime and name not in QWEN4_MODEL_IDS and name not in (AMPERE_MODEL_ID, DORY2_MODEL_ID):
             continue
         try:
             path = cache.resolve(name) / SPECS[name].required[0]
             cached_projector(name, cache)
             if name == AMPERE_MODEL_ID:
                 ampere_runtime_files(cache)
+            if name == DORY2_MODEL_ID:
+                from . import dory_runtime
+                if not dory_runtime.native_available():
+                    dory_runtime.runtime_files(verify=False)
             result[name] = path
         except CacheMissing:
             continue
@@ -385,7 +418,10 @@ class CachedLlamaServer:
         executable, sidecar = ampere_runtime_files() if ampere else (legacy_runtime_executable(), None)
         qwen4 = name in QWEN4_MODEL_IDS
         strata36 = name == QWEN36_MODEL_ID and len(identity) > 7 and identity[7] == 'strata'
-        engine = identity[7] if qwen4 or strata36 else None
+        dory = name == DORY2_MODEL_ID
+        engine = identity[7] if qwen4 or strata36 or dory else None
+        dory_cuda = dory and engine == 'strata_dory'
+        dory_strata = dory and engine in ('strata', 'strata_dory')
         vision_gpu_device = identity[9] if engine == 'strata' and len(identity) > 9 else 'cpu'
         llama_tuning = None
         if engine == 'llama_cpp_qwen4' and len(identity) > 10:
@@ -395,7 +431,10 @@ class CachedLlamaServer:
         helper_gpu_device, helper_cache_mib = identity[10:12] if len(identity) > 11 and engine == 'strata' else ('cpu', 3072)
         vision_min, vision_max = (identity[12:14] if qwen4 and engine == 'strata' and len(identity) >= 14
                                   else (STRATA_VISION_TOKEN_DEFAULT, STRATA_VISION_TOKEN_DEFAULT))
-        if qwen4:
+        if dory:
+            from . import dory_runtime
+            executable = dory_runtime.runtime_files(engine if dory_strata else 'auto')
+        elif qwen4:
             from .alternative_runtime import runtime_files, require_capabilities
             require_capabilities(engine, vision=True, grammar=engine != 'strata', schema=True)
             executable = runtime_files(engine)
@@ -430,7 +469,7 @@ class CachedLlamaServer:
                    "-c", str(context), "-np", "1", "-t", str(threads), "-tb", str(threads_batch),
                    "--cache-ram", str(prefix_cache_mib)]
         from .qwen_reasoned_tools import QWEN_MODELS
-        if name in QWEN_MODELS:
+        if name in QWEN_MODELS or dory:
             # Historical assistant observations (including reconsiderations)
             # are complete messages. Every Pandora request starts a fresh
             # assistant turn, never continuation of the last observation.
@@ -441,6 +480,8 @@ class CachedLlamaServer:
             command += ['--preset', '12dense', 'headless', '--attn-sparse-map', str(sidecar),
                         '--image-min-tokens', '1024', '--checkpoint-min-step', '1024',
                         '--cache-ram-checkpoints', '8']
+        elif dory and not dory_strata:
+            command += dory_runtime.native_args(identity[10], context)
         else:
             command += ['-b', '256', '-ub', '256']
         command += ["--mmproj", str(projector)] if projector is not None else ["--no-mmproj"]
@@ -499,6 +540,17 @@ class CachedLlamaServer:
                 vision_gpu_device=vision_gpu_device, prompt_cache=self.prompt_cache,
                 run_directory=self.runtime_directory.name)
             command, env = list(launch.command), launch.env
+        elif dory_strata:
+            launch = dory_runtime.hybrid_launch(executable, model_path, port=port, context=context,
+                gpu=gpu, threads=threads, threads_batch=threads_batch, loops=identity[10],
+                native=dory_cuda, self_draft=identity[11] if dory_cuda else False,
+                draft_tokens=identity[12] if dory_cuda else DORY_DRAFT_TOKENS_DEFAULT,
+                adaptive_draft=dory_cuda and len(identity) > 14 and identity[13] is True,
+                draft_window_max=identity[14] if dory_cuda and len(identity) > 14 and identity[13] is True else DORY_DRAFT_WINDOW_MAX_DEFAULT,
+                parallel_draft=dory_cuda and len(identity) > 16 and identity[15] is True,
+                parallel_window=identity[16] if dory_cuda and len(identity) > 16 else DORY_PARALLEL_WINDOW_DEFAULT,
+                alias=name, secret=self.secret, env=env, prompt_cache=self.prompt_cache)
+            command, env = list(launch.command), launch.env
         metadata = launch_metadata(identity, executable, model_path, command, env,
                                    projector=projector, sidecar=sidecar)
         if qwen4:
@@ -535,8 +587,25 @@ class CachedLlamaServer:
             if not self.prompt_cache:
                 metadata.update(conversation_cache_mib=0, prompt_cache_every_tokens=0,
                                 prompt_cache_every_source='prompt_cache_off')
+        elif dory:
+            metadata.update(runtime_engine=dory_runtime.NATIVE_BACKEND if dory_cuda else
+                            dory_runtime.BACKEND if dory_strata else engine, model_family='dory2',
+                            dory_loops=identity[10], kv_cache=dory_runtime.kv_type(context, native=dory_cuda),
+                            mtp_enabled=False, schema_method='prompt_and_host_validation' if dory_strata else 'grammar')
+            if dory_cuda:
+                adaptive_draft = len(identity) > 14 and identity[13] is True
+                metadata.update(dory_self_draft=identity[11], dory_draft_tokens=identity[12],
+                                dory_adaptive_draft=adaptive_draft,
+                                dory_draft_window_max=identity[14] if adaptive_draft else 0,
+                                dory_parallel_draft=len(identity) > 16 and identity[15] is True,
+                                dory_parallel_window=identity[16] if len(identity) > 16 else 0)
+            else:
+                metadata.update(source_commit=dory_runtime.COMMIT)
+            if dory_strata:
+                metadata.update(prompt_cache_enabled=self.prompt_cache,
+                                conversation_cache_mib=256 if self.prompt_cache else 0)
         self.log = tempfile.TemporaryFile()
-        self.process = subprocess.Popen(command, cwd=launch.cwd if qwen4 or strata36 else executable.parent, env=env, stdin=subprocess.DEVNULL,
+        self.process = subprocess.Popen(command, cwd=launch.cwd if qwen4 or strata36 or dory_strata else executable.parent, env=env, stdin=subprocess.DEVNULL,
                                         stdout=self.log, stderr=subprocess.STDOUT,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                         start_new_session=os.name != 'nt')
@@ -553,7 +622,10 @@ class CachedLlamaServer:
                 mtp_depth=QWEN4_MTP_DEPTH_DEFAULT, strata_prefill=STRATA_PREFILL_DEFAULT,
                 vision_gpu_device='cpu', prompt_cache=False, status_callback=None,
                 vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
-                helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None):
+                helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None, dory_loops=DORY_LOOPS_DEFAULT,
+                dory_self_draft=False, dory_draft_tokens=DORY_DRAFT_TOKENS_DEFAULT,
+                dory_adaptive_draft=False, dory_draft_window_max=DORY_DRAFT_WINDOW_MAX_DEFAULT,
+                dory_parallel_draft=False, dory_parallel_window=DORY_PARALLEL_WINDOW_DEFAULT):
         def notice(text):
             if callable(status_callback):
                 try:
@@ -561,7 +633,7 @@ class CachedLlamaServer:
                 except Exception:
                     pass  # Presentation must never change model lifecycle.
         if sys.platform == 'darwin':
-            if runtime_engine in {'strata', 'rustingstrata'} or model == AMPERE_MODEL_ID:
+            if runtime_engine in {'strata', 'strata_dory', 'rustingstrata'} or model == AMPERE_MODEL_ID:
                 raise LocalServiceError('This engine is available only in the Windows/CUDA build. Select native llama.cpp on macOS.',
                                         failure_kind='configuration')
             if gpu and gpu_device != 'auto':
@@ -572,6 +644,31 @@ class CachedLlamaServer:
                                     failure_kind='configuration')
         if model == QWEN4_IQ4_XS_ID and runtime_engine not in ('auto', 'strata', 'llama_cpp_qwen4'):
             raise LocalServiceError('IQ4_XS needs Strata or native llama.cpp.', failure_kind='configuration')
+        dory = model == DORY2_MODEL_ID
+        dory_cuda = runtime_engine == 'strata_dory'
+        if dory_cuda and (not dory or not gpu or gpu_device == 'cpu'):
+            raise LocalServiceError('Dory CUDA requires Dory 2.0 and a reasoning GPU.', failure_kind='configuration')
+        if validate_dory_self_draft(dory_self_draft) and not dory_cuda:
+            raise LocalServiceError('Self-draft requires Dory CUDA.', failure_kind='configuration')
+        dory_adaptive_draft = validate_dory_adaptive_draft(dory_adaptive_draft)
+        window_max = validate_dory_draft_window_max(dory_draft_window_max)
+        dory_parallel_draft = validate_dory_parallel_draft(dory_parallel_draft)
+        parallel_window = validate_dory_parallel_window(dory_parallel_window)
+        validate_dory_draft_modes(dory_adaptive_draft, dory_parallel_draft)
+        if dory_parallel_draft and not dory_cuda:
+            raise LocalServiceError("Parallel drafting requires Dory CUDA.", failure_kind="configuration")
+        if dory_adaptive_draft and not dory_cuda:
+            raise LocalServiceError('Adaptive Draft Window requires Dory CUDA.', failure_kind='configuration')
+        dory_self_draft = dory_self_draft and dory_loops != 1
+        dory_adaptive_draft = dory_adaptive_draft and dory_self_draft
+        dory_parallel_draft = dory_parallel_draft and dory_self_draft
+        draft_tokens = validate_dory_draft_tokens(dory_draft_tokens) if dory_self_draft else 0
+        if dory:
+            if (runtime_engine not in ('auto', 'strata', 'strata_dory') or mtp_enabled
+                    or (validate_dory_loops(dory_loops) == 'auto' and runtime_engine == 'auto')):
+                raise LocalServiceError('Dory needs a resolved loop count and a supported engine without MTP.',
+                                        failure_kind='configuration')
+            vision_gpu_device = 'cpu'
         if model == QWEN36_MODEL_ID and (runtime_engine not in ('auto', 'strata') or mtp_enabled):
             raise LocalServiceError('Qwen3.6 uses its native runtime or Strata without an MTP sidecar.',
                                     failure_kind='configuration')
@@ -651,7 +748,17 @@ class CachedLlamaServer:
             elif model == QWEN36_MODEL_ID and runtime_engine == 'strata':
                 identity = (model, context, gpu, threads, identity[4] if gpu else 'cpu',
                             threads_batch, gpu_reserve_mib, 'strata', False)
-            is_strata = model in STRATA_MODELS and len(identity) > 7 and identity[7] == 'strata'
+            elif dory:
+                identity = (model, context, gpu, threads, identity[4] if gpu else 'cpu', threads_batch,
+                            gpu_reserve_mib, runtime_engine if runtime_engine != 'auto' else 'llama_cpp_dory2',
+                            False, 'cpu', dory_loops)
+                if dory_cuda:
+                    identity += (dory_self_draft, draft_tokens)
+                    if dory_parallel_draft:
+                        identity += (False, 0, True, parallel_window)
+                    elif dory_adaptive_draft:
+                        identity += (True, window_max)
+            is_strata = model in STRATA_MODELS and len(identity) > 7 and identity[7] in ('strata', 'strata_dory')
             # Only Strata launches read this; other runtimes keep their own cache policy.
             prompt_cache = bool(prompt_cache) and is_strata
             if qwen4_strata:
@@ -687,7 +794,8 @@ class CachedLlamaServer:
                          or self.process is None or self.process.poll() is not None)
                 load_started = time.perf_counter()
                 if fresh:
-                    notice('Loading cached model and vision encoder · ' + model)
+                    notice(f'Loading Dory 2.0 · {dory_loops} loops' if dory else
+                           'Loading cached model and vision encoder · ' + model)
                     self.close()
                     try:
                         self.prompt_cache = prompt_cache
@@ -706,8 +814,8 @@ class CachedLlamaServer:
                 client_type = (_HarmonyClient if model == 'gpt-oss-20b-mxfp4' else
                                StrataToolClient if is_strata else
                                Qwen4ToolClient if model in QWEN4_MODEL_IDS else
-                               QwenReasonedToolClient if model in QWEN_MODELS else LlamaCppClient)
-                if model not in QWEN_MODELS:
+                               QwenReasonedToolClient if model in QWEN_MODELS or dory else LlamaCppClient)
+                if model not in QWEN_MODELS and not dory:
                     options.pop('reasoning_budget_tokens', None)
                     for key in ('route_reasoning_budget_tokens', 'lookup_reasoning_budget_tokens', 'routine_reasoning_effort'):
                         options.pop(key, None)
@@ -718,7 +826,8 @@ class CachedLlamaServer:
                                      **dict(options, supports_images=(model in VISION_PROJECTORS or
                                          bool(model.startswith('local-gguf-') and cached_projector(model)))))
             if fresh:
-                notice('Waiting for model and vision initialization · ' + model)
+                notice(('Waiting for model initialization · ' if dory else
+                        'Waiting for model and vision initialization · ') + model)
                 deadline = time.monotonic() + MODEL_TIMEOUT
                 try:
                     while not cancel.is_set():
@@ -734,11 +843,20 @@ class CachedLlamaServer:
                             health = client._json('/health')
                             loaded = health.get('loaded') is True if is_strata else True
                             if is_strata and loaded:
-                                if model == QWEN36_MODEL_ID:
+                                if dory:
+                                    from .dory_runtime import validate_health
+                                elif model == QWEN36_MODEL_ID:
                                     from .strata_qwen36 import validate_health
                                 else:
                                     from .strata_runtime import validate_health
-                                validate_health(health, context=context, alias=model)
+                                validate_health(health, context=context, alias=model,
+                                                **({'loops': dory_loops, 'prompt_cache': prompt_cache,
+                                                    'native': dory_cuda, 'self_draft': dory_self_draft,
+                                                    'draft_tokens': draft_tokens,
+                                                    'adaptive_draft': dory_adaptive_draft,
+                                                    'draft_window_max': window_max,
+                                                    'parallel_draft': dory_parallel_draft,
+                                                    'parallel_window': parallel_window} if dory else {}))
                             if health.get('status') in {'ok', 'ready'} and loaded and model in client.models():
                                 break
                         except LocalServiceError:
@@ -786,7 +904,7 @@ class CachedLlamaServer:
                 # Native vision lives inside llama-server, unlike Strata's separate reader.
                 from .gpu_resource_leases import register
                 register(self, native_vision, lambda event: self._park_worker(process, event))
-            if fresh and is_strata and len(identity) > 9 and not cancel.is_set():
+            if fresh and is_strata and not dory and len(identity) > 9 and not cancel.is_set():
                 from .gpu_resource_leases import register
                 if helper or shared_vision:
                     for device in {d for d in (identity[4], helper, identity[9]) if d and d != 'cpu'}:
@@ -818,7 +936,16 @@ class CachedLlamaServer:
                             if fresh:
                                 notice(f'llama.cpp · MoE expert cache {actual:,.0f} MiB' if actual else
                                        'llama.cpp · No eligible expert layers for GPU caching')
-            if is_strata:
+            if dory:
+                from .dory_runtime import BACKEND, NATIVE_BACKEND
+                client.dory_loops = dory_loops
+                client.dory_prompt_cache = prompt_cache
+                client.dory_self_draft = dory_self_draft
+                client.generation_runtime_metrics.update(runtime=NATIVE_BACKEND if dory_cuda else
+                                                         BACKEND if is_strata else identity[7])
+                if dory_loops != 'auto':
+                    client.generation_runtime_metrics['agent_dory_loops'] = dory_loops
+            elif is_strata:
                 client.generation_runtime_metrics['agent_vision_device_requested'] = identity[9] if len(identity) > 9 else 'cpu'
                 client.generation_runtime_metrics['agent_expert_helper_device'] = helper
                 # Use this worker's launch receipt: environment/defaults may
@@ -863,7 +990,10 @@ class CachedLlamaClient(LlamaCppClient):
                  vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
                  reasoning_effort='xhigh', helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None,
                  route_reasoning_budget_tokens=65536, lookup_reasoning_budget_tokens=16384,
-                 routine_reasoning_effort='low', **options):
+                 routine_reasoning_effort='low', dory_loops=DORY_LOOPS_DEFAULT, dory_self_draft=False,
+                 dory_draft_tokens=DORY_DRAFT_TOKENS_DEFAULT, dory_adaptive_draft=False,
+                 dory_draft_window_max=DORY_DRAFT_WINDOW_MAX_DEFAULT,
+                 dory_parallel_draft=False, dory_parallel_window=DORY_PARALLEL_WINDOW_DEFAULT, **options):
         from .qwen_reasoned_tools import validate_reasoning_budget
         self.reasoning_budget_tokens = validate_reasoning_budget(reasoning_budget_tokens)
         self.route_reasoning_budget_tokens = validate_reasoning_budget(route_reasoning_budget_tokens)
@@ -886,6 +1016,20 @@ class CachedLlamaClient(LlamaCppClient):
         self.threads = threads
         self.model_id = model_id
         self.runtime_engine = runtime_engine
+        self.dory_loops = validate_dory_loops(dory_loops)
+        self.dory_self_draft = validate_dory_self_draft(dory_self_draft) and self.dory_loops != 1
+        if self.dory_self_draft and runtime_engine != 'strata_dory':
+            raise ValueError('Self-draft requires Dory CUDA.')
+        self.dory_draft_tokens = validate_dory_draft_tokens(dory_draft_tokens)
+        self.dory_adaptive_draft = validate_dory_adaptive_draft(dory_adaptive_draft)
+        self.dory_draft_window_max = validate_dory_draft_window_max(dory_draft_window_max)
+        if self.dory_adaptive_draft and runtime_engine != 'strata_dory':
+            raise ValueError('Adaptive Draft Window requires Dory CUDA.')
+        self.dory_parallel_draft = validate_dory_parallel_draft(dory_parallel_draft)
+        self.dory_parallel_window = validate_dory_parallel_window(dory_parallel_window)
+        validate_dory_draft_modes(self.dory_adaptive_draft, self.dory_parallel_draft)
+        if self.dory_parallel_draft and runtime_engine != 'strata_dory':
+            raise ValueError('Parallel drafting requires Dory CUDA.')
         self.mtp_enabled = bool(mtp_enabled)
         self.mtp_depth = validate_qwen4_mtp_depth(mtp_depth)
         self.llama_tuning = effective_llama_tuning({} if llama_tuning is None else llama_tuning, gpu=gpu)
@@ -903,7 +1047,8 @@ class CachedLlamaClient(LlamaCppClient):
         # Some backends accept a thinking toggle only. Advertise graded
         # effort only for the native clients which actually consume it.
         self.supports_reasoning_effort = (model_id in QWEN4_MODEL_IDS or
-            (runtime_engine == 'strata' and model_id in STRATA_MODELS))
+            (model_id == DORY2_MODEL_ID and self.dory_loops == 'auto') or
+            (runtime_engine == 'strata' and model_id == QWEN36_MODEL_ID))
         self._active_cancel = None
 
     def models(self):
@@ -912,7 +1057,7 @@ class CachedLlamaClient(LlamaCppClient):
     @property
     def options(self):
         return dict(self.sampling, gpu=self.gpu, gpu_device=self.gpu_device,
-                    **self._qwen4_launch_options(),
+                    **self._model_launch_options(),
                     threads=self.threads, threads_batch=self.threads_batch,
                     gpu_reserve_mib=self.gpu_reserve_mib, enable_thinking=self.enable_thinking,
                     runtime_engine=self.runtime_engine, mtp_enabled=self.mtp_enabled,
@@ -924,7 +1069,20 @@ class CachedLlamaClient(LlamaCppClient):
                     routine_reasoning_effort=self.routine_reasoning_effort,
                     reasoning_budget_tokens=self.reasoning_budget_tokens)
 
-    def _qwen4_launch_options(self, model=None):
+    def _model_launch_options(self, model=None):
+        if (model or self.model_id) == DORY2_MODEL_ID:
+            if self.runtime_engine == 'strata_dory':
+                controls = {'dory_loops': self.dory_loops, 'dory_self_draft': self.dory_self_draft}
+                if self.dory_self_draft:
+                    controls['dory_draft_tokens'] = self.dory_draft_tokens
+                    controls['dory_parallel_draft'] = self.dory_parallel_draft
+                    if self.dory_parallel_draft:
+                        controls['dory_parallel_window'] = self.dory_parallel_window
+                    controls['dory_adaptive_draft'] = self.dory_adaptive_draft
+                    if self.dory_adaptive_draft:
+                        controls['dory_draft_window_max'] = self.dory_draft_window_max
+                return controls
+            return {'dory_loops': self.dory_loops}
         if (model or self.model_id) not in QWEN4_MODEL_IDS:
             return {}
         if self._uses_strata(model or self.model_id):
@@ -951,21 +1109,31 @@ class CachedLlamaClient(LlamaCppClient):
             if self.server.identity and self.server.identity[0] == model:
                 self.server.close()
 
-    def _connect(self, model, cancel):
+    def _connect(self, model, cancel, *, thinking=None):
+        launch = self._model_launch_options(model)
+        if launch.get('dory_loops') == 'auto' and not self._uses_strata(model):
+            from .dory_runtime import pass_loops
+            from .agent_runtime import current_planning_reasoning
+            from .qwen_reasoned_tools import QwenReasonedToolClient
+            routine = thinking is None and QwenReasonedToolClient._routine_structure(self)
+            if thinking is None:
+                thinking = current_planning_reasoning()
+            launch['dory_loops'] = pass_loops('auto', thinking=self.enable_thinking if thinking is None else thinking,
+                effort=self.reasoning_effort, routine=routine, routine_effort=self.routine_reasoning_effort)
         options = dict(self.sampling, enable_thinking=self.enable_thinking, timeout=self.timeout,
                        reasoning_budget_tokens=self.reasoning_budget_tokens, reasoning_effort=self.reasoning_effort,
                        route_reasoning_budget_tokens=self.route_reasoning_budget_tokens,
                        lookup_reasoning_budget_tokens=self.lookup_reasoning_budget_tokens,
                        routine_reasoning_effort=self.routine_reasoning_effort)
         return self.server.connect(model, options, self.gpu, self.threads, cancel, gpu_device=self.gpu_device,
-                                   **self._qwen4_launch_options(model),
+                                   **launch,
                                    threads_batch=self.threads_batch, gpu_reserve_mib=self.gpu_reserve_mib,
                                    **({'status_callback': self.runtime_status_callback}
                                       if callable(getattr(self, 'runtime_status_callback', None)) else {}),
                                    **({'runtime_engine': self.runtime_engine, 'mtp_enabled': self.mtp_enabled,
                                        'vision_gpu_device': self.vision_gpu_device, 'prompt_cache': self.prompt_cache,
                                        'helper_gpu_device': self.helper_gpu_device, 'helper_cache_mib': self.helper_cache_mib}
-                                      if model in STRATA_MODELS or self.runtime_engine == 'strata' else {}))
+                                      if model in STRATA_MODELS or self.runtime_engine in ('strata', 'strata_dory') else {}))
 
     def cancel(self):
         event = self._active_cancel
@@ -981,7 +1149,8 @@ class CachedLlamaClient(LlamaCppClient):
         from .alternative_runtime import DEFAULT_QWEN4_ENGINE
         engine = (DEFAULT_QWEN4_ENGINE if model in QWEN4_MODEL_IDS and self.runtime_engine == 'auto'
                   else self.runtime_engine)
-        return model in STRATA_MODELS and engine == 'strata'
+        return ((model in STRATA_MODELS and engine == 'strata')
+                or (model == DORY2_MODEL_ID and engine == 'strata_dory'))
 
     @property
     def supports_route_pages(self):
@@ -1077,7 +1246,7 @@ class CachedLlamaClient(LlamaCppClient):
         self.last_metrics = {}
         if cancel.is_set():
             return None
-        with self._connect(model, cancel) as client:
+        with self._connect(model, cancel, **({'thinking': thinking} if model == DORY2_MODEL_ID else {})) as client:
             if client is None or cancel.is_set():
                 return None
             self._active_cancel = cancel
@@ -1098,7 +1267,8 @@ class CachedLlamaClient(LlamaCppClient):
 
     def _stream_chat(self, model, messages, cancel, **kwargs):
         self.last_metrics = {}
-        with self._connect(model, cancel) as client:
+        override = {'thinking': kwargs.get('thinking')} if model == DORY2_MODEL_ID else {}
+        with self._connect(model, cancel, **override) as client:
             if client:
                 self._active_cancel = cancel
                 client.generation_progress_callback = getattr(self, 'generation_progress_callback', None)

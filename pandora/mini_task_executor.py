@@ -923,13 +923,7 @@ class MiniTaskExecutor:
                 result.update(text_page(document_help(params.get('topic', 'overview')), request),
                               documentation_only=True)
             elif operation == 'document_template':
-                try:
-                    from .document_templates import get_template
-                except ImportError:
-                    from document_templates import get_template
-                if path in files:
-                    raise FileExistsError('Template path already exists; choose a new /work revision')
-                template = get_template(params['name'], output=params.get('output'))
+                template = self._document_preflight(params, data_directory, files, result)
                 files[path] = json.dumps(template, ensure_ascii=False, allow_nan=False, indent=2) + '\n'
                 self._save_files(session, files)
                 result.update(workspace_file_location('work', path), template=params['name'],
@@ -987,7 +981,7 @@ class MiniTaskExecutor:
             elif operation == 'list_artifacts': result.update(self._list_artifacts(data_directory, request))
             elif operation == 'inspect_artifact': result.update(self._inspect_artifact(data_directory, request))
             elif operation in DOCUMENT_OPERATIONS:
-                result.update(self._document_operation(params, request_id, data_directory, files))
+                result.update(self._document_operation(params, request_id, data_directory, files, receipt=result))
             elif operation in {'blender_inspect', 'blender_edit', 'blender_preview'}:
                 result.update(self._scene_operation(params, request_id, data_directory))
             elif operation in {'slicer_profiles', 'slice_model', 'validate_gcode'}:
@@ -1226,7 +1220,72 @@ class MiniTaskExecutor:
             raise RuntimeError('Fixed document receipt has mismatched metadata')
         return checked
 
-    def _document_operation(self, params, request_id, directory, files):
+    @staticmethod
+    def _document_preflight(params, directory, files, receipt):
+        """Validate source and destination names without creating or opening outputs."""
+        try:
+            from .document_contract import DOCUMENT_RECOVERY
+            from .document_templates import get_template
+            from .harley_documents import FORMATS, _json_spec, build_paths, relative, safe_path
+        except ImportError:
+            from document_contract import DOCUMENT_RECOVERY
+            from document_templates import get_template
+            from harley_documents import FORMATS, _json_spec, build_paths, relative, safe_path
+
+        operation, path = params['operation'], params['path']
+        issue = 'invalid_document'
+        try:
+            if operation == 'document_inspect':
+                try:
+                    target = safe_path(directory, path, existing=True)
+                except FileNotFoundError:
+                    parent = (directory / path).parent
+                    if not parent.is_dir():
+                        issue = 'missing_directory'
+                        raise FileNotFoundError('No saved output directory at /data/' + parent.relative_to(directory).as_posix()) from None
+                    issue = 'missing_document'
+                    raise FileNotFoundError('No saved document at /data/' + path) from None
+                if target.suffix.lower().lstrip('.') not in FORMATS:
+                    raise ValueError('Supported documents are PDF, DOCX, PPTX and XLSX')
+                return
+
+            if operation == 'document_template':
+                issue = 'source_conflict'
+                relative(path, 'work')
+                if (path in files or any(p.as_posix() in files for p in PurePosixPath(path).parents)
+                        or any(name.startswith(path + '/') for name in files)):
+                    raise FileExistsError('Template path conflicts with saved source at /work/' + path)
+                issue = 'invalid_template'
+                spec = get_template(params['name'], output=params.get('output'))
+            else:
+                if path not in files:
+                    issue = 'missing_spec'
+                    raise FileNotFoundError('No saved document specification at /work/' + path)
+                issue = 'invalid_spec'
+                relative(path, 'work')
+                spec = _json_spec(files[path].encode('utf8'))
+            names = build_paths(spec)
+            # A template is editable /work text even without a mounted data volume.
+            # Only the authorized builder creates missing parents after validation.
+            if directory is not None:
+                issue = 'invalid_output'
+                for name in names:
+                    if safe_path(directory, name).exists():
+                        issue = 'output_conflict'
+                        raise FileExistsError('Document output already exists at /data/' + name)
+            return spec
+        except (OSError, ValueError, RecursionError) as exc:
+            if receipt is not None:
+                receipt.update(execution_started=False, artifact_created=False, code_executed=False,
+                    failure_stage='document_preflight', correctness_verified=False,
+                    document_preflight={'source': 'pandora.documents', 'status': issue,
+                                        'operation': operation, 'path': path},
+                    recovery=DOCUMENT_RECOVERY[issue])
+            if isinstance(exc, OSError) and exc.filename is not None:
+                raise ValueError('Document path is inaccessible. Check the selected workspace path.') from None
+            raise
+
+    def _document_operation(self, params, request_id, directory, files, *, receipt=None):
         """Rehash and reopen actual documents; never attest a file-authored report."""
         if not self._documents_available():
             raise RuntimeError('The isolated document runtime is unavailable')
@@ -1234,9 +1293,12 @@ class MiniTaskExecutor:
         inputs, expected, output = {}, [], params.get('output')
         edited_source = None
         if operation in {'document_build', 'document_edit'}:
-            if path not in files:
-                raise FileNotFoundError('No saved document specification at /work/' + path)
-            specification = json.loads(files[path])
+            if operation == 'document_build':
+                specification = self._document_preflight(params, directory, files, receipt)
+            else:
+                if path not in files:
+                    raise FileNotFoundError('No saved document specification at /work/' + path)
+                specification = json.loads(files[path])
             if not isinstance(specification, dict):
                 raise ValueError('Document specification must be a JSON object')
             output = specification.get('output')
@@ -1257,6 +1319,8 @@ class MiniTaskExecutor:
                 if specification.get('source_sha256') != edited_source['sha256']:
                     raise ValueError('Document source revision changed; inspect before editing')
         else:
+            if operation == 'document_inspect':
+                self._document_preflight(params, directory, files, receipt)
             observed = self._inspect_artifact(directory, {'path': path})
             before = {key: observed[key] for key in ('path', 'sha256', 'bytes')}
             before['area'] = 'data'

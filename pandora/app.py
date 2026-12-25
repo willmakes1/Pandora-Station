@@ -300,6 +300,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.refresh()
         self.restore_last_image()
         from .idle_runtime import IdleCoordinator
+        from .performance_timeline import LiveToolStatus
+        self.live_tools = LiveToolStatus()
         self.idle = IdleCoordinator(self, start_timer=False, storage=self.storage, initialize=False)
         if hasattr(window, 'kanban_panel'):
             from .kanban_controller import KanbanController
@@ -2301,6 +2303,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             # Keep detached microphone ownership and diagnostics across a retry.
             # Work admission remains fenced by the existing deactivation object.
             self._deactivation['phase'] = 'waiting'
+            self._deactivation.pop('settings_saved', None)
         else:
             self._deactivation = {'phase': 'waiting', 'errors': [], 'started': time.monotonic()}
         self.window.deactivate_harley_button.setText('Deactivate')
@@ -2345,7 +2348,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.stop_desktop_control('Deactivating Harley')
         if self.active_speech_cancel is not None:
             self.active_speech_cancel.set()
-        self.idle.close()  # Save an interrupted activity's checkpoint before draining it.
+        # Configuration and RAM checkpoints still need to reserve disk space.
+        # Do not cancel their shared inventory while writers are draining.
+        self.idle.close(keep_storage=True)
         if self.memory.persistence_status().get('mode') == 'ram':
             # A long drain or a retry still needs a fresh quota inventory for
             # the final checkpoint. The close path stops it again afterwards.
@@ -2430,6 +2435,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.idle.cancel.set()
         capture = state.get('capture')
         workers = (self.job, self.image_job, self.desktop_job, self.desktop_cleanup,
+                   getattr(self, '_memory_startup_worker', None),
                    self.idle.worker, getattr(self.idle, '_pause_worker', None), state.get('stop_thread'),
                    getattr(getattr(self, 'visual_trials', None), 'cleanup_thread', None),
                    getattr(getattr(self, 'code_assist_service', None), 'worker', None),
@@ -2445,6 +2451,21 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             # must not close the last window while WebEngine still owns pages.
             self.window.set_status('Closing character renderer…')
             return
+        # The desktop's periodic configuration mirror can be several writes
+        # behind. Save once, fence it, and let the normal timer observe its
+        # completion. Embedded users without the scheduler close synchronously.
+        if getattr(self, '_start_idle', False) and getattr(self, 'configuration_capture', None) is not None:
+            try:
+                if not state.get('settings_saved'):
+                    self.save(_during_shutdown=True)
+                    state['settings_saved'] = True
+                    self.record_turn_context('capture_close')
+                if not self.configuration_capture.begin_close():
+                    self.window.set_status('Closing · finishing configuration saves…')
+                    return
+            except Exception as exc:
+                self._deactivation_failed(exc)
+                return
         # close() repeats runtime cleanup after the drain, catching a runtime
         # created by a worker just as cancellation began. No producer can reload it.
         state['phase'] = 'closing'
@@ -2553,7 +2574,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             text = f"{phase} · {desktop}"
         else:
             text = " · ".join(part for part in (self._activation_notice, desktop, reflection) if part)
-        self.window.set_activation_status(text, activating=self._activation is not None, detail=self.idle.status_text)
+        self.window.set_activation_status(text, activating=self._activation is not None, detail=self.idle.status_text,
+                                          running_tool=self.live_tools.elapsed(self.idle, time.monotonic()))
 
     def prepare_on_startup(self):
         if self._closed or self._deactivation is not None:
@@ -4150,8 +4172,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         self.recovery_timer.stop()
         self.activation_timer.stop()
         self.deactivation_timer.stop()
-        if hasattr(self, "idle"):
-            self.idle.close()
+        if hasattr(self, "idle") and not self.idle.closed:
+            self.idle.close(keep_storage=True)
         self.set_live_session(False)
         self.training_timer.stop()
         self.cancel.set()
@@ -4189,7 +4211,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             self.image_runtime.close()
         if getattr(self, 'mesh_runtime', None) is not None:
             self.mesh_runtime.close()
-        if not recovering: self.save(_during_shutdown=True)
+        if not recovering and not (self._deactivation or {}).get('settings_saved'):
+            self.save(_during_shutdown=True)
         if hasattr(self.window, 'close_generated_image_viewer'):
             self.window.close_generated_image_viewer()
         self.window.shutdown_avatar()
@@ -4198,6 +4221,7 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if pause_worker is not None and pause_worker.is_alive():
             pause_worker.join()  # Persist the asynchronous pause before closing memory.
         self.memory.close()
+        self.storage.stop()
         self.memory_status_timer.stop()
 
 

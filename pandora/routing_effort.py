@@ -6,6 +6,14 @@ edits, reviews and replies still have their own independent reasoning policy.
 import json
 
 
+def bounded_routine_effort(main, routine):
+    """Routine work may lower the owner's main effort, never raise it."""
+    ranks = {'off': 0, 'none': 0, 'low': 1, 'medium': 2, 'high': 3, 'xhigh': 4}
+    if main in ranks and routine in ranks and ranks[routine] < ranks[main]:
+        return routine
+    return main
+
+
 def rejected_selection(context, validation):
     """Only an unsubmitted argument object can justify a cheaper correction.
 
@@ -25,16 +33,24 @@ def rejected_selection(context, validation):
     return target
 
 
-def same_rejected_selection(context, selection):
-    """Only reformat the same action, operation and mode on the active task."""
-    if (context.get('user_updates') or context.get('accepted_project_handoff')
-            or (context.get('project_brief') or {}).get('brief_scope_changed')
-            or not selection.get('action') or not selection.get('task_id')):
+def matches_rejected_route(context, selection):
+    """Identify a repeated tool choice independently of its reasoning effort."""
+    if (not selection.get('action') or not selection.get('task_id')
+            or selection['action'] == 'mini_task' and not selection.get('operation')):
         return False
     feedback = context.get('last_plan_rejection') or {}
+    if not isinstance(feedback, dict):
+        return False
     target = feedback.get('rejected_selection')
     return (isinstance(target, dict) and feedback.get('task_id') == selection['task_id']
             and all(target.get(k) == selection.get(k) for k in ('action', 'operation', 'payload_mode')))
+
+
+def same_rejected_selection(context, selection):
+    """Only use routine effort for a matching route without steering or scope changes."""
+    return (not context.get('user_updates') and not context.get('accepted_project_handoff')
+            and not (context.get('project_brief') or {}).get('brief_scope_changed')
+            and matches_rejected_route(context, selection))
 
 
 def _metadata(operation, mode):

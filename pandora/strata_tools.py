@@ -191,11 +191,11 @@ def _schema_prompt_messages(messages, schema, *, metrics=None, route=False):
         original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
         metrics['agent_schema_characters_saved'] = original_chars - len(schema_text)
     directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching the JSON Schema below. "
-                 "This is JSON data, not a native tool invocation: do not use XML or tool-call markers. "
-                 "Use double quotes for property names and string values; emit the object itself, not an escaped string or Python representation. "
-                 "No Markdown, headings, code fences, commentary, or text outside the JSON. "
-                 "Use every required field, correct types, and only allowed fields. "
-                 "Put all requested writing inside the appropriate JSON string fields.\nJSON Schema:\n" +
+                 "Use double quotes for property names and string values. "
+                 "Output JSON data itself, not XML/tool-call markers, Python syntax or an escaped JSON string. "
+                 "No Markdown, headings, code fences, commentary or text outside the object. "
+                 "Include required fields with declared types and only allowed fields; "
+                 "put requested writing inside its JSON string fields.\nJSON Schema:\n" +
                  schema_text)
     messages[0]['content'] = (content + '\n\n' if content else '') + directive
     return messages
@@ -303,13 +303,15 @@ def _diagnostic_keyword(message, nodes):
     return next(iter(found)) if len(found) == 1 else 'provider_schema'
 
 
-def _provider_validation(message, schema):
+def _provider_validation(message, schema, *, arguments=False):
     """Return only compact categories/schema locations, never server output."""
     detail = {'validator': 'provider_schema', 'path': [], 'category': 'unknown'}
     if not isinstance(message, str):
         return detail
     if message.startswith('model did not return valid JSON: '):
         detail.update(category='invalid_json', validator='json')
+        if arguments:
+            detail['phase'] = 'parse'
     elif message.startswith('structured output was incomplete (finish_reason='):
         match = re.fullmatch(r'structured output was incomplete \(finish_reason=([^)]*)\); increase the output budget', message)
         if match:
@@ -322,6 +324,18 @@ def _provider_validation(message, schema):
             detail['category'] = 'schema_violation'
             detail['path'], nodes = _diagnostic_path(raw_path, schema)
             detail['validator'] = _diagnostic_keyword(reason, nodes)
+            if arguments and detail['validator'] != 'provider_schema':
+                detail['phase'] = 'schema'
+                if detail['validator'] == 'additionalProperties':
+                    # The server withholds the object. Never scrape unknown keys from
+                    # its message or choose between conflicting branches.
+                    choices = {tuple(sorted(node.get('properties', {}))) for node in nodes
+                               if node.get('additionalProperties') is False}
+                    if len(choices) == 1:
+                        detail['allowed_fields'] = list(next(iter(choices)))
+                elif detail['validator'] == 'required':
+                    detail['missing_fields'] = sorted({key for node in nodes for key in node.get('required', ())
+                                                       if reason == f'{key!r} is a required property'})
     return detail
 
 
@@ -397,6 +411,10 @@ def _grounded_parameters(action, catalog=None, operation=None, *, idle=False):
 
 
 class StrataToolClient(QwenReasonedToolClient):
+    # Every structured call injects its complete contract into the prompt below.
+    # Callers can omit duplicate built-in field guides without assuming that a
+    # schema passed only to a native constrained decoder is visible to the model.
+    response_schema_in_prompt = True
     service_name = 'Strata'
     supports_payload_mode_routes = True
     supports_route_pages = True
@@ -419,11 +437,25 @@ class StrataToolClient(QwenReasonedToolClient):
         payload = dict(payload)
         template = dict(payload.get('chat_template_kwargs') or {})
         thinking = bool(template.get('enable_thinking'))
-        effort = self._effective_reasoning_effort() if thinking else 'none'
-        template.update(enable_thinking=thinking, reasoning_effort=effort)
+        from .cache import DORY2_MODEL_ID
+        dory = payload.get('model') == DORY2_MODEL_ID
+        if dory:
+            # Resolve depth once for this generation. Only the local engine
+            # consumes it. The model template accepts a thinking switch only.
+            from .dory_runtime import pass_loops
+            depth = pass_loops(getattr(self, 'dory_loops', 4), thinking=thinking,
+                               effort=self._effective_reasoning_effort(), routine=False,
+                               routine_effort=self.routine_reasoning_effort)
+            payload['dory_loops'] = depth
+            self.last_metrics['agent_dory_loops'] = depth
+            template = {'enable_thinking': thinking}
+            payload.pop('reasoning_effort', None)
+        else:
+            effort = self._effective_reasoning_effort() if thinking else 'none'
+            template.update(enable_thinking=thinking, reasoning_effort=effort)
+            payload['reasoning_effort'] = effort
+            self.last_metrics['agent_reasoning_effort'] = effort
         payload['chat_template_kwargs'] = template
-        payload['reasoning_effort'] = effort
-        self.last_metrics['agent_reasoning_effort'] = effort
         cap = payload.pop('thinking_budget_tokens', None)
         if thinking:
             budget = self._reasoning_budget(payload.get('max_tokens'))
@@ -453,7 +485,8 @@ class StrataToolClient(QwenReasonedToolClient):
             self.last_metrics['agent_structured_reasoning_protocol'] = (
                 'strata_host_finite_menu' if route else 'strata_host_json_schema')
             self.last_metrics['agent_schema_validation_location'] = 'host'
-        payload['cache_prompt'] = True
+        # Dory's worker checks prefix and loop compatibility for both states.
+        payload['cache_prompt'] = not dory or getattr(self, 'dory_prompt_cache', False)
         return LlamaCppClient._completion_request(self, payload, cancel)
 
     # Qwen's raw-completion parser is deliberately bypassed. The shared native
@@ -498,7 +531,9 @@ class StrataToolClient(QwenReasonedToolClient):
                     failure = LocalServiceError('Strata could not validate its structured answer; no action was emitted.',
                                                 failure_kind='response_format', status_code=provider_error.status_code)
                     failure.public_response = ''  # Rejected output was not sent by the server.
-                    failure.response_validation = _provider_validation(error.get('message'), kwargs['response_schema'])
+                    phase = (getattr(self, 'generation_progress_context', None) or {}).get('phase')
+                    failure.response_validation = _provider_validation(error.get('message'), kwargs['response_schema'],
+                        arguments=phase in ('arguments', 'idle_agenda_arguments'))
                     self.last_metrics['agent_response_validation'] = deepcopy(failure.response_validation)
                     self.last_metrics['agent_structured_validation'] = 'rejected'
                     from .generation_diagnostics import record_structured_result
@@ -531,7 +566,7 @@ class StrataToolClient(QwenReasonedToolClient):
 
     @compile_provider_request("schema")
     def _structured_json(self, model, messages, cancel, schema, *, visual=False, thinking=None,
-                         workspace_operation=None):
+                         workspace_operation=None, idle_plan=False):
         """Buffer one complete public object; no invalid prefix reaches a tool."""
         if cancel.is_set():
             return None
@@ -541,7 +576,19 @@ class StrataToolClient(QwenReasonedToolClient):
         canonical = _schema_copy(schema)
         schema = _workspace_transport(canonical, workspace_operation)
         route = _label_route(self, schema)
-        _check_complete_request(_schema_prompt_messages(messages, schema, route=route), self.sampling, visual=visual)
+        presented = _schema_prompt_messages(messages, schema, route=route)
+        if (idle_plan and len(messages) == 2 and messages[0].get('role') == 'system'
+                and messages[1].get('role') == 'user'):
+            # The planner priced its own instructions, before the provider
+            # compiled overrides and appended the grounded schema. Reserve the
+            # complete final system text before paging any optional evidence.
+            from .idle_evidence import fit_plan_evidence
+            remaining = conversation_budget(self.sampling)['max_chars'] - len(presented[0]['content'])
+            content = fit_plan_evidence(messages[1]['content'], remaining)
+            if content != messages[1]['content']:
+                messages = [messages[0], dict(messages[1], content=content)]
+                presented[1]['content'] = content
+        _check_complete_request(presented, self.sampling, visual=visual)
         effective = self._effective_thinking(thinking)
         routine = self._routine_structure() if thinking is None and not visual else None
         previous = getattr(self, '_routine_reasoning_scope', None)
@@ -603,9 +650,14 @@ class StrataToolClient(QwenReasonedToolClient):
                 if route:
                     failure.route_labels = tuple(labels)
                 failure.response_validation = validation
-                self.last_metrics['agent_response_validation'] = deepcopy(failure.response_validation)
                 from .generation_diagnostics import record_structured_result
                 record_structured_result(self, error=failure, schema=schema)
+                # Full diagnostics can include generated keys and dynamic enum values.
+                # Keep them out of argument telemetry and subsequent correction prompts.
+                phase = (getattr(self, 'generation_progress_context', None) or {}).get('phase')
+                self.last_metrics['agent_response_validation'] = deepcopy(
+                    getattr(failure, 'response_validation_summary', {}) if phase in ('arguments', 'idle_agenda_arguments')
+                    else validation)
                 raise failure from None
             self.last_metrics['agent_structured_validation'] = 'accepted'
             from .generation_diagnostics import record_structured_result
@@ -722,7 +774,7 @@ class StrataToolClient(QwenReasonedToolClient):
         if operation and names == ['mini_task']:
             parameters = schema['anyOf'][0]['properties']['parameters']
             messages = _single_contract(messages, parameters)
-        value = self._structured_json(model, messages, cancel, schema, workspace_operation=operation)
+        value = self._structured_json(model, messages, cancel, schema, workspace_operation=operation, idle_plan=True)
         if value is not None and not cancel.is_set():
             value = validate_plan(value)
             validate_operation_binding(value, operation, payload_mode=payload_mode)
