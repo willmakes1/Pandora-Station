@@ -108,7 +108,7 @@ def install(payloads):
     # Preserve source and its license alongside the binary for redistribution.
     env = dict(os.environ, APPDIR=str(runtime),
         LD_LIBRARY_PATH=str(runtime/'lib/orca-runtime') + ':' + str(runtime/'bin'))
-    subprocess.run([str(runtime/'bin/orca-slicer'), '--help'], env=env,
+    subprocess.run([str(runtime/'bin/orca-slicer'), '--help'], env=env, cwd=root,
                    stdout=subprocess.DEVNULL, check=True, timeout=90)
     ready.write_text(files[0][2] + '\n')
 

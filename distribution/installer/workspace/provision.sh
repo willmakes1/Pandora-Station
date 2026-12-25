@@ -15,6 +15,8 @@ arch=$(uname -m)
 source /etc/os-release
 test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
 install -d -m 0755 /var/lib/pandora-install
+# WSL can inherit the host packet directory; keep setup side effects in the guest.
+cd /var/lib/pandora-install
 marker=/var/lib/pandora-install/instance
 if [ -e "$marker" ]; then
     test "$(cat "$marker")" = "$instance"
