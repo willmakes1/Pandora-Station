@@ -292,7 +292,7 @@ class ImageObserver:
         from jsonschema import Draft202012Validator, ValidationError
         started = time.perf_counter()
         self.observer.last_metrics = {}
-        stream, chunks, detector = None, [], RepetitionDetector()
+        stream, chunks, correction_attempts = None, [], 0
         schema = OBSERVER_SCHEMA if schema is None else schema
         image_parts = part if isinstance(part, list) else [part]
         content = []
@@ -302,53 +302,73 @@ class ImageObserver:
                          if index == 0 else f'IMAGE {index + 1}.'}, deepcopy(image_part)]
         request = [{'role': 'system', 'content': prompt or OBSERVER_PROMPT}, {'role': 'user', 'content': content}]
         try:
-            # A reasoner's enclosing planning scope must never turn perception
-            # into a second reasoning pass. Restore it before the real decision.
-            with planning_reasoning(False):
-                stream = self.observer.stream_structured_chat(self.observer_id, request, cancel,
-                                                               response_schema=schema)
+            for attempt in range(2):
+                if cancel.is_set():
+                    return None, {}, time.perf_counter() - started
+                chunks, detector = [], RepetitionDetector()
+                self.observer.last_metrics = {}
+                # Perception and its optional correction stay outside reasoning.
+                with planning_reasoning(False):
+                    stream = self.observer.stream_structured_chat(self.observer_id, request, cancel,
+                                                                   response_schema=schema)
+                    try:
+                        for chunk in stream:
+                            if cancel.is_set():
+                                return None, {}, time.perf_counter() - started
+                            if not isinstance(chunk, str):
+                                raise LocalServiceError('Observer returned a non-text fragment.', failure_kind='observer_response_format')
+                            chunks.append(chunk)
+                            repeated = detector.feed(chunk)
+                            if repeated:
+                                error = LocalServiceError('Repeated identical visual evidence; the incomplete observation was discarded.',
+                                                          failure_kind='repetition')
+                                error.finish_reason = 'repetition'
+                                error.repetition_diagnostic = repeated
+                                raise error
+                    finally:
+                        if callable(getattr(stream, 'close', None)):
+                            stream.close()
+                if cancel.is_set():
+                    return None, {}, time.perf_counter() - started
                 try:
-                    for chunk in stream:
-                        if cancel.is_set():
-                            return None, {}, time.perf_counter() - started
-                        if not isinstance(chunk, str):
-                            raise LocalServiceError('Observer returned a non-text fragment.', failure_kind='observer_response_format')
-                        chunks.append(chunk)
-                        repeated = detector.feed(chunk)
-                        if repeated:
-                            error = LocalServiceError('Repeated identical visual evidence; the incomplete observation was discarded.',
-                                                      failure_kind='repetition')
-                            error.finish_reason = 'repetition'
-                            error.repetition_diagnostic = repeated
-                            raise error
-                finally:
-                    if callable(getattr(stream, 'close', None)):
-                        stream.close()
-            if cancel.is_set():
-                return None, {}, time.perf_counter() - started
-            try:
-                evidence = parse_structured_json(''.join(chunks)).value
-                Draft202012Validator(schema).validate(evidence)
-                if validate is not None:
-                    validate(evidence)
-            except (StructuredJSONError, ValidationError, ValueError) as exc:
-                # Do not echo image descriptions or an invalid instance value.
-                if isinstance(exc, StructuredJSONError):
-                    detail = dict(exc.diagnostic)
-                elif isinstance(exc, ValidationError):
-                    detail = {'validator': exc.validator, 'category': 'schema_violation', 'phase': 'schema',
-                              'path': list(exc.absolute_path), 'schema_path': list(exc.absolute_schema_path)}
-                elif isinstance(exc, PairReferenceError):
-                    detail = dict(exc.diagnostic)
-                else:
-                    detail = {'validator': 'observer_evidence', 'category': 'invalid_evidence',
-                              'phase': 'evidence', 'path': []}
-                error = LocalServiceError('Observer did not return its required structured visual evidence. '
-                                          + json.dumps(detail, separators=(',', ':')),
-                                          failure_kind='observer_response_format')
-                error.schema_diagnostic = detail
-                raise error from exc
-            return evidence, dict(self.observer.last_metrics), time.perf_counter() - started
+                    evidence = parse_structured_json(''.join(chunks)).value
+                    Draft202012Validator(schema).validate(evidence)
+                    if validate is not None:
+                        validate(evidence)
+                except (StructuredJSONError, ValidationError, ValueError) as exc:
+                    if cancel.is_set():
+                        return None, {}, time.perf_counter() - started
+                    # Only a complete, schema-valid observation can be corrected.
+                    # No guessing/relabeling in code, and never a repair loop.
+                    finish = self.observer.last_metrics.get('agent_finish_reason', '')
+                    if isinstance(exc, PairReferenceError) and attempt == 0 and finish in ('', 'stop', 'eos', 'eos_token'):
+                        request += [{'role': 'assistant', 'content': json.dumps(evidence, separators=(',', ':'))},
+                            {'role': 'user', 'content':
+                             'Correct the label-reference inconsistency in your previous observation using the same images. '
+                             'Preserve visible facts; do not invent elements to satisfy references. '
+                             'Use exact defined labels and report uncertain matches as uncertainty. '
+                             'Return one complete JSON object under the same schema. Validation: '
+                             + json.dumps(exc.diagnostic, separators=(',', ':'))}]
+                        correction_attempts = 1
+                        self.last_metrics['agent_vision_observer_correction_attempts'] = 1
+                        continue
+                    # Do not echo image descriptions or an invalid instance value.
+                    if isinstance(exc, StructuredJSONError):
+                        detail = dict(exc.diagnostic)
+                    elif isinstance(exc, ValidationError):
+                        detail = {'validator': exc.validator, 'category': 'schema_violation', 'phase': 'schema',
+                                  'path': list(exc.absolute_path), 'schema_path': list(exc.absolute_schema_path)}
+                    elif isinstance(exc, PairReferenceError):
+                        detail = dict(exc.diagnostic)
+                    else:
+                        detail = {'validator': 'observer_evidence', 'category': 'invalid_evidence',
+                                  'phase': 'evidence', 'path': []}
+                    error = LocalServiceError('Observer did not return its required structured visual evidence. '
+                                              + json.dumps(detail, separators=(',', ':')),
+                                              failure_kind='observer_response_format')
+                    error.schema_diagnostic = detail
+                    raise error from exc
+                return evidence, dict(self.observer.last_metrics), time.perf_counter() - started
         except Exception as exc:
             kind = getattr(exc, 'failure_kind', None)
             # Never send an observer's JSON to the reasoner's decision-repair
@@ -365,6 +385,8 @@ class ImageObserver:
                 agent_vision_observer_thinking_enabled=False,
                 agent_vision_observer_call_seconds=time.perf_counter() - started,
                 agent_output_characters=sum(map(len, chunks)))
+            if correction_attempts:
+                failure.metrics['agent_vision_observer_correction_attempts'] = correction_attempts
             if hasattr(exc, 'schema_diagnostic'):
                 failure.metrics['agent_schema_diagnostic'] = exc.schema_diagnostic
             if failure.finish_reason:

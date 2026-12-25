@@ -156,7 +156,7 @@
     {
       "source": "pandora/__init__.py",
       "target": "app/pandora/__init__.py",
-      "sha256": "37300fcf7257c6cbd4c734e295e8e9b14be478a1603316a8dd29d7072e58530e",
+      "sha256": "c3a2d54697e48a4f16bb39655fab8824a16a06b690d8e21cfb9eeb466b04c926",
       "identical": true
     },
     {
@@ -2826,7 +2826,7 @@
     {
       "source": "pandora/trial_models.py",
       "target": "app/pandora/trial_models.py",
-      "sha256": "8699504a80647377df305ad2abb8bdc7da8a176306081c5d4277f0414dfb4837",
+      "sha256": "0a715bc33b5c78d4b506df2b2f6ed291ce81e254d20b72b0c65e2f4fc926de94",
       "identical": true
     },
     {

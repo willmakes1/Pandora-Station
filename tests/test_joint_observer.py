@@ -160,7 +160,8 @@ def test_invalid_joint_evidence_never_reaches_reasoner_or_cache(problem):
     with pytest.raises(LocalServiceError) as error:
         list(composed.stream_structured_chat('text', messages(), threading.Event(), response_schema={}))
     assert error.value.failure_kind == 'observer_response_format'
-    assert observer.attempts == 1 and not reasoner.calls
+    reference_failure = problem in ('bad_reference', 'bad_reference_first', 'duplicate_label', 'empty_label')
+    assert observer.attempts == (2 if reference_failure else 1) and not reasoner.calls
     assert not composed.perception._comparisons and not composed.perception._observations
     diagnostic = error.value.metrics['agent_schema_diagnostic']
     assert 'PRIVATE' not in str(error.value) + json.dumps(diagnostic)
@@ -184,6 +185,104 @@ def test_invalid_joint_evidence_never_reaches_reasoner_or_cache(problem):
         path, reason = expected[problem]
         assert diagnostic == {'validator': 'image_label_reference', 'category': 'evidence_reference',
                               'phase': 'reference', 'path': path, 'reason': reason}
+        assert error.value.metrics['agent_vision_observer_correction_attempts'] == 1
+
+
+def test_reference_correction_keeps_same_images_contract_and_only_caches_valid_result():
+    from pandora.agent_runtime import current_planning_reasoning, planning_reasoning
+    bad = pair()
+    bad['comparison']['correspondences'][0]['image_1_label'] = 'UNDECLARED_LABEL'
+    class Corrected(Client):
+        def stream_structured_chat(self, *args, **kwargs):
+            assert current_planning_reasoning() is False
+            self.value = bad if not self.calls else pair()
+            yield from super().stream_structured_chat(*args, **kwargs)
+    observer = Corrected('vision', bad, True)
+    reasoner = Client('text', {'actions': []})
+    composed = ObserverReasonerClient(reasoner, observer, model_id='text', observer_id='vision')
+    rows, before = messages(), messages()
+    with planning_reasoning(True):
+        result = ''.join(composed.stream_structured_chat('text', rows, threading.Event(), response_schema={}))
+        assert current_planning_reasoning() is True
+    assert json.loads(result) == {'actions': []} and len(reasoner.calls) == 1
+    assert rows == before and len(observer.calls) == 2
+    first, correction = observer.calls
+    assert correction[0] == first[0] and correction[2] == first[2]
+    assert correction[1][:2] == first[1]  # Pixels, presentation roles and system prompt unchanged.
+    assert json.loads(correction[1][2]['content']) == bad
+    assert 'unknown_image_label' in correction[1][3]['content']
+    assert 'PRIVATE' not in str(observer.calls)
+    assert 'UNDECLARED_LABEL' not in str(reasoner.calls)
+    assert composed.last_metrics['agent_vision_observer_correction_attempts'] == 1
+    assert len(composed.perception._comparisons) == 1 and not composed.perception._observations
+    list(composed.stream_structured_chat('text', rows, threading.Event(), response_schema={}))
+    assert len(observer.calls) == 2 and len(reasoner.calls) == 2
+    assert composed.last_metrics['agent_vision_observer_cache_hits'] == 1
+    assert 'agent_vision_observer_correction_attempts' not in composed.last_metrics
+
+
+@pytest.mark.parametrize('result', ['schema_failure', 'incomplete', 'provider_failure', 'cancelled'])
+def test_correction_failure_never_reaches_reasoner_or_cache(result):
+    bad = pair()
+    bad['comparison']['correspondences'][0]['image_1_label'] = 'missing'
+    cancel = threading.Event()
+    class StillInvalid(Client):
+        def stream_structured_chat(self, *args, **kwargs):
+            if not self.calls:
+                yield from super().stream_structured_chat(*args, **kwargs)
+                return
+            self.calls.append((args[0], deepcopy(args[1]), kwargs['response_schema']))
+            if result == 'schema_failure':
+                yield '{}'
+            elif result == 'incomplete':
+                yield '{'
+            elif result == 'provider_failure':
+                raise LocalServiceError('Server unavailable.', failure_kind='connection')
+            else:
+                yield json.dumps(pair())
+                cancel.set()
+    observer = StillInvalid('vision', bad, True)
+    reasoner = Client('text', {})
+    composed = ObserverReasonerClient(reasoner, observer, model_id='text', observer_id='vision')
+    if result == 'cancelled':
+        assert list(composed.stream_structured_chat('text', messages(), cancel, response_schema={})) == []
+    else:
+        with pytest.raises(LocalServiceError):
+            list(composed.stream_structured_chat('text', messages(), cancel, response_schema={}))
+    assert len(observer.calls) == 2 and not reasoner.calls
+    assert not composed.perception._comparisons and not composed.perception._observations
+
+
+@pytest.mark.parametrize('finish', ['length', 'cancelled', 'repetition', 'incomplete_stream'])
+def test_reference_failure_with_incomplete_finish_is_not_corrected(finish):
+    bad = pair()
+    bad['comparison']['correspondences'][0]['image_1_label'] = 'missing'
+    class Unfinished(Client):
+        def stream_structured_chat(self, *args, **kwargs):
+            yield from super().stream_structured_chat(*args, **kwargs)
+            self.last_metrics['agent_finish_reason'] = finish
+    observer = Unfinished('vision', bad, True)
+    perception = ImageObserver(observer, observer_id='vision')
+    with pytest.raises(LocalServiceError):
+        observe(perception, messages())
+    assert len(observer.calls) == 1 and not perception._comparisons
+
+
+def test_cancellation_after_reference_rejection_does_not_start_correction(monkeypatch):
+    import pandora.observer_comparison as comparison
+    cancel = threading.Event()
+    original = comparison.validate_pair_references
+    def cancel_during_validation(value):
+        cancel.set()
+        original(value)
+    monkeypatch.setattr(comparison, 'validate_pair_references', cancel_during_validation)
+    bad = pair()
+    bad['comparison']['correspondences'][0]['image_1_label'] = 'missing'
+    observer = Client('vision', bad, True)
+    perception = ImageObserver(observer, observer_id='vision')
+    result, metrics = observe(perception, messages(), cancel)
+    assert result is None and len(observer.calls) == 1 and not perception._comparisons
+    assert metrics['agent_finish_reason'] == 'cancelled'
 
 
 def test_cancellation_discards_complete_or_partial_pair_without_forwarding():

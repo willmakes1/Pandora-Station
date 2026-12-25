@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="78" height="28" viewBox="0 0 78 28" role="img" aria-label="Version 2.2.0">
-  <title>Version 2.2.0</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="78" height="28" viewBox="0 0 78 28" role="img" aria-label="Version 2.2.1">
+  <title>Version 2.2.1</title>
   <rect width="78" height="28" rx="6" fill="#a82e48"/>
   <path fill="#fff" d="M16 5 22 14 16 23 10 14Z"/><path fill="#ff97a7" d="M16 5 16 23 10 14Z"/>
-  <text fill="#ffffff" font-family="Arial, sans-serif" font-size="12.5" font-weight="bold" x="29" y="18.3">v2.2.0</text>
+  <text fill="#ffffff" font-family="Arial, sans-serif" font-size="12.5" font-weight="bold" x="29" y="18.3">v2.2.1</text>
 </svg>

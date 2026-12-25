@@ -4,7 +4,7 @@
 
 **A desktop workbench for local AI agents.**
 
-[![Release v2.2.0](assets/docs/release.svg)](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.2.0) [![Download for Windows and WSL2](assets/docs/windows.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.0/Pandora-Station-Windows-v2.2.0.zip) [![Download for macOS 13 and later](assets/docs/macos.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.0/Pandora-Station-macOS-v2.2.0.zip)
+**[Release v2.2.1](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.2.1)** · **[Windows + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.1/Pandora-Station-Windows-v2.2.1.zip)** · **[macOS](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.1/Pandora-Station-macOS-v2.2.1.zip)**
 
 [Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What's new](docs/guide/Release-v2.2.0.md)
 
@@ -15,6 +15,10 @@ Pandora Station combines local inference, persistent memory, a tool-enabled sand
 **Local by default.** Your model runs on your hardware. Pandora Station stores memory and project files locally. [Web access and email](docs/guide/Connections.md) are off until you enable them separately.
 
 ![Pandora Station’s main window with Harley, the prompt panel and the live activity stream](assets/docs/station.png)
+
+<sub>[Open full-size image](assets/docs/station.png)</sub>
+
+**v2.2.1 hotfix:** One correction attempt for inconsistent observer image labels, with strict validation retained.
 
 **v2.2.0** adds the [Dory 2.0 CUDA engine](docs/guide/Dory2-Engine.md), experimental LoopDraft, paired visual observations and a compact Trials interface. [Release notes](docs/guide/Release-v2.2.0.md).
 
@@ -28,9 +32,9 @@ Custom **Windows x64 / NVIDIA CUDA** inference for Dory's looped architecture: G
 
 | Download | First step |
 | --- | --- |
-| [Windows x64 + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.0/Pandora-Station-Windows-v2.2.0.zip) | Extract the entire ZIP and open `Pandora.cmd`. [Windows guide](docs/guide/Installation.md) |
-| [macOS 13+ · Apple silicon or Intel](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.0/Pandora-Station-macOS-v2.2.0.zip) | Install native Python 3.12, then run `bash Pandora.command setup` in the extracted folder. [Mac guide](docs/guide/macOS.md) |
-| [Source](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.0/Pandora-Station-Source-v2.2.0.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
+| [Windows x64 + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.1/Pandora-Station-Windows-v2.2.1.zip) | Extract the entire ZIP and open `Pandora.cmd`. [Windows guide](docs/guide/Installation.md) |
+| [macOS 13+ · Apple silicon or Intel](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.1/Pandora-Station-macOS-v2.2.1.zip) | Install native Python 3.12, then run `bash Pandora.command setup` in the extracted folder. [Mac guide](docs/guide/macOS.md) |
+| [Source](https://github.com/willmakes1/Pandora-Station/releases/download/v2.2.1/Pandora-Station-Source-v2.2.1.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
 
 Open **Models → Setup** to review hardware recommendations and download sizes. Choose your installed model in **Agent Config**. Upgrading? [Back up your agent first](docs/guide/Agent-Profiles.md).
 
@@ -40,6 +44,8 @@ Open **Models → Setup** to review hardware recommendations and download sizes.
 
 ![Kanban’s node editor with the Reasoning step selected and its controls on the right](assets/docs/harness.png)
 
+<sub>[Open full-size image](assets/docs/harness.png)</sub>
+
 [Export a Harness](docs/guide/Sharing.md) to share workflows, prompts and tuning. A **Project Example** can include files and scripts. Keep full agent backups private. They’re unencrypted and can include conversations, memory and project files.
 
 ## Code workspace and live previews
@@ -48,9 +54,13 @@ HarleyQwen built **Mothlight**, a playable Godot project. **Code** provides the 
 
 ![Mothlight in Code with the Godot scene, script and symbol outline](assets/docs/code-workspace.png)
 
+<sub>[Open full-size image](assets/docs/code-workspace.png)</sub>
+
 **Visual Monitor** displays the running application, supports manual control and retains captured frames for review.
 
 ![Mothlight in Visual Monitor. A tiny moth flies among lights and purple creatures under a starry sky. The counter shows one of twenty.](assets/docs/mothlight.png)
+
+<sub>[Open full-size image](assets/docs/mothlight.png)</sub>
 
 These screenshots show a real project in progress. Your workspace starts empty. [Set up the coding tools](docs/guide/Code-Workspace.md) or import [Orbit Garden](docs/guide/Orbit-Garden.md) for an offline example you can run and change.
 
@@ -62,6 +72,8 @@ These screenshots show a real project in progress. Your workspace starts empty. 
 <summary>See the Trials setup</summary>
 
 ![ARC-AGI trial setup with demonstration data](assets/docs/arc-trials.png)
+
+<sub>[Open full-size image](assets/docs/arc-trials.png)</sub>
 
 </details>
 
