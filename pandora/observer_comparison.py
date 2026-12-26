@@ -49,7 +49,7 @@ def pair_schema(single_schema):
             'required': ['correspondences', 'uncertainties'], 'additionalProperties': False}},
         'required': ['image_1', 'image_2', 'comparison'], 'additionalProperties': False}
 
-def validate_pair_references(evidence):
+def _pair_image_labels(evidence):
     labels = []
     for key in ('image_1', 'image_2'):
         values = [item['label'] for item in evidence[key]['elements']]
@@ -61,11 +61,59 @@ def validate_pair_references(evidence):
             if label in seen:
                 raise PairReferenceError(path, 'duplicate_label')
             seen.add(label)
-        labels.append(set(values))
+        labels.append(values)
+    return labels
+
+
+def validate_pair_references(evidence):
+    labels = [set(values) for values in _pair_image_labels(evidence)]
     for index, item in enumerate(evidence['comparison']['correspondences']):
         for field, known in zip(('image_1_label', 'image_2_label'), labels):
             if item[field] not in known:
                 raise PairReferenceError(['comparison', 'correspondences', index, field], 'unknown_image_label')
+
+
+def comparison_correction_schema(evidence, full_schema):
+    """Constrain one comparison repair to already declared image elements.
+
+    The caller retains the original image descriptions, asks only for this
+    comparison object, then validates the complete reassembled observation
+    against its original schema and references. No labels or matches are
+    inferred here. Invalid image declarations require a different correction.
+    """
+    from jsonschema import Draft202012Validator
+
+    validator = Draft202012Validator(full_schema)
+    validator.validate(evidence)
+    labels = _pair_image_labels(evidence)
+    try:
+        correction = deepcopy(full_schema['properties']['comparison'])
+        rows = correction['properties']['correspondences']
+        fields = rows['items']['properties']
+        if correction.get('type') != 'object' or rows.get('type') != 'array':
+            raise ValueError('Unsupported comparison correction schema.')
+        empty_side = False
+        for name, declared in zip(('image_1_label', 'image_2_label'), labels):
+            field = fields[name]
+            if not isinstance(field, dict):
+                raise ValueError('Unsupported comparison label schema.')
+            # Preserve all original restrictions (including custom enums or
+            # patterns); a reference repair may only narrow the contract.
+            allowed = [label for label in declared if validator.evolve(schema=field).is_valid(label)]
+            if allowed:
+                field['enum'] = allowed
+            else:
+                empty_side = True
+        if empty_side:
+            # JSON Schema forbids enum:[]. With an empty inventory no match
+            # can be claimed; uncertainty remains available under its schema.
+            if rows.get('minItems', 0) > 0:
+                raise ValueError('Comparison schema requires a match but has no allowed labels.')
+            rows['maxItems'] = 0
+    except (KeyError, TypeError) as exc:
+        raise ValueError('Unsupported comparison correction schema.') from exc
+    Draft202012Validator.check_schema(correction)
+    return correction
 
 def _role(text):
     # Only allowlisted presentation labels; arbitrary prompt text stays private

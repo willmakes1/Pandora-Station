@@ -153,6 +153,8 @@ def test_invalid_joint_evidence_never_reaches_reasoner_or_cache(problem):
             elif problem == 'incomplete':
                 yield '{"PRIVATE_RESPONSE_SENTINEL":\n'
             else:
+                if self.attempts == 2 and problem in ('bad_reference', 'bad_reference_first'):
+                    self.value = self.value['comparison']
                 yield from super().stream_structured_chat(*args, **kwargs)
     reasoner = Client('text', {})
     observer = Invalid('vision', value, True)
@@ -175,6 +177,11 @@ def test_invalid_joint_evidence_never_reaches_reasoner_or_cache(problem):
         assert diagnostic['validator'] == ('required' if problem == 'missing_image' else 'type')
         assert diagnostic['path'] == ([] if problem == 'missing_image' else ['image_2', 'description'])
         assert diagnostic['schema_path']
+    elif problem in ('bad_reference', 'bad_reference_first'):
+        field = 'image_2_label' if problem == 'bad_reference' else 'image_1_label'
+        assert diagnostic['category'] == 'schema_violation' and diagnostic['validator'] == 'enum'
+        assert diagnostic['path'] == ['comparison', 'correspondences', 0, field]
+        assert error.value.metrics['agent_vision_observer_correction_attempts'] == 1
     else:
         expected = {
             'duplicate_label': (['image_1', 'elements', 1, 'label'], 'duplicate_label'),
@@ -188,14 +195,32 @@ def test_invalid_joint_evidence_never_reaches_reasoner_or_cache(problem):
         assert error.value.metrics['agent_vision_observer_correction_attempts'] == 1
 
 
-def test_reference_correction_keeps_same_images_contract_and_only_caches_valid_result():
+def test_unsupported_custom_repair_shape_retains_full_validation_and_one_attempt(monkeypatch):
+    import pandora.observer_comparison as comparison
+    def unsupported(*args):
+        raise ValueError('Custom schema needs the complete object.')
+    monkeypatch.setattr(comparison, 'comparison_correction_schema', unsupported)
+    bad = pair()
+    bad['comparison']['correspondences'][0]['image_1_label'] = 'undeclared'
+    class Corrected(Client):
+        def stream_structured_chat(self, *args, **kwargs):
+            self.value = bad if not self.calls else pair()
+            yield from super().stream_structured_chat(*args, **kwargs)
+    observer = Corrected('vision', bad, True)
+    perception = ImageObserver(observer, observer_id='vision')
+    result, _ = observe(perception, messages())
+    assert result and len(observer.calls) == 2 and len(perception._comparisons) == 1
+    assert observer.calls[0][2] == observer.calls[1][2]
+
+
+def test_reference_correction_freezes_images_and_constrains_labels_before_caching():
     from pandora.agent_runtime import current_planning_reasoning, planning_reasoning
     bad = pair()
     bad['comparison']['correspondences'][0]['image_1_label'] = 'UNDECLARED_LABEL'
     class Corrected(Client):
         def stream_structured_chat(self, *args, **kwargs):
             assert current_planning_reasoning() is False
-            self.value = bad if not self.calls else pair()
+            self.value = bad if not self.calls else pair()['comparison']
             yield from super().stream_structured_chat(*args, **kwargs)
     observer = Corrected('vision', bad, True)
     reasoner = Client('text', {'actions': []})
@@ -207,12 +232,17 @@ def test_reference_correction_keeps_same_images_contract_and_only_caches_valid_r
     assert json.loads(result) == {'actions': []} and len(reasoner.calls) == 1
     assert rows == before and len(observer.calls) == 2
     first, correction = observer.calls
-    assert correction[0] == first[0] and correction[2] == first[2]
+    assert correction[0] == first[0]
+    assert set(correction[2]['properties']) == {'correspondences', 'uncertainties'}
+    match = correction[2]['properties']['correspondences']['items']['properties']
+    assert match['image_1_label']['enum'] == match['image_2_label']['enum'] == ['square']
     assert correction[1][:2] == first[1]  # Pixels, presentation roles and system prompt unchanged.
     assert json.loads(correction[1][2]['content']) == bad
     assert 'unknown_image_label' in correction[1][3]['content']
     assert 'PRIVATE' not in str(observer.calls)
     assert 'UNDECLARED_LABEL' not in str(reasoner.calls)
+    receipts = composed.last_metrics['agent_vision_observer_receipts']
+    assert receipts[0]['evidence'] == bad['image_1'] and receipts[1]['evidence'] == bad['image_2']
     assert composed.last_metrics['agent_vision_observer_correction_attempts'] == 1
     assert len(composed.perception._comparisons) == 1 and not composed.perception._observations
     list(composed.stream_structured_chat('text', rows, threading.Event(), response_schema={}))
@@ -221,7 +251,8 @@ def test_reference_correction_keeps_same_images_contract_and_only_caches_valid_r
     assert 'agent_vision_observer_correction_attempts' not in composed.last_metrics
 
 
-@pytest.mark.parametrize('result', ['schema_failure', 'incomplete', 'provider_failure', 'cancelled'])
+@pytest.mark.parametrize('result', ['schema_failure', 'incomplete', 'provider_failure', 'cancelled',
+                                   'invented_label', 'full_replacement', 'truncated_finish'])
 def test_correction_failure_never_reaches_reasoner_or_cache(result):
     bad = pair()
     bad['comparison']['correspondences'][0]['image_1_label'] = 'missing'
@@ -238,6 +269,13 @@ def test_correction_failure_never_reaches_reasoner_or_cache(result):
                 yield '{'
             elif result == 'provider_failure':
                 raise LocalServiceError('Server unavailable.', failure_kind='connection')
+            elif result == 'invented_label':
+                yield json.dumps(bad['comparison'])
+            elif result == 'full_replacement':
+                yield json.dumps(pair())
+            elif result == 'truncated_finish':
+                yield json.dumps(pair()['comparison'])
+                self.last_metrics['agent_finish_reason'] = 'length'
             else:
                 yield json.dumps(pair())
                 cancel.set()
