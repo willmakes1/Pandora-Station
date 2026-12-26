@@ -28,6 +28,17 @@ QWEN4_MODEL_ID = 'qwen4-35b-a3b-q4'
 QWEN4_IQ4_XS_ID = 'qwen4-35b-a3b-iq4-xs'
 QWEN4_MODEL_IDS = frozenset({QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID})
 DORY2_MODEL_ID = 'nemotron-dory2-4b-q8-0'
+DORY2_Q4_MODEL_ID = 'nemotron-dory2-4b-q4-k-m'
+DORY2_Q4_MODEL_IDS = frozenset({DORY2_Q4_MODEL_ID})
+DORY2_MODEL_IDS = frozenset({DORY2_MODEL_ID, *DORY2_Q4_MODEL_IDS})
+
+
+def is_dory_model(model_id):
+    return isinstance(model_id, str) and model_id in DORY2_MODEL_IDS
+
+
+def is_dory_q4_model(model_id):
+    return isinstance(model_id, str) and model_id in DORY2_Q4_MODEL_IDS
 
 
 CATALOG = (
@@ -58,6 +69,22 @@ CATALOG = (
               revision='5f4c3ff3cbfacf3e965e1728b6901357b083245f',
               files=(('Nemotron-Labs-Dory2.0-4B-Q8_0.gguf', 4386247616,
                       '27207b8598d9b311b95752bb4bb34ffcb656c15519e45992a5add27ff79dd238'),)),
+    ModelSpec(DORY2_Q4_MODEL_ID, 'Nemotron Labs Dory 2.0 4B · Q4_K_M',
+              'ai-laboratories/Dory2.0-4B-GGUF',
+              ('Dory2.0-4B-Q4_K_M.gguf',),
+              '2.694 GB · text · community quantization of the stock checkpoint · requires a Dory-enabled runtime',
+              revision='9986f32e06d8a681d2ae16dd700e5a9b1ed42bf7',
+              files=(('Dory2.0-4B-Q4_K_M.gguf', 2693927648,
+                      '33983d7eaee7fb9617af05f98b6cad81e636153d6cb4bd12c90c115f014ddd99'),)),
+    ModelSpec('gemma4-e2b-google-qat', 'Gemma 4 E2B · Google QAT · vision',
+              'google/gemma-4-E2B-it-qat-q4_0-gguf',
+              ('gemma-4-E2B_q4_0-it.gguf', 'gemma-4-E2B-it-mmproj.gguf'),
+              '4.336 GB including vision projector · official Google instruction-tuned QAT weights',
+              revision='675cff42a74c774d6cb76f76d8eacb49b48c9b93',
+              files=(('gemma-4-E2B_q4_0-it.gguf', 3349516256,
+                      'fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634'),
+                     ('gemma-4-E2B-it-mmproj.gguf', 986833664,
+                      '021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14'))),
     ModelSpec('qwen4-projector-f16', 'Qwen4 · vision projector', 'unsloth/Qwen4-35B-A3B-GGUF',
               ('mmproj-F16.gguf',), '0.899 GB · required for local Qwen4 image input',
               revision='85a51187d937d87d799be9a10fa30732ee31432c', file_bytes=899283200,

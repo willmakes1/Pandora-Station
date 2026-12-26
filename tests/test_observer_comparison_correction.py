@@ -81,7 +81,7 @@ def test_original_comparison_constraints_survive_narrowing():
         {'label': 'excluded', 'appearance': 'fixture', 'position': 'fixture'})
     schema = comparison_correction_schema(evidence, full)
     fields = schema['properties']['correspondences']['items']['properties']
-    assert fields['image_1_label'] == {'type': 'string', 'pattern': '^(first|wrong)$', 'enum': ['first']}
+    assert fields['image_1_label'] == dict(rows['items']['properties']['image_1_label'], enum=['first'])
     assert schema['properties']['correspondences']['maxItems'] == 2
     assert schema['additionalProperties'] is False
 

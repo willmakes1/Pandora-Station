@@ -11,6 +11,7 @@ MAX_RECORDS = 128
 MAX_BYTES = 512 * 1024
 _LOCK = threading.Lock()
 _LABELS = ('generation_id', 'task_id', 'model', 'provider', 'phase', 'generation_pass',
+           'agent_dory_mode', 'agent_weight_format',
            'action', 'operation', 'state', 'finish_reason', 'runtime',
            'agent_argument_field', 'agent_argument_operation', 'generation_finish_reason', 'agent_route_menu_source',
            'agent_reasoning_budget_scope', 'agent_routine_reasoning_scope', 'agent_reasoning_effort')

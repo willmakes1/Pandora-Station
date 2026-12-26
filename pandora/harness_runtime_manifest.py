@@ -40,7 +40,7 @@ def _constraint(value, source, *, conditional=False):
 
 def runtime_tuning_manifest(settings, *, env=None):
     """Return a safe recipe and fingerprint; this result is never applied as knobs."""
-    from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS, SPECS
+    from .cache import is_dory_model, is_dory_q4_model, QWEN4_MODEL_IDS, SPECS
     from .model_runtimes import runtime_engine_for
     from .config import (QWEN4_MTP_DEPTH_DEFAULT, STRATA_PREFILL_DEFAULT, effective_llama_tuning, validate_llama_qwen4,
                          validate_qwen4_mtp_depth, validate_strata_prefill)
@@ -51,7 +51,7 @@ def runtime_tuning_manifest(settings, *, env=None):
     model = settings.get('agent_model', '')
     provider = settings.get('agent_provider', 'llama_cached')
     provider = provider if provider in {'llama_cached', 'ollama', 'gemma_local', 'omni_local'} else 'other'
-    family = ('dory2' if model == DORY2_MODEL_ID else 'qwen4' if model in QWEN4_MODEL_IDS else 'qwen35moe' if model == 'qwen36-35b-a3b-q4'
+    family = ('dory2' if is_dory_model(model) else 'qwen4' if model in QWEN4_MODEL_IDS else 'qwen35moe' if model == 'qwen36-35b-a3b-q4'
               else 'ampere_ai3' if model == llamampere_runtime.MODEL_ID else 'other_or_custom')
     notes = ['Configuration-derived recipe; no running worker, hardware or installed binary was probed.',
              'Import compares these constraints; it does not install engines, replay commands or change environment variables.',
@@ -96,11 +96,17 @@ def runtime_tuning_manifest(settings, *, env=None):
     if family == 'dory2':
         from .config import (DORY_LOOPS_DEFAULT, validate_dory_loops, DORY_DRAFT_TOKENS_DEFAULT, validate_dory_draft_tokens,
                              DORY_DRAFT_WINDOW_MAX_DEFAULT, validate_dory_draft_window_max,
-                             DORY_PARALLEL_WINDOW_DEFAULT, validate_dory_parallel_window, validate_dory_draft_modes)
+                             DORY_PARALLEL_WINDOW_DEFAULT, validate_dory_parallel_window, validate_dory_draft_modes,
+                             DORY_LANES_DEFAULT, DORY_LOOKAHEAD_DEFAULT, validate_dory_lane_count, validate_dory_lookahead)
         values['dory_loops'] = validate_dory_loops(settings.get('dory_loops', DORY_LOOPS_DEFAULT))
         values.pop('agent_qwen4_mtp')
         if engine == 'strata_dory':
             values['agent_dory_self_draft'] = _boolean(settings, 'agent_dory_self_draft')
+            values['agent_dory_lookup_draft'] = _boolean(settings, 'agent_dory_lookup_draft')
+            values['agent_dory_q4_lanes'] = _boolean(settings, 'agent_dory_q4_lanes')
+            values['agent_dory_plain_q4'] = _boolean(settings, 'agent_dory_plain_q4')
+            values['agent_dory_lane_count'] = validate_dory_lane_count(settings.get('agent_dory_lane_count', DORY_LANES_DEFAULT))
+            values['agent_dory_lookahead'] = validate_dory_lookahead(settings.get('agent_dory_lookahead', DORY_LOOKAHEAD_DEFAULT))
             values['agent_dory_draft_tokens'] = validate_dory_draft_tokens(
                 settings.get('agent_dory_draft_tokens', DORY_DRAFT_TOKENS_DEFAULT))
             values['agent_dory_adaptive_draft'] = _boolean(settings, 'agent_dory_adaptive_draft')
@@ -109,7 +115,10 @@ def runtime_tuning_manifest(settings, *, env=None):
             values['agent_dory_parallel_draft'] = _boolean(settings, 'agent_dory_parallel_draft')
             values['agent_dory_parallel_window'] = validate_dory_parallel_window(
                 settings.get('agent_dory_parallel_window', DORY_PARALLEL_WINDOW_DEFAULT))
-            validate_dory_draft_modes(values['agent_dory_adaptive_draft'], values['agent_dory_parallel_draft'])
+            validate_dory_draft_modes(values['agent_dory_adaptive_draft'], values['agent_dory_parallel_draft'],
+                                      lookup=values['agent_dory_lookup_draft'], self_draft=values['agent_dory_self_draft'],
+                                      q4_lanes=values['agent_dory_q4_lanes'],
+                                      plain_q4=values['agent_dory_plain_q4'] or (is_dory_q4_model(model) and not values['agent_dory_q4_lanes']))
         elif engine != 'strata':
             values.pop('agent_strata_prompt_cache')
         vision_placement = 'separate_observer'
@@ -152,7 +161,8 @@ def runtime_tuning_manifest(settings, *, env=None):
                          kv_cache=kv, recurrent_kv_cache_mode='per_loop',
                          mtp_enabled=False, backend=dory_runtime.NATIVE_BACKEND if cuda else
                          dory_runtime.BACKEND if engine == 'strata' else 'llama_cpp_dory2')
-        constraints['weight_quantization'] = _constraint('Q8_0', 'Dory catalog')
+        source_q4 = is_dory_q4_model(model)
+        constraints['weight_quantization'] = _constraint('Q4_K_M' if source_q4 else 'Q8_0', 'Dory catalog')
         if loops == 'auto':
             notes.append('Loop depth follows the pass effort. Off uses 1, low uses 2, high and xhigh use 4.')
         count = '<PASS_LOOPS>' if loops == 'auto' else str(loops)
@@ -165,11 +175,27 @@ def runtime_tuning_manifest(settings, *, env=None):
                 constraints['actual_gpu_layers'] = _constraint('all', 'Dory CUDA')
                 constraints['gpu_required'] = _constraint('NVIDIA CUDA', 'Dory CUDA')
                 effective['dory_self_draft'] = values['agent_dory_self_draft'] and loops != 1
-                effective['dory_draft_tokens'] = values['agent_dory_draft_tokens'] if effective['dory_self_draft'] else 0
+                effective['dory_lookup_draft'] = values['agent_dory_lookup_draft']
+                effective['dory_q4_lanes'] = values['agent_dory_q4_lanes']
+                effective['dory_plain_q4'] = values['agent_dory_plain_q4'] or (source_q4 and not effective['dory_q4_lanes'])
+                effective['dory_lane_count'] = values['agent_dory_lane_count'] if effective['dory_q4_lanes'] else 0
+                effective['dory_lookahead'] = values['agent_dory_lookahead'] if effective['dory_q4_lanes'] else 0
+                effective['weight_format'] = ('q4_k_m' if source_q4 else 'q4_0-derived'
+                    if effective['dory_q4_lanes'] or effective['dory_plain_q4'] else 'q8_0')
+                effective['dory_draft_tokens'] = (values['agent_dory_draft_tokens']
+                    if effective['dory_self_draft'] or effective['dory_lookup_draft'] else 0)
                 effective['dory_adaptive_draft'] = values['agent_dory_adaptive_draft'] and effective['dory_self_draft']
                 effective['dory_draft_window_max'] = values['agent_dory_draft_window_max'] if effective['dory_adaptive_draft'] else 0
                 effective['dory_parallel_draft'] = values['agent_dory_parallel_draft'] and effective['dory_self_draft']
                 effective['dory_parallel_window'] = values['agent_dory_parallel_window'] if effective['dory_parallel_draft'] else 0
+                if effective['dory_q4_lanes']:
+                    effective['dory_mode'] = 'shared_q4_lookup' if effective['dory_lookup_draft'] else 'shared_q4'
+                elif effective['dory_lookup_draft']:
+                    effective['dory_mode'] = 'lookup_q4' if effective['dory_plain_q4'] else 'lookup_q8'
+                elif effective['dory_self_draft']:
+                    effective['dory_mode'] = 'loopdraft_q8'
+                else:
+                    effective['dory_mode'] = 'plain_q4' if effective['dory_plain_q4'] else 'q8'
                 if effective['dory_self_draft']:
                     cli.extend(['--self-draft', '--draft-tokens', str(effective['dory_draft_tokens'])])
                     if effective['dory_adaptive_draft']:
@@ -178,6 +204,20 @@ def runtime_tuning_manifest(settings, *, env=None):
                     if effective['dory_parallel_draft']:
                         cli.extend(['--parallel-draft', '--parallel-window', str(effective['dory_parallel_window'])])
                         notes.append('Parallel drafting is experimental. One-loop proposals are refined together; target verification uses bounded chunks without lowering context.')
+                if effective['dory_lookup_draft']:
+                    cli.extend(['--lookup-draft', '--draft-tokens', str(effective['dory_draft_tokens'])])
+                    notes.append('Lookup Drafting is experimental. Repeated token sequences propose up to the selected batch size; the target sampler verifies each proposal at the selected loop depth, including one loop. Context stays unchanged.')
+                if effective['dory_q4_lanes']:
+                    cli.extend(['--q4-lanes', '--lanes', str(effective['dory_lane_count']),
+                                '--lookahead', str(effective['dory_lookahead'])])
+                    notes.append('Shared Q4 lanes is experimental. Parallel candidate continuations share the selected Q4 weights. The selected-depth Q4 target validates output; context is unchanged. Q8 quality and speedups are not guaranteed.')
+                    if effective['dory_lookup_draft']:
+                        notes.append('Lookup Drafting seeds one Shared Q4 lane from repeated token sequences, capped by Lookup batch and lookahead. Other lanes retain their normal continuations. No neural drafter is used.')
+                if effective['dory_plain_q4']:
+                    cli.append('--plain-q4')
+                    notes.append(('Q4_K_M weights are read directly from the selected cached model. '
+                                  if source_q4 else 'Q4 weights are experimental and locally derived from the cached Q8 model. ')
+                                 + 'Used for normal decoding or Lookup Drafting. Context and loop depth stay unchanged; Q8 quality is not guaranteed.')
                 if not gpu:
                     notes.append('This configuration requires a reasoning GPU. CPU selection prevents startup.')
             if loops == 'auto':

@@ -14,6 +14,7 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT_IDS = {'dory_llama', 'dory_native', 'dory_strata'}
 CRT_FILES = ('MSVCP140.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll')
+NATIVE_RELEASE_ARCHITECTURES = {75, 80, 86, 89, 120}
 
 
 def digest(path):
@@ -54,6 +55,28 @@ def _pins(source_root):
             and node.targets[0].id in names}
 
 
+def validate_native_receipt(receipt, source_root=ROOT):
+    """Reject incomplete source inventories and nonportable release builds."""
+    source = Path(source_root) / 'tools/dory_strata'
+    expected = {p.relative_to(source).as_posix() for p in (source / 'native').iterdir()
+                if p.suffix in ('.cu', '.h', '.hpp', '.cuh')}
+    expected.update(('vendor/nc_sampling.hpp', 'dory_sampling.hpp'))
+    sources = receipt.get('sources')
+    if not isinstance(sources, dict) or set(sources) != expected:
+        raise ValueError('Dory CUDA source inventory is incomplete or differs from the build recipe')
+    architectures = receipt.get('gpu_architectures')
+    if (not isinstance(architectures, list) or any(type(n) is not int for n in architectures)
+            or not NATIVE_RELEASE_ARCHITECTURES.issubset(architectures)
+            or type(receipt.get('ptx_architecture')) is not int or receipt['ptx_architecture'] != 80):
+        raise ValueError('Dory CUDA release requires native sm_75/80/86/89/120 and compute_80 PTX')
+    compiler = receipt.get('cuda_compiler')
+    if not isinstance(compiler, str) or not compiler.startswith('release 12.9,'):
+        raise ValueError('Dory CUDA release requires CUDA 12.9 toolkit provenance')
+    for name, expected_hash in sources.items():
+        if digest(member(source, name)) != expected_hash:
+            raise ValueError('Dory native source differs from its built DLL: ' + name)
+
+
 def prepare_components(cache, payload_root, runtime_manifest, *, source_root=ROOT, strata_runtime=None, openmp_runtime=None):
     """Return installable components after validating all source bytes first."""
     cache, payload_root, source_root = Path(cache), Path(payload_root), Path(source_root)
@@ -79,11 +102,7 @@ def prepare_components(cache, payload_root, runtime_manifest, *, source_root=ROO
     if hashlib.sha256(member(source_root / 'tools/dory_strata', 'dory_loops.patch').read_bytes().replace(b'\r\n', b'\n')).hexdigest() != pins['PATCH_SHA256']:
         raise ValueError('Dory loop patch changed')
     native = receipts['dory_native']
-    if not native.get('sources') or not native.get('gpu_architectures') or not native.get('cuda_compiler', '').startswith('release 12.9,'):
-        raise ValueError('Dory CUDA source/architecture/toolkit provenance is missing')
-    for name, expected in native['sources'].items():
-        if digest(member(source_root / 'tools/dory_strata', name)) != expected:
-            raise ValueError('Dory native source differs from its built DLL: ' + name)
+    validate_native_receipt(native, source_root)
     manifest = json.loads(Path(runtime_manifest).read_text('utf8'))
     strata = next(row for row in manifest['components'] if row['id'] == 'strata')
     crt_root = Path(strata_runtime) if strata_runtime is not None else cache.parent / 'alternative/strata/v0.2.26'

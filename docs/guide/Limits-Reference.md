@@ -11,7 +11,7 @@ This guide covers ordinary chat, autonomous work and research. ARC trial contrac
 | Location | Controls |
 |---|---|
 | **Agent Config → Basic → Reasoning model** | Reasoning level, Effort mode, Routine level and Context window · tokens |
-| **Dory: Basic / Advanced → Runtime and cache** | Independent thinking switches / fixed or Auto loop depth and experimental LoopDraft; [details](Dory2-Engine.md#controls) |
+| **Dory: Basic / Advanced → Runtime and cache** | Independent thinking switches, fixed or Auto loop depth, experimental Lookup Drafting and Shared Q4 lanes; [details](Dory2-Engine.md#controls) |
 | **Agent Config → Advanced → Generation tuning** | Maximum generated tokens, Thinking tokens · per decision, Action selection · tokens, Routine steps · tokens and sampling controls |
 | **Agent Config → Advanced → Limits & context** | All optional character budgets listed below; each offers Default, Custom and Off |
 | **Agent Config → Basic → Limits & Context…** | Shortcut to the same Limits & context panel |

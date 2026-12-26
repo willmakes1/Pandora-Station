@@ -1,7 +1,8 @@
 """Model-specific runtime choices; no discovery, downloads or inference."""
 import sys
 
-from .cache import DORY2_MODEL_ID, QWEN4_MODEL_ID, QWEN4_MODEL_IDS
+from .cache import is_dory_model, QWEN4_MODEL_ID, QWEN4_MODEL_IDS
+from .vision_defaults import GEMMA_IDS
 
 QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
 
@@ -10,7 +11,7 @@ def runtime_choices(model):
     """Return (stored value, display label) pairs for supported combinations."""
     if isinstance(model, str) and model.startswith('ollama:'):
         return (('ollama', 'Ollama · installed local model'),)
-    if model == DORY2_MODEL_ID:
+    if is_dory_model(model):
         from .dory_runtime import hybrid_available, native_available
         choices = (('auto', 'llama.cpp · Dory 2.0'),)
         if hybrid_available():
@@ -19,11 +20,11 @@ def runtime_choices(model):
             choices += (('strata_dory', 'Strata · Dory CUDA'),)
         return choices
     if sys.platform == 'darwin':
-        if model in {'qwen38-27b-ai3', 'gemma4-e2b-huihui-qat'}:
+        if model == 'qwen38-27b-ai3' or model in GEMMA_IDS:
             return ()  # Their packaged custom runtimes are Windows-specific.
         return ((('llama_cpp_qwen4' if model in QWEN4_MODEL_IDS else 'auto'),
                  'llama.cpp · native Metal / CPU'),)
-    if model == 'gemma4-e2b-huihui-qat':
+    if model in GEMMA_IDS:
         return (('auto', 'llama.cpp · Gemma profile'),)
     if model in QWEN4_MODEL_IDS:
         choices = (
@@ -63,7 +64,7 @@ def runtime_engine_for(settings, model=None):
 
 
 def runtime_tooltip(model):
-    if model == DORY2_MODEL_ID:
+    if is_dory_model(model):
         return ('The Dory CUDA engine runs on a single NVIDIA GPU with Q8 KV. '
                 'The llama.cpp graph is available directly or through Strata. '
                 'Image tasks use the separate vision observer. Existing trials retain their selected runtime.')

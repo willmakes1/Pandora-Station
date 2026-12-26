@@ -25,14 +25,16 @@ from PyQt6.QtWidgets import (
 from .persona import build_default_system_prompt, voice_options
 from .config import (DEFAULTS, STRATA_PREFILL_CHOICES, QWEN4_MTP_DEPTH_CHOICES,
                      DORY_LOOP_CHOICES, DORY_DRAFT_TOKEN_CHOICES, DORY_DRAFT_WINDOW_CHOICES, DORY_PARALLEL_WINDOW_CHOICES,
+                     DORY_LANE_CHOICES, DORY_LOOKAHEAD_CHOICES, DORY_RECOMMENDED_DEFAULTS,
+                     has_dory_preferences, recommended_dory_settings,
                      model_tuning_for, LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS)
-from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, SPECS
+from .cache import DORY2_MODEL_ID, DORY2_MODEL_IDS, is_dory_model, is_dory_q4_model, QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, SPECS
 from .chat_display import preview as chat_preview, MAX_VISIBLE_MESSAGES
 from .conversation_tools import tool_instruction, conversation_action_names
 from .memory_ui import MemoryPanel
 from .session_commands import is_deactivate_command, desktop_control_command
 from .vision_messages import provider_supports_images
-from .vision_defaults import OBSERVER_CONTEXT, GEMMA_ID, observer_temperature, observer_performance
+from .vision_defaults import OBSERVER_CONTEXT, GEMMA_ID, GEMMA_IDS, observer_temperature, observer_performance
 
 
 from .ui_theme import STYLE, ensure_fonts
@@ -2049,6 +2051,7 @@ class MainWindow(QMainWindow):
         self._agent_model_engines = {}
         self._agent_model_tuning = {}
         self._dory_active = False
+        self._dory_preferences_initialized = False
         self._agent_runtime_model = None
         self._agent_runtime_provider = None
         self.agent_qwen4_mtp = QCheckBox('Qwen4 MTP accelerator · experimental')
@@ -2120,6 +2123,35 @@ class MainWindow(QMainWindow):
             'Draft tokens 3 means three consecutive guesses and one verification batch, not three loops plus one. '
             'The target sampler decides the output. Uses extra VRAM and may be slower when guesses miss. '
             'Skipped at one target loop. Applies on the next worker load; existing trials keep their saved settings.')
+        self.agent_dory_lookup_draft = QCheckBox('Lookup Drafting (Experimental)')
+        self.agent_dory_lookup_draft.setProperty('nextTurnPreference', True)
+        self.agent_dory_lookup_draft.setChecked(DEFAULTS['agent_dory_lookup_draft'])
+        self.agent_dory_lookup_draft.setToolTip(
+            'Propose tokens from repeated text in the current prompt and generated output, then verify them '
+            'at the selected Dory target loop depth. Works with 1–4 target loops, including one loop. '
+            'Lookup batch is the number of proposals checked together, not the number of loops. '
+            'The target sampler decides the output. Can use Q4 weights or seed one Shared Q4 lane with repeated text. '
+            'Selecting this turns off legacy neural drafting. '
+            'Applies on the next worker load; context and saved model settings stay unchanged.')
+        self.agent_dory_plain_q4 = QCheckBox('Q4 weights (Experimental)')
+        self.agent_dory_plain_q4.setProperty('nextTurnPreference', True)
+        self.agent_dory_plain_q4.setChecked(DEFAULTS['agent_dory_plain_q4'])
+        self.agent_dory_plain_q4.setToolTip(
+            'Use the same Q4 weights as Shared Q4 lanes with normal decoding or Lookup Drafting. '
+            'Leave Lookup Drafting off for the plain Q4 baseline. '
+            'Weights are derived locally from the cached Q8 model. This changes precision; Q8 quality is not guaranteed. '
+            'Context and loop depth stay unchanged. Applies on the next worker load.')
+        self.agent_dory_q4_lanes = QCheckBox('Shared Q4 lanes (Experimental)')
+        self.agent_dory_q4_lanes.setProperty('nextTurnPreference', True)
+        self.agent_dory_q4_lanes.setChecked(DEFAULTS['agent_dory_q4_lanes'])
+        self.agent_dory_q4_lanes.setToolTip(
+            'Run parallel lookahead candidates with one shared Q4 weight bank, read from the selected Q4 model '
+            'or derived locally from the selected Q8 model. '
+            'The Q4 target verifies output at the selected Dory loop depth, including one loop. '
+            'Lookup Drafting can add one lane from repeated token sequences, capped by Lookup batch and lookahead. '
+            'This works at 1–4 target loops without a neural drafter. '
+            'This changes model precision; Q8 quality and speedups are not guaranteed. '
+            'Context stays unchanged. Applies on the next worker load.')
         self.agent_dory_adaptive_draft = QCheckBox('Adaptive Draft Window (Experimental)')
         self.agent_dory_adaptive_draft.setProperty('nextTurnPreference', True)
         self.agent_dory_adaptive_draft.setChecked(DEFAULTS['agent_dory_adaptive_draft'])
@@ -2136,7 +2168,7 @@ class MainWindow(QMainWindow):
             'Target verification and context stay unchanged. Off restores fixed LoopDraft. Applies on the next worker load.')
         for key, title, choices, tip in (
             ('dory_loops', 'Dory loops', DORY_LOOP_CHOICES,
-             'Dory repeats its shared layers for every token. Fixed 4 is the default. Choose fewer loops for speed. '
+             'Dory repeats its shared layers for every token. Recommended uses fixed 1; higher depths cost more work per token. '
              'A fixed depth stays the same when thinking is switched on or off. '
              'Auto follows each step’s reasoning level. Off uses 1, low uses 2, high or xhigh use 4. '
              'Depth changes discard incompatible prompt history. Strata keeps the weights loaded; '
@@ -2152,6 +2184,13 @@ class MainWindow(QMainWindow):
             ('agent_dory_parallel_window', 'Window ceiling (Experimental)', DORY_PARALLEL_WINDOW_CHOICES,
              'Maximum tentative positions, not a fixed batch size. Starts at 4 and grows only after useful windows. '
              'Unverified guesses are never emitted. Context and target loop depth stay unchanged.'),
+            ('agent_dory_lane_count', 'Max lanes', DORY_LANE_CHOICES,
+             'Ceiling for alternative continuations sharing weights and accepted history. Uses fewer lanes or direct decoding '
+             'when useful output does not justify the cost. No padding is added to fill lanes. More lanes reserve more GPU memory.'),
+            ('agent_dory_lookahead', 'Max lookahead tokens', DORY_LOOKAHEAD_CHOICES,
+             'Ceiling per lane, not a fixed batch size. Above 16, the engine fits the ceiling to available GPU memory; '
+             'startup shows the loaded limit. Starts small and grows only when useful. '
+             'Target loops, sampling and context stay unchanged.'),
             ('agent_strata_prefill', 'Prefill batch', STRATA_PREFILL_CHOICES,
              'Qwen4 on Strata reads the prompt in batches of this many tokens. Larger batches can '
              'speed up long prompts and use more GPU memory. Lower this if loading fails. '
@@ -2161,9 +2200,10 @@ class MainWindow(QMainWindow):
              'experts use system memory. Requires the MTP accelerator and its cached draft model.'),
         ):
             if key == 'agent_dory_draft_tokens':
-                acceleration_layout.addWidget(self.agent_dory_self_draft)
-            if key == 'agent_dory_parallel_window':
-                acceleration_layout.addWidget(self.agent_dory_parallel_draft)
+                acceleration_layout.addWidget(self.agent_dory_lookup_draft)
+            if key == 'agent_dory_lane_count':
+                acceleration_layout.addWidget(self.agent_dory_plain_q4)
+                acceleration_layout.addWidget(self.agent_dory_q4_lanes)
             row = QHBoxLayout()
             caption = label(title, 'muted')
             field = QComboBox()
@@ -2177,12 +2217,28 @@ class MainWindow(QMainWindow):
             caption.setBuddy(field)
             row.addWidget(caption)
             row.addWidget(field, 1)
-            if key != 'agent_dory_draft_window_max':
+            if key not in ('agent_dory_draft_window_max', 'agent_dory_parallel_window'):
                 acceleration_layout.addLayout(row)
             setattr(self, key, field)
             setattr(self, key + '_label', caption)
+        self.agent_dory_recommended = button('Recommended', self._apply_dory_recommended)
+        self.agent_dory_recommended.setProperty('nextTurnPreference', True)
+        self.agent_dory_recommended.setToolTip(
+            'Apply Dory CUDA with 1 target loop, Shared Q4, 4 maximum lanes, 4 maximum lookahead tokens, '
+            'Lookup Drafting off, prompt reuse on and 98,304 context. Uses the selected Q4 source or derives '
+            'Q4 weights from Q8; Q8 quality and speedups are not guaranteed. Sampling stays unchanged. '
+            'Requires Dory CUDA on Windows and sufficient GPU memory; worker loading validates the requested fit. '
+            'First-time selection keeps the current context on GPUs below 12 GiB or with unknown capacity. '
+            'Applies on the next worker load.')
+        acceleration_layout.addWidget(self.agent_dory_recommended)
+        self.agent_dory_legacy_notice = label(
+            'Legacy drafting saved. Select Lookup Drafting, Shared Q4 or Recommended to replace it.', 'muted', True)
+        acceleration_layout.addWidget(self.agent_dory_legacy_notice)
         self.dory_loops.currentIndexChanged.connect(self._sync_reasoning_controls)
-        self.agent_dory_self_draft.toggled.connect(self._sync_qwen4_tuning)
+        self.agent_dory_self_draft.toggled.connect(self._sync_dory_draft_modes)
+        self.agent_dory_lookup_draft.toggled.connect(self._sync_dory_draft_modes)
+        self.agent_dory_plain_q4.toggled.connect(self._sync_dory_draft_modes)
+        self.agent_dory_q4_lanes.toggled.connect(self._sync_dory_draft_modes)
         self.agent_dory_adaptive_draft.toggled.connect(self._sync_qwen4_tuning)
         self.agent_dory_parallel_draft.toggled.connect(self._sync_qwen4_tuning)
         self.dory_loops.currentIndexChanged.connect(self._sync_qwen4_tuning)
@@ -2233,6 +2289,7 @@ class MainWindow(QMainWindow):
             installed_gpus = gpu_inventory()
         except (ValueError, RuntimeError, OSError):
             installed_gpus = []
+        self._dory_gpu_devices = list(installed_gpus)
         for gpu in installed_gpus:
             self.agent_strata_vision_gpu_device.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
             self.agent_strata_helper_gpu_device.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
@@ -3220,6 +3277,7 @@ class MainWindow(QMainWindow):
 
     def _current_model_tuning(self):
         return {'agent_context': self.agent_context.value(),
+                'agent_strata_prompt_cache': self.agent_strata_prompt_cache.isChecked(),
                 'agent_max_tokens': self.agent_max_tokens.value(),
                 'enable_thinking': self.enable_thinking.isChecked(),
                 'agent_reasoning_effort': self._agent_reasoning_effort,
@@ -3229,27 +3287,53 @@ class MainWindow(QMainWindow):
                    for key, slider in self.agent_samplers.items()}}
 
     def _dory_selected(self):
-        return self.agent_provider.currentData() == 'llama_cached' and self.agent_model.currentData() == DORY2_MODEL_ID
+        return self.agent_provider.currentData() == 'llama_cached' and is_dory_model(self.agent_model.currentData())
 
     def _sync_model_tuning(self):
         """Remember the inactive sampling and context profile across model changes."""
         dory = self._dory_selected()
         if self._dory_active == dory:
             return
+        first_dory = dory and not self._dory_preferences_initialized and 'dory' not in self._agent_model_tuning
         previous = {'agent_model': DORY2_MODEL_ID if self._dory_active else '',
                     'agent_context': self.agent_context.value(),
+                    'agent_strata_prompt_cache': self.agent_strata_prompt_cache.isChecked(),
+                    'dory_preferences_initialized': self._dory_preferences_initialized,
                     'agent_model_tuning': self._agent_model_tuning}
         tuning = model_tuning_for(previous, DORY2_MODEL_ID if dory else '')
         self._agent_model_tuning = {'shared' if dory else 'dory': self._current_model_tuning()}
         self._dory_active = dory
         self.agent_context.setValue(tuning['agent_context'])
         self.agent_max_tokens.setValue(tuning['agent_max_tokens'])
+        self.agent_strata_prompt_cache.setChecked(tuning['agent_strata_prompt_cache'])
         self._agent_reasoning_effort = tuning['agent_reasoning_effort']
         self.enable_thinking.setChecked(tuning['enable_thinking'])
         self._sync_reasoning_level()
         self._apply_effort_policy(tuning['agent_routine_reasoning_effort'])
         for key, slider in self.agent_samplers.items():
             slider.setValue(round(tuning[key] * (1 if key == 'agent_top_k' else 100)))
+        if first_dory and not self._syncing_prompts:
+            self._apply_dory_recommended(automatic=True)
+
+    def _apply_dory_recommended(self, *, automatic=False):
+        if (not self._dory_selected() or self._platform_name != 'win32'
+                or self.reasoning_gpu_device.currentData() == 'cpu'):
+            return
+        from .model_runtimes import runtime_choices
+        if 'strata_dory' not in dict(runtime_choices(self.agent_model.currentData())):
+            return
+        patch = recommended_dory_settings({
+            'agent_model': self.agent_model.currentData(), 'agent_model_engines': self._agent_model_engines},
+            platform_name=self._platform_name)
+        if automatic:
+            from .gpu_devices import resolve_gpu, GPUSelectionError
+            try:
+                device = resolve_gpu(self.reasoning_gpu_device.currentData(), devices=self._dory_gpu_devices)
+            except GPUSelectionError:
+                device = None
+            if device is None or device['total_mib'] < 12 * 1024:
+                patch['agent_context'] = self.agent_context.value()
+        self.apply_settings(patch)
 
     def _sync_reasoning_controls(self, *_args):
         from .qwen_reasoned_tools import QWEN_MODELS
@@ -3541,6 +3625,27 @@ class MainWindow(QMainWindow):
         if 0 < value < 1024:
             self.agent_llama_reserve_mib.setValue(1024)
 
+    def _sync_dory_draft_modes(self, checked):
+        if checked:
+            if self.sender() is self.agent_dory_plain_q4:
+                for field in (self.agent_dory_q4_lanes, self.agent_dory_self_draft,
+                              self.agent_dory_adaptive_draft, self.agent_dory_parallel_draft):
+                    field.setChecked(False)
+            elif self.sender() is self.agent_dory_q4_lanes:
+                self.agent_dory_plain_q4.setChecked(False)
+                for field in (self.agent_dory_self_draft,
+                              self.agent_dory_adaptive_draft, self.agent_dory_parallel_draft):
+                    field.setChecked(False)
+            elif self.sender() is self.agent_dory_lookup_draft:
+                for field in (self.agent_dory_self_draft, self.agent_dory_adaptive_draft,
+                              self.agent_dory_parallel_draft):
+                    field.setChecked(False)
+            elif self.sender() is self.agent_dory_self_draft:
+                self.agent_dory_lookup_draft.setChecked(False)
+                self.agent_dory_plain_q4.setChecked(False)
+                self.agent_dory_q4_lanes.setChecked(False)
+        self._sync_qwen4_tuning()
+
     def _sync_qwen4_tuning(self):
         qwen4 = self.agent_provider.currentData() == 'llama_cached' and self.agent_model.currentData() in QWEN4_MODEL_IDS
         dory = self._dory_selected()
@@ -3558,23 +3663,35 @@ class MainWindow(QMainWindow):
         self.agent_llama_moe_cpu_share.setEnabled(cuda and self.agent_llama_moe_cache_mib.value() > 0)
         self.agent_qwen4_mtp.setVisible(native)
         dory_cuda = dory and engine == 'strata_dory'
-        self.agent_dory_self_draft.setVisible(dory_cuda)
+        self.agent_dory_recommended.setVisible(dory)
+        self.agent_dory_recommended.setEnabled(dory and gpu and self._platform_name == 'win32'
+                                              and self.agent_qwen4_engine.findData('strata_dory') >= 0)
+        self.agent_dory_self_draft.hide()  # Legacy profiles retain the backend preference.
+        self.agent_dory_lookup_draft.setVisible(dory_cuda)
+        self.agent_dory_lookup_draft.setEnabled(dory_cuda and gpu)
+        self.agent_dory_q4_lanes.setVisible(dory_cuda)
+        self.agent_dory_q4_lanes.setEnabled(dory_cuda and gpu)
+        q4_source = is_dory_q4_model(self.agent_model.currentData())
+        self.agent_dory_plain_q4.setVisible(dory_cuda and not q4_source)
+        self.agent_dory_plain_q4.setEnabled(dory_cuda and gpu and not q4_source)
         can_draft = dory_cuda and gpu and self.dory_loops.currentData() != 1
         self.agent_dory_self_draft.setEnabled(can_draft)
-        self.agent_dory_adaptive_draft.hide()  # Legacy profiles remain readable; the current GUI uses parallel drafting.
-        self.agent_dory_parallel_draft.setVisible(dory_cuda)
-        self.agent_dory_parallel_draft.setEnabled(can_draft and self.agent_dory_self_draft.isChecked())
-        parallel = self.agent_dory_parallel_draft.isChecked()
-        draft_title = 'Verify batch (Experimental)' if parallel else 'Draft tokens (Experimental)'
+        self.agent_dory_adaptive_draft.hide()  # Legacy profiles remain readable.
+        self.agent_dory_parallel_draft.hide()
+        self.agent_dory_legacy_notice.setVisible(dory_cuda and any(field.isChecked() for field in (
+            self.agent_dory_self_draft, self.agent_dory_adaptive_draft, self.agent_dory_parallel_draft)))
+        q4_weights = self.agent_dory_plain_q4.isChecked() or self.agent_dory_q4_lanes.isChecked()
+        self.agent_dory_parallel_draft.setEnabled(can_draft and self.agent_dory_self_draft.isChecked() and not q4_weights)
+        lookup = self.agent_dory_lookup_draft.isChecked()
+        q4 = self.agent_dory_q4_lanes.isChecked()
+        draft_title = 'Lookup batch (Experimental)'
         self.agent_dory_draft_tokens_label.setText(draft_title)
         self.agent_dory_draft_tokens.setAccessibleName(draft_title)
         draft_tip = (
-            'Proposals checked together at the selected target loop depth. For example, 3 checks three guesses at a time, '
-            'even when the parallel proposal window contains 64 positions. This bounds rollback memory.'
-            if parallel else
-            'Maximum consecutive one-loop guesses before one verification batch at the selected target loop depth. '
-            'Longer drafts can help when guesses match; '
-            'shorter drafts waste less work after a mismatch.')
+            'Maximum lookup proposals checked together at the selected target loop depth. '
+            'For example, 3 proposes up to three tokens from repeated text; Dory loops sets the target depth. '
+            'Available at one target loop as well as deeper targets. '
+            'With Shared Q4, this caps the repeated-text seed for one lane, also bounded by Max lookahead tokens.')
         draft_tip += ' Applies on the next worker load. Existing trials keep their saved settings.'
         self.agent_dory_draft_tokens.setToolTip(draft_tip)
         self.agent_dory_draft_tokens_label.setToolTip(draft_tip)
@@ -3583,10 +3700,11 @@ class MainWindow(QMainWindow):
         for field, caption, visible, enabled in (
                 (self.dory_loops, self.dory_loops_label, dory, True),
                 (self.agent_dory_draft_tokens, self.agent_dory_draft_tokens_label, dory_cuda,
-                 can_draft and self.agent_dory_self_draft.isChecked()),
+                 dory_cuda and gpu and lookup),
+                (self.agent_dory_lane_count, self.agent_dory_lane_count_label, dory_cuda and q4, gpu),
+                (self.agent_dory_lookahead, self.agent_dory_lookahead_label, dory_cuda and q4, gpu),
                 (self.agent_dory_draft_window_max, self.agent_dory_draft_window_max_label, False, False),
-                (self.agent_dory_parallel_window, self.agent_dory_parallel_window_label, dory_cuda,
-                 can_draft and self.agent_dory_self_draft.isChecked() and self.agent_dory_parallel_draft.isChecked()),
+                (self.agent_dory_parallel_window, self.agent_dory_parallel_window_label, False, False),
                 (self.agent_strata_prefill, self.agent_strata_prefill_label, qwen4 and engine == 'strata', True),
                 (self.agent_qwen4_mtp_depth, self.agent_qwen4_mtp_depth_label, native, self.agent_qwen4_mtp.isChecked())):
             for widget in (field, caption):
@@ -3760,6 +3878,12 @@ class MainWindow(QMainWindow):
         target = self.agent_model if source is self.agent_tab_model else self.agent_tab_model
         previous = target.currentData()
         selected = source.currentData()
+        if (not self._syncing_prompts and selected != previous and is_dory_q4_model(selected)
+                and hasattr(self, 'agent_dory_self_draft')):
+            # An explicit source selection retires incompatible neural drafting;
+            # loading an existing profile never rewrites its stored preferences.
+            for key in ('agent_dory_self_draft', 'agent_dory_adaptive_draft', 'agent_dory_parallel_draft'):
+                getattr(self, key).setChecked(False)
         index = target.findData(source.currentData())
         if index >= 0:
             blocker = QSignalBlocker(target)
@@ -3842,7 +3966,7 @@ class MainWindow(QMainWindow):
         performance = observer_performance(model, selected, values)
         with QSignalBlocker(self.agent_observer_image_tokens):
             self.agent_observer_image_tokens.setCurrentIndex(self.agent_observer_image_tokens.findData(performance['visual_observer_image_tokens']))
-            self.agent_observer_image_tokens.model().item(0).setEnabled(model != GEMMA_ID)
+            self.agent_observer_image_tokens.model().item(0).setEnabled(model not in GEMMA_IDS)
         for field, key in ((self.agent_observer_max_tokens, 'visual_observer_max_tokens'),
                            (self.agent_observer_threads, 'visual_observer_threads')):
             with QSignalBlocker(field):
@@ -3851,7 +3975,7 @@ class MainWindow(QMainWindow):
         self.agent_observer_device.setEnabled(manual is not None and bool(model))
         self.agent_observer_context.setEnabled(manual is not None and bool(model))
         self.agent_observer_temperature.setEnabled(manual is not None and bool(model))
-        self.agent_observer_image_tokens.setEnabled(manual is not None and model == GEMMA_ID)
+        self.agent_observer_image_tokens.setEnabled(manual is not None and model in GEMMA_IDS)
         self.agent_observer_max_tokens.setEnabled(manual is not None and bool(model))
         self.agent_observer_threads.setEnabled(manual is not None and bool(model))
         self.agent_observer_note.setText(str(resolved.get('description', '')) +
@@ -4545,12 +4669,13 @@ class MainWindow(QMainWindow):
                          "qwen36-35b-a3b-q4": "Qwen3.6-35B-A3B · UD-Q4_K_M",
                          QWEN4_MODEL_ID: SPECS[QWEN4_MODEL_ID].name,
                          QWEN4_IQ4_XS_ID: SPECS[QWEN4_IQ4_XS_ID].name,
-                         DORY2_MODEL_ID: SPECS[DORY2_MODEL_ID].name,
+                         **{key: SPECS[key].name for key in DORY2_MODEL_IDS},
                          "qwen38-27b-q4": "Qwen3.8-27B · UD-Q4_K_M · vision · experimental",
                          "qwen38-27b-ai3": "Qwen3.8-27B · llamAmpere AI3 · vision · experimental",
                          "kimi-linear-48b-q4": "Kimi Linear 48B-A3B · Q4_K_M · text",
                          "kimi-vl-thinking-q4": "Kimi-VL Thinking · Q4_K_M · vision",
                          'gemma4-e2b-huihui-qat': 'Gemma 4 E2B · Huihui QAT · vision',
+                         'gemma4-e2b-google-qat': 'Gemma 4 E2B · Google QAT · vision',
                          OMNI_MODEL: OMNI_LABEL,
                          "qwen35-4b-huihui-v1": "Qwen3.5-4B · Huihui"}.get(model, str(model))
                 combo.addItem(title, str(model))
@@ -5046,9 +5171,15 @@ class MainWindow(QMainWindow):
             "agent_strata_prefill": self.agent_strata_prefill.currentData(),
             "agent_qwen4_mtp_depth": self.agent_qwen4_mtp_depth.currentData(),
             "dory_loops": self.dory_loops.currentData(),
+            "dory_preferences_initialized": self._dory_preferences_initialized,
             "agent_dory_self_draft": self.agent_dory_self_draft.isChecked(),
+            "agent_dory_lookup_draft": self.agent_dory_lookup_draft.isChecked(),
+            "agent_dory_plain_q4": self.agent_dory_plain_q4.isChecked(),
+            "agent_dory_q4_lanes": self.agent_dory_q4_lanes.isChecked(),
+            "agent_dory_lane_count": self.agent_dory_lane_count.currentData(),
+            "agent_dory_lookahead": self.agent_dory_lookahead.currentData(),
             "agent_dory_draft_tokens": self.agent_dory_draft_tokens.currentData(),
-            "agent_dory_adaptive_draft": False,
+            "agent_dory_adaptive_draft": self.agent_dory_adaptive_draft.isChecked(),
             "agent_dory_draft_window_max": self.agent_dory_draft_window_max.currentData(),
             "agent_dory_parallel_draft": self.agent_dory_parallel_draft.isChecked(),
             "agent_dory_parallel_window": self.agent_dory_parallel_window.currentData(),
@@ -5118,6 +5249,27 @@ class MainWindow(QMainWindow):
         }
 
     def apply_settings(self, settings: dict):
+        from .config import (validate_dory_draft_modes, validate_dory_lookup_draft,
+                             validate_dory_plain_q4, validate_dory_q4_lanes, validate_dory_lane_count, validate_dory_lookahead)
+        draft_fields = ('agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes',
+                        'agent_dory_adaptive_draft', 'agent_dory_parallel_draft')
+        draft_modes = {key: settings.get(key, getattr(self, key).isChecked()) for key in draft_fields}
+        validate_dory_lookup_draft(draft_modes['agent_dory_lookup_draft'])
+        validate_dory_q4_lanes(draft_modes['agent_dory_q4_lanes'])
+        validate_dory_plain_q4(draft_modes['agent_dory_plain_q4'])
+        for key, validator in (('agent_dory_lane_count', validate_dory_lane_count),
+                               ('agent_dory_lookahead', validate_dory_lookahead)):
+            if key in settings:
+                validator(settings[key])
+        validate_dory_draft_modes(draft_modes['agent_dory_adaptive_draft'], draft_modes['agent_dory_parallel_draft'],
+                                 lookup=draft_modes['agent_dory_lookup_draft'], self_draft=draft_modes['agent_dory_self_draft'],
+                                 q4_lanes=draft_modes['agent_dory_q4_lanes'],
+                                 plain_q4=draft_modes['agent_dory_plain_q4'] or (
+                                     is_dory_q4_model(settings.get('agent_model', self.agent_model.currentData()))
+                                     and not draft_modes['agent_dory_q4_lanes']))
+        if ('dory_preferences_initialized' in settings or is_dory_model(settings.get('agent_model'))
+                or any(key in settings for key in DORY_RECOMMENDED_DEFAULTS if key.startswith('agent_dory_') or key == 'dory_loops')):
+            self._dory_preferences_initialized = has_dory_preferences(settings)
         self._syncing_prompts = True
         if 'agent_strata_vision_gpu_device' in settings or 'agent_strata_vision_devices' in settings:
             self._strata_vision_fallback = settings.get('agent_strata_vision_gpu_device', self._strata_vision_fallback)
@@ -5201,19 +5353,25 @@ class MainWindow(QMainWindow):
             self._sync_agent_runtime_control(force=True)
         if 'agent_qwen4_mtp' in settings:
             self.agent_qwen4_mtp.setChecked(bool(settings['agent_qwen4_mtp']))
-        if 'agent_dory_self_draft' in settings:
-            self.agent_dory_self_draft.setChecked(settings['agent_dory_self_draft'] is True)
-        if 'agent_dory_adaptive_draft' in settings:
-            self.agent_dory_adaptive_draft.setChecked(settings['agent_dory_adaptive_draft'] is True)
-        if 'agent_dory_parallel_draft' in settings:
-            self.agent_dory_parallel_draft.setChecked(settings['agent_dory_parallel_draft'] is True)
+        for key in draft_fields:
+            if key in settings:
+                field = getattr(self, key)
+                blocked = field.blockSignals(True)
+                field.setChecked(settings[key] is True)
+                field.blockSignals(blocked)
         for key in ('agent_strata_prefill', 'agent_qwen4_mtp_depth', 'dory_loops', 'agent_dory_draft_tokens',
                     'agent_dory_draft_window_max', 'agent_dory_parallel_window',
-                    *LLAMA_QWEN4_DEFAULTS):
+                    'agent_dory_lane_count', 'agent_dory_lookahead', *LLAMA_QWEN4_DEFAULTS):
             if key in settings:
                 field = getattr(self, key)
                 if isinstance(field, QComboBox):
                     index = field.findData(settings[key])
+                    if key == 'agent_dory_lookahead' and index < 0:
+                        # Valid custom/imported limits must survive the compact
+                        # preset menu without silently reverting to the default.
+                        index = next((i for i in range(field.count())
+                                      if field.itemData(i) > settings[key]), field.count())
+                        field.insertItem(index, str(settings[key]), settings[key])
                     field.setCurrentIndex(index if index >= 0 else field.findData(DEFAULTS[key]))
                 else:
                     field.setValue(settings[key])

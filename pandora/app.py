@@ -1286,8 +1286,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             from .agent_runtime import MODEL_PROFILE_IDS
             settings["agent_model"] = MODEL_PROFILE_IDS[settings.get("agent_model_variant", "bf16")]
         elif settings.get('agent_provider') == 'gemma_local':
-            from .gemma_runtime import PROFILE_ID
-            settings.update(agent_model=PROFILE_ID, enable_thinking=False)
+            from .gemma_runtime import GOOGLE_PROFILE_ID, PROFILE_IDS
+            settings.update(agent_model=settings.get('agent_model') if settings.get('agent_model') in PROFILE_IDS
+                            else GOOGLE_PROFILE_ID, enable_thinking=False)
         return settings
 
     @capture_origin('user', 'settings_save')
@@ -1299,8 +1300,9 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             from .agent_runtime import MODEL_PROFILE_IDS
             self.settings["agent_model"] = MODEL_PROFILE_IDS[self.settings.get("agent_model_variant", "bf16")]
         elif self.settings.get('agent_provider') == 'gemma_local':
-            from .gemma_runtime import PROFILE_ID
-            self.settings.update(agent_model=PROFILE_ID, enable_thinking=False)
+            from .gemma_runtime import GOOGLE_PROFILE_ID, PROFILE_IDS
+            self.settings.update(agent_model=self.settings.get('agent_model') if self.settings.get('agent_model') in PROFILE_IDS
+                                 else GOOGLE_PROFILE_ID, enable_thinking=False)
         save_settings(self.settings)
         self.window.set_status("Profile and initialization prompts saved locally")
 
@@ -1539,14 +1541,21 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                 self.omni_agent.configure(**options)
             return self.omni_agent
         if settings.get('agent_provider') == 'gemma_local':
-            from .gemma_runtime import GemmaAgentClient
+            from .gemma_runtime import GemmaAgentClient, GOOGLE_PROFILE_ID, PROFILE_IDS, PROFILE_ID
             from .compute_policy import reasoning_gpu_conflict
+            model_id = settings.get('agent_model') if settings.get('agent_model') in PROFILE_IDS else GOOGLE_PROFILE_ID
             options = dict(sampler, enable_thinking=False, num_threads=8,
                            gpu=settings.get('reasoning_gpu_device') != 'cpu' and not reasoning_gpu_conflict(settings,
                                image_priority=self._image_priority_active(), studio_active=getattr(self, '_studio_gpu_active', False)),
                            gpu_device=settings.get('reasoning_gpu_device', 'auto'))
-            if self.gemma_agent is None:
-                self.gemma_agent = GemmaAgentClient(**options)
+            resident_model = getattr(self.gemma_agent, 'model_id', PROFILE_ID)
+            if not isinstance(resident_model, str):
+                resident_model = getattr(self, '_gemma_agent_model_id', PROFILE_ID)
+            if self.gemma_agent is None or resident_model != model_id:
+                if self.gemma_agent is not None:
+                    self.gemma_agent.close()
+                self.gemma_agent = GemmaAgentClient(model_id=model_id, **options)
+                self._gemma_agent_model_id = model_id
             else:
                 self.gemma_agent.configure(**options)
             return self.gemma_agent
@@ -1622,8 +1631,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
         if provider == 'qwen3_omni':
             return provider, 'local-omni-cache'
         if provider == 'gemma_local':
-            from .gemma_runtime import PROFILE_ID
-            return provider, PROFILE_ID
+            from .gemma_runtime import GOOGLE_PROFILE_ID, PROFILE_IDS
+            return provider, settings.get('agent_model') if settings.get('agent_model') in PROFILE_IDS else GOOGLE_PROFILE_ID
         endpoint = (settings.get("ollama_endpoint", "http://127.0.0.1:11434") if provider == "ollama" else
                     settings.get("llama_endpoint", "http://127.0.0.1:8080") if provider == "llama_cpp" else
                     settings.get("agent_steering_profile", "qwen35-4b-neurons-v1")
@@ -1674,8 +1683,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
                     from .omni_runtime import OmniClient
                     models = OmniClient().models()
                 elif settings.get('agent_provider') == 'gemma_local':
-                    from .gemma_runtime import GemmaAgentClient
-                    models = GemmaAgentClient().models()
+                    from .gemma_runtime import GemmaAgentClient, PROFILE_IDS
+                    models = [model for identifier in PROFILE_IDS for model in GemmaAgentClient(model_id=identifier).models()]
                 else:
                     models = self.client(settings).models()
                 self.emit("models", models=models, provider=settings.get("agent_provider"),

@@ -17,6 +17,7 @@ class VisualRepetitionLedgerMixin:
         self._recurrences_by_input = {}
         self._latest_transition_signature = None
         self._same_signature_tail = None
+        self._same_operation_tail = None
         self._notes_seen_decisions = set()
         self._executed_note_tail = None
 
@@ -35,6 +36,17 @@ class VisualRepetitionLedgerMixin:
         self._same_signature_tail['decision_ids'][row['decision_id']] = None
         self._latest_transition_signature = signature
         decision_id = row['decision_id']
+        # An animation or counter can change the frame after every operation.
+        # Keep operation repetition separate from exact outcome recurrence;
+        # neither tells us whether those changes advance the user's goal.
+        operation_tail = self._same_operation_tail
+        if operation_tail is None or operation_tail['action_id'] != action_id:
+            operation_tail = self._same_operation_tail = {
+                'transition_ids': [], 'decision_ids': {}, 'action_id': action_id,
+                'before_id': row['before_id'], 'after_id': row['after_id']}
+        operation_tail['after_id'] = row['after_id']
+        operation_tail['transition_ids'].append(transition_id)
+        operation_tail['decision_ids'][decision_id] = None
         if decision_id not in self._notes_seen_decisions:
             self._notes_seen_decisions.add(decision_id)
             notes = self._rows['decisions'][decision_id]['notes']
@@ -55,10 +67,12 @@ class VisualRepetitionLedgerMixin:
             'recall': {'kind': 'transitions', 'ids': transition_ids, 'limit': len(transition_ids)}}
 
     def repetition_feedback(self, *, pattern_limit=3, reference_limit=4):
-        """Summarize recurring outcomes from the current decoded input frame.
+        """Summarize exact recurring outcomes and consecutive accepted operations.
 
-        Matching means the same pixels, exact accepted operation and output
-        pixels. Hidden state, elapsed world time and intent are not inferred.
+        Outcome recurrence matches input pixels, exact operation and output
+        pixels. The operation tail matches only the complete operation, across
+        at least three accepted decisions; a single batch cannot trigger it.
+        Hidden state, elapsed world time and intent are not inferred.
         Memory-only decisions and rejected requests never enter these indexes.
         """
         if type(pattern_limit) is not int or pattern_limit < 1:
@@ -71,7 +85,10 @@ class VisualRepetitionLedgerMixin:
         tail = self._same_signature_tail
         unchanged = (tail is not None and tail['before_id'] == tail['after_id'] == self._current_id
                      and len(tail['transition_ids']) >= 2)
-        if not records and not unchanged:
+        operation_tail = self._same_operation_tail
+        repeated_operation = (operation_tail is not None
+                              and len(operation_tail['decision_ids']) >= 3)
+        if not records and not unchanged and not repeated_operation:
             return None
         selected = records[:pattern_limit]
         result = {'start_id': self._start_id, 'input_frame_id': self._current_id,
@@ -79,8 +96,14 @@ class VisualRepetitionLedgerMixin:
                                       for record in selected],
             'recurring_patterns_omitted': max(0, len(records) - pattern_limit),
             'source': 'accepted_public_transitions',
-            'meaning': 'Exact decoded pixels and accepted operations only. Repetition does not establish '
+            'meaning': 'Recorded public pixels and accepted operations only. Repetition does not establish '
                        'failure or lack of progress; intentional waiting may have unchanged pixels.'}
+        if repeated_operation:
+            result['repeated_operation_tail'] = dict(
+                self._repetition_record(operation_tail, reference_limit),
+                first_transition_id=operation_tail['transition_ids'][0],
+                last_transition_id=operation_tail['transition_ids'][-1],
+                comparison='Same exact operation across consecutive accepted decisions; frames may differ.')
         if unchanged:
             # The tail owns the latest transition, so its complete recurrence
             # record sorts first and cannot be hidden by a positive page limit.

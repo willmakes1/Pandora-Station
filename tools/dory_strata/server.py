@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes as C
+import json
 import math
 import os
 import secrets
@@ -62,6 +63,21 @@ def _load(binary_dir: Path, native=False):
             signatures["draft_many"] = (i, ptr, i, i, i, ids)
         if hasattr(lib, "ds_settle"):
             signatures["settle"] = (i, ptr, i)
+        if hasattr(lib, "ds_create_lookup") and hasattr(lib, "ds_lookup_verify"):
+            signatures.update(create_lookup=(ptr, i, i, i), lookup_verify=(i, ptr, i, ids, i))
+        if all(hasattr(lib, name) for name in
+               ("ds_create_q4_lanes", "ds_lanes_evaluate", "ds_lanes_draw", "ds_lanes_commit")):
+            signatures.update(create_q4_lanes=(ptr, i, i, i, i),
+                              lanes_evaluate=(i, ptr, i, ids, i, i, ids),
+                              lanes_draw=(i, ptr, i, i), lanes_commit=(i, ptr, i, i, flag))
+        if hasattr(lib, "ds_q4_lookahead"):
+            signatures["q4_lookahead"] = (i, ptr)
+        if hasattr(lib, "ds_create_q4"):
+            signatures["create_q4"] = (ptr, i, i)
+        if hasattr(lib, "ds_create_q4_lookup"):
+            signatures["create_q4_lookup"] = (ptr, i, i, i)
+        if hasattr(lib, "ds_set_source_format"):
+            signatures["set_source_format"] = (i, ptr, i)
         if hasattr(lib, "ds_device_draft_mib"):
             signatures["device_draft_mib"] = (i, ptr)
         if hasattr(lib, "ds_parallel_window"):
@@ -76,11 +92,17 @@ def _load(binary_dir: Path, native=False):
 
 class DoryEngine:
     self_draft = False
+    lookup_draft = False
+    q4_lanes = False
+    plain_q4 = False
+    lane_count = 0
+    lookahead = 0
     adaptive_draft = False
     draft_window_max = 0
     parallel_draft = False
     parallel_window = 0
     native = False
+    lane_diagnostics = False
 
     def __init__(self, args):
         self.lib = _load(args.bin)
@@ -218,7 +240,7 @@ class DoryEngine:
         # that contract ever changes instead of running with another turn's budget.
         loops = self.request.loops
         with self.lock:
-            drafting = self.self_draft and loops > 1
+            drafting = self.q4_lanes or self.lookup_draft or (self.self_draft and loops > 1)
             self.draft_stats = {}
             # Same-request reasoning continuation can append to the live state.
             # Other requests require a matching recurrent checkpoint and KV.
@@ -321,6 +343,16 @@ class DoryEngine:
                                      decode_ms=(time.monotonic() - decoded) * 1000,
                                      generated=generated, reused=resume, prompt_read=read,
                                      finish="cancel" if cancel.is_set() else finish, **self.draft_stats)
+                    if self.lane_diagnostics and self.draft_stats.get('lane_diagnostics'):
+                        # Explicit developer opt-in: one bounded, text-free
+                        # receipt per segment, never part of a model prompt.
+                        try:
+                            print(json.dumps(dict(kind='dory_lane_diagnostics',
+                                worker_pid=os.getpid(), loops=loops,
+                                effective_lookahead=self.lookahead,
+                                **self.draft_stats['lane_diagnostics'])), file=sys.stderr, flush=True)
+                        except (OSError, ValueError):
+                            pass
 
 
 def _draft_configuration(args):
@@ -356,6 +388,42 @@ def _parallel_configuration(args, drafting):
     return parallel and drafting, width if parallel and drafting else 0
 
 
+def _lookup_configuration(args):
+    lookup = getattr(args, "lookup_draft", False)
+    if type(lookup) is not bool:
+        raise ValueError("Dory lookup drafting must be enabled or disabled")
+    if lookup and (args.self_draft or getattr(args, "adaptive_draft", False)
+                   or getattr(args, "parallel_draft", False)):
+        raise ValueError("Choose Lookup Drafting or LoopDraft, not both")
+    return lookup
+
+
+def _q4_configuration(args):
+    enabled = getattr(args, "q4_lanes", False)
+    lanes = getattr(args, "lanes", 2)
+    lookahead = getattr(args, "lookahead", 4)
+    if type(enabled) is not bool:
+        raise ValueError("Shared Q4 lanes must be enabled or disabled")
+    if type(lanes) is not int or lanes not in (2, 3, 4):
+        raise ValueError("Shared Q4 lanes must be 2, 3 or 4")
+    if type(lookahead) is not int or not 1 <= lookahead <= 128:
+        raise ValueError("Q4 lookahead must be between 1 and 128")
+    if enabled and any(getattr(args, field, False) for field in
+                       ("self_draft", "adaptive_draft", "parallel_draft", "plain_q4")):
+        raise ValueError("Choose Shared Q4 lanes or an existing drafting mode")
+    return enabled, lanes if enabled else 0, lookahead if enabled else 0
+
+
+def _plain_q4_configuration(args):
+    enabled = getattr(args, 'plain_q4', False)
+    if type(enabled) is not bool:
+        raise ValueError('Plain Q4 must be enabled or disabled')
+    if enabled and any(getattr(args, name, False) for name in
+                       ('q4_lanes', 'self_draft', 'adaptive_draft', 'parallel_draft')):
+        raise ValueError('Q4 weights allow Lookup Drafting; choose Shared Q4 separately')
+    return enabled
+
+
 class NativeEngine(DoryEngine):
     """Dory CUDA consumes the same local GGUF, prompts and Strata sampling settings."""
     native = True
@@ -366,13 +434,41 @@ class NativeEngine(DoryEngine):
         if __package__:
             from .native_model import NativeModel
             from .self_draft import draft_tokens, parallel_draft_tokens
+            from .lookup_draft import lookup_tokens
+            from .q4_lanes import lane_tokens
         else:
             from native_model import NativeModel
             from self_draft import draft_tokens, parallel_draft_tokens
+            from lookup_draft import lookup_tokens
+            from q4_lanes import lane_tokens
+        self.q4_lanes, self.lane_count, self.lookahead = _q4_configuration(args)
+        self.plain_q4 = _plain_q4_configuration(args)
+        self.lane_diagnostics = self.q4_lanes and os.environ.get('PANDORA_DORY_LANE_METRICS') == '1'
+        self.requested_lookahead = self.lookahead
+        self.lookup_draft = _lookup_configuration(args)
         self.self_draft, self.draft_count, self.adaptive_draft, self.draft_window_max = _draft_configuration(args)
         self.parallel_draft, self.parallel_window = _parallel_configuration(args, self.self_draft)
+        if self.lookup_draft:
+            self.draft_count = args.draft_tokens
         self.draft_capacity = self.draft_window_max if self.adaptive_draft else self.draft_count
         self.lib = _load(args.bin, native=True)
+        if self.plain_q4 and not hasattr(self.lib, 'ds_create_q4'):
+            raise RuntimeError('Plain Q4 needs a rebuilt Dory CUDA engine. '
+                               'Run scripts/build_dory_native.py and restart Pandora.')
+        if self.plain_q4 and self.lookup_draft and not hasattr(self.lib, 'ds_create_q4_lookup'):
+            raise RuntimeError('Q4 Lookup Drafting needs a rebuilt Dory CUDA engine. '
+                               'Run scripts/build_dory_native.py and restart Pandora.')
+        if self.q4_lanes and self.lookahead > 16 and not hasattr(self.lib, "ds_q4_lookahead"):
+            raise RuntimeError("Wide Q4 lookahead needs a rebuilt Dory CUDA engine. "
+                               "Run scripts/build_dory_native.py and restart Pandora.")
+        if self.q4_lanes and not all(hasattr(self.lib, name) for name in
+                ("ds_create_q4_lanes", "ds_lanes_evaluate", "ds_lanes_draw", "ds_lanes_commit", "ds_settle")):
+            raise RuntimeError("Shared Q4 lanes needs a rebuilt Dory CUDA engine. "
+                               "Run scripts/build_dory_native.py and restart Pandora.")
+        if self.lookup_draft and not all(hasattr(self.lib, name) for name in
+                ("ds_create_lookup", "ds_lookup_verify", "ds_settle")):
+            raise RuntimeError("Lookup Drafting needs a rebuilt Dory CUDA engine. "
+                               "Run scripts/build_dory_native.py and restart Pandora.")
         if self.adaptive_draft and (not hasattr(self.lib, "ds_max_draft_tokens")
                 or self.lib.ds_max_draft_tokens() < self.draft_capacity):
             raise RuntimeError("Adaptive Draft Window needs a rebuilt Dory CUDA engine. "
@@ -385,21 +481,47 @@ class NativeEngine(DoryEngine):
         self.max_context, self.active_loops = args.ctx_size, args.loops
         self.request, self.lock = threading.local(), threading.Lock()
         self.owner, self.points, self.last = None, {}, {}
-        self.draft_tokens = parallel_draft_tokens if self.parallel_draft else draft_tokens
+        self.draft_tokens = (lane_tokens if self.q4_lanes else lookup_tokens if self.lookup_draft else
+                             parallel_draft_tokens if self.parallel_draft else draft_tokens)
         self.prompt_cache = args.prompt_cache
         self.model_path = str(args.model.resolve(strict=True))
         self.vocab = NativeModel(args.model)
+        self.source_format = getattr(self.vocab, 'source_format', 'q8_0')
+        if self.source_format == 'q4_k_m':
+            if not (self.q4_lanes or self.plain_q4):
+                raise ValueError('The direct Q4 model requires Q4 weights or Shared Q4 lanes.')
+            if not hasattr(self.lib, 'ds_set_source_format'):
+                raise RuntimeError('Direct Q4 requires a rebuilt Dory CUDA engine.')
+        self.weight_format = ('q4_k_m' if self.source_format == 'q4_k_m' else
+                              'q4_0-derived' if self.q4_lanes or self.plain_q4 else 'q8_0')
         self.tokens, self.special_ids = self.vocab.tokens, self.vocab.special_ids
         self.control_tokens = self.vocab.control_tokens
         self.encode, self.decode, self.token_bytes = self.vocab.encode, self.vocab.decode, self.vocab.token_bytes
-        self.ctx = self.lib.ds_create_multi(args.loops, args.ctx_size, self.draft_capacity)
+        if self.q4_lanes:
+            self.ctx = self.lib.ds_create_q4_lanes(args.loops, args.ctx_size, self.lane_count, self.lookahead)
+        elif self.plain_q4 and self.lookup_draft:
+            self.ctx = self.lib.ds_create_q4_lookup(args.loops, args.ctx_size, self.draft_capacity)
+        elif self.plain_q4:
+            self.ctx = self.lib.ds_create_q4(args.loops, args.ctx_size)
+        else:
+            create = self.lib.ds_create_lookup if self.lookup_draft else self.lib.ds_create_multi
+            self.ctx = create(args.loops, args.ctx_size, self.draft_capacity)
         if not self.ctx:
             self._checked(-1)
         try:
+            if self.source_format == 'q4_k_m':
+                self._checked(self.lib.ds_set_source_format(self.ctx, 12))
             if self.parallel_draft:
                 self._checked(self.lib.ds_enable_parallel(self.ctx, self.parallel_window))
             self.vocab.upload(self._upload)
             self._checked(self.lib.ds_ready(self.ctx))
+            if self.q4_lanes and hasattr(self.lib, "ds_q4_lookahead"):
+                fitted = self._checked(self.lib.ds_q4_lookahead(self.ctx))
+                if (not 1 <= fitted <= self.requested_lookahead
+                        or self.lane_count * (fitted + 1) > 512
+                        or self.requested_lookahead <= 16 and fitted != self.requested_lookahead):
+                    raise RuntimeError("Dory CUDA reported an invalid fitted lookahead")
+                self.lookahead = fitted
         except BaseException:
             self.close()
             raise
@@ -448,6 +570,33 @@ class NativeEngine(DoryEngine):
         buf = (C.c_int32 * len(guesses))(*guesses)
         self._checked(self.lib.ds_parallel_verify(self.ctx, anchor, buf, len(buf)))
 
+    def lookup_verify(self, anchor, guesses):
+        buf = (C.c_int32 * len(guesses))(*guesses)
+        self._checked(self.lib.ds_lookup_verify(self.ctx, anchor, buf, len(buf)))
+
+    def lanes_evaluate(self, anchor, rows):
+        lanes = len(rows)
+        count = len(rows[0]) if rows else 0
+        if not (1 <= lanes <= self.lane_count and 1 <= count <= self.lookahead
+                and all(len(row) == count for row in rows)):
+            raise ValueError("Invalid Q4 lane candidate dimensions")
+        flat = [token for row in rows for token in row]
+        if any(type(token) is not int or token not in self.tokens for token in flat):
+            raise ValueError("Invalid Q4 lane candidate token")
+        buf = (C.c_int32 * len(flat))(*flat)
+        out = (C.c_int32 * len(flat))()
+        self._checked(self.lib.ds_lanes_evaluate(self.ctx, anchor, buf, lanes, count, out))
+        result = out[:]
+        if any(token not in self.tokens for token in result):
+            raise RuntimeError("Invalid Q4 lane refinement token")
+        return [result[i * count:(i + 1) * count] for i in range(lanes)]
+
+    def lanes_draw(self, lane, index):
+        return self._checked(self.lib.ds_lanes_draw(self.ctx, lane, index))
+
+    def lanes_commit(self, lane, kept, settling=False):
+        self._checked(self.lib.ds_lanes_commit(self.ctx, lane, kept, settling))
+
     def draw(self, index):
         return self._checked(self.lib.ds_draw(self.ctx, index))
 
@@ -456,6 +605,10 @@ class NativeEngine(DoryEngine):
 
     def stats(self, proposed, accepted):
         self.draft_stats = dict(drafts_offered=proposed, drafts_accepted=accepted)
+
+    def lane_stats(self, values):
+        if self.lane_diagnostics:
+            self.draft_stats['lane_diagnostics'] = values
 
 
 def serve(args, key):
@@ -479,7 +632,13 @@ def serve(args, key):
         "status": "ok", "service": "strata", "family": "dory2",
         "backend": "strata-dory-cuda" if args.native else "strata-dory-llama",
         "self_draft": engine.self_draft,
-        "draft_tokens": engine.draft_count if engine.self_draft else 0,
+        "lookup_draft": engine.lookup_draft,
+        "q4_lanes": engine.q4_lanes,
+        "plain_q4": engine.plain_q4,
+        "lanes": engine.lane_count,
+        "lookahead": getattr(engine, "requested_lookahead", engine.lookahead),
+        "weight_format": getattr(engine, 'weight_format', 'q8_0'),
+        "draft_tokens": engine.draft_count if engine.self_draft or engine.lookup_draft else 0,
         "adaptive_draft": engine.adaptive_draft,
         "draft_window_max": engine.draft_window_max,
         "parallel_draft": engine.parallel_draft,
@@ -490,6 +649,8 @@ def serve(args, key):
         "kv_mode": "last_loop" if args.last_loop_kv else "per_loop", "prompt_cache": engine.prompt_cache,
         "kv_type": args.kv_type,
     }
+    if engine.q4_lanes:
+        health["effective_lookahead"] = engine.lookahead
     if engine.native and hasattr(engine.lib, "ds_prefill_mib"):
         health["prefill_weights_mib"] = engine.lib.ds_prefill_mib(engine.ctx)
     if engine.native and hasattr(engine.lib, "ds_device_draft_mib"):
@@ -555,6 +716,14 @@ def main():
     parser.add_argument("--last-loop-kv", action="store_true")
     parser.add_argument("--native", action="store_true")
     parser.add_argument("--self-draft", action="store_true")
+    parser.add_argument("--lookup-draft", action="store_true",
+                        help="Experimental: verify prompt/history token matches without a draft model")
+    parser.add_argument("--q4-lanes", action="store_true",
+                        help="Experimental: shared-weight Q4 parallel lookahead derived from cached Q8")
+    parser.add_argument("--plain-q4", action="store_true",
+                        help="Experimental: derived Q4 weights, optionally with Lookup Drafting")
+    parser.add_argument("--lanes", type=int, choices=(2, 3, 4), default=2)
+    parser.add_argument("--lookahead", type=int, choices=range(1, 129), default=4)
     parser.add_argument("--draft-tokens", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--adaptive-draft", action="store_true",
                         help="Experimental: adapt draft length from accepted prefixes")
@@ -563,8 +732,16 @@ def main():
                         help="Experimental: refine tentative token blocks in parallel")
     parser.add_argument("--parallel-window", type=int, choices=(16, 32, 64), default=64)
     args = parser.parse_args()
+    if args.plain_q4 and (not args.native or args.q4_lanes or args.self_draft
+                          or args.adaptive_draft or args.parallel_draft):
+        parser.error('Q4 weights require native Dory CUDA; optional Lookup Drafting is supported')
+    if args.q4_lanes and (not args.native or args.self_draft
+                         or args.adaptive_draft or args.parallel_draft):
+        parser.error("Shared Q4 lanes requires native Dory CUDA; optional Lookup Drafting is supported")
     if args.self_draft and not args.native:
         parser.error("Self-draft requires native Dory CUDA")
+    if args.lookup_draft and (not args.native or args.self_draft or args.adaptive_draft or args.parallel_draft):
+        parser.error("Lookup Drafting requires native Dory CUDA without LoopDraft, adaptive or parallel drafting")
     if args.adaptive_draft and not (args.native and args.self_draft):
         parser.error("Adaptive Draft Window requires native Dory CUDA and --self-draft")
     if args.parallel_draft and not (args.native and args.self_draft):

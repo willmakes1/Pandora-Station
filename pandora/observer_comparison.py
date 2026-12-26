@@ -7,14 +7,22 @@ import io
 import json
 from .vision_messages import MAX_EDGE, MAX_ENCODED_BYTES, _checked_image
 
-PAIR_VERSION = 'joint-visible-evidence-v1'
+PAIR_VERSION = 'joint-visible-evidence-v3'
 PAIR_PROMPT = (
     'Describe and compare only the two supplied images together. Use brief factual visual evidence. '
-    'Use consistent labels for confidently matched elements; distinguish nearby elements. '
-    'Give estimated normalized x,y,width,height boxes relative to each original image when possible. '
-    'Preserve colors, geometry, connections and text. Report observable differences and unchanged matched features. '
+    'Each element label must be unique within its image, even when elements look alike. '
+    'Use position or a short suffix to distinguish them; a label may recur in the other image. '
+    'Describe distinct parts by shape, color and position, not just a scene-level summary. '
+    'Give estimated normalized x,y,width,height boxes relative to each original image when possible '
+    '(x left-to-right, y top-to-bottom, 0 to 1). Preserve colors, geometry, connections and text. '
+    'Compare each changed element\'s actual position, appearance or text in IMAGE 1 versus IMAGE 2. '
+    'The optional pixel_difference regions locate decoded pixel differences in original-image pixels; '
+    'they do not identify objects, motion, causes or importance. Inspect those regions in both images. '
+    'If a difference cannot be resolved visually, say so in uncertainties instead of inventing a change '
+    'or claiming the whole image is unchanged. Unchanged matched features may still be reported. '
     'Omission is not disappearance. Mark unclear correspondence, visibility or change uncertain; never guess. '
-    'Cite exact element labels from each image in comparisons. IMAGE 1 and IMAGE 2 identify original inputs. '
+    'Match only when visually supported and copy exact labels from each image into comparisons. '
+    'IMAGE 1 and IMAGE 2 identify original inputs. '
     'An input may itself be a numbered contact sheet: preserve inner panel numbers in labels and positions. '
     'Never treat a whole sheet as one moment or its layout as scene motion. Chronology is unknown unless '
     'input roles specify it. Compare current to the identified reference panel, when supplied. '
@@ -37,9 +45,10 @@ class PairReferenceError(ValueError):
 
 def pair_schema(single_schema):
     match = {'type': 'object', 'properties': {
-        'image_1_label': {'type': 'string'}, 'image_2_label': {'type': 'string'},
+        'image_1_label': {'type': 'string', 'description': 'Exact unique element label declared in image_1.'},
+        'image_2_label': {'type': 'string', 'description': 'Exact unique element label declared in image_2.'},
         'change': {'enum': ['unchanged', 'changed', 'uncertain']},
-        'visible_evidence': {'type': 'string'}},
+        'visible_evidence': {'type': 'string', 'description': 'Concrete position, appearance or text in image_1 versus image_2; mark unresolved details uncertain.'}},
         'required': ['image_1_label', 'image_2_label', 'change', 'visible_evidence'], 'additionalProperties': False}
     return {'type': 'object', 'properties': {
         'image_1': deepcopy(single_schema), 'image_2': deepcopy(single_schema),
@@ -154,6 +163,29 @@ def image_roles(content):
             preceding = ''
     return result
 
+def _pixel_difference(first, second):
+    """Literal bounded regions only; reuse the shared pixel comparison logic.
+
+    Images are already decoded and size-checked by prepare_pair. No object
+    identification, relevance ranking or temporal/goal inference is involved.
+    RGBA differences can be invisible under transparency, so these regions
+    locate pixels to inspect, not facts the observer must claim to see.
+    """
+    import numpy as np
+    from .visual_changes import _box, _regions
+
+    if first.size != second.size:
+        return None
+    shape = first.height, first.width
+    before = np.frombuffer(first.tobytes(), dtype='<u4').reshape(shape)
+    after = np.frombuffer(second.tobytes(), dtype='<u4').reshape(shape)
+    mask = before != after
+    if not mask.any():
+        return None
+    return {'basis': 'decoded_rgba_pixels',
+            'regions_xywh': _regions(mask, _box(mask))}
+
+
 def prepare_pair(parts, roles, *, max_images=2):
     """Preserve per-image vision allocation; pack only for one-image readers."""
     from PIL import Image, ImageDraw
@@ -183,6 +215,10 @@ def prepare_pair(parts, roles, *, max_images=2):
             'width': pixels.width, 'height': pixels.height})
     metadata = {'version': PAIR_VERSION, 'images': [dict(identity, **role) for identity, role in zip(identities, roles)],
         'same_pixels': images[0].size == images[1].size and images[0].tobytes() == images[1].tobytes()}
+    if not metadata['same_pixels']:
+        difference = _pixel_difference(*images)
+        if difference is not None:
+            metadata['pixel_difference'] = difference
     layouts = [((sum(max(i.width + 4, 60) for i in images), max(i.height for i in images) + 20), 'horizontal'),
                ((max(max(i.width + 4, 60) for i in images), sum(i.height + 20 for i in images)), 'vertical')]
     layouts = [(size, direction) for size, direction in layouts if max(size) <= MAX_EDGE]

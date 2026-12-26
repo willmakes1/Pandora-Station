@@ -10,7 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from .cache import DORY2_MODEL_ID
+from .cache import is_dory_model, is_dory_q4_model
 from .config import LLAMA_QWEN4_DEFAULTS
 from .limits_policy import WORKING_MEMORY_DEFAULTS
 
@@ -27,7 +27,7 @@ PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_ena
     'reflection_allow_images', 'reflection_allow_knowledge', 'reflection_allow_research', 'enable_thinking',
     'agent_context', 'agent_reasoning_budget', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget',
     'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature',
-    'agent_top_p', 'agent_top_k', 'agent_min_p', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
+    'agent_top_p', 'agent_top_k', 'agent_min_p', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
     *_QWEN_RUNTIME_SETTINGS,
     'agent_reasoning_effort', 'visual_trial_workflow', 'character_limits', 'workspace_read_chars'})
 TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_workflow', 'visual_evidence', 'structured_response', 'schema_correction',
@@ -193,14 +193,14 @@ def inventory(memory, settings, *, scan_content=True):
                     issues=rows[-1]['issues'] + [{'code': 'template_source_changed', 'path': '/source_hash'}])
     # Only export the active controls. Never copy private model maps, inactive
     # sampling profiles or another runtime's launch preferences with Dory.
-    dory = settings.get('agent_provider') == 'llama_cached' and settings.get('agent_model') == DORY2_MODEL_ID
+    dory = settings.get('agent_provider') == 'llama_cached' and is_dory_model(settings.get('agent_model'))
     dormant = _QWEN_RUNTIME_SETTINGS if dory else {'dory_loops'}
     engines = settings.get('agent_model_engines', {})
-    active_engine = engines.get(DORY2_MODEL_ID) if dory and isinstance(engines, dict) else None
+    active_engine = engines.get(settings.get('agent_model')) if dory and isinstance(engines, dict) else None
     if active_engine in ('strata', 'strata_dory'):
         dormant = dormant - {'agent_strata_prompt_cache'}
     if active_engine != 'strata_dory':
-        dormant = dormant | {'agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window'}
+        dormant = dormant | {'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window'}
     for key in sorted((PORTABLE_SETTINGS & settings.keys()) - dormant):
         add('setting', key, settings[key], 0)
     rows.sort(key=lambda row: row['id'])

@@ -4,7 +4,7 @@ Core connectors describe code, not an alternative hidden scheduler. Attribute
 edits use normal settings; each request still freezes its own settings snapshot.
 """
 from copy import deepcopy
-from .cache import DORY2_MODEL_ID
+from .cache import is_dory_model, is_dory_q4_model
 from .config import (DORY_LOOP_CHOICES, DORY_LOOPS_DEFAULT, validate_dory_loops,
                      DORY_DRAFT_TOKEN_CHOICES, DORY_DRAFT_TOKENS_DEFAULT, validate_dory_draft_tokens,
                      DORY_DRAFT_WINDOW_CHOICES, DORY_DRAFT_WINDOW_MAX_DEFAULT, validate_dory_draft_window_max,
@@ -12,7 +12,7 @@ from .config import (DORY_LOOP_CHOICES, DORY_LOOPS_DEFAULT, validate_dory_loops,
                      LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS, validate_llama_setting, validate_llama_qwen4,
                      QWEN4_MTP_DEPTH_CHOICES, STRATA_PREFILL_CHOICES, STRATA_VISION_TOKEN_BOUNDS,
                      STRATA_VISION_TOKEN_DEFAULT, validate_qwen4_mtp_depth, validate_strata_prefill,
-                     validate_strata_vision_tokens)
+                     validate_strata_vision_tokens, validate_dory_draft_modes, DORY_LANES_DEFAULT, DORY_LOOKAHEAD_DEFAULT)
 from .limits_policy import WORKING_MEMORY_DEFAULTS, WORKING_MEMORY_MAX, validate_working_memory
 
 _VISION_TOKEN_FIELDS = ('agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens')
@@ -42,7 +42,7 @@ GROUPS = (
  ('runtime', 'Runtime and cache', 'Resident model routing and prefix reuse. Model/runtime changes apply on the next load; trials keep their snapshot.',
   ('agent_strata_prompt_cache', 'agent_strata_prefill', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
    'agent_qwen4_mtp', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS,
-   'agent_reasoning_effort', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
+   'agent_reasoning_effort', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
    'agent_model_engines', 'agent_gpu_layers')),
  ('tools', 'Validate and execute', 'Validate arguments, preserve sandbox permissions, then record actual tool receipts.',
   ('reflection_allow_skills', 'reflection_allow_learning', 'reflection_allow_research', 'reflection_allow_images', 'reflection_allow_knowledge', 'agent_reusable_lessons_enabled', 'agent_improvement_mode')),
@@ -56,12 +56,13 @@ GROUPS = (
   'Pinned responses remain in bounded RAM; after eviction/restart acquire a fresh snapshot explicitly. This is a code mechanism, not an editable scheduler.', ()),
  ('visual_frame', 'Frame / optional observer',
   'Capture the current public image and available controls. Native vision reads it directly; an explicitly selected observer can produce an unverified structured description for a text reasoner. '
-  'Selected before/current pairs are compared together with matched elements and uncertainty. The comparison remains model interpretation. '
+  'Selected image pairs include compact pixel-change locations for closer inspection. The observer describes before/after appearance and position; unresolved differences stay uncertain. These descriptions remain model interpretation. '
   'Reference images are included only when selected by the visual workflow. Model selection, observer and trial configuration remain in Trials.', ()),
  ('visual_evidence', 'Scoped evidence and recall',
   'Read the current session ledger: observation identities, cited conclusions, belief dependencies, working memory and recent batch feedback. '
   'Recent model-authored intent and its premises are prioritized alongside explicit references; the host does not decide which claims are true. '
   'A short same-session history keeps earlier notes readable without promoting them to current facts. '
+  'A just-expired observation finding is shown once with its original revision; the model can explicitly keep a useful finding for the session. '
   'Automatic prediction-review references stay in separate status cards, so historical premises cannot evict the current focus. '
   'Explicit recall retrieves a selected page without moving the environment. Text conclusions can be reused without re-analyzing archived images. '
   'Fresh benchmark inputs stay isolated from unrelated Kuzu memories; trial outputs can be published through the separate output bridge.', ()),
@@ -91,12 +92,14 @@ GROUPS = (
   'Update the session ledger and benchmark receipts, then return to the next observation. No puzzle solution or move sequence is supplied by this graph.', ()),
  ('visual_compare', 'Compare expected / observed',
   'Show where pixels changed, repeated local changes and previous paths alongside the actual images. '
+  'Repeated operations remain visible even when frames differ. Localized repetition receives a focused check in the current decision, not an extra inference. '
   'Review the current prediction and conflicts affecting active premises. Older records stay searchable. '
   'The model can report matched, mismatched or uncertain and cite the earlier decision. Its outcome report remains unverified; '
-  'executed-prefix counts and changed pixels alone do not establish whether a prediction matched.', ()),
+  'host pixel matches confirm only the predicted pixel-change boolean, never the full expected effect or goal progress.', ()),
  ('visual_reconsider', 'Reconsider premises',
   'Use a mismatch or uncertainty to revisit the cited premises, propose an alternative or choose a next check. '
-  'Relevant unresolved dependencies stay visible through compact session recall. Belief revisions remain explicit model choices; '
+  'Save useful new or revised findings with evidence in belief_updates; session findings survive later observations. '
+  'Uncertain interpretations remain hypotheses. Relevant unresolved dependencies stay visible through compact session recall. Belief revisions remain explicit model choices; '
   'the host does not invent corrections or supply a game strategy.', ()),
  ('web_gate', 'Operator web permissions',
   'Web access is off by default. The operator controls allowed HTTPS sites and a separate interaction permission in Settings. '
@@ -159,9 +162,14 @@ DESCRIPTIONS = {
  'agent_llama_moe_cpu_share': 'Fraction of expert cache misses computed on CPU. Use 0.25 for one quarter. Only applies with the Windows CUDA cache enabled.',
  'agent_llama_n_cpu_moe': 'Number of initial layers whose experts stay on CPU with Windows CUDA. Use 0 for automatic placement. Manual placement disables automatic fitting and the reserve.',
  'agent_reasoning_effort': 'Reasoning level for Qwen4 or for Dory with automatic loop depth.',
- 'dory_loops': 'Dory repeats shared layers for each token. Fixed 4 is the default; any fixed depth stays unchanged when thinking is switched on or off. Auto uses 1 when reasoning is off, 2 for low or medium and 4 for high or xhigh. Changing depth discards incompatible cached history and can reload the worker.',
- 'agent_dory_self_draft': 'Experimental: propose tokens at one loop, then verify them together at the selected target depth. The target sampler decides the output. Uses extra VRAM; one-loop targets skip drafting.',
- 'agent_dory_draft_tokens': 'Experimental: maximum consecutive one-loop guesses before a verification batch. Three means three draft tokens, not three loops. Verification still uses the full selected target depth. Longer drafts can cost more when proposals miss.',
+ 'dory_loops': 'Dory repeats shared layers for each token. Recommended uses fixed 1; existing saved depths are preserved. Any fixed depth stays unchanged when thinking is switched on or off. Auto uses 1 when reasoning is off, 2 for low or medium and 4 for high or xhigh. Changing depth discards incompatible cached history and can reload the worker.',
+ 'agent_dory_self_draft': 'Legacy Q8 LoopDraft: propose tokens at one loop, then verify them together at the selected target depth. The target sampler decides the output. Uses extra VRAM; one-loop targets skip neural drafting.',
+ 'agent_dory_q4_lanes': 'Experimental: parallel continuations share the selected Q4 weights, or Q4 weights derived locally from the selected Q8 model. The selected-depth Q4 target validates output. No speedup or Q8 quality guarantee.',
+ 'agent_dory_plain_q4': 'Experimental: locally derived Q4 weights for normal decoding or Lookup Drafting. Leave Lookup Drafting off for the plain Q4 baseline. Context and loop depth stay unchanged. Changes precision; Q8 quality is not guaranteed.',
+ 'agent_dory_lane_count': 'Ceiling for alternative lanes sharing weights and accepted history. Uses fewer lanes or direct decoding when speculation costs too much.',
+ 'agent_dory_lookahead': 'Ceiling per lane, up to 128. Wider requests fit available GPU memory; startup shows the loaded ceiling. Actual lengths adapt to useful output and decoding cost. Target loops, sampling and context stay unchanged.',
+ 'agent_dory_lookup_draft': 'Experimental: find repeated token sequences and verify their continuations at the selected target loop depth, including one loop. Works with Q8, Q4 weights or as one Shared Q4 candidate lane. The target sampler decides the output. No neural drafter is used.',
+ 'agent_dory_draft_tokens': 'Experimental: maximum proposed tokens in a verification batch. Three means three token proposals, not three loops. LoopDraft uses one-loop guesses; Lookup Drafting uses repeated token sequences. Verification uses the selected target depth. Longer batches can cost more when proposals miss.',
  'agent_dory_adaptive_draft': 'Experimental: adjust draft length from accepted prefixes, starting at 3. The target loop depth and sampling stay unchanged. Off restores fixed Draft tokens.',
  'agent_dory_parallel_draft': 'Experimental LoopDraft: probe small windows, reuse useful candidates, grow with consumption, and fall back to fixed drafting after poor probes. Target verification stays unchanged.',
  'agent_dory_parallel_window': 'Window ceiling, not a target size. Starts at 4; only useful windows grow. Verification uses bounded chunks without reducing context.',
@@ -194,11 +202,13 @@ BOUNDS['working_memory_details'] = (1, WORKING_MEMORY_MAX)
 BOUNDS['working_memory_conclusions'] = (0, WORKING_MEMORY_MAX)
 RESTART_SETTINGS = {'memory_ram_enabled', 'memory_buffer_pool_mib', 'memory_ram_checkpoint_seconds'}
 BOUNDS['agent_strata_helper_cache_mib'] = (256, 131072)
+BOUNDS['agent_dory_lane_count'] = (2, 4)
+BOUNDS['agent_dory_lookahead'] = (1, 128)
 BOUNDS.update(dict.fromkeys(_VISION_TOKEN_FIELDS, STRATA_VISION_TOKEN_BOUNDS))
 BOUNDS.update(agent_llama_reserve_mib=(0, 16384), agent_llama_moe_cache_mib=(0, 65536),
               agent_llama_moe_cpu_share=(0, 1), agent_llama_n_cpu_moe=(0, 40))
 WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib',
-                   'agent_strata_prefill', 'agent_qwen4_mtp_depth', 'dory_loops', 'agent_dory_self_draft',
+                   'agent_strata_prefill', 'agent_qwen4_mtp_depth', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead',
                    'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window', *LLAMA_QWEN4_DEFAULTS,
                    *_VISION_TOKEN_FIELDS,
                    'agent_qwen4_engine', 'agent_context', 'agent_native_threads', 'agent_native_batch_threads',
@@ -237,6 +247,16 @@ def _field_schema(key, *, gpu_ids=()):
                     title='Dory loops', enum_titles={'auto': 'Auto (1–4)'})
     if key == 'agent_dory_self_draft':
         rule.update(default=False, title='LoopDraft (Experimental)')
+    if key == 'agent_dory_lookup_draft':
+        rule.update(default=False, title='Lookup Drafting (Experimental)')
+    if key == 'agent_dory_q4_lanes':
+        rule.update(default=False, title='Shared Q4 lanes (Experimental)')
+    if key == 'agent_dory_plain_q4':
+        rule.update(default=False, title='Q4 weights (Experimental)')
+    if key == 'agent_dory_lane_count':
+        rule.update(default=DORY_LANES_DEFAULT, title='Max lanes')
+    if key == 'agent_dory_lookahead':
+        rule.update(default=DORY_LOOKAHEAD_DEFAULT, title='Max lookahead tokens')
     if key == 'agent_dory_draft_tokens':
         rule.update(type='integer', default=DORY_DRAFT_TOKENS_DEFAULT, title='Draft tokens (Experimental)')
     if key == 'agent_dory_adaptive_draft':
@@ -307,10 +327,14 @@ def validate_profile_fields(settings, changes):
 def validate_profile_changes(settings, changes):
     """Validate the selected settings together before applying edits."""
     validate_profile_fields(settings, changes)
-    if {'agent_dory_adaptive_draft', 'agent_dory_parallel_draft'} & changes.keys():
+    if {'agent_model', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_adaptive_draft', 'agent_dory_parallel_draft'} & changes.keys():
         merged = settings | changes
-        if merged.get('agent_dory_adaptive_draft') and merged.get('agent_dory_parallel_draft'):
-            raise ValueError('Choose either adaptive or parallel drafting, not both.')
+        validate_dory_draft_modes(merged.get('agent_dory_adaptive_draft', False),
+                                  merged.get('agent_dory_parallel_draft', False),
+                                  lookup=merged.get('agent_dory_lookup_draft', False),
+                                  q4_lanes=merged.get('agent_dory_q4_lanes', False),
+                                  plain_q4=merged.get('agent_dory_plain_q4', False) or (is_dory_q4_model(merged.get('agent_model')) and not merged.get('agent_dory_q4_lanes')),
+                                  self_draft=merged.get('agent_dory_self_draft', False))
     if LLAMA_QWEN4_DEFAULTS.keys() & changes.keys():
         validate_llama_qwen4(dict(settings, **changes))
     if any(key in changes for key in _VISION_TOKEN_FIELDS):
@@ -344,11 +368,12 @@ def _import_context_evidence(settings):
             from .cached_llama import SHARED_MODELS
             path = SHARED_MODELS.get(model, (None,))[0]
     elif provider == 'gemma_local':
-        from .gemma_runtime import MODEL_DIR, MODEL_FILES, MODEL_CONTEXT
-        name = next(name for name in MODEL_FILES if 'mmproj' not in name)
-        path = MODEL_DIR / name
+        from .gemma_runtime import PROFILE_ID, profile_spec
+        profile = profile_spec(model or PROFILE_ID)
+        name = next(name for name in profile['files'] if 'mmproj' not in name)
+        path = profile['directory'] / name
         if not path.is_file():
-            return {'source': 'pinned_gemma_profile', 'native_context_length': MODEL_CONTEXT,
+            return {'source': 'pinned_gemma_profile', 'native_context_length': profile['context'],
                     'local_file_present': False, 'runtime_fit_verified': False, 'weights_loaded': False}
     elif provider == 'native_steering':
         import json
@@ -415,18 +440,29 @@ def validate_import_context(settings, changes):
         report['runtime_context_limit'] = 65536
     if changes.get('agent_qwen4_mtp') and (model not in QWEN4_MODEL_IDS or report['engine'] != 'llama_cpp_qwen4'):
         errors.append('The imported MTP setting needs the Qwen4 native llama.cpp profile; it is not a Strata or generic-model control.')
-    dory = provider == 'llama_cached' and model == DORY2_MODEL_ID
+    dory = provider == 'llama_cached' and is_dory_model(model)
     if changes.get('agent_strata_prompt_cache') and report['engine'] not in ('strata', 'strata_dory'):
         warnings.append('Strata prompt reuse is dormant for the selected runtime; it will not change this model’s cache behavior.')
     if report['engine'] == 'strata_dory' and merged.get('reasoning_gpu_device') == 'cpu':
         errors.append('Dory CUDA requires an NVIDIA GPU. Choose a reasoning GPU or a different runtime.')
-    if merged.get('agent_dory_adaptive_draft') and merged.get('agent_dory_parallel_draft'):
-        errors.append('Choose either adaptive or parallel drafting, not both.')
+    try:
+        validate_dory_draft_modes(merged.get('agent_dory_adaptive_draft', False),
+                                  merged.get('agent_dory_parallel_draft', False),
+                                  lookup=merged.get('agent_dory_lookup_draft', False),
+                                  q4_lanes=merged.get('agent_dory_q4_lanes', False),
+                                  plain_q4=merged.get('agent_dory_plain_q4', False) or (is_dory_q4_model(merged.get('agent_model')) and not merged.get('agent_dory_q4_lanes')),
+                                  self_draft=merged.get('agent_dory_self_draft', False))
+    except ValueError as exc:
+        if str(exc) not in errors:
+            errors.append(str(exc))
     draft_changes = {'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window'} & changes.keys()
-    if (changes.get('agent_dory_self_draft') or draft_changes) and report['engine'] != 'strata_dory':
-        warnings.append('Self-draft stays dormant until you select Strata · Dory CUDA.')
-    elif draft_changes and (not merged.get('agent_dory_self_draft') or merged.get('dory_loops') == 1):
-        warnings.append('Draft tokens apply when self-draft is enabled and the pass uses more than one loop.')
+    if (changes.get('agent_dory_self_draft') or changes.get('agent_dory_lookup_draft') or changes.get('agent_dory_plain_q4') or changes.get('agent_dory_q4_lanes') or draft_changes) and report['engine'] != 'strata_dory':
+        warnings.append('Dory acceleration stays dormant until you select Strata · Dory CUDA.')
+    elif draft_changes and not (merged.get('agent_dory_lookup_draft')
+            or merged.get('agent_dory_self_draft') and merged.get('dory_loops') != 1):
+        warnings.append('Draft tokens apply when Lookup Drafting is enabled at any depth, or LoopDraft is enabled above one loop.')
+    if {'agent_dory_lane_count', 'agent_dory_lookahead'} & changes.keys() and not merged.get('agent_dory_q4_lanes'):
+        warnings.append('Lanes and lookahead apply when Shared Q4 lanes is enabled.')
     if 'dory_loops' in changes and not dory:
         warnings.append('Dory loops is dormant. Select Dory to use this depth. Imported sampling and context settings apply to the active model.')
     if 'agent_reasoning_effort' in changes and model not in QWEN4_MODEL_IDS:
@@ -466,17 +502,21 @@ def harness_profile(settings):
                 continue
             if key in ('agent_dory_adaptive_draft', 'agent_dory_draft_window_max'):
                 continue  # Preserve legacy imports without presenting two experimental modes.
-            if key in ('dory_loops', 'agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window') and (settings.get('agent_provider') != 'llama_cached'
-                                       or settings.get('agent_model') != DORY2_MODEL_ID):
+            if key in ('dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window') and (settings.get('agent_provider') != 'llama_cached'
+                                       or not is_dory_model(settings.get('agent_model'))):
                 continue
-            if key in ('agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window') and (settings.get('agent_model_engines') or {}).get(DORY2_MODEL_ID) != 'strata_dory':
+            if key in ('agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window') and (settings.get('agent_model_engines') or {}).get(settings.get('agent_model')) != 'strata_dory':
                 continue
             value = settings.get(key, '')
             if key == 'agent_strata_vision_gpu_device':
                 value = (settings.get('agent_strata_vision_devices') or {}).get(settings.get('agent_model'), value)
             values[key] = value
             schemas[key] = _field_schema(key, gpu_ids=gpu_ids)
-            if key == 'agent_dory_draft_tokens' and settings.get('agent_dory_parallel_draft'):
+            if key == 'agent_dory_draft_tokens' and settings.get('agent_dory_lookup_draft'):
+                schemas[key].update(title='Lookup batch (Experimental)', description=
+                    'Experimental: maximum repeated-sequence proposals verified together at the selected target loop depth, including one loop. '
+                    'Three means three proposals, not three loops. Applies on the next worker load.')
+            elif key == 'agent_dory_draft_tokens' and settings.get('agent_dory_parallel_draft'):
                 schemas[key].update(title='Verify batch (Experimental)', description=
                     'Experimental: guesses verified together at the selected target loop depth. Three verifies three guesses at a time even with a 64-position proposal window. '
                     'Applies on the next worker load.')

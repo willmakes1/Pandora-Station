@@ -2,7 +2,7 @@
 
 Pandora Station integrates local inference, persistent memory, sandbox tools and editable workflows. **HarleyQwen** is the default agent; rename it in **Persona Lab** or create a separate profile.
 
-[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.2.0](Release-v2.2.0.md)
+[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.3.0](Release-v2.3.0.md)
 
 ![Main workspace with Prompt on the left and the full-height model stream on the right](../../assets/docs/station.png)
 
@@ -12,7 +12,7 @@ Pandora Station integrates local inference, persistent memory, sandbox tools and
 | --- | --- |
 | Give the agent a task and find its files | [First task](Getting-Started.md) · [Everyday controls](Using-Pandora.md) |
 | Choose a Qwen4 download or tune memory use | [Model and runtime settings](Qwen4-Tuning.md) |
-| Configure Dory loops, thinking or LoopDraft | [Dory 2.0 CUDA engine](Dory2-Engine.md) |
+| Configure Dory loops, Lookup Drafting or Shared Q4 lanes | [Dory 2.0 CUDA engine](Dory2-Engine.md) |
 | Set reasoning effort and read limits | [Effort modes](Qwen4-Tuning.md#choose-reasoning-effort) · [Limits and context](Limits-and-Context.md) |
 | Watch an agent code, then play a build | [Mothlight and live previews](Code-Workspace.md) · [Visual tour](Feature-Showcase.md) |
 | Import an offline example | [Orbit Garden](Orbit-Garden.md) |
@@ -38,8 +38,8 @@ The model proposes an action. Pandora validates its arguments, permissions and r
 
 Open **Kanban** to see the current task. The **Core map** shows how the built-in stages connect. For repeatable work, use the workflow editor to connect supported operations.
 
-[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.2.0.md#release-history)
+[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.3.0.md#release-history)
 
 ## Dory 2.0 on CUDA
 
-v2.2.0 adds a **Windows x64 / NVIDIA CUDA** engine with configurable loop depth, independent thinking controls and **LoopDraft (Experimental)**. The Windows installer includes the runtime; model weights are a separate download. macOS/Linux support for this custom engine is TBD. [Settings and measured performance](Dory2-Engine.md).
+v2.3.0 includes a **Windows x64 / NVIDIA CUDA** engine with configurable loop depth, independent thinking controls, experimental **Lookup Drafting** and **Shared Q4 lanes**. Model sources include Q8_0 and stock-lineage Q4_K_M; Shared Q4 derives Q4_0 when Q8 is the source. The Windows installer includes the runtime; model weights are a separate download. This custom engine has no Linux or macOS backend. [Settings and measured performance](Dory2-Engine.md).

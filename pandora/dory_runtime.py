@@ -6,9 +6,11 @@ from pathlib import Path
 import sys
 from .routing_effort import bounded_routine_effort
 
-from .cache import CacheMissing
+from .cache import CacheMissing, is_dory_q4_model
 from .config import (SHARED_DATA, DORY_DRAFT_TOKENS_DEFAULT, validate_dory_draft_tokens,
-                     validate_dory_loops, validate_dory_self_draft,
+                     validate_dory_loops, validate_dory_self_draft, validate_dory_lookup_draft,
+                     DORY_LANES_DEFAULT, DORY_LOOKAHEAD_DEFAULT, validate_dory_q4_lanes,
+                     validate_dory_lane_count, validate_dory_lookahead, validate_dory_plain_q4,
                      DORY_DRAFT_WINDOW_MAX_DEFAULT, validate_dory_adaptive_draft, validate_dory_draft_window_max,
                      DORY_PARALLEL_WINDOW_DEFAULT, validate_dory_parallel_draft, validate_dory_parallel_window,
                      validate_dory_draft_modes)
@@ -135,18 +137,33 @@ def native_args(loops, context):
 def hybrid_launch(executable, model, *, port, context, gpu, threads, threads_batch, loops, alias, secret, env,
                   prompt_cache=False, native=False, self_draft=False, draft_tokens=DORY_DRAFT_TOKENS_DEFAULT,
                   adaptive_draft=False, draft_window_max=DORY_DRAFT_WINDOW_MAX_DEFAULT,
-                  parallel_draft=False, parallel_window=DORY_PARALLEL_WINDOW_DEFAULT):
+                  parallel_draft=False, parallel_window=DORY_PARALLEL_WINDOW_DEFAULT, lookup_draft=False,
+                  q4_lanes=False, lanes=DORY_LANES_DEFAULT, lookahead=DORY_LOOKAHEAD_DEFAULT, plain_q4=False):
     from .alternative_runtime import RuntimeLaunch
     adaptive = validate_dory_loops(loops) == 'auto'
     if native and not gpu:
         raise ValueError('Dory CUDA requires a reasoning GPU.')
     if validate_dory_self_draft(self_draft) and not native:
         raise ValueError('Self-draft requires Dory CUDA.')
+    q4_lanes = validate_dory_q4_lanes(q4_lanes)
+    plain_q4 = validate_dory_plain_q4(plain_q4)
+    if native and is_dory_q4_model(alias):
+        plain_q4 = not q4_lanes
+    lanes = validate_dory_lane_count(lanes)
+    lookahead = validate_dory_lookahead(lookahead)
+    if q4_lanes and not native:
+        raise ValueError('Shared Q4 lanes require Dory CUDA.')
+    if plain_q4 and not native:
+        raise ValueError('Plain Q4 requires Dory CUDA.')
+    lookup_draft = validate_dory_lookup_draft(lookup_draft)
+    if lookup_draft and not native:
+        raise ValueError('Lookup Drafting requires Dory CUDA.')
     adaptive_draft = validate_dory_adaptive_draft(adaptive_draft)
     draft_window_max = validate_dory_draft_window_max(draft_window_max)
     parallel_draft = validate_dory_parallel_draft(parallel_draft)
     parallel_window = validate_dory_parallel_window(parallel_window)
-    validate_dory_draft_modes(adaptive_draft, parallel_draft)
+    validate_dory_draft_modes(adaptive_draft, parallel_draft, lookup=lookup_draft, self_draft=self_draft,
+                             q4_lanes=q4_lanes, plain_q4=plain_q4)
     if parallel_draft and not native:
         raise ValueError("Parallel drafting requires Dory CUDA.")
     if adaptive_draft and not native:
@@ -164,6 +181,14 @@ def hybrid_launch(executable, model, *, port, context, gpu, threads, threads_bat
         command.append('--native')
     if adaptive:
         command.append('--adaptive')
+    if q4_lanes:
+        command.extend(['--q4-lanes', '--lanes', str(lanes), '--lookahead', str(lookahead)])
+    if plain_q4:
+        # Kept for saved launch compatibility: selects Q4 weights, with
+        # optional LookupDraft below.
+        command.append('--plain-q4')
+    if lookup_draft:
+        command.extend(['--lookup-draft', '--draft-tokens', str(validate_dory_draft_tokens(draft_tokens))])
     if self_draft:
         command.extend(['--self-draft', '--draft-tokens', str(validate_dory_draft_tokens(draft_tokens))])
         if adaptive_draft:
@@ -180,7 +205,23 @@ def hybrid_launch(executable, model, *, port, context, gpu, threads, threads_bat
 def validate_health(health, *, context, alias, loops, prompt_cache=None, native=False, self_draft=False,
                     draft_tokens=DORY_DRAFT_TOKENS_DEFAULT, adaptive_draft=False,
                     draft_window_max=DORY_DRAFT_WINDOW_MAX_DEFAULT,
-                    parallel_draft=False, parallel_window=DORY_PARALLEL_WINDOW_DEFAULT):
+                    parallel_draft=False, parallel_window=DORY_PARALLEL_WINDOW_DEFAULT, lookup_draft=False,
+                    q4_lanes=False, lanes=DORY_LANES_DEFAULT, lookahead=DORY_LOOKAHEAD_DEFAULT, plain_q4=False):
+    q4_lanes = validate_dory_q4_lanes(q4_lanes)
+    plain_q4 = validate_dory_plain_q4(plain_q4)
+    if native and is_dory_q4_model(alias):
+        plain_q4 = not q4_lanes
+    lanes = validate_dory_lane_count(lanes)
+    lookahead = validate_dory_lookahead(lookahead)
+    if q4_lanes and not native:
+        raise ValueError('Shared Q4 lanes require Dory CUDA.')
+    if plain_q4 and not native:
+        raise ValueError('Plain Q4 requires Dory CUDA.')
+    lookup_draft = validate_dory_lookup_draft(lookup_draft)
+    validate_dory_draft_modes(adaptive_draft, parallel_draft, lookup=lookup_draft, self_draft=self_draft,
+                             q4_lanes=q4_lanes, plain_q4=plain_q4)
+    if lookup_draft and not native:
+        raise ValueError('Lookup Drafting requires Dory CUDA.')
     expected = dict(service='strata', api_key=True, loaded=True, model=alias, max_context=context,
                     images=False, family='dory2', loops=4 if loops == 'auto' else loops,
                     adaptive=loops == 'auto', backend=NATIVE_BACKEND if native else BACKEND,
@@ -188,8 +229,24 @@ def validate_health(health, *, context, alias, loops, prompt_cache=None, native=
     if native:
         drafting = validate_dory_self_draft(self_draft) and loops != 1
         expected.update(device='cuda', self_draft=drafting,
-                        draft_tokens=validate_dory_draft_tokens(draft_tokens) if drafting else 0)
-        validate_dory_draft_modes(adaptive_draft, parallel_draft)
+                        draft_tokens=validate_dory_draft_tokens(draft_tokens) if drafting or lookup_draft else 0)
+        if q4_lanes or 'q4_lanes' in health:
+            expected.update(q4_lanes=q4_lanes, lanes=lanes if q4_lanes else 0,
+                            lookahead=lookahead if q4_lanes else 0)
+        if plain_q4 or 'plain_q4' in health:
+            expected['plain_q4'] = plain_q4
+        if q4_lanes or plain_q4 or 'weight_format' in health:
+            expected['weight_format'] = ('q4_k_m' if is_dory_q4_model(alias) else
+                                         'q4_0-derived' if q4_lanes or plain_q4 else 'q8_0')
+        if q4_lanes:
+            effective = health.get('effective_lookahead', lookahead if lookahead <= 16 else None)
+            if (type(effective) is not int or not 1 <= effective <= lookahead
+                    or lanes * (effective + 1) > 512
+                    or lookahead <= 16 and effective != lookahead):
+                raise ValueError('Unexpected Dory fitted lookahead; rebuild the engine for wider windows.')
+        # Existing workers remain usable when lookup drafting is off.
+        if lookup_draft or 'lookup_draft' in health:
+            expected['lookup_draft'] = lookup_draft
         parallel = validate_dory_parallel_draft(parallel_draft) and drafting
         if parallel or "parallel_draft" in health or "parallel_window" in health:
             expected.update(parallel_draft=parallel,

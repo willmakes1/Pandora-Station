@@ -23,6 +23,8 @@ from .storage_budget import StorageBudget, _network_path
 from .gpu_devices import resolve_gpu, validate_selector, worker_gpu_environment
 
 PROFILE_ID = 'gemma4-e2b-huihui-qat'
+GOOGLE_PROFILE_ID = 'gemma4-e2b-google-qat'
+PROFILE_IDS = (GOOGLE_PROFILE_ID, PROFILE_ID)
 RUNTIME_REVISION = 'be4a6a63e'
 # Native gemma4.context_length in this exact hash-pinned E2B GGUF.
 MODEL_CONTEXT = 131072
@@ -32,6 +34,14 @@ MODEL_FILES = {
         (3416118240, '6bc1f421ba870b01a2efbb6904a28bda0ae3ccde57b18eb5e9203c3db05effe9'),
     'mmproj-model-bf16.gguf':
         (986833408, 'd77ea8edb2f703d0bfd2a805d8471b1c99b11340c9ae7749fed4b5f2c9de0c48'),
+}
+GOOGLE_MODEL_DIR = SHARED_DATA/'models'/GOOGLE_PROFILE_ID
+GOOGLE_REVISION = '675cff42a74c774d6cb76f76d8eacb49b48c9b93'
+GOOGLE_MODEL_FILES = {
+    'gemma-4-E2B_q4_0-it.gguf':
+        (3349516256, 'fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634'),
+    'gemma-4-E2B-it-mmproj.gguf':
+        (986833664, '021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14'),
 }
 RUNTIME_DIR = SHARED_DATA/'runtimes'/('llama-gemma-'+RUNTIME_REVISION)
 SESSION_DIR = DATA/'runtime_sessions'/'gemma'
@@ -50,6 +60,24 @@ RUNTIME_FILES = ('llama-server.exe', 'llama-server-impl.dll', 'llama-common.dll'
                  'llama.dll', 'mtmd.dll', 'ggml.dll', 'ggml-base.dll',
                  'ggml-cpu-x64.dll', 'ggml-cpu-haswell.dll', 'libomp140.x86_64.dll')
 CUDA_RUNTIME_FILES = ('ggml-cuda.dll', 'cublas64_12.dll', 'cublasLt64_12.dll', 'cudart64_12.dll')
+
+
+def profile_spec(model_id):
+    """Pinned local manifests; discovery never loads weights or downloads.
+
+    Keep the old ID bound to its exact Huihui weights. Selecting Google's model
+    requires its separate ID and cache, never a silent replacement underneath
+    a saved profile. File order is model followed by its matching projector.
+    """
+    if model_id == PROFILE_ID:
+        return {'id': model_id, 'name': 'Gemma 4 E2B · Huihui QAT · vision',
+                'directory': MODEL_DIR, 'files': dict(MODEL_FILES),
+                'revision': '', 'context': MODEL_CONTEXT}
+    if model_id == GOOGLE_PROFILE_ID:
+        return {'id': model_id, 'name': 'Gemma 4 E2B · Google QAT · vision',
+                'directory': GOOGLE_MODEL_DIR, 'files': dict(GOOGLE_MODEL_FILES),
+                'revision': GOOGLE_REVISION, 'context': MODEL_CONTEXT}
+    raise ValueError('Unknown cached Gemma profile.')
 
 
 def _runtime_directory(gpu):
@@ -145,9 +173,11 @@ class GemmaAgentClient:
     service_name = 'Pandora Gemma'
     supports_images = True
 
-    def __init__(self, *, timeout=600, **options):
+    def __init__(self, *, model_id=PROFILE_ID, timeout=600, **options):
         if type(timeout) not in (int, float) or not 1 <= timeout <= 1800:
             raise ValueError('timeout must be from 1 to 1800 seconds.')
+        profile_spec(model_id)
+        self._model_id = model_id
         self.timeout = timeout
         self.options = _options(**options)
         self.last_metrics = {}
@@ -161,6 +191,11 @@ class GemmaAgentClient:
         self._process_lock = threading.RLock()
         self._log = deque(maxlen=60)
         self._active_cancel = None
+
+    @property
+    def model_id(self):
+        """An owned worker never changes model identity underneath a request."""
+        return self._model_id
 
     def configure(self, **changes):
         """Validated keys are exactly _options' signature; no paths or neurons.
@@ -176,8 +211,9 @@ class GemmaAgentClient:
 
     def _fingerprint(self, options=None):
         options = self.options if options is None else options
-        files = [_local_file(MODEL_DIR/name) for name in MODEL_FILES]
-        for p, (expected, _) in zip(files, MODEL_FILES.values()):
+        profile = profile_spec(self.model_id)
+        files = [_local_file(profile['directory']/name) for name in profile['files']]
+        for p, (expected, _) in zip(files, profile['files'].values()):
             if p.stat().st_size != expected:
                 raise LocalServiceError('Cached Gemma file size changed: '+p.name)
         files += [_local_file(RUNTIME_DIR/n) for n in (*RUNTIME_FILES, 'manifest.json')]
@@ -190,8 +226,9 @@ class GemmaAgentClient:
         fingerprint = self._fingerprint(options)
         if fingerprint == self._verified:
             return
-        for name, (_, digest) in MODEL_FILES.items():
-            if _hash(MODEL_DIR/name) != digest:
+        profile = profile_spec(self.model_id)
+        for name, (_, digest) in profile['files'].items():
+            if _hash(profile['directory']/name) != digest:
                 raise LocalServiceError('Cached Gemma hash mismatch; automatic repair/download is prohibited.')
         manifest = RUNTIME_DIR/'manifest.json'
         if manifest.stat().st_size > 16384:
@@ -218,7 +255,7 @@ class GemmaAgentClient:
         process = self._process
         resident = bool(process and process.poll() is None)
         actual_gpu = self.resident_gpu_device
-        return {'model': PROFILE_ID, 'ready': error is None, 'resident': resident,
+        return {'model': self.model_id, 'ready': error is None, 'resident': resident,
                 'pid': process.pid if resident else None, 'error': error,
                 'supports_images': True, 'image_status': 'local projector cached' if not error else 'unavailable',
                 'device': (actual_gpu or 'cpu') if resident else (self.options['gpu_device'] if self.options['gpu'] else 'cpu'),
@@ -236,13 +273,14 @@ class GemmaAgentClient:
         return None
 
     def models(self):
-        return [PROFILE_ID] if self.status()['ready'] else []
+        return [self.model_id] if self.status()['ready'] else []
 
     def _command(self, port, key_path, options=None):
         options = options or self.options
-        model, projector = (MODEL_DIR/name for name in MODEL_FILES)
+        profile = profile_spec(self.model_id)
+        model, projector = (profile['directory']/name for name in profile['files'])
         command = [str(_runtime_directory(options['gpu'])/'llama-server.exe'), '--model', str(model), '--mmproj', str(projector),
-                '--alias', PROFILE_ID, '--host', '127.0.0.1', '--port', str(port),
+                '--alias', self.model_id, '--host', '127.0.0.1', '--port', str(port),
                 '--api-key-file', str(key_path), '--offline', '--threads', str(options['num_threads']),
                 '--threads-batch', str(options['num_threads']), '--ctx-size', str(options['context_size']),
                 '--parallel', '1', '--batch-size', str(MULTIMODAL_BATCH_SIZE),
@@ -316,7 +354,7 @@ class GemmaAgentClient:
                 detail = '\n'.join(list(self._log)[-12:])
                 raise LocalServiceError('Private Gemma server exited during initialization. '+detail)
             try:
-                if PROFILE_ID in self._client.models():
+                if self.model_id in self._client.models():
                     if self._key_path:
                         self._key_path.unlink(missing_ok=True); self._key_path = None
                     sampling = {k: options[k] for k in ('temperature', 'top_p', 'top_k', 'max_tokens', 'context_size', 'enable_thinking')}
@@ -331,7 +369,7 @@ class GemmaAgentClient:
         return False
 
     def _validate_model(self, model):
-        if model != PROFILE_ID:
+        if model != self.model_id:
             raise LocalServiceError('This client accepts only the approved cached Gemma profile.')
 
     def warm(self, model, cancel, system_prompt=None):
@@ -396,8 +434,8 @@ class GemmaAgentClient:
         if self._key_path:
             self._key_path.unlink(missing_ok=True); self._key_path = None
 
-    def unload(self, model=PROFILE_ID):
-        self._validate_model(model)
+    def unload(self, model=None):
+        self._validate_model(self.model_id if model is None else model)
         self.close()
 
     def close(self):

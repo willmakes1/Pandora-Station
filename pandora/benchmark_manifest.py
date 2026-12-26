@@ -19,8 +19,8 @@ import re
 import subprocess
 import sys
 
-from .config import DORY_DRAFT_TOKENS_DEFAULT, DORY_DRAFT_WINDOW_MAX_DEFAULT, DORY_PARALLEL_WINDOW_DEFAULT, LLAMA_QWEN4_DEFAULTS
-from .cache import DORY2_MODEL_ID
+from .config import DORY_LANES_DEFAULT, DORY_LOOKAHEAD_DEFAULT, DORY_DRAFT_TOKENS_DEFAULT, DORY_DRAFT_WINDOW_MAX_DEFAULT, DORY_PARALLEL_WINDOW_DEFAULT, LLAMA_QWEN4_DEFAULTS
+from .cache import is_dory_model, is_dory_q4_model
 
 
 PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinking',
@@ -29,7 +29,7 @@ PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinki
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
     'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',
-    'agent_qwen4_mtp_depth', 'agent_strata_prefill', 'dory_loops', 'agent_dory_self_draft',
+    'agent_qwen4_mtp_depth', 'agent_strata_prefill', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead',
     'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
     'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens',
     'working_memory_details', 'working_memory_conclusions',
@@ -61,7 +61,7 @@ PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice
 PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
 RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device', 'prompt_cache',
                        'vision_min_tokens', 'vision_max_tokens', 'mtp_depth', 'strata_prefill',
-                       'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib', 'dory_loops', 'dory_self_draft',
+                       'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib', 'dory_loops', 'dory_self_draft', 'dory_lookup_draft', 'dory_q4_lanes', 'dory_lane_count', 'dory_lookahead',
                        'dory_draft_tokens', 'dory_adaptive_draft', 'dory_draft_window_max', 'dory_parallel_draft', 'dory_parallel_window')
 # Both the broader benchmark record and the visual trial identity cover the
 # same decision path. Project-only changes must not alter visual trial identity.
@@ -512,7 +512,7 @@ def _runtime(context):
                                                    else 'pandora_default'),
                         vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                         seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
-            elif model == DORY2_MODEL_ID:
+            elif is_dory_model(model):
                 from . import dory_runtime
                 engine = options.get('runtime_engine', 'auto')
                 cuda = engine == 'strata_dory'
@@ -535,11 +535,18 @@ def _runtime(context):
                     row['runtime_attestation']['cuda_library'] = _file_identity(
                         dory_runtime.ROOT / 'native' / 'dory_cuda.dll', hash_small=True)
                     drafting = options.get('dory_self_draft', False) and options.get('dory_loops') != 1
+                    lookup = options.get('dory_lookup_draft', False)
+                    q4 = options.get('dory_q4_lanes', False)
+                    plain_q4 = options.get('dory_plain_q4', False) or (is_dory_q4_model(model) and not q4)
                     adaptive = drafting and options.get('dory_adaptive_draft', False)
                     parallel = drafting and options.get('dory_parallel_draft', False)
                     row['launch_policy'].update(gpu_required=True, flash_attention='native CUDA',
-                        dory_self_draft=drafting,
-                        dory_draft_tokens=options.get('dory_draft_tokens', DORY_DRAFT_TOKENS_DEFAULT) if drafting else 0,
+                        dory_self_draft=drafting, dory_lookup_draft=lookup,
+                        dory_q4_lanes=q4, dory_plain_q4=plain_q4,
+                        dory_lane_count=options.get('dory_lane_count', DORY_LANES_DEFAULT) if q4 else 0,
+                        dory_lookahead=options.get('dory_lookahead', DORY_LOOKAHEAD_DEFAULT) if q4 else 0,
+                        weight_format=('q4_k_m' if is_dory_q4_model(model) else 'q4_0-derived' if q4 or plain_q4 else 'q8_0'),
+                        dory_draft_tokens=options.get('dory_draft_tokens', DORY_DRAFT_TOKENS_DEFAULT) if drafting or lookup else 0,
                         dory_adaptive_draft=adaptive,
                         dory_draft_window_max=options.get('dory_draft_window_max', DORY_DRAFT_WINDOW_MAX_DEFAULT) if adaptive else 0,
                         dory_parallel_draft=parallel,

@@ -178,7 +178,8 @@ void gdp(cudaStream_t stream, int nt, const float *q, const float *k, const floa
          const float *conv_w, const float *norm_w, float *state, float *history,
          float *scratch, float *out, float *after_first, int snapshot_stride) {
     if (nt <= 0) return;
-    if (after_first && (nt < 2 || nt > memory::max_drafts+1 || snapshot_stride < 64 * columns + 3 * channels))
+    if (after_first && (nt < 2 || nt > std::max(memory::max_drafts,memory::max_lookahead)+1 ||
+                       snapshot_stride < 64 * columns + 3 * channels))
         throw std::invalid_argument("Invalid Dory verification snapshot layout");
     const dim3 grid(channels / 256 + 1, nt);
     if (nt == 1) {

@@ -29,11 +29,53 @@ DORY_DRAFT_WINDOW_CHOICES = (4, 8, 16)
 DORY_DRAFT_WINDOW_MAX_DEFAULT = 8
 DORY_PARALLEL_WINDOW_CHOICES = (16, 32, 64)
 DORY_PARALLEL_WINDOW_DEFAULT = 64
+DORY_LANE_CHOICES = (2, 3, 4)
+DORY_LANES_DEFAULT = 2
+DORY_LOOKAHEAD_CHOICES = tuple(range(1, 17)) + (24, 32, 48, 64, 96, 128)
+DORY_LOOKAHEAD_DEFAULT = 4
 DORY_TUNING_DEFAULTS = {
     'agent_max_tokens': 0, 'agent_temperature': 1.0, 'agent_top_p': .95,
     'agent_top_k': 0, 'agent_min_p': 0., 'enable_thinking': True, 'agent_reasoning_effort': 'high',
     'agent_routine_reasoning_effort': 'low',
+    'agent_strata_prompt_cache': True,
 }
+DORY_RECOMMENDED_DEFAULTS = {
+    'dory_loops': 1, 'agent_dory_q4_lanes': True,
+    'agent_dory_lane_count': 4, 'agent_dory_lookahead': 4,
+    'agent_dory_lookup_draft': False, 'agent_dory_plain_q4': False,
+    'agent_dory_self_draft': False, 'agent_dory_adaptive_draft': False,
+    'agent_dory_parallel_draft': False, 'agent_strata_prompt_cache': True,
+    'agent_context': 98304, 'dory_preferences_initialized': True,
+}
+
+
+def has_dory_preferences(settings):
+    """Recognize saved Dory choices without migrating an existing profile."""
+    from .cache import is_dory_model
+    if is_dory_model(settings.get('agent_model')):
+        return True
+    if settings.get('dory_preferences_initialized') is True:
+        return True
+    if settings.get('dory_preferences_initialized') is False:
+        return (any((key == 'dory_loops' or key.startswith('agent_dory_'))
+                    and value != DEFAULTS.get(key) for key, value in settings.items())
+                or isinstance(settings.get('agent_model_tuning'), dict)
+                and isinstance(settings['agent_model_tuning'].get('dory'), dict))
+    return (any(key == 'dory_loops' or key.startswith('agent_dory_') for key in settings)
+            or isinstance(settings.get('agent_model_tuning'), dict)
+            and isinstance(settings['agent_model_tuning'].get('dory'), dict))
+
+
+def recommended_dory_settings(settings, *, platform_name=None):
+    """Return a reusable settings patch; do not write a profile or load a worker."""
+    from .cache import is_dory_model
+    model = settings.get('agent_model')
+    if not is_dory_model(model):
+        raise ValueError('Select a Dory model before applying its recommended settings.')
+    if (sys.platform if platform_name is None else platform_name) != 'win32':
+        raise ValueError('The recommended Shared Q4 preset requires Dory CUDA on Windows.')
+    return DORY_RECOMMENDED_DEFAULTS | {
+        'agent_model_engines': dict(settings.get('agent_model_engines') or {}, **{model: 'strata_dory'})}
 
 # Keep the existing native launch on unconfigured machines. These are specific
 # to the cached Qwen4 llama.cpp backend, never Strata or an external server.
@@ -112,6 +154,12 @@ def validate_dory_self_draft(value):
     return value
 
 
+def validate_dory_lookup_draft(value):
+    if type(value) is not bool:
+        raise ValueError('Dory lookup drafting must be true or false.')
+    return value
+
+
 def validate_dory_draft_tokens(value):
     if type(value) is not int or value not in DORY_DRAFT_TOKEN_CHOICES:
         raise ValueError('Dory draft tokens must be an integer from 1 to 4.')
@@ -142,13 +190,48 @@ def validate_dory_parallel_window(value):
     return value
 
 
-def validate_dory_draft_modes(adaptive, parallel):
+def validate_dory_q4_lanes(value):
+    if type(value) is not bool:
+        raise ValueError('Dory Q4 lanes must be true or false.')
+    return value
+
+
+def validate_dory_plain_q4(value):
+    if type(value) is not bool:
+        raise ValueError('Dory plain Q4 must be true or false.')
+    return value
+
+
+def validate_dory_lane_count(value):
+    if type(value) is not int or value not in DORY_LANE_CHOICES:
+        raise ValueError('Dory lane count must be an integer from 2 to 4.')
+    return value
+
+
+def validate_dory_lookahead(value):
+    if type(value) is not int or not 1 <= value <= 128:
+        raise ValueError('Dory lookahead must be an integer from 1 to 128.')
+    return value
+
+
+def validate_dory_draft_modes(adaptive, parallel, *, lookup=False, self_draft=False, q4_lanes=False, plain_q4=False):
+    if plain_q4 and (q4_lanes or self_draft or adaptive or parallel):
+        raise ValueError('Q4 weights cannot be combined with Shared Q4 lanes, LoopDraft, adaptive or parallel drafting.')
+    if q4_lanes and (self_draft or adaptive or parallel):
+        raise ValueError('Shared Q4 lanes cannot be combined with LoopDraft, adaptive or parallel drafting.')
+    if lookup and (self_draft or adaptive or parallel):
+        raise ValueError('Lookup Drafting cannot be combined with LoopDraft, adaptive or parallel drafting.')
     if adaptive and parallel:
         raise ValueError('Choose either adaptive or parallel drafting, not both.')
 
 
 _LAUNCH_VALIDATORS = {'agent_strata_prefill': validate_strata_prefill,
                       'agent_dory_self_draft': validate_dory_self_draft,
+                      'agent_dory_lookup_draft': validate_dory_lookup_draft,
+                      'agent_dory_q4_lanes': validate_dory_q4_lanes,
+                      'agent_dory_plain_q4': validate_dory_plain_q4,
+                      'agent_dory_lane_count': validate_dory_lane_count,
+                      'agent_dory_lookahead': validate_dory_lookahead,
                       'agent_dory_draft_tokens': validate_dory_draft_tokens,
                       'agent_dory_adaptive_draft': validate_dory_adaptive_draft,
                       'agent_dory_parallel_draft': validate_dory_parallel_draft,
@@ -255,11 +338,14 @@ DEFAULTS = {
     "agent_qwen4_engine": "llama_cpp_qwen4" if sys.platform == 'darwin' else "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
     "agent_strata_prefill": STRATA_PREFILL_DEFAULT,
     "agent_qwen4_mtp_depth": QWEN4_MTP_DEPTH_DEFAULT,
-    "dory_loops": DORY_LOOPS_DEFAULT, "agent_dory_self_draft": False,
+    "dory_loops": DORY_LOOPS_DEFAULT, "agent_dory_self_draft": False, "agent_dory_lookup_draft": False,
+    "agent_dory_plain_q4": False, "agent_dory_q4_lanes": False, "agent_dory_lane_count": DORY_LANES_DEFAULT,
+    "agent_dory_lookahead": DORY_LOOKAHEAD_DEFAULT,
     "agent_dory_draft_tokens": DORY_DRAFT_TOKENS_DEFAULT,
     "agent_dory_parallel_draft": False, "agent_dory_parallel_window": DORY_PARALLEL_WINDOW_DEFAULT,
     "agent_dory_adaptive_draft": False, "agent_dory_draft_window_max": DORY_DRAFT_WINDOW_MAX_DEFAULT,
     "agent_model_tuning": {},
+    "dory_preferences_initialized": False,
     **LLAMA_QWEN4_DEFAULTS,
     "agent_strata_vision_gpu_device": "cpu",
     "agent_strata_vision_devices": {},
@@ -325,17 +411,18 @@ def model_tuning_for(settings, model_id):
     """Return overrides only when switching between Dory and the existing shared controls.
 
     The active profile always lives in the ordinary top-level settings. An
-    inactive profile can only restore sampling, thinking and context fields.
+    inactive profile restores sampling, thinking, context and prompt reuse.
     """
-    from .cache import DORY2_MODEL_ID
-    target_dory = model_id == DORY2_MODEL_ID
-    if target_dory == (settings.get('agent_model') == DORY2_MODEL_ID):
+    from .cache import is_dory_model
+    target_dory = is_dory_model(model_id)
+    if target_dory == is_dory_model(settings.get('agent_model')):
         return {}
     defaults = DORY_TUNING_DEFAULTS if target_dory else DEFAULTS
     values = {key: defaults[key] for key in DORY_TUNING_DEFAULTS}
-    # The first selection inherits the active context. Subsequent visits
-    # restore the user's own context for that profile, like the samplers.
+    # Inherit context and prompt reuse until a family snapshot is available.
+    # The GUI separately applies the first-time preset after checking hardware.
     values['agent_context'] = settings.get('agent_context', DEFAULTS['agent_context'])
+    values['agent_strata_prompt_cache'] = settings.get('agent_strata_prompt_cache', DEFAULTS['agent_strata_prompt_cache'])
     profiles = settings.get('agent_model_tuning')
     saved = profiles.get('dory' if target_dory else 'shared') if isinstance(profiles, dict) else None
     if isinstance(saved, dict):
@@ -348,6 +435,8 @@ def model_tuning_for(settings, model_id):
                 values[key] = item
         if type(saved.get('enable_thinking')) is bool:
             values['enable_thinking'] = saved['enable_thinking']
+        if type(saved.get('agent_strata_prompt_cache')) is bool:
+            values['agent_strata_prompt_cache'] = saved['agent_strata_prompt_cache']
         if saved.get('agent_reasoning_effort') in ('low', 'high', 'xhigh'):
             values['agent_reasoning_effort'] = saved['agent_reasoning_effort']
         if saved.get('agent_routine_reasoning_effort') in ('inherit', 'low', 'high', 'xhigh', 'off'):
@@ -414,6 +503,7 @@ def load_settings(*, startup=False) -> dict:
             atomic_json(path, migrated, durable=True)
             saved = migrated
     result = DEFAULTS | saved
+    result['dory_preferences_initialized'] = has_dory_preferences(saved)
     for key, default in LLAMA_QWEN4_DEFAULTS.items():
         try:
             result[key] = validate_llama_setting(key, result[key])
@@ -457,10 +547,17 @@ def load_settings(*, startup=False) -> dict:
 
 def save_settings(settings: dict) -> None:
     from .limits_policy import validate_limit_overrides
+    from .cache import is_dory_q4_model
     validate_llama_qwen4(settings)
     for key, validate in _LAUNCH_VALIDATORS.items():
         if key in settings:
             validate(settings[key])
+    validate_dory_draft_modes(settings.get('agent_dory_adaptive_draft', False),
+                             settings.get('agent_dory_parallel_draft', False),
+                             lookup=settings.get('agent_dory_lookup_draft', False),
+                             q4_lanes=settings.get('agent_dory_q4_lanes', False),
+                             plain_q4=settings.get('agent_dory_plain_q4', False) or (is_dory_q4_model(settings.get('agent_model')) and not settings.get('agent_dory_q4_lanes')),
+                             self_draft=settings.get('agent_dory_self_draft', False))
     for key in WORKING_MEMORY_DEFAULTS.keys() & settings.keys():
         validate_working_memory(key, settings[key])
     validate_strata_vision_tokens(settings.get('agent_strata_vision_min_tokens', STRATA_VISION_TOKEN_DEFAULT),

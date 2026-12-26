@@ -1,4 +1,5 @@
-// Native single-device Strata backend for the NVIDIA Dory 2.0 4B Q8_0 checkpoint.
+// Native single-device Strata backend for pinned NVIDIA Dory 2.0 4B GGUFs.
+// Q4 execution preserves direct mixed K-quants or derives Q4_0 from Q8_0.
 // One physical set of weights; each invocation of a recurrent layer has a
 // distinct convolution, delta state or attention history. No llama/ggml APIs.
 #include <cuda_runtime.h>
@@ -17,6 +18,9 @@
 
 namespace dory {
 void attention(cudaStream_t,int,const int*,int,const float*,const float*,const float*,void*,float*,float*,bool);
+void attention_branch(cudaStream_t,int,int,int,const float*,const float*,const float*,void*,void*,int,float*,float*);
+void attention_branch(cudaStream_t,int,const int*,int,const float*,const float*,const float*,void*,void*,int,float*,float*);
+void attention_commit(cudaStream_t,int,int,int,void*,void*,int);
 void gdp(cudaStream_t,int,const float*,const float*,const float*,const float*,const float*,const float*,
          const float*,const float*,const float*,const float*,float*,float*,float*,float*,float*,int);
 namespace {
@@ -140,6 +144,16 @@ __global__ void split_attention(const float *src,float *dst,int n) {
     const int width=i<D?D:1024;
     dst[offset*n+t*width+i-offset]=src[t*total+i];
 }
+// Identical causal prefixes have identical row activations. Compact only the
+// expensive projections; recurrent paths retain their separate rollback state.
+__global__ void gather_lane_rows(const float *src,float *dst,const int *sources,int width,int count) {
+    const int i=blockIdx.x*256+threadIdx.x;
+    if(i<count*width) dst[i]=src[size_t(sources[i/width])*width+i%width];
+}
+__global__ void scatter_lane_rows(const float *src,float *dst,const int *mapping,int width,int count) {
+    const int i=blockIdx.x*256+threadIdx.x;
+    if(i<count*width) dst[i]=src[size_t(mapping[i/width])*width+i%width];
+}
 __global__ void update_state(float *state,const float *y,const float *b,const float *bias,
                              const float *alpha,const float *gate) {
     int i=blockIdx.x*256+threadIdx.x, j=i%D;
@@ -171,12 +185,18 @@ struct Path {
     }
 };
 
+struct LanePath {
+    float *states=nullptr, *history=nullptr;
+    std::vector<void*> tails;
+};
+
 struct Engine {
     cudaStream_t stream=nullptr;
     cudaEvent_t staged=nullptr;
     cublasHandle_t blas=nullptr;
     std::vector<void*> allocations;
     std::map<string,Weight> weights;
+    std::map<string,std::vector<string>> mixed_fusions;
     std::vector<unsigned char> embedding;
     unsigned char *host=nullptr;
     unsigned char *device_embedding=nullptr;
@@ -200,13 +220,43 @@ struct Engine {
     Path shared,target,draft;
     int capacity=0, limit=0, depth=0, proposed=0, drawn=0;
     int parallel_window=0;
+    bool lookup=false, q4=false, direct_k=false;
+    int embedding_type=8;
+    int lane_count=0, lookahead=0, live_lanes=0, lane_width=0, lane_drawn=0;
+    bool lanes_active=false;
+    LanePath lane_shared,lane_target;
+    float *lane_logits=nullptr;
+    int *lane_ids=nullptr;
+    std::vector<int> lane_candidates,lane_samples;
+    std::vector<int> lane_mapping,lane_sources;
+    int *lane_map_device=nullptr,*lane_sources_device=nullptr;
+    float *lane_compact_input=nullptr,*lane_compact_side=nullptr,*lane_compact_output=nullptr;
+    int lane_unique=0;
+    std::map<int,cudaGraphExec_t> lane_graphs;
+    std::map<int,unsigned> lane_shape_uses;
+    std::mt19937_64 lane_start_rng, lane_consumed_rng[memory::max_lookahead];
+    static constexpr int lane_sample_window=4;
+    SampleChoice lane_draw_cache[lane_sample_window]={};
+    std::mt19937_64 lane_forecast_rng[lane_sample_window];
+    int lane_cache_lane=-1, lane_cache_base=0, lane_cache_count=0;
+    bool lane_cache_supported=true;
+    static size_t quant_bytes(int type,int in,int out) {
+        const size_t count=size_t(in)*out;
+        if(type==2) return count/32*18;
+        if(type==8) return count/32*34;
+        if(type==12) return count/256*144;
+        if(type==14) return count/256*210;
+        return count*sizeof(float);
+    }
+    int embedding_stride() const { return int(quant_bytes(embedding_type,D,1)); }
     bool block_verified=false;
     bool verified=false, ready=false, tensor_cores=false;
-    bool drafting() const { return depth>0 && target.loops>1; }
+    bool drafting() const { return !q4 && !lookup && depth>0 && target.loops>1; }
 
     ~Engine() {
         if(stream) cudaStreamSynchronize(stream);
         shared.drop(); target.drop(); draft.drop();
+        for(auto &entry:lane_graphs) if(entry.second) cudaGraphExecDestroy(entry.second);
         if (blas) cublasDestroy(blas);
         if (host) cudaFreeHost(host);
         if (sample_result) cudaFreeHost(sample_result);
@@ -223,7 +273,8 @@ struct Engine {
             std::to_string(needed)+" MiB for "+purpose+
             (known?"; "+std::to_string(free/memory::mib)+" MiB currently free":"")+
             " (context "+std::to_string(capacity)+", loops "+std::to_string(limit)+
-            ", draft tokens "+std::to_string(depth)+"). Close other GPU apps or choose a GPU/context that fits in Agent Config. Settings were not changed.");
+            (q4?(lane_count?", Q4 lanes "+std::to_string(lane_count)+", lookahead "+std::to_string(lookahead):", plain Q4"):
+                 ", draft tokens "+std::to_string(depth))+"). Close other GPU apps or choose a GPU/context that fits in Agent Config. Settings were not changed.");
     }
     void check_allocation(cudaError_t rc,size_t bytes,const char *purpose) {
         if(rc==cudaErrorMemoryAllocation) memory_error(purpose,bytes);
@@ -234,10 +285,12 @@ struct Engine {
         check_allocation(cudaMalloc(&p,n*sizeof(T)),n*sizeof(T),"model and runtime buffers");
         allocations.push_back(p); return p;
     }
-    void init(int loops,int length,int count) {
+    void init(int loops,int length,int count,bool lookup_mode=false) {
         require(loops>=1 && loops<=4 && length>0 && length<=262144,"Invalid Dory capacity");
         require(count>=0 && count<=max_drafts,"Invalid Dory draft count");
-        capacity=length; limit=loops; depth=loops>1?count:0;
+        require(!lookup_mode || (count>=1 && count<=device_drafts),"Invalid Dory lookup count");
+        lookup=lookup_mode;
+        capacity=length; limit=loops; depth=(lookup || loops>1)?count:0;
         int device=0; cudaDeviceProp properties{};
         check(cudaGetDevice(&device)); check(cudaGetDeviceProperties(&properties,device));
         require(memory::supported(properties.major,properties.minor,properties.warpSize,
@@ -260,23 +313,33 @@ struct Engine {
     void upload(const string &name,int in,int out,int type,const void *src,size_t n) {
         require(!ready && !weights.count(name) && src && in>0 && in<=12288 && out>0 && out<=V &&
                 ((type==8 && !(in%32) && n==size_t(in)*out/32*34) ||
+                 (type==2 && q4 && !(in%32) && n==size_t(in)*out/32*18) ||
+                 ((type==12 || type==14) && direct_k && !(in%256) && n==quant_bytes(type,in,out)) ||
                  (type==0 && n==size_t(in)*out*4)),"Invalid Dory weight: "+name);
         // The embedding lookup reads only the selected rows from system RAM.
         if (name=="token_embd.weight") {
-            require(in==D && out==V && type==8,"Wrong embedding format");
-            embedding.resize(n); memcpy(embedding.data(),src,n); return;
+            require(in==D && out==V && type!=0 && embedding.empty(),"Wrong embedding format");
+            embedding_type=q4 && !direct_k && type==8?2:type;
+            if(q4 && !direct_k && type==8) {
+                embedding.resize(size_t(in)*out/32*18);
+                quantize_q8_q4_host(in,out,src,embedding.data());
+            } else { embedding.resize(n); memcpy(embedding.data(),src,n); }
+            return;
         }
-        void *dst=alloc<unsigned char>(n);
-        if (type==8) {
+        const bool derived=q4 && !direct_k && type==8;
+        void *dst=alloc<unsigned char>(derived?size_t(in)*out/32*18:n);
+        if (type==8 || type==2) {
             void *tmp=nullptr; check_allocation(cudaMalloc(&tmp,n),n,"temporary model upload");
             try {
                 check(cudaMemcpyAsync(tmp,src,n,cudaMemcpyHostToDevice,stream));
-                pack_linear(stream,in,out,tmp,dst);
+                if(type==2) pack_q4_linear(stream,in,out,tmp,dst);
+                else if(derived) quantize_q8_q4(stream,in,out,tmp,dst);
+                else pack_linear(stream,in,out,tmp,dst);
                 check(cudaStreamSynchronize(stream));
             } catch(...) { cudaFree(tmp); throw; }
             check(cudaFree(tmp));
         } else check(cudaMemcpy(dst,src,n,cudaMemcpyHostToDevice));
-        weights.emplace(name,Weight{dst,in,out,type});
+        weights.emplace(name,Weight{dst,in,out,derived?2:type});
     }
     const float *vec(const string &name,int x=D,int y=1) {
         const auto &w=weights.at(name);
@@ -285,9 +348,37 @@ struct Engine {
     }
     void mm(const string &name,int n,const float *x,float *dst,int in=D,int out=D,
             Activation mode=Activation::plain,const float *side=nullptr,bool exact=false) {
+        const auto fused=mixed_fusions.find(name+".weight");
+        if(fused!=mixed_fusions.end()) {
+            int total=0;
+            bool need_sums=false;
+            for(const auto &key:fused->second) {
+                const auto &part=weights.at(key);
+                require(part.in==in && (part.type==12 || part.type==14),"Wrong mixed Dory matrix: "+key);
+                total+=part.out;
+                need_sums|=part.type==12;
+            }
+            require(total==out,"Wrong mixed Dory matrix shape: "+name);
+            const bool prepared=exact || n<=8;
+            if(prepared) linear_k_prepare(stream,n,in,x,scratch,mode,side,need_sums);
+            int offset=0;
+            for(const auto &key:fused->second) {
+                const auto &part=weights.at(key);
+                if(prepared) linear_k_prepared(stream,n,in,part.out,part.type,part.data,
+                                               dst+offset,scratch,out,direct_k);
+                else linear_k(stream,blas,n,in,part.out,part.type,part.data,x,dst+offset,
+                              scratch,part.prefill,mode,side,exact,out,direct_k);
+                offset+=part.out;
+            }
+            return;
+        }
         const auto &w=weights.at(name+".weight");
-        require(w.type==8 && w.in==in && w.out==out,"Wrong Dory matrix: "+name);
-        linear(stream,blas,n,in,out,w.data,x,dst,scratch,w.prefill,mode,side,tensor_cores,exact);
+        require((w.type==2 || w.type==8 || w.type==12 || w.type==14) && w.in==in && w.out==out,
+                "Wrong Dory matrix: "+name);
+        if(w.type==12 || w.type==14)
+            linear_k(stream,blas,n,in,out,w.type,w.data,x,dst,scratch,w.prefill,mode,side,exact,0,direct_k);
+        else if(w.type==2) linear_q4(stream,blas,n,in,out,w.data,x,dst,scratch,w.prefill,mode,side,tensor_cores,exact);
+        else linear(stream,blas,n,in,out,w.data,x,dst,scratch,w.prefill,mode,side,tensor_cores,exact);
     }
     void project(const string &name,const float *x,float *out,int width=D,float shift=0.f,int in=256,bool act=false) {
         mm(name,1,x,out,in,width);
@@ -296,7 +387,7 @@ struct Engine {
     void reserve(Path &p,int loops) {
         const bool front=&p==&shared;
         const auto kind=front?memory::Part::shared:(&p==&draft?memory::Part::draft:memory::Part::target);
-        const auto plan=memory::path(kind,loops,capacity,depth,parallel_window);
+        const auto plan=memory::path(kind,loops,capacity,depth,parallel_window,lookup);
         for(int i=0;i<plan.caches;++i) p.kv.push_back(alloc<unsigned char>(plan.cache_bytes));
         p.bytes=int(plan.state);
         p.states=alloc<float>(plan.state/sizeof(float));
@@ -344,27 +435,66 @@ struct Engine {
         string prefix="blk."+std::to_string(index)+".";
         const char *names[]={"attn_q","attn_k","attn_v","attn_gate","ssm_alpha","ssm_beta"};
         const int widths[]={512,1536,9216,D,96,288}, attn[]={D,1024,1024};
+        if(direct_k) {
+            // K-quants retain their complete raw blocks. Merge adjacent rows
+            // only when their formats match; a mixed V projection keeps Q6_K.
+            const int count=recurrent_layer?6:3;
+            std::vector<string> parts;
+            int first=0;
+            while(first<count) {
+                const int type=weights.at(prefix+names[first]+".weight").type;
+                require(type==12 || type==14,"Invalid direct Dory projection format");
+                int last=first,total=0;
+                while(last<count && weights.at(prefix+names[last]+".weight").type==type) {
+                    const auto &w=weights.at(prefix+names[last]+".weight");
+                    const int expected=recurrent_layer?widths[last]:attn[last];
+                    require(w.in==D && w.out==expected,"Invalid direct Dory projection shape");
+                    total+=w.out; ++last;
+                }
+                const size_t stride=quant_bytes(type,D,1);
+                auto merged=alloc<unsigned char>(stride*total);
+                size_t offset=0;
+                for(int i=first;i<last;++i) {
+                    const auto key=prefix+names[i]+".weight";
+                    const auto w=weights.at(key);
+                    const size_t bytes=stride*w.out;
+                    check(cudaMemcpyAsync(merged+offset,w.data,bytes,cudaMemcpyDeviceToDevice,stream));
+                    check(cudaStreamSynchronize(stream));
+                    auto allocation=std::find(allocations.begin(),allocations.end(),w.data);
+                    require(allocation!=allocations.end(),"Unknown direct Dory projection");
+                    check(cudaFree(w.data)); allocations.erase(allocation); weights.erase(key);
+                    offset+=bytes;
+                }
+                const auto key=prefix+"fused"+(first==0 && last==count?string():".part"+std::to_string(parts.size()))+".weight";
+                weights.emplace(key,Weight{merged,D,total,type});
+                parts.push_back(key); first=last;
+            }
+            if(parts.size()>1) mixed_fusions.emplace(prefix+"fused.weight",std::move(parts));
+            return;
+        }
         int total=recurrent_layer?14720:5120, offset=0;
-        auto merged=alloc<unsigned char>(row_size*total);
+        const int packed_row=q4?D/32*18:row_size;
+        const int data_row=q4?D/2:D;
+        auto merged=alloc<unsigned char>(size_t(packed_row)*total);
         for(int i=0;i<(recurrent_layer?6:3);++i) {
             auto name=prefix+names[i]+".weight";
             auto w=weights.at(name);
-            require(w.type==8 && w.in==D && w.out==(recurrent_layer?widths[i]:attn[i]),"Invalid projection: "+name);
+            require(w.type==(q4?2:8) && w.in==D && w.out==(recurrent_layer?widths[i]:attn[i]),"Invalid projection: "+name);
             auto src=static_cast<unsigned char*>(w.data);
-            check(cudaMemcpyAsync(merged+offset*D,src,D*w.out,cudaMemcpyDeviceToDevice,stream));
-            check(cudaMemcpyAsync(merged+total*D+offset*D/16,src+D*w.out,D*w.out/16,cudaMemcpyDeviceToDevice,stream));
+            check(cudaMemcpyAsync(merged+offset*data_row,src,data_row*w.out,cudaMemcpyDeviceToDevice,stream));
+            check(cudaMemcpyAsync(merged+total*data_row+offset*D/16,src+data_row*w.out,D*w.out/16,cudaMemcpyDeviceToDevice,stream));
             check(cudaStreamSynchronize(stream));
             auto it=std::find(allocations.begin(),allocations.end(),w.data);
             require(it!=allocations.end(),"Unknown Dory projection");
             check(cudaFree(w.data)); allocations.erase(it); weights.erase(name);
             offset+=w.out;
         }
-        weights.emplace(prefix+"fused.weight",Weight{merged,D,total,8});
+        weights.emplace(prefix+"fused.weight",Weight{merged,D,total,q4?2:8});
     }
     // Optional raw Q8 lookup: keep context/state first and preserve headroom.
     // Host lookup remains available on cards where the extra table cannot fit.
     void cache_embedding() {
-        if(!depth) return;
+        if(!depth || lookup) return;
         size_t free_bytes=0,total=0;
         check(cudaMemGetInfo(&free_bytes,&total));
         if(!memory::fits_optional_embedding(free_bytes,sizeof(DraftBatch))) return;
@@ -377,6 +507,29 @@ struct Engine {
         draft_batch=reinterpret_cast<DraftBatch*>(device_embedding+memory::embedding_bytes);
         check(cudaMemcpyAsync(device_embedding,embedding.data(),embedding.size(),cudaMemcpyHostToDevice,stream));
     }
+    // Fuse raw GGUF rows before packing each resident matrix into aligned
+    // planes. Replace its allocation in place; only this matrix is duplicated
+    // temporarily, and the separate host/device embedding rows remain raw.
+    void pack_direct_k_weights() {
+        if(!direct_k) return;
+        for(auto &entry:weights) {
+            auto &w=entry.second;
+            if(w.type!=12 && w.type!=14) continue;
+            const auto allocation=std::find(allocations.begin(),allocations.end(),w.data);
+            require(allocation!=allocations.end(),"Unknown direct Dory projection");
+            const size_t bytes=packed_k_bytes(w.in,w.out,w.type);
+            void *packed=nullptr;
+            check_allocation(cudaMalloc(&packed,bytes),bytes,"packed K-quant matrix");
+            try {
+                pack_k_linear(stream,w.in,w.out,w.type,w.data,packed);
+                check(cudaGetLastError());
+                check(cudaStreamSynchronize(stream));
+                check(cudaFree(w.data));
+            } catch(...) { cudaFree(packed); throw; }
+            *allocation=packed;
+            w.data=packed;
+        }
+    }
     // Keep selected recurrent projections in the same FP16 format used by
     // cuBLAS. This is a bounded, disposable GPU cache, never a second model.
     // Reserve all sequence state first and keep at least 2 GiB free. A small
@@ -388,46 +541,67 @@ struct Engine {
         check(cudaMemGetInfo(&free_bytes,&total));
         if (free_bytes<=reserve_bytes) return;
         const size_t budget=std::min(2048*mib,free_bytes-reserve_bytes);
+        auto cache=[&](const string &name) {
+            auto it=weights.find(name);
+            if(it==weights.end()) return true;
+            Weight &w=it->second;
+            size_t bytes=size_t(w.in)*w.out*sizeof(__half);
+            if(bytes>budget-prefill_bytes) return true;
+            void *ptr=nullptr;
+            auto result=cudaMalloc(&ptr,bytes);
+            if(result==cudaErrorMemoryAllocation) { cudaGetLastError(); return false; }
+            check(result);
+            allocations.push_back(ptr);
+            if(w.type==12 || w.type==14) expand_k_linear(stream,w.in,w.out,w.type,w.data,ptr,direct_k);
+            else if(w.type==2) expand_q4_linear(stream,w.in,w.out,w.data,ptr);
+            else expand_linear(stream,w.in,w.out,w.data,ptr);
+            check(cudaGetLastError());
+            w.prefill=ptr;
+            prefill_bytes+=bytes;
+            return true;
+        };
         for (const char *suffix:{"ffn_up","ffn_down","fused","ssm_out","attn_output"}) {
             for (int i=pre;i<end;++i) {
-                auto it=weights.find("blk."+std::to_string(i)+"."+suffix+".weight");
-                if(it==weights.end()) continue;
-                Weight &w=it->second;
-                size_t bytes=size_t(w.in)*w.out*sizeof(__half);
-                if(bytes>budget-prefill_bytes) continue;
-                void *ptr=nullptr;
-                auto result=cudaMalloc(&ptr,bytes);
-                if(result==cudaErrorMemoryAllocation) { cudaGetLastError(); return; }
-                check(result);
-                allocations.push_back(ptr);
-                expand_linear(stream,w.in,w.out,w.data,ptr);
-                check(cudaGetLastError());
-                w.prefill=ptr;
-                prefill_bytes+=bytes;
+                const auto key="blk."+std::to_string(i)+"."+suffix+".weight";
+                const auto mixed=mixed_fusions.find(key);
+                if(mixed!=mixed_fusions.end()) {
+                    for(const auto &part:mixed->second) if(!cache(part)) return;
+                } else if(!cache(key)) return;
             }
         }
     }
     void finish() {
         require(!ready && weights.size()==773 && !embedding.empty(),"Incomplete Dory model");
+        if(direct_k) {
+            for(int i=0;i<blocks;++i) if(pattern[i]!='-') fuse(i);
+            pack_direct_k_weights();
+        }
         // Weights are already resident. Check remaining mandatory allocations
         // before building KV/state; optional prefill cache is deliberately absent.
         // This is a lower bound: fragmentation/driver work can still cause OOM,
         // which the allocation path reports without changing any model setting.
         size_t free=0,total=0;
         check(cudaMemGetInfo(&free,&total));
-        const size_t needed=memory::required_after_upload(limit,capacity,depth,parallel_window);
+        if(q4 && lookahead>16) {
+            const int fitted=memory::fit_lane_lookahead(limit,capacity,lane_count,lookahead,free);
+            if(!fitted) memory_error("minimum 16-token Q4 lookahead, context and workspace",
+                                    memory::lane_runtime(limit,capacity,lane_count,16),true);
+            lookahead=fitted;
+        }
+        const size_t needed=lane_count?memory::lane_runtime(limit,capacity,lane_count,lookahead):
+            memory::required_after_upload(limit,capacity,depth,parallel_window,lookup);
         if(free<needed) memory_error("context, state and workspace",needed,true);
-        for(int i=0;i<blocks;++i) if(pattern[i]!='-') fuse(i);
+        if(!direct_k) for(int i=0;i<blocks;++i) if(pattern[i]!='-') fuse(i);
         check(cudaMallocHost(&host,B*row_size+sizeof(int)));
         check(cudaMallocHost(&sample_result,sampling_result_bytes));
         rows=alloc<unsigned short>(B*row_size/2);
         position=alloc<int>(1);
-        scratch=alloc<float>(memory::scratch_bytes/sizeof(float));
+        scratch=alloc<float>((lane_count?memory::lane_scratch_bytes(lookahead):memory::scratch_bytes)/sizeof(float));
         arena=alloc<float>(memory::arena_bytes/sizeof(float));
         reserve(shared,1);
         reserve(target,limit);
         configure(target,limit);
-        if (depth) {
+        if (depth && !lookup) {
             reserve(draft,1);
             // Row before tape carries an accepted last token into the next draft.
             tape=alloc<float>((depth+2)*D)+D;
@@ -439,12 +613,31 @@ struct Engine {
             proposal_ids=alloc<int>(parallel_window);
             check(cudaMallocHost(&proposal_host,parallel_window*sizeof(int)));
         }
+        if(lane_count) {
+            reserve_lanes(shared,lane_shared);
+            reserve_lanes(target,lane_target);
+            lane_logits=alloc<float>(size_t(lane_count)*(lookahead+1)*V);
+            lane_ids=alloc<int>(lane_count*(lookahead+1));
+            const int count=lane_count*(lookahead+1);
+            lane_map_device=alloc<int>(count);
+            lane_sources_device=alloc<int>(count);
+            lane_compact_input=alloc<float>(size_t(count)*12288);
+            lane_compact_side=alloc<float>(size_t(count)*D);
+            lane_compact_output=alloc<float>(size_t(count)*14720);
+        }
         cache_embedding();
         cache_recurrent();
         check(cudaStreamSynchronize(stream));
         ready=true;
     }
 
+    void reserve_lanes(const Path &p,LanePath &branch) {
+        branch.states=alloc<float>(size_t(lane_count)*p.bytes/sizeof(float));
+        branch.history=alloc<float>(size_t(lane_count)*lookahead*p.bytes/sizeof(float));
+        check(cudaMemsetAsync(branch.history,0,size_t(lane_count)*lookahead*p.bytes,stream));
+        for(size_t h=0;h<p.kv.size();++h)
+            branch.tails.push_back(alloc<unsigned char>(size_t(lane_count)*(lookahead+1)*memory::kv_row_bytes));
+    }
     // The first 14 blocks have no loop conditioning. The suffix reads their
     // activations without mutating them, so both depths can consume the same rows.
     void forward(Path &p,int n,int outputs,bool exact=false,bool save_states=false,float *destination=nullptr) {
@@ -491,7 +684,9 @@ struct Engine {
             add<<<grids,256,0,stream>>>(x,x,out,modes.gate);
         };
         if (&p==&shared) {
-            unpack<<<grids,256,0,stream>>>(rows,input);
+            if(embedding_type==12 || embedding_type==14) unpack_k_rows(stream,n,D,embedding_type,rows,input);
+            else if(embedding_type==2) unpack_q4_rows(stream,n,D,rows,input);
+            else unpack<<<grids,256,0,stream>>>(rows,input);
             for (int i=0;i<pre;i++) layer(i,input);
             return;
         }
@@ -512,16 +707,108 @@ struct Engine {
         int last=&p==&target?depth:0;
         matrix("output",outputs,u,destination?destination:p.logits+(last+1-outputs)*V,D,V);
     }
-    void stage(const int *ids,int n,int pos) {
-        require(ready && n>0 && n<=B && pos>=0 && pos+n<=capacity,"Invalid Dory evaluation range");
+    // Matrix projections are batched across all lanes. Attention reads one
+    // immutable accepted prefix; GDP/convolution state and short KV tails are
+    // private to each lane. No speculative write reaches the committed paths.
+    void forward_lanes(Path &p,LanePath &branch,int width,int lanes) {
+        const int n=width*lanes, outputs=n;
+        const bool verification=true;
+        auto matrix=[&](const string &name,int count,const float *x,float *dst,int in=D,int out=D,
+                        Activation mode=Activation::plain,const float *side=nullptr) {
+            if(lane_unique<count) {
+                gather_lane_rows<<<(lane_unique*in+255)/256,256,0,stream>>>(x,lane_compact_input,lane_sources_device,in,lane_unique);
+                if(mode==Activation::add) {
+                    require(in<=D,"Invalid compact lane side width");
+                    gather_lane_rows<<<(lane_unique*in+255)/256,256,0,stream>>>(side,lane_compact_side,lane_sources_device,in,lane_unique);
+                    side=lane_compact_side;
+                }
+                // Vocabulary rows stay compact; sampling resolves their causal
+                // row through lane_mapping, avoiding a vocabulary-sized copy.
+                float *output=out==V?dst:lane_compact_output;
+                mm(name,lane_unique,lane_compact_input,output,in,out,mode,side,verification);
+                if(out!=V) scatter_lane_rows<<<(count*out+255)/256,256,0,stream>>>(output,dst,lane_map_device,out,count);
+            } else mm(name,count,x,dst,in,out,mode,side,verification);
+        };
+        const int span=n*D, grids=span/256;
+        float *input=arena,*state=input+span,*start=state+span,*cur=start+span;
+        float *u=cur+span,*small=u+span,*tmp=small+256*n,*out=tmp+span;
+        float *q=out+span,*aux=q+14720*n;
+        int m=0,h=0,j=&p==&shared?0:pre;
+        auto layer=[&](int i,float *x) {
+            const auto &modes=p.layers[j++];
+            auto key="blk."+std::to_string(i)+".";
+            normalize<<<n,256,0,stream>>>(x,vec(key+"attn_norm.weight"),u,modes.gamma,modes.beta);
+            if(modes.gamma) {
+                matrix(key+"loop_adapter_down",n,u,small,D,256);
+                matrix(key+"loop_adapter_up",n,small,tmp,256,D,Activation::adapter,modes.adapter);
+            }
+            auto mode=modes.gamma?Activation::add:Activation::plain;
+            if(pattern[i]=='-') {
+                matrix(key+"ffn_up",n,u,q,D,12288,mode,tmp);
+                matrix(key+"ffn_down",n,q,out,12288,D,Activation::squared_relu);
+            } else if(pattern[i]=='*') {
+                auto k=q+span,v=k+1024*n;
+                matrix(key+"fused",n,u,n==1?q:aux,D,5120,mode,tmp);
+                if(n>1) split_attention<<<dim3(20,n),256,0,stream>>>(aux,q,n);
+                for(int lane=0;lane<lanes;++lane) {
+                    auto tail=static_cast<unsigned char*>(branch.tails.at(h))+
+                        size_t(lane)*(lookahead+1)*memory::kv_row_bytes;
+                    attention_branch(stream,width,position,capacity,q+lane*width*D,
+                        k+lane*width*1024,v+lane*width*1024,p.kv.at(h),tail,
+                        lookahead+1,scratch,tmp+lane*width*D);
+                }
+                ++h;
+                matrix(key+"attn_output",n,tmp,out);
+            } else {
+                matrix(key+"fused",n,u,q,D,14720,mode,tmp);
+                for(int lane=0;lane<lanes;++lane) {
+                    auto mem=branch.states+size_t(lane)*p.bytes/sizeof(float)+m*recurrent;
+                    auto saved=branch.history+size_t(lane)*lookahead*p.bytes/sizeof(float)+m*recurrent;
+                    auto rows=q+size_t(lane)*width*14720;
+                    gdp(stream,width,rows,rows+512,rows+2048,rows+11264,rows+14336,rows+14432,
+                        vec(key+"ssm_a",96),vec(key+"ssm_dt.bias",96),
+                        vec(key+"ssm_conv1d.weight",4,11264),vec(key+"ssm_norm.weight"),
+                        mem,mem+delta,aux,tmp+lane*width*D,saved,p.bytes/sizeof(float));
+                }
+                ++m;
+                matrix(key+"ssm_out",n,tmp,out);
+            }
+            add<<<grids,256,0,stream>>>(x,x,out,modes.gate);
+        };
+        if (&p==&shared) {
+            if(embedding_type==12 || embedding_type==14) unpack_k_rows(stream,n,D,embedding_type,rows,input);
+            else if(embedding_type==2) unpack_q4_rows(stream,n,D,rows,input);
+            else unpack<<<grids,256,0,stream>>>(rows,input);
+            for (int i=0;i<pre;i++) layer(i,input);
+            return;
+        }
+        const int bytes=span*sizeof(float);
+        check(cudaMemcpyAsync(state,input,bytes,cudaMemcpyDeviceToDevice,stream));
+        for (int k=0;k<p.loops;++k) {
+            const auto &c=p.cond[k];
+            add<<<grids,256,0,stream>>>(start,state,input);
+            if(k) normalize<<<n,256,0,stream>>>(start,vec("loop_entry_norm.weight"),cur,c.gamma,c.beta,c.mix,input);
+            else check(cudaMemcpyAsync(cur,start,bytes,cudaMemcpyDeviceToDevice,stream));
+            for(int i=pre;i<end;++i) layer(i,cur);
+            matrix("state_update",n,start,tmp);
+            update_state<<<grids,256,0,stream>>>(state,cur,tmp,vec("state_update.bias"),vec("state_alpha.weight"),c.exit);
+        }
+        for(int i=end;i<blocks;++i) layer(i,state);
+        if (!outputs) return;
+        normalize<<<outputs,256,0,stream>>>(state+(n-outputs)*D,vec("output_norm.weight"),u);
+        matrix("output",outputs,u,lane_logits,D,V);
+    }
+    void stage(const int *ids,int n,int pos,int sequence_span=0) {
+        require(ready && n>0 && n<=B && pos>=0 && pos+(sequence_span?sequence_span:n)<=capacity,"Invalid Dory evaluation range");
         check(cudaEventSynchronize(staged));
         for(int i=0;i<n;++i) {
             require(ids[i]>=0 && ids[i]<V,"Invalid Dory token");
-            memcpy(host+i*row_size,embedding.data()+size_t(ids[i])*row_size,row_size);
+            const int stride=embedding_stride();
+            memcpy(host+i*stride,embedding.data()+size_t(ids[i])*stride,stride);
         }
         memcpy(host+B*row_size,&pos,sizeof(int));
         check(cudaMemcpyAsync(position,host+B*row_size,sizeof(int),cudaMemcpyHostToDevice,stream));
-        check(cudaMemcpyAsync(rows,host,n*row_size,cudaMemcpyHostToDevice,stream));
+        check(cudaMemcpyAsync(rows,host,n*embedding_stride(),cudaMemcpyHostToDevice,stream));
         check(cudaEventRecord(staged,stream));
     }
     template<typename F> void launch(cudaGraphExec_t &exec,F fn) {
@@ -542,7 +829,7 @@ struct Engine {
         check(cudaGraphLaunch(exec,stream));
     }
     void eval(const int *ids,int n,bool output) {
-        require(!proposed && (!drafting() || draft.pos==target.pos),"Dory prefill out of step");
+        require(!lanes_active && !proposed && (!drafting() || draft.pos==target.pos),"Dory prefill out of step");
         stage(ids,n,target.pos);
         auto both=[&]() {
             forward(shared,n,0);
@@ -708,6 +995,25 @@ struct Engine {
         clear_draw_cache();
         verified=block_verified=true;
     }
+    void lookup_verify(int anchor,const int *guesses,int count) {
+        require(lookup && ready && !proposed && !verified && target.pos>0 &&
+                guesses && count>0 && count<=depth,"Lookup verification out of step");
+        std::vector<int> inputs(count+1);
+        inputs[0]=anchor;
+        std::copy(guesses,guesses+count,inputs.begin()+1);
+        // Validate and stage the complete block before changing sequence state.
+        stage(inputs.data(),count+1,target.pos);
+        std::copy(guesses,guesses+count,this->guesses);
+        clear_draw_cache();
+        // A launch/capture failure must never expose speculative state as a
+        // reusable prefix. Reset or restore a saved checkpoint before reuse.
+        proposed=count;
+        launch(target.block_exec[count],[&]() {
+            forward(shared,count+1,0,true,true);
+            forward(target,count+1,count+1,true,true);
+        });
+        verified=true;
+    }
     void verify(int last,int count) {
         require(drafting() && !verified && proposed && count==proposed &&
                 draft.pos==target.pos+count,"Dory verify out of step");
@@ -757,20 +1063,21 @@ struct Engine {
                 "Invalid Dory committed prefix");
         // Causal attention ignores KV rows at and beyond the new position.
         // Rewind all recurrent histories to the last verified input, together.
-        if(block_verified) {
+        if(lookup || block_verified) {
             if(kept<=proposed) {
                 device_copy(shared.states,shared.snapshot(kept-1),shared.bytes);
                 device_copy(target.states,target.snapshot(kept-1),target.bytes);
             }
-            // The draft still owns the committed prefix. Advance it only over
-            // inputs that survived target verification, reusing the shared
-            // activations rather than replaying them or computing draft logits.
-            // The position buffer still contains this block's starting offset.
-            launch(draft.block_exec[kept-1],[&]() {
-                device_copy(arena,tape,kept*D*sizeof(float));
-                forward(draft,kept,0,kept>1);
-            });
-            draft.pos=target.pos+kept;
+            if(!lookup) {
+                // The draft still owns the committed prefix. Advance it only
+                // over accepted inputs, reusing their shared activations. The
+                // position buffer still contains this block's starting offset.
+                launch(draft.block_exec[kept-1],[&]() {
+                    device_copy(arena,tape,kept*D*sizeof(float));
+                    forward(draft,kept,0,kept>1);
+                });
+                draft.pos=target.pos+kept;
+            }
         } else if (kept<=proposed) {
             device_copy(shared.states,shared.snapshot(kept-1),shared.bytes);
             device_copy(target.states,target.snapshot(kept-1),target.bytes);
@@ -782,7 +1089,7 @@ struct Engine {
         proposed=0; clear_draw_cache(); verified=block_verified=false;
     }
     int settle(int consumed) {
-        require(ready && consumed>0,"Invalid Dory settled prefix");
+        require(ready && !lanes_active && consumed>0,"Invalid Dory settled prefix");
         if(proposed) {
             // The most recently delivered token remains an unevaluated
             // boundary. Retain only inputs belonging to the emitted prefix.
@@ -809,11 +1116,181 @@ struct Engine {
     void copy(void *dst,const void *src,size_t n,cudaMemcpyKind kind) {
         check(cudaMemcpyAsync(dst,src,n,kind,stream)); check(cudaStreamSynchronize(stream));
     }
-    int sample(Path &p,int back=0) {
-        require(p.pos>0,"No Dory logits");
-        const float *src=p.logits+((&p==&target?depth:0)-back)*V;
-        if(&p==&draft || params.temp<=0)
-            return greedy_token(stream,src,V,scratch,sample_result,&p==&target);
+    void map_lane_prefixes(const std::vector<int> &ids,int lanes,int width) {
+        const int count=int(ids.size());
+        lane_mapping.resize(count); lane_sources.clear();
+        std::map<std::pair<int,int>,int> nodes;
+        for(int lane=0;lane<lanes;++lane) {
+            int parent=-1;
+            for(int i=0;i<width;++i) {
+                const int row=lane*width+i;
+                auto found=nodes.emplace(std::make_pair(parent,ids[row]),int(lane_sources.size()));
+                if(found.second) lane_sources.push_back(row);
+                parent=found.first->second; lane_mapping[row]=parent;
+            }
+        }
+        lane_unique=int(lane_sources.size());
+        // Gathering costs launches. Keep small or weakly shared shapes on the
+        // original batched path; compact only a meaningful reduction in rows.
+        if(count<8 || lane_unique*4>count*3) {
+            lane_unique=count; lane_sources.resize(count);
+            for(int i=0;i<count;++i) lane_mapping[i]=lane_sources[i]=i;
+        } else {
+            check(cudaMemcpyAsync(lane_map_device,lane_mapping.data(),count*sizeof(int),cudaMemcpyHostToDevice,stream));
+            check(cudaMemcpyAsync(lane_sources_device,lane_sources.data(),lane_unique*sizeof(int),cudaMemcpyHostToDevice,stream));
+        }
+    }
+    const float *lane_row(int lane,int index) const {
+        return lane_logits+size_t(lane_mapping.at(lane*lane_width+index))*V;
+    }
+    int lane_contiguous(int lane,int index,int maximum) const {
+        const int first=lane_mapping.at(lane*lane_width+index);
+        int count=1;
+        while(count<maximum && index+count<lane_width &&
+              lane_mapping.at(lane*lane_width+index+count)==first+count) ++count;
+        return count;
+    }
+    void lanes_evaluate(int anchor,const int *candidates,int lanes,int count,int *out) {
+        require(q4 && ready && !lanes_active && !proposed && target.pos>0 && candidates && out &&
+                lanes>=1 && lanes<=lane_count && count>=1 && count<=lookahead &&
+                anchor>=0 && anchor<V,"Invalid Q4 Dory lane evaluation");
+        require(target.pos+count+1<=capacity,"Q4 lookahead exceeds selected context");
+        require(memory::lane_rows_fit(lanes,count),"Q4 lookahead exceeds native staging capacity");
+        std::vector<int> ids(size_t(lanes)*(count+1));
+        for(int lane=0;lane<lanes;++lane) {
+            ids[lane*(count+1)]=anchor;
+            for(int i=0;i<count;++i) {
+                const int token=candidates[lane*count+i];
+                require(token>=0 && token<V,"Invalid Q4 lookahead token");
+                ids[lane*(count+1)+i+1]=token;
+            }
+        }
+        // Staging validates all inputs before touching private execution state.
+        stage(ids.data(),int(ids.size()),target.pos,count+1);
+        map_lane_prefixes(ids,lanes,count+1);
+        lane_candidates.assign(candidates,candidates+lanes*count);
+        lane_samples.clear(); lane_drawn=0; live_lanes=lanes; lane_width=count+1;
+        clear_lane_draw_cache();
+        lane_start_rng=rng;
+        for(int lane=0;lane<lanes;++lane) {
+            device_copy(lane_shared.states+size_t(lane)*shared.bytes/sizeof(float),shared.states,shared.bytes);
+            device_copy(lane_target.states+size_t(lane)*target.bytes/sizeof(float),target.states,target.bytes);
+        }
+        try {
+            auto evaluate=[&]() {
+                forward_lanes(shared,lane_shared,lane_width,lanes);
+                forward_lanes(target,lane_target,lane_width,lanes);
+                proposal_argmax<<<lane_unique,256,0,stream>>>(lane_logits,lane_ids);
+            };
+            const int key=((target.loops*5+lanes)*130+count)*(B+1)+lane_unique;
+            auto graph=lane_graphs.find(key);
+            if(graph!=lane_graphs.end()) launch(graph->second,evaluate);
+            else {
+                if(lane_shape_uses.size()>=32 && !lane_shape_uses.count(key)) lane_shape_uses.erase(lane_shape_uses.begin());
+                auto &uses=lane_shape_uses[key]; uses=std::min(3u,uses+1);
+                if(uses>=3 && lane_graphs.size()<4) launch(lane_graphs[key],evaluate);
+                else evaluate();
+            }
+            std::vector<int> refined(lane_unique);
+            copy(refined.data(),lane_ids,refined.size()*sizeof(int),cudaMemcpyDeviceToHost);
+            for(int lane=0;lane<lanes;++lane) for(int i=0;i<count;++i) {
+                const int id=refined[lane_mapping[lane*lane_width+i]];
+                require(id>=0 && id<V,"Invalid Q4 branch logits");
+                out[lane*count+i]=id;
+            }
+            lanes_active=true;
+        } catch(...) { lanes_active=false; throw; }
+    }
+    bool lane_matches(int lane,int count) const {
+        if(lane<0 || lane>=live_lanes || count<0 || count>lane_drawn) return false;
+        for(int i=0;i<count;++i)
+            if(lane_candidates[lane*(lane_width-1)+i]!=lane_samples[i]) return false;
+        return true;
+    }
+    void clear_lane_draw_cache() {
+        lane_cache_lane=-1; lane_cache_base=lane_cache_count=0;
+        lane_cache_supported=true;
+    }
+    int lane_sample_span(int lane,int index) const {
+        int count=std::min(lane_sample_window,lane_width-1-index);
+        // Forecast only a small block whose conditioning is shared by the
+        // surviving alternatives. The row at their first divergence is still
+        // shared; rows after it would sort logits for an uncertain branch.
+        for(int offset=0;offset<count-1;++offset) {
+            const int position=index+offset;
+            const int token=lane_candidates[lane*(lane_width-1)+position];
+            for(int other=0;other<live_lanes;++other) {
+                if(lane_matches(other,index) &&
+                   lane_candidates[other*(lane_width-1)+position]!=token)
+                    return offset+1;
+            }
+        }
+        return count;
+    }
+    int lanes_draw(int lane,int index) {
+        require(lanes_active && index==lane_drawn && index<lane_width-1 && lane_matches(lane,index),
+                "Q4 branch sampling is not on an accepted causal prefix");
+        // A source lane may cease to survive after the previous draw. Never
+        // reuse its future samples merely because another lane matched instead.
+        if(index<lane_cache_base || index>=lane_cache_base+lane_cache_count ||
+           !lane_matches(lane_cache_lane,index)) {
+            lane_cache_count=0;
+            if(lane_cache_supported) {
+                lane_cache_lane=lane; lane_cache_base=index;
+                const int count=lane_contiguous(lane,index,lane_sample_span(lane,index));
+                lane_cache_supported=sample_batch(stream,lane_row(lane,index),count,V,
+                    scratch,sample_result,params,rng,lane_draw_cache,lane_forecast_rng);
+                if(lane_cache_supported) lane_cache_count=count;
+            }
+        }
+        int token=-1;
+        if(lane_cache_count) {
+            const int offset=index-lane_cache_base;
+            const auto &choice=lane_draw_cache[offset];
+            // Future rows remain speculative. Validate and advance RNG only
+            // when their conditioning prefix has actually been accepted.
+            require(!(choice.status&sample_invalid),"Invalid Dory logits");
+            if(params.temp<=0) require(!(choice.status&sample_nonfinite),"No finite Dory logits");
+            if(choice.status&sample_fallback) lane_cache_count=0;
+            else {
+                require(choice.token>=0 && choice.token<V,"Invalid Dory sample");
+                token=choice.token;
+                rng=lane_forecast_rng[offset];
+            }
+        }
+        if(token<0) token=sample_logits(lane_row(lane,index));
+        lane_samples.push_back(token); lane_consumed_rng[index]=rng; ++lane_drawn;
+        return token;
+    }
+    void lanes_commit(int lane,int kept,bool settling) {
+        require(lanes_active && kept>=0 && kept<=lane_width && lane>=0 && lane<live_lanes &&
+                (!kept || lane_matches(lane,kept-1)) &&
+                (!settling || kept<=lane_drawn),"Invalid Q4 committed lane prefix");
+        if(kept) {
+            auto commit_path=[&](Path &p,LanePath &branch) {
+                const float *state=kept==lane_width?
+                    branch.states+size_t(lane)*p.bytes/sizeof(float):
+                    branch.history+(size_t(lane)*lookahead+kept-1)*p.bytes/sizeof(float);
+                device_copy(p.states,state,p.bytes);
+                const int caches=&p==&shared?2:3*p.loops+1;
+                for(int h=0;h<caches;++h) {
+                    auto tail=static_cast<unsigned char*>(branch.tails[h])+
+                        size_t(lane)*(lookahead+1)*memory::kv_row_bytes;
+                    attention_commit(stream,target.pos,kept,capacity,p.kv[h],tail,lookahead+1);
+                }
+            };
+            commit_path(shared,lane_shared); commit_path(target,lane_target);
+            device_copy(target.logits,lane_row(lane,kept-1),V*sizeof(float));
+            target.pos+=kept;
+        }
+        if(settling) rng=kept?lane_consumed_rng[kept-1]:lane_start_rng;
+        lanes_active=false;
+        clear_lane_draw_cache();
+        check(cudaGetLastError());
+    }
+    int sample_logits(const float *src,bool greedy=false) {
+        if(greedy || params.temp<=0)
+            return greedy_token(stream,src,V,scratch,sample_result,!greedy);
         int token;
         if(sample_top_p(stream,src,V,scratch,sample_result,params,rng,token)) return token;
         copy(scores.data(),src,V*sizeof(float),cudaMemcpyDeviceToHost);
@@ -825,13 +1302,17 @@ struct Engine {
         require(!dist.ids.empty() && std::isfinite(logits[dist.ids.front()]),"No finite Dory logits");
         return nc_sample_dist(dist,rng);
     }
+    int sample(Path &p,int back=0) {
+        require(p.pos>0,"No Dory logits");
+        return sample_logits(p.logits+((&p==&target?depth:0)-back)*V,&p==&draft);
+    }
     int checkpoint(void *buffer,int size,int keep=0) {
         // Prompt points cover all recurrent paths. KV stays on this device
         // and the caller checks the token prefix and loop depth before reuse.
         int bytes=shared.bytes+target.bytes+(drafting()?draft.bytes:0);
         if (!buffer && !keep) return bytes;
         require(buffer && size==bytes && keep>=0 && keep<=target.pos &&
-                (!keep?(!proposed && (!drafting() || target.pos==draft.pos)):
+                (!keep?(!lanes_active && !proposed && (!drafting() || target.pos==draft.pos)):
                        (!drafting() || keep<=draft.pos)),"Invalid Dory checkpoint");
         auto row=static_cast<unsigned char*>(buffer);
         for (Path *p:{&shared,&target,&draft}) {
@@ -842,6 +1323,8 @@ struct Engine {
         }
         check(cudaStreamSynchronize(stream));
         if (keep) {
+            lanes_active=false;
+            clear_lane_draw_cache();
             proposed=0; clear_draw_cache(); verified=block_verified=false;
             target.pos=keep; draft.pos=drafting()?keep:0;
         }
@@ -850,11 +1333,13 @@ struct Engine {
     void reset(int loops,int resume) {
         require(ready && loops>=1 && loops<=limit,"Invalid Dory depth");
         if(resume) {
-            require(!proposed && loops==target.loops && resume==target.pos &&
+            require(!lanes_active && !proposed && loops==target.loops && resume==target.pos &&
                     (!drafting() || resume==draft.pos),"Invalid Dory continuation");
             return;
         }
         configure(target,loops);
+        lanes_active=false;
+        clear_lane_draw_cache();
         target.pos=draft.pos=proposed=0; clear_draw_cache(); verified=block_verified=false;
         check(cudaMemsetAsync(shared.states,0,shared.bytes,stream));
         check(cudaMemsetAsync(target.states,0,target.bytes,stream));
@@ -877,7 +1362,7 @@ DORY_API int ds_max_draft_tokens() { return max_drafts; }
 DORY_API int ds_parallel_window() { return memory::max_parallel; }
 DORY_API int ds_enable_parallel(Engine *s,int window) {
     return guarded([&](){
-        require(!s->ready && s->depth>0 && (window==16 || window==32 || window==64),
+        require(!s->ready && !s->lookup && s->depth>0 && (window==16 || window==32 || window==64),
                 "Invalid Dory parallel configuration");
         s->parallel_window=window; return 0;
     });
@@ -888,7 +1373,61 @@ DORY_API Engine *ds_create_multi(int loops,int capacity,int draft) {
         return nullptr;
     return s.release();
 }
+DORY_API Engine *ds_create_lookup(int loops,int capacity,int draft) {
+    std::unique_ptr<Engine> s;
+    if (guarded([&](){ s=std::make_unique<Engine>(); s->init(loops,capacity,draft,true); return 0; })<0)
+        return nullptr;
+    return s.release();
+}
+DORY_API Engine *ds_create_q4_lanes(int loops,int capacity,int lanes,int lookahead) {
+    std::unique_ptr<Engine> s;
+    if(guarded([&](){
+        memory::validate_lanes(loops,capacity,lanes,lookahead);
+        s=std::make_unique<Engine>(); s->init(loops,capacity,0);
+        s->q4=true; s->lane_count=lanes; s->lookahead=lookahead; return 0;
+    })<0) return nullptr;
+    return s.release();
+}
+DORY_API Engine *ds_create_q4(int loops,int capacity) {
+    std::unique_ptr<Engine> s;
+    if(guarded([&](){
+        s=std::make_unique<Engine>(); s->init(loops,capacity,0);
+        s->q4=true; return 0;
+    })<0) return nullptr;
+    return s.release();
+}
+DORY_API Engine *ds_create_q4_lookup(int loops,int capacity,int draft) {
+    std::unique_ptr<Engine> s;
+    if(guarded([&](){
+        s=std::make_unique<Engine>(); s->init(loops,capacity,draft,true);
+        s->q4=true; return 0;
+    })<0) return nullptr;
+    return s.release();
+}
+DORY_API int ds_lanes_evaluate(Engine *s,int anchor,const int *candidates,int lanes,int count,int *out) {
+    return guarded([&](){s->lanes_evaluate(anchor,candidates,lanes,count,out);return 0;});
+}
+DORY_API int ds_q4_lookahead(Engine *s) {
+    return guarded([&](){
+        require(s && s->ready && s->q4,"Q4 effective lookahead requires a ready Q4 engine");
+        return s->lookahead;
+    });
+}
+DORY_API int ds_lanes_draw(Engine *s,int lane,int index) {
+    return guarded([&](){return s->lanes_draw(lane,index);});
+}
+DORY_API int ds_lanes_commit(Engine *s,int lane,int kept,bool settling) {
+    return guarded([&](){s->lanes_commit(lane,kept,settling);return 0;});
+}
 DORY_API void ds_close(Engine *s) { delete s; }
+DORY_API int ds_set_source_format(Engine *s,int type) {
+    return guarded([&](){
+        require(s && !s->ready && s->weights.empty() && s->embedding.empty() &&
+                s->q4 && type==12,"Direct Q4_K_M requires a new, empty Q4 engine");
+        s->direct_k=true;
+        return 0;
+    });
+}
 DORY_API int ds_upload(Engine *s,const char *key,int in,int out,int type,const void *src,size_t size) {
     return guarded([&](){ s->upload(key,in,out,type,src,size); return 0; });
 }
@@ -910,7 +1449,7 @@ DORY_API int ds_prefill(Engine *s,const int *ids,int n,bool final) {
 }
 DORY_API int ds_sample(Engine *s) {
     return guarded([&](){
-        require(!s->proposed,"Pending Dory verification");
+        require(!s->lanes_active && !s->proposed,"Pending Dory verification");
         return s->sample(s->target);
     });
 }
@@ -956,4 +1495,7 @@ DORY_API int ds_parallel_propose(Engine *s,int anchor,const int *seeds,int count
 }
 DORY_API int ds_parallel_verify(Engine *s,int anchor,const int *guesses,int count) {
     return guarded([&](){s->parallel_verify(anchor,guesses,count);return 0;});
+}
+DORY_API int ds_lookup_verify(Engine *s,int anchor,const int *guesses,int count) {
+    return guarded([&](){s->lookup_verify(anchor,guesses,count);return 0;});
 }

@@ -7,6 +7,8 @@ from copy import deepcopy
 import math
 
 GEMMA_ID = 'gemma4-e2b-huihui-qat'
+GOOGLE_GEMMA_ID = 'gemma4-e2b-google-qat'
+GEMMA_IDS = (GOOGLE_GEMMA_ID, GEMMA_ID)
 GIB = 1024 ** 3
 MIB = 1024 ** 2
 OBSERVER_CONTEXT = 65536
@@ -16,14 +18,14 @@ OBSERVER_PERFORMANCE_KEYS = ('visual_observer_image_tokens', 'visual_observer_ma
 def observer_performance(model_id, values=None, settings=None):
     """Validated observer-only knobs; legacy settings keep their existing defaults."""
     values, settings = values or {}, settings or {}
-    defaults = dict(visual_observer_image_tokens=280 if model_id == GEMMA_ID else 0,
+    defaults = dict(visual_observer_image_tokens=280 if model_id in GEMMA_IDS else 0,
                     visual_observer_max_tokens=settings.get('agent_max_tokens', 0),
                     visual_observer_threads=settings.get('agent_native_threads', 8))
     if type(defaults['visual_observer_threads']) is int:
         defaults['visual_observer_threads'] = min(32, defaults['visual_observer_threads'])
     result = {key: defaults[key] if values.get(key) is None else values[key] for key in OBSERVER_PERFORMANCE_KEYS}
     image = result['visual_observer_image_tokens']
-    allowed = (70, 140, 280) if model_id == GEMMA_ID else ((0, 70, 140, 280) if not model_id else (0,))
+    allowed = (70, 140, 280) if model_id in GEMMA_IDS else ((0, 70, 140, 280) if not model_id else (0,))
     if type(image) is not int or image not in allowed:
         raise ValueError('Observer image detail supports 70, 140 or 280 tokens for Gemma; other models use 0 (model default).')
     for key, low, high in (('visual_observer_max_tokens', 0, 65536), ('visual_observer_threads', 1, 32)):
@@ -36,7 +38,7 @@ def observer_performance(model_id, values=None, settings=None):
 def observer_temperature(model_id, value=None):
     """Separate perception sampling; never inherit the main reasoner's temperature."""
     if value is None:
-        return 0.99 if model_id == GEMMA_ID else 0.0
+        return 0.99 if model_id in GEMMA_IDS else 0.0
     if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 2:
         raise ValueError('Observer temperature must be a finite number from 0 to 2.')
     return float(value)
@@ -52,7 +54,7 @@ def local_vision_catalog(settings=None, cached_ids=None):
     from .trial_models import trial_model_catalog
     rows = trial_model_catalog(settings, include_ollama=False)
     if cached_ids is not None:
-        allowed = set(cached_ids) | {GEMMA_ID}
+        allowed = set(cached_ids) | set(GEMMA_IDS)
         rows = [row for row in rows if row['id'] in allowed]
     return rows
 
@@ -133,7 +135,8 @@ def resolve_vision_defaults(settings, model_ids, catalog, devices):
     candidates = [row for row in rows.values() if row.get('available', True) and row.get('native_vision', False)]
     if not candidates:
         return _result(description='No cached vision observer is available. Choose or install one before using images.', settings=settings)
-    observer = min(candidates, key=lambda row: (row['id'] != GEMMA_ID, _size(row) or float('inf'), row['id']))
+    observer = min(candidates, key=lambda row: (GEMMA_IDS.index(row['id']) if row['id'] in GEMMA_IDS else len(GEMMA_IDS),
+                                               _size(row) or float('inf'), row['id']))
     observer_id, observer_size = observer['id'], _size(observer)
     selector = settings.get('reasoning_gpu_device', 'auto')
     ordered = sorted(devices, key=lambda row: (row.get('total_mib', 0), row.get('uuid', '')), reverse=True)

@@ -186,10 +186,12 @@ BELIEF_UPDATES_SCHEMA = {'type': 'array', 'items': {
     'not': {'required': ['id', 'alias']}}}
 
 
-def visual_system_prompt(*, evidence_enabled=False, workflow='standard', fixed_effort=False):
+def visual_system_prompt(*, evidence_enabled=False, workflow='standard', fixed_effort=False,
+                         schema_in_prompt=False):
     from .visual_workflow import validate_workflow, compact_system_prompt, PREMISE_GUIDANCE
     if validate_workflow(workflow) == 'compact':
-        return compact_system_prompt(evidence_enabled=evidence_enabled, fixed_effort=fixed_effort)
+        return compact_system_prompt(evidence_enabled=evidence_enabled, fixed_effort=fixed_effort,
+                                     schema_in_prompt=schema_in_prompt)
     from .harness_templates import resolve_prompt
     prompt = resolve_prompt('visual_decision:SYSTEM_PROMPT', SYSTEM_PROMPT)
     if evidence_enabled:
@@ -294,6 +296,41 @@ def _review_signature(memory, scope):
     records = sorted((row['revision_id'], row['dependency_review']) for row in memory['items']
                      if row['id'] in origins)
     return hashlib.sha256(visual_json(records).encode('utf8')).hexdigest()
+
+
+def _operation_review_focus(data, previous):
+    """Focus an existing decision on observed repetition, never select a remedy.
+
+    Frame identity and task success remain separate. A changing clock, cursor,
+    animation or other small edit cannot hide repeated accepted operations.
+    This is a prompt view only: no new inference, action gate or effort change.
+    """
+    if data.get('previous_output_error'):
+        return None, None
+    repetition = data.get('repetition_feedback') or {}
+    tail = repetition.get('repeated_operation_tail')
+    spatial = data.get('spatial_changes') or {}
+    if not tail or not (spatial.get('localized_tail') or repetition.get('unchanged_operation_tail')):
+        return None, None
+    key = (repetition['start_id'], tail['operation_id'], tail['first_transition_id'])
+    focus = {
+        'operation_evidence_at': '/repetition_feedback/repeated_operation_tail',
+        'check': 'Check the effect claimed in notes against the current observation. '
+                 'Separate the visible change from its meaning for the goal.',
+        'next': 'Use new evidence to keep or revise the premise, or choose an observation that '
+                'distinguishes it. You may repeat intentionally; explain the expected effect '
+                'briefly in reason. Save a useful new or revised finding in belief_updates with '
+                'evidence IDs; no write is needed without a finding, and no separate review turn is required.',
+    }
+    if spatial.get('localized_tail'):
+        focus['change_evidence_at'] = '/spatial_changes/localized_tail'
+    if previous.get('_operation_review_key') == key:
+        focus['next'] = ('Reuse your prior check only while its cited evidence supports it. '
+                         'If the effect or its goal implication remains unclear, keep that uncertainty '
+                         'and seek distinguishing evidence. Save only new or revised useful findings '
+                         'in belief_updates with evidence IDs. Intentional repetition remains allowed; '
+                         'no separate review turn is required.')
+    return focus, key
 
 
 def followup_choices(client):
@@ -582,8 +619,12 @@ class CachedVisualDecisionAdapter:
             detail['row_guidance'] = ('support/counter cite existing fN, oN, tN or dN records. '
                                       'Belief premises use depends_on with bN or @alias.')
         confirmation = None
-        if (ledger is not None and dependency_cycle is None and belief_field
-                and (len(path) == 2 or path[2:3] in (['id'], ['support']))):
+        # A root anyOf error can carry the actionable alias path in its leaves.
+        alias_error = any(isinstance(row, dict) and (row.get('path') or [])[:1] == ['belief_updates']
+                          and (row.get('path') or [])[2:3] == ['alias']
+                          for row in [detail, *detail.get('errors', [])])
+        if (ledger is not None and dependency_cycle is None and
+                (alias_error or belief_field and (len(path) == 2 or path[2:3] in (['id'], ['support'])))):
             from .visual_memory_commit import proposed_belief_placement
             confirmation = ('belief_updates', lambda value: proposed_belief_placement(value, ledger))
         corrected = None
@@ -752,11 +793,12 @@ class CachedVisualDecisionAdapter:
             repetition = evidence_ledger.repetition_feedback()
             if repetition is not None:
                 data['repetition_feedback'] = repetition
-                data['repetition_review'] = (
-                    'Reconsider the assumption supporting the repeated operation, or state what new evidence '
-                    'you expect if repeating intentionally. You may choose the same operation; unchanged pixels '
-                    'alone do not establish stalled progress, and waiting can be intentional. '
-                    'Use the cited public records to review any relevant earlier prediction.')
+                if repetition.get('recurring_transitions') or repetition.get('unchanged_operation_tail'):
+                    data['repetition_review'] = (
+                        'Reconsider the assumption supporting the repeated operation, or state what new evidence '
+                        'you expect if repeating intentionally. You may choose the same operation; unchanged pixels '
+                        'alone do not establish stalled progress, and waiting can be intentional. '
+                        'Use the cited public records to review any relevant earlier prediction.')
             # Page only an already archived note, never silently lose a model
             # response or truncate the current task. Exact source remains readable.
             matching_notes = next((saved for saved in reversed(data['evidence_summary'].get('latest_decisions', []))
@@ -835,7 +877,9 @@ class CachedVisualDecisionAdapter:
                 recalled_frames = [evidence_ledger.get_frame(identifier) for identifier in recalled_frame_ids]
         budget = conversation_budget(self.client.sampling)
         system_prompt = visual_system_prompt(evidence_enabled=evidence_ledger is not None,
-                                             workflow=self.workflow, fixed_effort=fixed_effort)
+            workflow=self.workflow, fixed_effort=fixed_effort,
+            schema_in_prompt=getattr(self.client, 'response_schema_in_prompt', False) is True)
+        operation_review_key = None
         if evidence_ledger is not None:
             # Explicit pages, user input and the system contract take priority over
             # automatic recall. Recheck the final assembled request below.
@@ -854,6 +898,12 @@ class CachedVisualDecisionAdapter:
             spatial = evidence_ledger.spatial_feedback()
             if spatial:
                 data['spatial_changes'] = spatial
+            focused_review, operation_review_key = _operation_review_focus(data, previous_receipt)
+            if focused_review:
+                # Replace the generic repeated-operation warning, don't stack
+                # another instruction or schedule a separate review inference.
+                data.pop('repetition_review', None)
+                data['review_focus'] = focused_review
             # Dereference citations already chosen by the model, not host-made
             # semantic guesses. Prefer explicit recalled records and avoid
             # repeating them in the automatically supplied recent summaries.
@@ -889,6 +939,14 @@ class CachedVisualDecisionAdapter:
                     else:
                         index['read_full'].update(ids=[row['revision_id'] for row in index['items']],
                                                   limit=min(100, len(index['items'])))
+            expired = evidence_ledger.recent_expired_findings(
+                previous_receipt.get('evidence_decision_id'),
+                selected_ids=[row['id'] for row in displayed_beliefs] + [
+                    row['id'] for row in data['working_memory'].get('supported_context', {}).get('items', ())],
+                max_chars=max(0, min(headroom, self.limits.citation_chars or headroom)),
+                limit=min(2, recall_budget.details))
+            if expired:
+                data['recently_expired_findings'] = expired
             duplicates = 0
             for key in ('latest_transitions', 'latest_decisions', 'latest_beliefs'):
                 rows = summary.get(key, [])
@@ -1065,7 +1123,9 @@ class CachedVisualDecisionAdapter:
             # region. Neither signal determines the meaning of the observation.
             local_repeat = bool(spatial and spatial.get('localized_tail') and not memory_turn)
             checked = bool(same_stream and not recalled_evidence and not proven
-                and not data.get('repetition_feedback') and not experience.proposal
+                and not ((data.get('repetition_feedback') or {}).get('recurring_transitions')
+                         or (data.get('repetition_feedback') or {}).get('unchanged_operation_tail'))
+                and not experience.proposal
                 and _checked_followup(previous_receipt, data['batch_feedback'], experience.preflight, execution))
             prior_support = previous_receipt.get('decision_support', {})
             signature = _review_signature(focus_memory, review_scope)
@@ -1164,10 +1224,15 @@ class CachedVisualDecisionAdapter:
                     if (getattr(exc, 'failure_kind', None) != 'context'
                             or not (data.get('belief_evidence', {}).get('records')
                                     or data.get('working_memory', {}).get('supported_context')
+                                    or data.get('recently_expired_findings')
                                     or data.get('note_continuity')
                                     or _optional_details(data))):
                         raise
                     fits_context = False
+                if not fits_context and data.pop('recently_expired_findings', None):
+                    packet_text = request_text()
+                    content[0]['text'] = packet_text + '\n' + first_image_label
+                    continue
                 if not fits_context and data.pop('note_continuity', None):
                     packet_text = request_text()
                     content[0]['text'] = packet_text + '\n' + first_image_label
@@ -1235,6 +1300,8 @@ class CachedVisualDecisionAdapter:
             'agent_visual_memory_characters_saved': memory_saved,
         }
         if evidence_ledger is not None:
+            if operation_review_key:
+                self.last_receipt['_operation_review_key'] = operation_review_key
             if signature:
                 self.last_receipt['_review_signature'] = signature
             self.last_receipt['decision_support'] = {
@@ -1483,7 +1550,9 @@ class CachedVisualDecisionAdapter:
                 cycle = detail.get('category') == 'dependency_cycle' and detail.get('proposed_edges')
                 misplaced = (detail.get('category') == 'evidence_reference'
                              and (detail.get('path') or [None])[-1] in ('support', 'id'))
-                if not (cycle or misplaced):
+                declaration = (detail.get('category') == 'belief_alias'
+                               and detail.get('reason') == 'reference_marker_in_declaration')
+                if not (cycle or misplaced or declaration):
                     raise VisualDecisionError(str(exc)) from exc
                 repaired = self._try_schema_correction(request_client, self.last_receipt['response_text'],
                     response_schema, cancel, dependency_cycle=detail if cycle else None, ledger=evidence_ledger)

@@ -4352,11 +4352,11 @@
     {
       "files": {
         "dory_cuda.dll": {
-          "sha256": "e65d7e925a6d8af5146db03011c223c5ace83c7ec2196bca0b901860653b591d",
-          "size": 4052480
+          "sha256": "23f2fa6d70786d10bc4cb7a3bfdef829981b1890b9d167ec5518b2e9cd18fae4",
+          "size": 10140672
         },
         "manifest.json": {
-          "sha256": "6cd4ceecd7f8f8bce0ff7a6a06ab18f067f0fb8d23cc6d4b12300e7017deaf1e",
+          "sha256": "96bee0afa71505a2bc4799e86efe8b38627b21fd7741bf1fa06de5d99aca35f0",
           "size": 1231
         }
       },
@@ -4389,5 +4389,5 @@
   "schema_version": 1,
   "strata_derived_additional_bytes": 23890489831,
   "strata_minimum_nvidia_driver": "576.02",
-  "total_payload_bytes": 4408183939
+  "total_payload_bytes": 4414272131
 }

@@ -66,6 +66,8 @@ constexpr int verify_rows = 5;
 // Wide verification retains the exact 128-partition single-token order.
 // Its partials reuse the shared workspace; no per-round allocation is needed.
 static_assert((memory::max_drafts+1) * max_parts * stride * heads * sizeof(float) <= memory::scratch_bytes);
+static_assert((memory::max_lookahead+1) * max_parts * stride * heads * sizeof(float) <=
+              memory::lane_scratch_bytes(memory::max_lookahead));
 
 __global__ void partials(Cache cache, const int *pos, const float *q, int parts, float *partial) {
     const int lane = threadIdx.x % 32, part = blockIdx.x * warps + threadIdx.x / 32;
@@ -300,6 +302,75 @@ __global__ void prefill(Cache cache, const int *pos, const float *q, int nt, flo
         out[dst + i] = result[r * dim + i] / denom[r];
     }
 }
+__global__ void append_tail(Cache cache, const float *k, const float *v) {
+    // Four warps per token and head. Each warp quantizes one group of 32.
+    const int t = blockIdx.x, h = blockIdx.y, plane = blockIdx.z;
+    const int i = threadIdx.x;
+    const float x = (plane == 0 ? k : v)[(t * kv_heads + h) * dim + i];
+    const float d = warp_max(fabsf(x)) / 127.0f;
+    const float inv = d > 0.0f ? 1.0f / d : 0.0f;
+    const int r = cache.row(plane, h, t);
+    if ((i & 31) == 0) cache.scales[4 * r + i / 32] = __float2half(d);
+    reinterpret_cast<signed char *>(cache.data)[dim * r + i] = (signed char)roundf(x * inv);
+}
+
+__global__ void branch_partials(Cache prefix, Cache tail, int begin, const int *position, const float *q, int parts, float *partial) {
+    if(position) begin=*position;
+    const int lane = threadIdx.x % 32, part = blockIdx.x * warps + threadIdx.x / 32;
+    const int h = blockIdx.y, t = blockIdx.z;
+    const int row = (t * kv_heads + h) * group;
+    const int n = begin + t + 1;
+    float4 query[group], sum[group];
+    float high[group], denom[group];
+    #pragma unroll
+    for (int j = 0; j < group; ++j) {
+        query[j] = reinterpret_cast<const float4 *>(q)[(row + j) * 32 + lane];
+        high[j] = -CUDART_INF_F;
+        denom[j] = 0.0f;
+        sum[j] = make_float4(0, 0, 0, 0);
+    }
+    for (int b = part; b < n; b += parts) {
+        const float4 key = b < begin ? prefix.load(prefix.row(0, h, b), lane) : tail.load(tail.row(0, h, b-begin), lane);
+        const float4 value = b < begin ? prefix.load(prefix.row(1, h, b), lane) : tail.load(tail.row(1, h, b-begin), lane);
+        #pragma unroll
+        for (int j = 0; j < group; ++j) {
+            const float4 u = query[j];
+            const float s = warp_sum(u.x*key.x + u.y*key.y + u.z*key.z + u.w*key.w) * scale;
+            const float next = fmaxf(high[j], s);
+            const float keep = __expf(high[j] - next), add = __expf(s - next);
+            high[j] = next;
+            denom[j] = denom[j] * keep + add;
+            sum[j].x = sum[j].x * keep + add * value.x;
+            sum[j].y = sum[j].y * keep + add * value.y;
+            sum[j].z = sum[j].z * keep + add * value.z;
+            sum[j].w = sum[j].w * keep + add * value.w;
+        }
+    }
+    #pragma unroll
+    for (int j = 0; j < group; ++j) {
+        float *p = partial + ((row + j) * parts + part) * stride;
+        reinterpret_cast<float4 *>(p)[lane] = sum[j];
+        if (lane == 0) {
+            p[dim] = high[j];
+            p[dim + 1] = denom[j];
+        }
+    }
+}
+
+
+// A branch never writes the immutable accepted prefix. Only the committed
+// causal tail is copied, after authoritative target sampling has selected it.
+__global__ void commit_tail(Cache prefix, Cache tail, int begin) {
+    const int t=blockIdx.x, h=blockIdx.y, plane=blockIdx.z, i=threadIdx.x;
+    const int from=tail.row(plane,h,t), to=prefix.row(plane,h,begin+t);
+    prefix.data[to*32+i]=tail.data[from*32+i];
+    if(i<4) prefix.scales[to*4+i]=tail.scales[from*4+i];
+}
+Cache cache_view(void *data,int capacity) {
+    return {static_cast<char4*>(data),reinterpret_cast<half*>(static_cast<char*>(data)+
+            size_t(2)*kv_heads*capacity*dim),capacity};
+}
+
 } // namespace
 
 void attention(cudaStream_t stream, int nt, const int *position, int capacity,
@@ -330,4 +401,39 @@ void attention(cudaStream_t stream, int nt, const int *position, int capacity,
             (kv, position, q, nt, out);
     }
 }
+
+// Each lane has a small private tail and reads the same full accepted prefix.
+// Queries use the same partitions/reduction order as ordinary exact decoding.
+void attention_branch(cudaStream_t stream,int nt,int begin,int capacity,
+                      const float *q,const float *k,const float *v,void *prefix,
+                      void *tail,int tail_capacity,float *scratch,float *out) {
+    if(nt<1 || nt>memory::max_lookahead+1 || nt>tail_capacity || begin<0 || begin+nt>capacity)
+        throw std::invalid_argument("Invalid Dory branch attention range");
+    Cache base=cache_view(prefix,capacity), branch=cache_view(tail,tail_capacity);
+    append_tail<<<dim3(nt,kv_heads,2),dim,0,stream>>>(branch,k,v);
+    branch_partials<<<dim3(max_parts/warps,kv_heads,nt),32*warps,0,stream>>>
+        (base,branch,begin,nullptr,q,max_parts,scratch);
+    combine<<<nt*heads,dim,0,stream>>>(scratch,max_parts,out);
+}
+// Device position lets graph replays use the current accepted prefix. The
+// engine validates the host range before staging this pointer.
+void attention_branch(cudaStream_t stream,int nt,const int *position,int capacity,
+                      const float *q,const float *k,const float *v,void *prefix,
+                      void *tail,int tail_capacity,float *scratch,float *out) {
+    if(nt<1 || nt>memory::max_lookahead+1 || nt>tail_capacity || !position)
+        throw std::invalid_argument("Invalid Dory branch attention shape");
+    Cache base=cache_view(prefix,capacity), branch=cache_view(tail,tail_capacity);
+    append_tail<<<dim3(nt,kv_heads,2),dim,0,stream>>>(branch,k,v);
+    branch_partials<<<dim3(max_parts/warps,kv_heads,nt),32*warps,0,stream>>>
+        (base,branch,0,position,q,max_parts,scratch);
+    combine<<<nt*heads,dim,0,stream>>>(scratch,max_parts,out);
+}
+void attention_commit(cudaStream_t stream,int begin,int count,int capacity,
+                      void *prefix,void *tail,int tail_capacity) {
+    if(count<0 || count>tail_capacity || begin<0 || begin+count>capacity)
+        throw std::invalid_argument("Invalid Dory branch commit range");
+    if(count) commit_tail<<<dim3(count,kv_heads,2),32,0,stream>>>
+        (cache_view(prefix,capacity),cache_view(tail,tail_capacity),begin);
+}
+
 } // namespace dory

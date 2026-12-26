@@ -34,7 +34,8 @@ def _mentions_alias(value, aliases):
 def proposed_belief_placement(value, ledger):
     """Prepare a confirmation, never a commit. Input is a private working copy.
 
-    Only move a new name to alias or an exact, live premise to depends_on.
+    Only correct a declaration marker, move a new name to alias, or move an
+    exact, live premise to depends_on. Each change requires model confirmation.
     No replacement IDs, counter-evidence, revision shortcuts or inferred clears.
     Recheck the whole transaction before asking, then again on the normal path.
     """
@@ -48,6 +49,15 @@ def proposed_belief_placement(value, ledger):
     try:
         revised = {row['id'] for row in updates if 'id' in row}
         for i, row in enumerate(updates):
+            alias = row.get('alias')
+            if isinstance(alias, str) and alias.startswith('@'):
+                name = alias[1:]
+                if ('id' in row or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', name)
+                        or re.fullmatch(r'[A-Za-z][0-9]+|[bB][_-]*[0-9].*', name)):
+                    return None
+                row['alias'] = name
+                moves.append({'row': i, 'from_alias': alias, 'to_alias': name,
+                              'effect': 'declaration only; references stay unchanged'})
             key = row.get('id')
             if 'id' in row and not isinstance(key, str):
                 return None

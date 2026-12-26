@@ -19,15 +19,15 @@ from pathlib import Path
 from .conversation import LocalServiceError, OllamaClient, bounded_messages, conversation_budget
 from .generation_diagnostics import tracked_generation
 from .harness_templates import compile_provider_request
-from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS
+from .cache import is_dory_model, QWEN4_MODEL_IDS
 from .model_runtimes import QWEN36_MODEL_ID, runtime_choices
 
-GEMMA_ID = 'gemma4-e2b-huihui-qat'
+from .vision_defaults import GEMMA_ID, GEMMA_IDS
 OBSERVER_SCHEMA = {'type': 'object', 'properties': {
     'description': {'type': 'string'},
     'elements': {'type': 'array', 'items': {'type': 'object', 'properties': {
-        'label': {'type': 'string'}, 'appearance': {'type': 'string'},
-        'position': {'type': 'string'}}, 'required': ['label', 'appearance', 'position'],
+        'label': {'type': 'string', 'description': 'Unique reference name within this image, including lookalike elements.'}, 'appearance': {'type': 'string'},
+        'position': {'type': 'string', 'description': 'Estimated normalized x,y,width,height box or precise relative location; mark uncertainty.'}}, 'required': ['label', 'appearance', 'position'],
         'additionalProperties': False}},
     'visible_text': {'type': 'array', 'items': {'type': 'string'}},
     'uncertainties': {'type': 'array', 'items': {'type': 'string'}}},
@@ -38,7 +38,8 @@ OBSERVER_PROMPT = (
     'For important distinct elements, give approximate image-relative positions or bounding boxes when estimable: '
     'x left-to-right and y top-to-bottom, normalized 0 to 1; mark estimates and unclear boundaries. '
     'Describe repeated structures once with their arrangement; do not enumerate identical prose or duplicate records. '
-    'Keep stable visual labels across the image, distinguish nearby elements, and report uncertainty instead of guessing. '
+    'Give each element a unique label within this image, including lookalikes; distinguish nearby elements by location. '
+    'Use concrete positions and small visible details rather than only broad scene summaries; report uncertainty instead of guessing. '
     'For a numbered contact sheet, identify the panel for each description. '
     'Separate uncertain interpretations from visible facts. Do not infer hidden state, rules, goals, '
     'solutions, or recommend actions. Use empty arrays when no text or uncertainty needs reporting. '
@@ -80,20 +81,27 @@ def trial_model_catalog(settings=None, *, include_ollama=True):
         row['model_file'] = {'name': path.name, 'bytes': path.stat().st_size if path.is_file() else None,
                              'manifest_revision': spec.revision if spec else '',
                              'manifest_sha256': spec.sha256 if spec else ''}
-        if identifier == DORY2_MODEL_ID:
+        if is_dory_model(identifier):
             row['thinking'] = True
             row['model_file']['manifest_sha256'] = spec.files[0][2]
         if projector is not None:
             row['projector_file'] = {'name': Path(projector).name,
                                     'bytes': Path(projector).stat().st_size if Path(projector).is_file() else None}
         rows.append(row)
-    from .gemma_runtime import GemmaAgentClient, MODEL_FILES, RUNTIME_REVISION
-    if GemmaAgentClient().status().get('ready'):
-        rows.append({'id': GEMMA_ID, 'name': 'Gemma 4 E2B · native vision', 'native_vision': True,
+    from .gemma_runtime import GemmaAgentClient, profile_spec, RUNTIME_REVISION
+    for identifier in GEMMA_IDS:
+        engines = list(runtime_choices(identifier))
+        if not engines:
+            continue
+        spec = profile_spec(identifier)
+        if not GemmaAgentClient(model_id=identifier).status().get('ready'):
+            continue
+        rows.append({'id': identifier, 'name': spec['name'], 'native_vision': True,
                      'provider': 'gemma_local', 'available': True, 'thinking': False,
-                     'engines': [('auto', 'llama.cpp · Gemma profile')], 'compatibility': 'registered_local_profile',
+                     'engines': engines, 'compatibility': 'registered_local_profile',
                      'runtime_revision': RUNTIME_REVISION,
-                     'manifest_files': {name: {'bytes': size, 'sha256': digest} for name, (size, digest) in MODEL_FILES.items()}})
+                     'manifest_revision': spec['revision'],
+                     'manifest_files': {name: {'bytes': size, 'sha256': digest} for name, (size, digest) in spec['files'].items()}})
     rows.extend(row for row in custom.values() if not row['available'])
     if include_ollama:
         # Read-only loopback inventory. A stopped/unreachable service stays stopped.
@@ -119,7 +127,7 @@ def selected_profile(settings, model_id, *, engine=None):
     from .config import model_tuning_for
     profile = dict(settings, agent_provider='llama_cached', agent_model=model_id)
     profile.update(model_tuning_for(settings, model_id))
-    if model_id == GEMMA_ID:
+    if model_id in GEMMA_IDS:
         profile.update(agent_provider='gemma_local', enable_thinking=False)
     elif model_id.startswith('ollama:'):
         profile.update(agent_provider='ollama', agent_model=model_id.removeprefix('ollama:'))
@@ -158,6 +166,7 @@ class GemmaTrialClient:
 
     def __init__(self, client):
         self.client = client
+        self.model_id = getattr(client, 'model_id', GEMMA_ID)
         self.sampling = {key: value for key, value in client.options.items()
                          if key in ('temperature', 'top_p', 'top_k', 'max_tokens', 'context_size')}
         self.enable_thinking = False  # Explicit tested profile, not a silently ignored checkbox.
@@ -257,15 +266,12 @@ def _structured_text(client, model, messages, cancel, schema, *, thinking):
     if any(isinstance(row.get('content'), list) for row in messages):
         raise ValueError('Observer composition must remove all raw images from the text reasoner input.')
     if isinstance(client, CachedLlamaClient) and not client.supports_images:
-        with client._connect(model, cancel) as underlying:
-            if underlying is None or cancel.is_set():
-                return
-            underlying.generation_progress_callback = getattr(client, 'generation_progress_callback', None)
-            underlying.generation_progress_context = getattr(client, 'generation_progress_context', None)
-            try:
-                yield from underlying._llama_request(model, messages, cancel, thinking=thinking, response_schema=schema)
-            finally:
-                client.last_metrics = dict(underlying.last_metrics)
+        # The leased client's structured endpoint owns completion and schema
+        # validation. Raw transport can ignore response_schema (e.g. Strata).
+        value = client._structured_json(model, messages, cancel, schema,
+                                        visual=False, thinking=thinking)
+        if value is not None and not cancel.is_set():
+            yield json.dumps(value, ensure_ascii=False, allow_nan=False)
     else:
         request = copy(client)
         request.enable_thinking = thinking
@@ -293,6 +299,7 @@ class ImageObserver:
         started = time.perf_counter()
         self.observer.last_metrics = {}
         stream, chunks, correction_attempts = None, [], 0
+        original_error, correction_mode = None, ''
         schema = OBSERVER_SCHEMA if schema is None else schema
         active_schema, correction_evidence = schema, None
         image_parts = part if isinstance(part, list) else [part]
@@ -356,8 +363,14 @@ class ImageObserver:
                     # No guessing/relabeling in code, and never a repair loop.
                     finish = self.observer.last_metrics.get('agent_finish_reason', '')
                     if isinstance(exc, PairReferenceError) and attempt == 0 and finish in ('', 'stop', 'eos', 'eos_token'):
+                        # Preserve safe structural feedback independently of the
+                        # next request's metrics. Never retain rejected descriptions.
+                        original_error = deepcopy(exc.diagnostic)
+                        correction_mode = 'full_observation'
                         correction_text = (
                             'Correct the label-reference inconsistency in your previous observation using the same images. '
+                            'Each elements label must be unique within its own image, even for similar-looking elements. '
+                            'If changing a label, update its comparison references consistently. '
                             'Preserve visible facts; do not invent elements to satisfy references. '
                             'Use exact defined labels and report uncertain matches as uncertainty. '
                             'Return one complete JSON object under the same schema. Validation: ')
@@ -374,6 +387,7 @@ class ImageObserver:
                             else:
                                 active_schema = narrowed_schema
                                 correction_evidence = deepcopy(evidence)
+                                correction_mode = 'comparison_only'
                                 correction_text = (
                                     'Correct only the comparison using the same images and your existing image descriptions. '
                                     'Return only {correspondences, uncertainties}, under the supplied schema. '
@@ -413,7 +427,11 @@ class ImageObserver:
             # pipeline: these are different contracts and different models.
             if kind == 'response_format':
                 kind = 'observer_response_format'
-            failure = LocalServiceError(f"Vision observer {self.observer_id} failed: {exc}",
+            message = f"Vision observer {self.observer_id} failed: {exc}"
+            if correction_attempts and original_error is not None:
+                message += (' Original observer error (' + correction_mode + ' correction): '
+                            + json.dumps(original_error, separators=(',', ':')))
+            failure = LocalServiceError(message,
                                         failure_kind=kind, status_code=getattr(exc, 'status_code', None))
             failure.failure_stage = 'vision_observer'
             failure.model_id = self.observer_id
@@ -425,6 +443,8 @@ class ImageObserver:
                 agent_output_characters=sum(map(len, chunks)))
             if correction_attempts:
                 failure.metrics['agent_vision_observer_correction_attempts'] = correction_attempts
+                failure.metrics['agent_vision_observer_original_error'] = deepcopy(original_error)
+                failure.metrics['agent_vision_observer_correction_mode'] = correction_mode
             if hasattr(exc, 'schema_diagnostic'):
                 failure.metrics['agent_schema_diagnostic'] = exc.schema_diagnostic
             if failure.finish_reason:
@@ -442,11 +462,13 @@ class ImageObserver:
         if key in self._comparisons:
             self._comparisons.move_to_end(key)
             return deepcopy(self._comparisons[key]), metadata, 0., True
-        # Only identities, dimensions and presentation roles reach perception;
+        # Only identities, dimensions, roles and literal pixel differences reach perception;
         # goals, actions, previous notes and evaluator state never enter this call.
         presentation = {'images': [{key: value for key, value in image.items()
             if key not in ('image_sha256', 'rgba_sha256')} for image in metadata['images']],
             'same_pixels': metadata['same_pixels']}
+        if 'pixel_difference' in metadata:
+            presentation['pixel_difference'] = metadata['pixel_difference']
         if 'sheet' in metadata:
             presentation['sheet'] = metadata['sheet']
         evidence, _, elapsed = self._generate_evidence(packed, cancel,
@@ -551,6 +573,8 @@ class ImageObserver:
                 if joint is not None and joint_index == 2:
                     parts.append('IMAGE COMPARISON (model interpretation, not verified world effects): '
                                  + json.dumps({'same_pixels': joint_metadata['same_pixels'],
+                                               **({'pixel_difference': joint_metadata['pixel_difference']}
+                                                  if 'pixel_difference' in joint_metadata else {}),
                                                'evidence': joint['comparison']}, separators=(',', ':')))
             transformed.append({**deepcopy(row), 'content': '\n'.join(parts)})
         self.last_metrics.update(agent_vision_observer_seconds=elapsed,
@@ -737,12 +761,12 @@ def build_client(settings, model_id, *, resources, reasoning_client=None, server
         if not reasoning_client or observer:
             resources.callback(client.close)
         return AliasedClient(client, model_id)
-    if model_id == GEMMA_ID:
+    if model_id in GEMMA_IDS:
         from .gemma_runtime import GemmaAgentClient
         if reasoning_client and not observer:
             client = reasoning_client(profile)
         else:
-            client = GemmaAgentClient(**sampler, num_threads=min(32, profile.get('agent_native_threads', 8)),
+            client = GemmaAgentClient(model_id=model_id, **sampler, num_threads=min(32, profile.get('agent_native_threads', 8)),
                 **({'vision_max_tokens': performance['visual_observer_image_tokens']} if observer else {}),
                 gpu=profile.get('reasoning_gpu_device', 'auto') != 'cpu', gpu_device=profile.get('reasoning_gpu_device', 'auto'))
             resources.callback(client.close)
@@ -776,7 +800,7 @@ class TrialPlannerFactory:
                              'or use a cached GGUF/Gemma observer for an explicit device.')
         from .model_runtimes import runtime_engine_for
         for identifier in config.model_ids:
-            if identifier in QWEN4_MODEL_IDS or identifier in (QWEN36_MODEL_ID, DORY2_MODEL_ID):
+            if identifier in QWEN4_MODEL_IDS or (identifier == QWEN36_MODEL_ID or is_dory_model(identifier)):
                 profile = selected_profile(settings, identifier, engine=config.model_engines.get(identifier))
                 active_engine = runtime_engine_for(profile, identifier)
                 if active_engine not in {choice[0] for choice in self.catalog[identifier]['engines']}:

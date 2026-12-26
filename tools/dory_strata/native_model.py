@@ -1,6 +1,7 @@
-"""Offline Dory 2.0 Q8_0 GGUF reader and Tekken tokenizer for native Strata."""
+"""Offline, explicitly pinned Dory 2.0 GGUF reader and Tekken tokenizer."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -16,6 +17,28 @@ from tokenizers import Regex, Tokenizer, models, pre_tokenizers
 _FILE_BYTES = 4_386_247_616
 _HEADER_BYTES = 7_917_248
 _HEADER_SHA256 = "ba92ec86b04de33bef8589a540f7c0c6e6bd6e1a7eb6887e4ee0b0b9bb6c7845"
+
+
+@dataclass(frozen=True)
+class _Source:
+    format: str
+    file_bytes: int
+    header_bytes: int
+    header_sha256: str
+    tensors: int = 774
+    metadata_keys: int = 53
+    tensor_types: tuple[int, ...] = (0, 8)
+
+
+_Q8_SOURCE = _Source("q8_0", _FILE_BYTES, _HEADER_BYTES, _HEADER_SHA256)
+# Stock NVIDIA weights quantized by ai-laboratories/Dory2.0-4B-GGUF,
+# revision 9986f32e06d8a681d2ae16dd700e5a9b1ed42bf7. The cache pins the
+# complete file checksum; this independently pins tokenizer and tensor layout.
+_Q4_SOURCE = _Source("q4_k_m", 2_693_927_648, 7_917_024,
+    "fa5263b3944d712ddb6f2528cbaa27e2d3bc9c66deb5b3962f0c3ede5230aaa9",
+    metadata_keys=49, tensor_types=(0, 12, 14))
+_SOURCES = (_Q8_SOURCE, _Q4_SOURCE)
+
 _TEKKEN = (
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
     r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
@@ -24,16 +47,19 @@ _TEKKEN = (
 
 
 def _checked_header(stream):
-    if stream.seek(0, 2) != _FILE_BYTES:
-        raise ValueError("Expected the complete NVIDIA Dory 2.0 4B Q8_0 GGUF")
-    stream.seek(0)
-    header = stream.read(_HEADER_BYTES)
-    if sha256(header).hexdigest() != _HEADER_SHA256:
-        raise ValueError("Unsupported Dory GGUF metadata, tokenizer or tensor layout")
-    return header
+    size = stream.seek(0, 2)
+    candidates = [source for source in _SOURCES if source.file_bytes == size]
+    if not candidates:
+        raise ValueError("Expected a complete supported NVIDIA Dory 2.0 4B GGUF")
+    for source in candidates:
+        stream.seek(0)
+        header = stream.read(source.header_bytes)
+        if sha256(header).hexdigest() == source.header_sha256:
+            return header, source
+    raise ValueError("Unsupported Dory GGUF metadata, tokenizer or tensor layout")
 
 
-def _parse(header):
+def _parse(header, source=_Q8_SOURCE):
     data = BytesIO(header)
 
     def u32():
@@ -63,18 +89,33 @@ def _parse(header):
         raise ValueError("Unsupported GGUF metadata type")
 
     magic, version, count, keys = struct.unpack("<4sIQQ", data.read(24))
-    if (magic, version, count, keys) != (b"GGUF", 3, 774, 53):
+    if (magic, version, count, keys) != (b"GGUF", 3, source.tensors, source.metadata_keys):
         raise ValueError("Invalid Dory GGUF directory")
     metadata = {string(): value(u32()) for _ in range(keys)}
-    tensors = []
+    tensors, names, spans = [], set(), []
     for _ in range(count):
         name, ndim = string(), u32()
-        x, y = u64(), u64() if ndim == 2 else 1
-        kind, offset = u32(), _HEADER_BYTES + u64()
-        size = x * y * 4 if kind == 0 else x * y // 32 * 34
-        if ndim not in (1, 2) or kind not in (0, 8) or offset + size > _FILE_BYTES:
+        if ndim not in (1, 2):
             raise ValueError(f"Invalid native Dory tensor {name}")
+        x, y = u64(), u64() if ndim == 2 else 1
+        kind, relative = u32(), u64()
+        block, block_bytes = {0: (1, 4), 2: (32, 18), 8: (32, 34),
+                              12: (256, 144), 14: (256, 210)}.get(kind, (0, 0))
+        if (kind not in source.tensor_types or not block or x < 1 or y < 1 or
+                x % block or name in names or relative % 32):
+            raise ValueError(f"Invalid native Dory tensor {name}")
+        size = x * y // block * block_bytes
+        offset = source.header_bytes + relative
+        if offset + size > source.file_bytes:
+            raise ValueError(f"Invalid native Dory tensor {name}")
+        names.add(name)
+        spans.append((offset, offset + size))
         tensors.append((name, x, y, kind, offset, size))
+    if data.tell() > source.header_bytes:
+        raise ValueError("Invalid Dory GGUF directory size")
+    spans.sort()
+    if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
+        raise ValueError("Overlapping native Dory tensors")
     # Stage the largest projection while GPU memory is still available.
     tensors.sort(key=lambda tensor: tensor[0] != "output.weight")
     return metadata, tensors
@@ -84,7 +125,9 @@ class NativeModel:
     def __init__(self, model_path: Path):
         self.path = Path(model_path)
         with self.path.open("rb") as stream:
-            md, self._tensors = _parse(_checked_header(stream))
+            header, self._source = _checked_header(stream)
+            md, self._tensors = _parse(header, self._source)
+        self.source_format = self._source.format
         self.template_source = md["tokenizer.chat_template"]
         self.special_ids = {"eos": md["tokenizer.ggml.eos_token_id"]}
         words = md["tokenizer.ggml.tokens"]
@@ -116,7 +159,9 @@ class NativeModel:
     def upload(self, callback):
         """Upload one tensor at a time. The callback must consume data synchronously."""
         with self.path.open("rb") as stream:
-            _checked_header(stream)
+            _, source = _checked_header(stream)
+            if source != self._source:
+                raise ValueError("Dory GGUF source changed before upload")
             for name, x, y, kind, offset, size in self._tensors:
                 stream.seek(offset)
                 blob = stream.read(size)

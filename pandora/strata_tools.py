@@ -437,8 +437,8 @@ class StrataToolClient(QwenReasonedToolClient):
         payload = dict(payload)
         template = dict(payload.get('chat_template_kwargs') or {})
         thinking = bool(template.get('enable_thinking'))
-        from .cache import DORY2_MODEL_ID
-        dory = payload.get('model') == DORY2_MODEL_ID
+        from .cache import is_dory_model, is_dory_q4_model
+        dory = is_dory_model(payload.get('model'))
         if dory:
             # Resolve depth once for this generation. Only the local engine
             # consumes it. The model template accepts a thinking switch only.
@@ -619,11 +619,13 @@ class StrataToolClient(QwenReasonedToolClient):
                     if isinstance(value, str) and value in labels:
                         value = {'action': value}
                         self.last_metrics['agent_route_protocol'] = 'quoted_label'
-                if visual:
-                    from .visual_response_schema import canonicalize_declared_aliases
-                    value, aliases = canonicalize_declared_aliases(value, schema)
-                    if aliases:
-                        self.last_metrics['agent_reference_normalizations'] = aliases
+                # Observer-assisted text reasoners use the same decision
+                # contract without receiving pixels. The schema, not image
+                # transport, determines whether exact alias shorthand applies.
+                from .visual_response_schema import canonicalize_declared_aliases
+                value, aliases = canonicalize_declared_aliases(value, schema)
+                if aliases:
+                    self.last_metrics['agent_reference_normalizations'] = aliases
                 params = value.get('parameters') if isinstance(value, dict) else None
                 if (schema is not canonical and isinstance(params, dict)
                         and isinstance(params.get('payload'), dict)):

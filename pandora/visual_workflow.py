@@ -45,8 +45,48 @@ remain drafts. Dependencies on new aliases or revisions stay atomic.
 
 # Keep the editable evidence block's source hash stable for saved customizations.
 PREMISE_GUIDANCE = (
-    'Keep useful findings and unresolved questions in belief_updates; revise only changed claims. '
+    'Notes carry intent and questions, not confirmed findings. Save new or changed useful findings '
+    'in belief_updates with evidence IDs; use session to retain across observations. '
+    'Separate observed effects from their meaning for the goal; uncertain implications stay hypotheses. '
+    'pixel_comparison.matched confirms only the predicted pixel-change boolean, not the full claim. '
+    'Reuse unchanged claims; no memory update is needed without new evidence. '
     'note_continuity contains earlier notes, not current facts.\n')
+
+# Presentation only: the exact schema already supplies types, enums and shapes.
+# Keep the editable source blocks above unchanged so existing overrides retain
+# their source hashes. Custom instructions never receive this substitution.
+_SCHEMA_EVIDENCE_GUIDANCE = """Omit unused fields. Reuse unchanged conclusions. Pixel/color changes and prior
+paths are observations, not progress or world effects. Boxes use x,y,width,height
+from the top left; recorded runs repeat count times.
+For belief_updates, revise by existing id or create without id. Set lifetime to observation
+for transient claims, session for findings that should survive later observations,
+or archive for background. Expired claims remain archived.
+Reassess unresolved_belief_ids before relying on them; revise affected dependents
+when justified. A failed prediction alone doesn't disprove every premise; a pending
+one implies no error. Keep depends_on acyclic, using existing belief IDs or declared
+@aliases. Cite existing frame/observation/transition/decision IDs. Omit to retain, [] to clear.
+Read detail via read_full or recall. Frames name pixels, observations occurrences.
+Bundles page transitions; select that page's frames or recall frames without image_* fields.
+Recall with actions comes afterward. actions:[] requires another requested operation
+(preview, recall, belief_updates, outcome_review or next_reasoning:deep).
+Use independent only when actions need no memory changes: invalid writes/notes stay
+drafts. Dependencies on new aliases or revisions stay atomic.
+"""
+_AUTO_REASONING_GUIDANCE = 'Request routine for a predictable follow-up, or deep with actions:[] to think further without acting.\n'
+_FIXED_REASONING_GUIDANCE = 'Use deep with actions:[] for another pass at the same effort.\n'
+
+
+def _default_evidence_prompt(*, fixed_effort=False, schema_in_prompt=False):
+    if schema_in_prompt:
+        return (_SCHEMA_EVIDENCE_GUIDANCE
+                + (_FIXED_REASONING_GUIDANCE if fixed_effort else _AUTO_REASONING_GUIDANCE)
+                + PREMISE_GUIDANCE)
+    evidence = COMPACT_EVIDENCE_PROMPT
+    if fixed_effort:
+        evidence = evidence.replace(
+            'Request routine for a predictable follow-up,\nor deep with actions:[] to think further without acting.',
+            _FIXED_REASONING_GUIDANCE.rstrip())
+    return evidence + PREMISE_GUIDANCE
 
 # A compact description of the unchanged field contract, also useful to providers
 # whose constrained decoder sees the schema but does not inject it into text.
@@ -74,21 +114,19 @@ def validate_workflow(value):
 
 def workflow_metadata(value):
     value = validate_workflow(value)
-    return {'id': value, 'version': 8 if value == 'compact' else 6, 'title': WORKFLOW_LABELS[value],
+    return {'id': value, 'version': 10 if value == 'compact' else 7, 'title': WORKFLOW_LABELS[value],
             'scope': 'Visual request presentation only; same actions, evidence, validation and thinking policy.'}
 
 
-def compact_system_prompt(*, evidence_enabled=False, fixed_effort=False):
+def compact_system_prompt(*, evidence_enabled=False, fixed_effort=False, schema_in_prompt=False):
     from .harness_templates import resolve_prompt
     prompt = resolve_prompt('visual_workflow:COMPACT_SYSTEM_PROMPT', COMPACT_SYSTEM_PROMPT)
     if evidence_enabled:
         evidence = resolve_prompt('visual_workflow:COMPACT_EVIDENCE_PROMPT', COMPACT_EVIDENCE_PROMPT)
         if evidence == COMPACT_EVIDENCE_PROMPT:
-            if fixed_effort:
-                evidence = evidence.replace(
-                    'Request routine for a predictable follow-up,\nor deep with actions:[] to think further without acting.',
-                    'Use deep with actions:[] for another pass at the same effort.')
-            evidence += PREMISE_GUIDANCE
+            evidence = _default_evidence_prompt(
+                fixed_effort=fixed_effort,
+                schema_in_prompt=schema_in_prompt is True and prompt == COMPACT_SYSTEM_PROMPT)
         prompt += evidence
     return prompt
 
@@ -141,13 +179,10 @@ and all execution-time checks remain separate and unchanged.
         # Keep semantic notes (e.g. preview and fixed-effort behavior), but avoid
         # teaching the same syntax twice. Native grammar-only providers retain
         # the field guide. Custom system/evidence prompts retain it as well.
-        evidence = COMPACT_EVIDENCE_PROMPT
-        if fixed_effort:
-            evidence = evidence.replace(
-                'Request routine for a predictable follow-up,\nor deep with actions:[] to think further without acting.',
-                'Use deep with actions:[] for another pass at the same effort.')
         default_prompts = (COMPACT_SYSTEM_PROMPT,
-                           COMPACT_SYSTEM_PROMPT + evidence + PREMISE_GUIDANCE)
+                           *(COMPACT_SYSTEM_PROMPT + _default_evidence_prompt(
+                               fixed_effort=fixed_effort, schema_in_prompt=exposed)
+                             for exposed in (False, True)))
         if schema_in_prompt is True and system_prompt in default_prompts:
             shape = {key: value for key, value in result['response_shape'].items()
                      if key not in _FIELD_GUIDANCE or value != _FIELD_GUIDANCE[key]}

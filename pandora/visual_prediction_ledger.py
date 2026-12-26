@@ -6,6 +6,18 @@ import re
 from .limits_policy import WorkingMemoryBudget
 
 
+def _pixel_comparison_view(comparison):
+    """Annotate a detached receipt, including old records, without judging prose.
+
+    ``matched`` checks only the authored pixels_changed boolean. The expected
+    effect and its relevance to the goal remain model claims, even when that
+    low-level check agrees. Stored receipts and conflict gates stay unchanged.
+    """
+    return dict(deepcopy(comparison), scope='endpoint_pixel_change_only',
+                meaning='Only whether endpoint pixels changed as predicted; not confirmation '
+                        'of the expected effect or progress toward the goal.')
+
+
 class VisualPredictionLedgerMixin:
     def _init_predictions(self):
         self._prediction_decision_ids = []
@@ -236,7 +248,7 @@ class VisualPredictionLedgerMixin:
                 reason.update(review_decision_id=review_id, outcome=review['outcome'])
             comparison = target.get('prediction_execution', {}).get('pixel_comparison')
             if comparison and not comparison['matched'] and self.applicability(belief)['current']:
-                reason['pixel_comparison'] = deepcopy(comparison)
+                reason['pixel_comparison'] = _pixel_comparison_view(comparison)
             if review_id is not None or 'pixel_comparison' in reason:
                 reasons.append(reason)
         return reasons
@@ -428,7 +440,7 @@ class VisualPredictionLedgerMixin:
             if 'pixels_changed' in prediction:
                 item['pixels_changed'] = prediction['pixels_changed']
             if receipt and 'pixel_comparison' in receipt:
-                item['pixel_comparison'] = deepcopy(receipt['pixel_comparison'])
+                item['pixel_comparison'] = _pixel_comparison_view(receipt['pixel_comparison'])
             if len(prediction['expected']) > 600:
                 item['expected_characters'] = len(prediction['expected'])
             if review_id is not None:

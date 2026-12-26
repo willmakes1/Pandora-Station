@@ -50,10 +50,10 @@ inline void validate(int loops,int capacity,int drafts) {
         throw std::invalid_argument("Invalid Dory memory configuration");
 }
 
-inline PathPlan path(Part part,int loops,int capacity,int drafts,int parallel=0) {
+inline PathPlan path(Part part,int loops,int capacity,int drafts,int parallel=0,bool lookup=false) {
     validate(loops,capacity,drafts);
     PathPlan plan;
-    if(part==Part::draft && !drafts) return plan;
+    if(part==Part::draft && (!drafts || lookup)) return plan;
     const bool front=part==Part::shared;
     const int passes=part==Part::target?loops:1;
     int states=0;
@@ -75,17 +75,19 @@ inline PathPlan path(Part part,int loops,int capacity,int drafts,int parallel=0)
     return plan;
 }
 
-inline std::size_t runtime(int loops,int capacity,int drafts,int parallel=0) {
+inline std::size_t runtime(int loops,int capacity,int drafts,int parallel=0,bool lookup=false) {
     validate(loops,capacity,drafts);
+    if(lookup && (drafts<1 || drafts>4 || parallel))
+        throw std::invalid_argument("Invalid Dory lookup configuration");
     if(parallel && (parallel!=16 && parallel!=32 && parallel!=64))
         throw std::invalid_argument("Invalid parallel Dory window");
     if(parallel && (loops<=1 || !drafts))
         throw std::invalid_argument("Parallel Dory requires a target and draft path");
-    drafts=loops>1?drafts:0;
+    drafts=(lookup || loops>1)?drafts:0;
     std::size_t bytes=std::size_t(batch)*row_bytes+sizeof(int)+scratch_bytes+arena_bytes;
-    bytes+=path(Part::shared,loops,capacity,drafts).total();
-    bytes+=path(Part::target,loops,capacity,drafts).total();
-    if(drafts) bytes+=path(Part::draft,loops,capacity,drafts,parallel).total()+std::size_t(drafts+2)*width*sizeof(float);
+    bytes+=path(Part::shared,loops,capacity,drafts,parallel,lookup).total();
+    bytes+=path(Part::target,loops,capacity,drafts,parallel,lookup).total();
+    if(drafts && !lookup) bytes+=path(Part::draft,loops,capacity,drafts,parallel).total()+std::size_t(drafts+2)*width*sizeof(float);
     // Only two baseline recurrent snapshots, never a rollback copy per guess.
     if(parallel) bytes+=path(Part::shared,loops,capacity,drafts).state+
         path(Part::draft,loops,capacity,drafts).state+
@@ -95,8 +97,57 @@ inline std::size_t runtime(int loops,int capacity,int drafts,int parallel=0) {
 
 // Fusion finishes before runtime buffers are allocated, and releases each old
 // group as its replacement is installed. These peaks are not simultaneous.
-inline std::size_t required_after_upload(int loops,int capacity,int drafts,int parallel=0) {
+inline std::size_t required_after_upload(int loops,int capacity,int drafts,int parallel=0,bool lookup=false) {
     constexpr std::size_t largest_fused=std::size_t(row_bytes)*14720;
-    return std::max(largest_fused,runtime(loops,capacity,drafts,parallel));
+    return std::max(largest_fused,runtime(loops,capacity,drafts,parallel,lookup));
 }
+
+constexpr int max_lanes=4, max_lookahead=128;
+constexpr std::size_t lane_reserve_bytes=512*mib;
+// Branch attention preserves the single-token reduction order. Wider query
+// batches therefore need more partials, not a different numerical kernel.
+constexpr std::size_t lane_scratch_bytes(int lookahead) {
+    return std::max(scratch_bytes,std::size_t(lookahead+1)*128*132*24*sizeof(float));
+}
+constexpr bool lane_rows_fit(int lanes,int lookahead) {
+    return std::size_t(lanes)*(lookahead+1)<=batch;
+}
+inline void validate_lanes(int loops,int capacity,int lanes,int lookahead) {
+    validate(loops,capacity,0);
+    if(lanes<2 || lanes>max_lanes || lookahead<1 || lookahead>max_lookahead)
+        throw std::invalid_argument("Invalid Q4 Dory lanes or lookahead");
+}
+inline std::size_t lane_runtime(int loops,int capacity,int lanes,int lookahead) {
+    validate_lanes(loops,capacity,lanes,lookahead);
+    // Main paths retain one accepted history each, without speculative snapshots.
+    std::size_t bytes=runtime(loops,capacity,0)+lane_scratch_bytes(lookahead)-scratch_bytes;
+    for(Part part:{Part::shared,Part::target}) {
+        const auto p=path(part,loops,capacity,0);
+        bytes+=std::size_t(lanes)*(lookahead+1)*p.state;
+        bytes+=std::size_t(p.caches)*lanes*(lookahead+1)*kv_row_bytes;
+    }
+    bytes+=std::size_t(lanes)*(lookahead+1)*(vocabulary*sizeof(float)+sizeof(int));
+    // Projection compaction reuses one buffer, never a second weight bank or
+    // vocabulary-sized temporary. Storage remains stable for graph replay.
+    bytes+=std::size_t(lanes)*(lookahead+1)*((12288+width+14720)*sizeof(float)+2*sizeof(int));
+    return bytes;
+}
+
+inline int fit_lane_lookahead(int loops,int capacity,int lanes,int requested,std::size_t free_bytes) {
+    validate_lanes(loops,capacity,lanes,requested);
+    const auto fits=[&](int count,std::size_t reserve) {
+        if(!lane_rows_fit(lanes,count)) return false;
+        const auto needed=lane_runtime(loops,capacity,lanes,count);
+        return free_bytes>=needed && free_bytes-needed>=reserve;
+    };
+    // Preserve the established allocation at every setting through sixteen.
+    if(requested<=16) return fits(requested,0)?requested:0;
+    if(fits(requested,lane_reserve_bytes)) return requested;
+    for(int count:{96,64,48,32,24,16})
+        if(count<requested && fits(count,lane_reserve_bytes)) return count;
+    // A wide request may still use the working sixteen-token baseline when
+    // mandatory buffers fit but additional startup headroom is unavailable.
+    return fits(16,0)?16:0;
+}
+
 } // namespace dory::memory

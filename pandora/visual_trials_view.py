@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
 from .llamampere_runtime import MODEL_ID as MODEL_27B
 from .config import DATA
 from .visual_level_stats import compare_levels, derive_level_results
-from .vision_defaults import (OBSERVER_CONTEXT, GEMMA_ID, native_observer_is_redundant,
+from .vision_defaults import (OBSERVER_CONTEXT, GEMMA_ID, GEMMA_IDS, GOOGLE_GEMMA_ID, native_observer_is_redundant,
                               observer_temperature, observer_performance)
 from .visual_workflow import WORKFLOW_LABELS, validate_workflow
 
@@ -802,7 +802,7 @@ class VisualTrialsView(QDialog):
         self.observer_context.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.observer_temperature.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.observer_image_tokens.setEnabled(not self._running and self.observer_enabled.isChecked()
-                                             and self.observer_model.currentData() == GEMMA_ID)
+                                             and self.observer_model.currentData() in GEMMA_IDS)
         self.observer_max_tokens.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.observer_threads.setEnabled(not self._running and self.observer_enabled.isChecked())
         self.recommended_vision_button.setEnabled(not self._running and bool(self.model.currentData()))
@@ -954,7 +954,7 @@ class VisualTrialsView(QDialog):
             self.observer_temperature.setValue(observer_temperature(observer, resolved.get('visual_observer_temperature')))
             performance = observer_performance(observer, resolved, self._vision_settings)
             self.observer_image_tokens.setCurrentIndex(self.observer_image_tokens.findData(performance['visual_observer_image_tokens']))
-            self.observer_image_tokens.model().item(0).setEnabled(observer != GEMMA_ID)
+            self.observer_image_tokens.model().item(0).setEnabled(observer not in GEMMA_IDS)
             self.observer_max_tokens.setValue(performance['visual_observer_max_tokens'])
             self.observer_threads.setValue(performance['visual_observer_threads'])
             self.vision_description.setText(resolved['description'])
@@ -1105,7 +1105,7 @@ class VisualTrialsView(QDialog):
         for identifier, name in available.items():
             if self._catalog_rows[identifier].get('native_vision', True):
                 self.observer_model.addItem(name, identifier)
-        preferred_observer = observer or 'gemma4-e2b-huihui-qat'
+        preferred_observer = observer or (GOOGLE_GEMMA_ID if GOOGLE_GEMMA_ID in available else GEMMA_ID)
         self.observer_model.setCurrentIndex(max(0, self.observer_model.findData(preferred_observer)))
         self.observer_model.blockSignals(False)
         while self.model.count() > 3:

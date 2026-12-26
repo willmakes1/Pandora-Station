@@ -160,12 +160,13 @@ class CachedGemmaDesktopPlanner:
     """Separate cached vision client; host coordinates any shared GPU use."""
     def __init__(self, client=None, *, gpu=False, gpu_device='auto', model_id=None, owns_client=True):
         if client is None:
-            from .gemma_runtime import GemmaAgentClient
-            client = GemmaAgentClient(timeout=120, num_threads=6, max_tokens=1600,
+            from .gemma_runtime import GemmaAgentClient, GOOGLE_PROFILE_ID
+            model_id = model_id or GOOGLE_PROFILE_ID
+            client = GemmaAgentClient(model_id=model_id, timeout=120, num_threads=6, max_tokens=1600,
                                       context_size=4096, temperature=0., enable_thinking=False,
                                       gpu=gpu, gpu_device=gpu_device)
         self.client = client
-        self.model_id = model_id
+        self.model_id = model_id or getattr(client, 'model_id', None)
         self.owns_client = owns_client
 
     def status(self):

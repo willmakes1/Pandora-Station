@@ -6,13 +6,13 @@ reach the shared provider tracker/parser; tools remain host-validated.
 import json
 import re
 
-from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS
+from .cache import DORY2_MODEL_IDS, is_dory_model, QWEN4_MODEL_IDS
 from .conversation import LlamaCppClient, LocalServiceError, bounded_messages, conversation_budget
 from .conversation_grammar import selected_tool_grammar
 from .routing_effort import bounded_routine_effort
 
 QWEN_MODELS = frozenset({'qwen35-9b-q4', 'qwen36-35b-a3b-q4', 'qwen38-27b-q4', 'qwen38-27b-ai3', *QWEN4_MODEL_IDS})
-_GENERATE_OPENING = {'qwen38-27b-ai3', DORY2_MODEL_ID}
+_GENERATE_OPENING = {'qwen38-27b-ai3', *DORY2_MODEL_IDS}
 LOOKUP_OPERATIONS = frozenset({'list', 'list_artifacts', 'read', 'read_lines', 'inspect_artifact',
     'design_list', 'tool_help', 'blender_help', 'blender_api', 'cad_help', 'cad_api', 'improvement_list'})
 LOOKUP_MODES = {'research': {'read', 'context', 'verify'}, 'project': {'list', 'inspect', 'status', 'logs', 'capabilities'},
@@ -220,7 +220,7 @@ class QwenReasonedToolClient(LlamaCppClient):
     def _stream_reasoned_structure(self, model, messages, cancel, grammar, *, idle_plan=False):
         if cancel.is_set():
             return
-        if model not in QWEN_MODELS and model != DORY2_MODEL_ID:
+        if model not in QWEN_MODELS and not is_dory_model(model):
             raise LocalServiceError('This reasoning protocol requires a registered thinking template.')
         # Host-only receipt/request metadata is intentionally absent on the
         # wire. Its removal is not loss of model-visible task evidence.
@@ -246,7 +246,7 @@ class QwenReasonedToolClient(LlamaCppClient):
             self._active_cancel = None
             self.generation_progress_context = prior_progress
             self.last_metrics['agent_structured_reasoning_protocol'] = (
-                'dory_budgeted_grammar' if model == DORY2_MODEL_ID else 'qwen_budgeted_grammar')
+                'dory_budgeted_grammar' if is_dory_model(model) else 'qwen_budgeted_grammar')
 
     def _completion_request(self, payload, cancel):
         grammar = getattr(self, '_reasoned_tool_grammar', None)

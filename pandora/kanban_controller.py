@@ -623,7 +623,7 @@ class KanbanController(QObject):
                 raise ValueError('Pending controls changed: ' + ', '.join(conflicts) + '. Open Pending changes to review or discard.')
             validate_profile_changes(current, changes)
             if set(changes) & {'agent_context', 'agent_reasoning_budget', 'agent_max_tokens', 'agent_qwen4_engine',
-                               'agent_model_engines', 'agent_qwen4_mtp', 'agent_dory_self_draft', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window'}:
+                               'agent_model_engines', 'agent_qwen4_mtp', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window'}:
                 from .harness_profiles import validate_import_context
                 report = validate_import_context(current, changes)
                 if not report['valid']:

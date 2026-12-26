@@ -45,6 +45,16 @@ class EvidenceReferenceError(ValueError):
         super().__init__(message + ' ' + json.dumps(self.diagnostic, ensure_ascii=False, separators=(',', ':')))
 
 
+class BeliefAliasError(ValueError):
+    """Identify a rejected declaration without guessing the author's intent."""
+    def __init__(self, message, *, index, reason, first_index=None):
+        self.diagnostic = {'category': 'belief_alias', 'phase': 'reference',
+            'path': ['belief_updates', index, 'alias'], 'reason': reason}
+        if first_index is not None:
+            self.diagnostic['first_path'] = ['belief_updates', first_index, 'alias']
+        super().__init__(message + ' ' + json.dumps(self.diagnostic, separators=(',', ':')))
+
+
 class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMixin):
     def __init__(self):
         self._rows = {kind: {} for kind in ('frames', 'transitions', 'decisions', 'actions', 'starts',
@@ -174,9 +184,22 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                 next_belief += 1
             if 'alias' in update:
                 alias = update['alias']
-                if ('id' in update or not isinstance(alias, str)
-                        or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', alias) or alias in aliases):
-                    raise ValueError('A new belief alias must be a unique short name; existing IDs are revised without aliases.')
+                if 'id' in update:
+                    raise BeliefAliasError('Use id alone to revise a belief, or alias without id to create one.',
+                        index=index, reason='id_alias_conflict')
+                if not isinstance(alias, str):
+                    raise BeliefAliasError('A new belief alias must be a text name.',
+                        index=index, reason='invalid_alias_type')
+                if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', alias):
+                    if alias.startswith('@'):
+                        raise BeliefAliasError('Declare alias as name; use @name only in depends_on references.',
+                            index=index, reason='reference_marker_in_declaration')
+                    raise BeliefAliasError('Alias must start with a letter and contain 1-64 letters, digits, underscores or hyphens.',
+                        index=index, reason='invalid_alias_syntax')
+                if alias in aliases:
+                    first_index = next(i for i, target in allocated.items() if target == aliases[alias])
+                    raise BeliefAliasError('Alias declarations must be unique within this decision; references are ambiguous.',
+                        index=index, reason='duplicate_alias', first_index=first_index)
                 aliases[alias] = allocated[index]
         for index, update in enumerate(updates):
             if (not isinstance(update, dict) or set(update) - {
@@ -501,6 +524,49 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                    or lifetime == 'observation' and row.get('observation_id') == self._observation_id)
         return {'lifetime': lifetime, 'current': current,
                 'authored_start_id': row.get('start_id'), 'authored_observation_id': row.get('observation_id')}
+
+    def recent_expired_findings(self, decision_id, *, selected_ids=(), max_chars=None, limit=2):
+        """Expose a just-expired write once, without reviving it as working memory.
+
+        The immediately preceding committed decision is the only source. A
+        small detached card makes an unintended one-observation lifetime
+        visible before the model loses the reference needed to revise it.
+        Explicit lifetime, status, revision and session boundaries stay intact.
+        """
+        self._nonnegative(limit, 'limit')
+        if max_chars is not None:
+            self._nonnegative(max_chars, 'max_chars')
+        decisions = self._rows['decisions']
+        if not limit or max_chars == 0 or not decision_id or decision_id != next(reversed(decisions), None):
+            return None
+        decision = decisions[decision_id]
+        if decision['start_id'] != self._start_id or not decision['accepted_actions']:
+            return None
+        visible = set(selected_ids)
+        result = {'source': 'model', 'verified': False, 'status': 'expired_observation_findings',
+                  'meaning': 'Archived, not current facts. Reassess before reuse; revise by id with '
+                             'lifetime:session only for a finding that should survive observations. '
+                             'scope is descriptive text, not lifetime.',
+                  'items': []}
+        for written in decision.get('belief_updates', ()):
+            row = self._rows['beliefs'].get(written['id'])
+            if (not row or row['id'] in visible or row['revision_id'] != written['revision_id']
+                    or row['authored_in_decision'] != decision_id or row['start_id'] != self._start_id
+                    or row['status'] in ('retired', 'contradicted') or row.get('lifetime') != 'observation'
+                    or self.applicability(row)['current']):
+                continue
+            item = {key: deepcopy(row[key]) for key in
+                    ('id', 'revision_id', 'claim', 'status', 'kind', 'lifetime', 'scope')}
+            item['applicability'] = {'lifetime': 'observation', 'current': False}
+            item['read_full'] = {'kind': 'belief_revisions', 'ids': [row['revision_id']], 'limit': 1}
+            candidate = dict(result, items=[*result['items'], item])
+            if max_chars is not None and len(json.dumps(candidate, ensure_ascii=False, separators=(',', ':'))) > max_chars:
+                # Do not shorten a claim and accidentally remove uncertainty.
+                continue
+            result = candidate
+            if len(result['items']) == limit:
+                break
+        return result if result['items'] else None
 
     def review_reference_context(self, ids, *, selected_ids=(), offset=0, limit=8):
         """Page review provenance without promoting it into current focus.

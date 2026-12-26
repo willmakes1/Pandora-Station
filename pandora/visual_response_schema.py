@@ -75,7 +75,7 @@ def _id_schema(ids, prefix):
 
 def _dependencies(ids):
     alias = {'type': 'string', 'pattern': ALIAS_PATTERN,
-             'description': 'Alias declared by a belief update in this same decision.'}
+             'description': 'Reference @name declared as alias: name in this same decision.'}
     choices = [_id_schema(ids, 'b'), alias] if ids else [alias]
     return choices[0] if len(choices) == 1 else {'anyOf': choices}
 
@@ -122,7 +122,8 @@ def build_response_schema(base_schema, reference_catalog, *, allow_preview=False
             else:
                 del props['id']
         if 'alias' in props:
-            props['alias'] = {'type': 'string', 'pattern': r'^[A-Za-z][A-Za-z0-9_-]{0,63}$'}
+            props['alias'] = {'type': 'string', 'pattern': r'^[A-Za-z][A-Za-z0-9_-]{0,63}$',
+                'description': 'New belief name, unique in this decision, without @. Use @name in depends_on.'}
         if 'depends_on' in props:
             props['depends_on']['items'] = _dependencies(beliefs)
         # Give constrained decoders distinct namespaces without enumerating an

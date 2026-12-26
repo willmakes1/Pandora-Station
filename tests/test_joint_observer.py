@@ -57,6 +57,40 @@ def observe(perception, rows, cancel=None):
     return perception.observe_messages(rows, cancel or threading.Event(), sampling={'context_size': 32768})
 
 
+def test_pixel_regions_reach_observer_and_reasoner_without_task_leakage_or_extra_calls():
+    first = Image.new('RGBA', (64, 64), 'blue')
+    second = first.copy()
+    second.putpixel((9, 12), (255, 255, 255, 255))
+    def inline(pixels):
+        encoded = io.BytesIO()
+        pixels.save(encoded, format='PNG')
+        return {'type': 'image_url', 'image_url': {
+            'url': 'data:image/png;base64,' + base64.b64encode(encoded.getvalue()).decode()}}
+    rows = messages(inline(first), inline(second))
+    original = deepcopy(rows)
+    value = pair()
+    value['comparison']['correspondences'][0]['change'] = 'uncertain'
+    value['comparison']['uncertainties'] = ['The small pixel difference is unresolved.']
+    observer = Client('vision', value, True)
+    perception = ImageObserver(observer, observer_id='vision')
+    converted, metrics = observe(perception, rows)
+    expected = {'basis': 'decoded_rgba_pixels', 'regions_xywh': [[9, 12, 1, 1]]}
+    request = observer.calls[0][1]
+    presentation = json.JSONDecoder().raw_decode(request[1]['content'][0]['text'].split(': ', 1)[1])[0]
+    assert presentation['pixel_difference'] == expected
+    assert 'PRIVATE' not in str(request)
+    comparison_text = converted[-1]['content'].split(
+        'IMAGE COMPARISON (model interpretation, not verified world effects): ', 1)[1]
+    comparison = json.loads(comparison_text)
+    assert comparison['pixel_difference'] == expected
+    assert comparison['evidence'] == value['comparison']  # No invented interpretation.
+    assert metrics['agent_vision_observer_comparisons'][0]['pixel_difference'] == expected
+    assert rows == original and len(observer.calls) == 1
+    again, cached = observe(perception, rows)
+    assert again == converted and len(observer.calls) == 1
+    assert cached['agent_vision_observer_cache_hits'] == 1
+
+
 @pytest.mark.parametrize('reader_images', [1, 2])
 def test_pair_is_one_atomic_call_with_native_pixels_roles_and_exact_receipts(reader_images):
     rows = messages()
@@ -285,10 +319,77 @@ def test_correction_failure_never_reaches_reasoner_or_cache(result):
     if result == 'cancelled':
         assert list(composed.stream_structured_chat('text', messages(), cancel, response_schema={})) == []
     else:
-        with pytest.raises(LocalServiceError):
+        with pytest.raises(LocalServiceError) as raised:
             list(composed.stream_structured_chat('text', messages(), cancel, response_schema={}))
+        original = composed.last_metrics['agent_vision_observer_original_error']
+        assert original == {'validator': 'image_label_reference', 'category': 'evidence_reference',
+                            'phase': 'reference', 'path': ['comparison', 'correspondences', 0, 'image_1_label'],
+                            'reason': 'unknown_image_label'}
+        assert composed.last_metrics['agent_vision_observer_correction_mode'] == 'comparison_only'
+        assert raised.value.metrics['agent_vision_observer_original_error'] == original
+        assert 'Original observer error (comparison_only correction)' in str(raised.value)
+        assert 'unknown_image_label' in str(raised.value)
     assert len(observer.calls) == 2 and not reasoner.calls
     assert not composed.perception._comparisons and not composed.perception._observations
+
+
+@pytest.mark.parametrize('mode', ['full_observation', 'comparison_only'])
+def test_repeating_correction_retains_original_error_without_payloads_or_stale_diagnostics(mode):
+    from pandora.inference_failures import classify_inference_failure
+    bad = pair()
+    bad['image_1']['description'] = 'PRIVATE_DESCRIPTION_SENTINEL'
+    if mode == 'full_observation':
+        bad['image_1']['elements'][0]['label'] = 'PRIVATE_LABEL_SENTINEL'
+        bad['image_1']['elements'] *= 2
+        original_path, original_reason = ['image_1', 'elements', 1, 'label'], 'duplicate_label'
+    else:
+        bad['comparison']['correspondences'][0]['image_1_label'] = 'PRIVATE_LABEL_SENTINEL'
+        original_path = ['comparison', 'correspondences', 0, 'image_1_label']
+        original_reason = 'unknown_image_label'
+    closed = []
+    class RepeatingCorrection(Client):
+        def stream_structured_chat(self, *args, **kwargs):
+            if len(self.calls) != 1:
+                if self.calls:
+                    self.value = pair()
+                yield from super().stream_structured_chat(*args, **kwargs)
+                return
+            self.calls.append((args[0], deepcopy(args[1]), kwargs['response_schema']))
+            self.last_metrics = {}
+            record = json.dumps({'image_1_label': 'square', 'image_2_label': 'square',
+                'change': 'unchanged', 'visible_evidence': 'PRIVATE_REPEATED_DESCRIPTION_SENTINEL'})
+            try:
+                yield '{"correspondences":['
+                for index in range(20):
+                    yield (',' if index else '') + record
+                pytest.fail('Repetition guard failed to stop correction')
+            finally:
+                closed.append(True)
+    observer = RepeatingCorrection('vision', bad, True)
+    reasoner = Client('text', {'ok': True})
+    composed = ObserverReasonerClient(reasoner, observer, model_id='text', observer_id='vision')
+    with pytest.raises(LocalServiceError) as raised:
+        list(composed.stream_structured_chat('text', messages(), threading.Event(), response_schema={}))
+    failure = raised.value
+    metrics = composed.last_metrics
+    assert metrics['agent_vision_observer_original_error'] == {
+        'validator': 'image_label_reference', 'category': 'evidence_reference', 'phase': 'reference',
+        'path': original_path, 'reason': original_reason}
+    assert metrics['agent_vision_observer_correction_mode'] == mode
+    assert metrics['agent_vision_observer_correction_attempts'] == 1
+    assert metrics['agent_repetition_diagnostic']['repetitions'] == 8
+    assert metrics['agent_finish_reason'] == 'repetition'
+    assert failure.failure_kind == 'repetition'
+    assert not classify_inference_failure(failure).retry_same_request
+    assert 'PRIVATE' not in str(failure) + json.dumps(metrics)
+    assert original_reason in str(failure) and mode in str(failure)
+    assert closed == [True] and len(observer.calls) == 2 and not reasoner.calls
+    assert not composed.perception._comparisons and not composed.perception._observations
+    # A separate, successful request must not inherit this failure's context.
+    list(composed.stream_structured_chat('text', messages(), threading.Event(), response_schema={}))
+    assert len(observer.calls) == 3 and len(reasoner.calls) == 1
+    assert 'agent_vision_observer_original_error' not in composed.last_metrics
+    assert 'agent_vision_observer_correction_mode' not in composed.last_metrics
 
 
 @pytest.mark.parametrize('finish', ['length', 'cancelled', 'repetition', 'incomplete_stream'])

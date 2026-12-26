@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 
-from .cache import DORY2_MODEL_ID, QWEN4_MODEL_IDS
+from .cache import is_dory_model, QWEN4_MODEL_IDS
 from .cached_llama import CachedLlamaClient, cached_models, cached_runtime_options
 from .coding_specialist import choose_specialist
 from .qwen_reasoned_tools import QWEN_MODELS
@@ -139,7 +139,7 @@ class SpecialistSessionClient:
             routine_reasoning_effort=getattr(self.primary, 'routine_reasoning_effort', 'low'))
         profile = dict(self.settings, agent_model=model)
         thinking = self.primary.enable_thinking
-        if DORY2_MODEL_ID in (model, self.settings.get('agent_model')):
+        if any(is_dory_model(value) for value in (model, self.settings.get('agent_model'))):
             from .config import model_tuning_for
             profile.update(model_tuning_for(self.settings, model))
             thinking = profile.get('enable_thinking', thinking)
@@ -147,7 +147,7 @@ class SpecialistSessionClient:
                 key = 'agent_context' if field == 'context_size' else 'agent_' + field
                 if key in profile:
                     sampling[field] = profile[key]
-        if model in QWEN4_MODEL_IDS or model == DORY2_MODEL_ID:
+        if model in QWEN4_MODEL_IDS or is_dory_model(model):
             # Recompute placement and engine controls for the target worker.
             runtime = cached_runtime_options(dict(profile,
                 agent_native_threads=self.primary.threads, agent_native_batch_threads=self.primary.threads_batch))
@@ -245,7 +245,7 @@ class SpecialistSessionClient:
         # Keep full private Qwen reasoning, then constrain its exact selected
         # tool envelope. Public JSON still passes ordinary host validation.
         source_operation = operation in {'write', 'append', 'edit', 'replace_lines', 'execute_code', 'replace_lines_and_run'}
-        if (self.handoff and (self.model_id in QWEN_MODELS or self.model_id == DORY2_MODEL_ID)
+        if (self.handoff and (self.model_id in QWEN_MODELS or is_dory_model(self.model_id))
                 and self.active.enable_thinking and action == 'mini_task' and source_operation):
             yield from self._forward('stream_reasoned_tool', messages, cancel, action, catalog=catalog, operation=operation, **reconsider)
         else:
