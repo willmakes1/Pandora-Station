@@ -93,6 +93,7 @@ jobs:
           tests/test_dory_runtime.py tests/test_dory_q4_controls.py tests/test_dory_q4_source_runtime.py
           tests/test_dory_lookup_runtime.py tests/test_dory_lookup_draft.py tests/test_dory_lookup_harness.py
           tests/test_dory_q4_lookup_lanes.py tests/test_dory_native_build.py tests/test_dory_native_sources.py
+          tests/test_dory_recommended_settings.py
       - name: Compile application and installers
         run: python -m compileall -q pandora distribution/installer scripts/macos_smoke.py
       - name: Check profiles, backups, settings UI and runtime planning
@@ -165,7 +166,6 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
-      PANDORA_STATION_HOME: ${{ runner.temp }}/pandora-shared-logic-ci
       PANDORA_AGENT_PROFILE: default
     steps:
       - uses: actions/checkout@v4
@@ -173,6 +173,8 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+      - name: Isolate the headless profile
+        run: echo "PANDORA_STATION_HOME=$RUNNER_TEMP/pandora-shared-logic-ci" >> "$GITHUB_ENV"
       - name: Install headless test dependencies
         run: python -m pip install pytest tokenizers==0.23.3 jsonschema==4.25.1 "Jinja2>=3.1.6,<4" "Pillow>=11,<13" kuzu==0.11.3
       - name: Check shared configuration and synthetic Dory execution
