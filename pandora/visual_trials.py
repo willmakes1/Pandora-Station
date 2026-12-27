@@ -19,6 +19,7 @@ import uuid
 
 from .arc_scoring import score_attempt, score_statistics, scorecards, METHODOLOGY_VERSION
 from .visual_level_stats import LevelTracker, compare_levels
+from .visual_recovery import RepeatedInvalidResponse, recovery_state
 from .vision_defaults import OBSERVER_CONTEXT, observer_temperature, observer_performance, OBSERVER_PERFORMANCE_KEYS
 
 INFERENCE_RETRY_DELAYS = (1., 2.)
@@ -282,7 +283,8 @@ class TrialRunner:
         progress = {key: event[key] for key in ('type', 'run_id', 'episode_id', 'model_id', 'environment_id',
                     'episode', 'moves', 'resets', 'elapsed_seconds', 'error', 'game_unchanged',
                     'consecutive', 'sequence', 'recovery', 'recovery_kind', 'retry_after_seconds',
-                    'native_runtime_diagnostic', 'failure', 'failure_stage', 'action_submitted', 'level_progress') if key in event}
+                    'native_runtime_diagnostic', 'failure', 'failure_stage', 'action_submitted',
+                    'repeated_invalid_response', 'level_progress') if key in event}
         progress.update(updated_at=time.time(), output_dir=str(self.folder.resolve()),
                         completed_attempts=len(self.results))
         if event['type'] == 'finished':
@@ -660,6 +662,7 @@ class TrialRunner:
                             recovered_decisions = inference_recoveries = recovery_pauses = 0
                             native_runtime_diagnostics = []
                             inference_failure_kinds = {}
+                            repeated_invalid = RepeatedInvalidResponse()
                             try:
                                 self._event({'type': 'preparing', **identity,
                                     'message': 'Opening the trial environment and capturing its first observation'}, on_event)
@@ -702,6 +705,8 @@ class TrialRunner:
                                         cancel.wait(.1)
                                     if cancel.is_set():
                                         continue
+                                    if paused or recovery_pause:
+                                        repeated_invalid.reset()
                                     if recovery_pause:
                                         recovery_pause = False
                                         bad = 0
@@ -724,6 +729,7 @@ class TrialRunner:
                                                      'elapsed_seconds': self.clock() - started}, on_event)
                                         step = None
                                         before_actions, inference_before = session.total_actions, session.inference_seconds
+                                        before_recovery_state = recovery_state(session)
                                         decision_id = uuid.uuid4().hex
                                         journal = {'actions': set(), 'inference_recorded': False}
                                         if hasattr(session, 'action_callback'):
@@ -758,6 +764,15 @@ class TrialRunner:
                                             native_runtime_diagnostics.append(deepcopy(diagnostic))
                                         retry_delay = (INFERENCE_RETRY_DELAYS[min(bad - 1, len(INFERENCE_RETRY_DELAYS) - 1)]
                                             if retry_inference and bad < RECOVERY_PAUSE_THRESHOLD else 0.)
+                                        decision_diagnostics = self._decision_diagnostics(planner)
+                                        if inference_failure:
+                                            repeated_invalid.reset()
+                                            repetition = None
+                                        else:
+                                            repetition = repeated_invalid.observe(decision_diagnostics, exc,
+                                                before=before_recovery_state, after=recovery_state(session))
+                                        repetition_diagnostic = ({'repeated_invalid_response': repetition}
+                                            if repetition and repetition['consecutive_identical'] > 1 else {})
                                         self._event({'type': 'inference_error' if inference_failure else 'invalid_decision', **identity,
                                             'error': str(exc), 'consecutive': bad,
                                             'recovery_kind': recovery_kind, 'retry_after_seconds': retry_delay,
@@ -767,8 +782,10 @@ class TrialRunner:
                                             'moves': session.moves, 'resets': session.resets,
                                             'sequence': session.state.get('sequence'), 'game_unchanged': True,
                                             **({'native_runtime_diagnostic': diagnostic} if diagnostic else {}),
-                                            'diagnostics': self._decision_diagnostics(planner)}, on_event)
-                                        if inference_failure and (bad >= RECOVERY_PAUSE_THRESHOLD or not retry_inference):
+                                            **repetition_diagnostic,
+                                            'diagnostics': decision_diagnostics}, on_event)
+                                        if (inference_failure and (bad >= RECOVERY_PAUSE_THRESHOLD or not retry_inference)
+                                                or repeated_invalid.should_pause):
                                             # Retain the exact live environment, notes and frame. Resume
                                             # retries the decision; no fallback move or RESET is submitted.
                                             recovery_pause = True
@@ -780,14 +797,19 @@ class TrialRunner:
                                                 **({'failure': failure, 'failure_stage':getattr(exc, 'failure_stage', 'planner'), 'action_submitted':False}
                                                    if inference_failure else {}),
                                                 **({'native_runtime_diagnostic': diagnostic} if diagnostic else {}),
+                                                **repetition_diagnostic,
                                                 'moves': session.moves, 'resets': session.resets,
                                                 'sequence': session.state.get('sequence'), 'game_unchanged': True,
                                                 'message': (exc.failure.operator_action + ' The live game is unchanged.'
                                                     if inference_failure and not retry_inference else
+                                                    'The same completed response was rejected three times on the unchanged observation. '
+                                                    'The live game is unchanged. Resume trial to retry.'
+                                                    if repeated_invalid.should_pause else
                                                     ('Inference' if inference_failure else 'Response')
                                                     + ' recovery paused; the live game is unchanged. Resume trial to retry.')}, on_event)
                                         continue
                                     bad = 0
+                                    repeated_invalid.reset()
                                     if cancel.is_set() and not step:
                                         continue
                                     if recovery_pending:
@@ -912,7 +934,7 @@ class TrialRunner:
     @staticmethod
     def _harness_identity():
         from .benchmark_manifest import VISUAL_DECISION_SOURCES
-        names = ('visual_trials.py', *VISUAL_DECISION_SOURCES,
+        names = ('visual_trials.py', 'visual_recovery.py', *VISUAL_DECISION_SOURCES,
                  'visual_experience.py', 'expert_library.py',
                  'strata_vision.py', 'strata_vision_server.py', 'gpu_resource_leases.py',
                  'vision_messages.py', 'strata_tools.py', 'strata_runtime.py', 'strata_qwen36.py',

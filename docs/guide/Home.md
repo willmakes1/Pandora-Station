@@ -2,7 +2,7 @@
 
 Pandora Station integrates local inference, persistent memory, sandbox tools and editable workflows. **HarleyQwen** is the default agent; rename it in **Persona Lab** or create a separate profile.
 
-[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.3.0](Release-v2.3.0.md)
+[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.3.1](Release-v2.3.1.md)
 
 ![Main workspace with Prompt on the left and the full-height model stream on the right](../../assets/docs/station.png)
 
@@ -38,8 +38,8 @@ The model proposes an action. Pandora validates its arguments, permissions and r
 
 Open **Kanban** to see the current task. The **Core map** shows how the built-in stages connect. For repeatable work, use the workflow editor to connect supported operations.
 
-[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.3.0.md#release-history)
+[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.3.1.md#release-history)
 
 ## Dory 2.0 on CUDA
 
-v2.3.0 includes a **Windows x64 / NVIDIA CUDA** engine with configurable loop depth, independent thinking controls, experimental **Lookup Drafting** and **Shared Q4 lanes**. Model sources include Q8_0 and stock-lineage Q4_K_M; Shared Q4 derives Q4_0 when Q8 is the source. The Windows installer includes the runtime; model weights are a separate download. This custom engine has no Linux or macOS backend. [Settings and measured performance](Dory2-Engine.md).
+Pandora Station includes a **Windows x64 / NVIDIA CUDA** engine with configurable loop depth, independent thinking controls, experimental **Lookup Drafting** and **Shared Q4 lanes**. Model sources include Q8_0 and stock-lineage Q4_K_M; Shared Q4 derives Q4_0 when Q8 is the source. The Windows installer includes the runtime; model weights are a separate download. This custom engine has no Linux or macOS backend. [Settings and measured performance](Dory2-Engine.md).

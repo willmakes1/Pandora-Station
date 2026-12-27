@@ -32,7 +32,9 @@ _runtime_messages = {}
 _NAME = re.compile(r'PROMPT|INSTRUCTION|GUIDE|PROTOCOL|SCHEMA|TEMPLATE', re.I)
 _ANNOTATIONS = {'title', 'description', 'examples', 'default', '$comment'}
 _ASSEMBLY_BOUND = frozenset({'visual_decision:SYSTEM_PROMPT', 'visual_predictions:PREDICTION_PROTOCOL',
-                           'visual_workflow:COMPACT_SYSTEM_PROMPT', 'visual_workflow:COMPACT_EVIDENCE_PROMPT'})
+                           'visual_workflow:COMPACT_SYSTEM_PROMPT', 'visual_workflow:COMPACT_EVIDENCE_PROMPT',
+                           'working_record:TASK_STATE_PROMPT', 'working_record:REASSESS_PROMPT',
+                           'observer_comparison:PAIR_CONTINUATION_PROMPT'})
 
 
 def _hash(value):
@@ -165,7 +167,9 @@ def _source_inventory(signature):
             continue
         if isinstance(value, str) and (len(value) >= 40 or direct):
             storage = bool(re.match(r'\s*(?:CREATE|ALTER|DROP)\s', value, re.I))
-            editable = not storage and (direct or key in reached or 'system' in name.lower())
+            # Explicit assembly bindings resolve these system instructions at
+            # their call site, even when AST tracing cannot follow dynamic helpers.
+            editable = not storage and (identifier in _ASSEMBLY_BOUND or direct or key in reached or 'system' in name.lower())
             reason = ('Database structure is managed by migrations.' if storage else
                 'Applied only to this exact registered system/developer block. User text and evidence are never rewritten.' if editable else
                 'A guidance or data block with no confirmed system-message path. It is searchable here; tool-result/user evidence is not rewritten by prompt overrides.')

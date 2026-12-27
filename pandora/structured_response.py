@@ -236,7 +236,11 @@ def public_response_diagnostic(raw, schema):
     except StructuredJSONError as exc:
         detail = dict(exc.diagnostic)
         detail.update(_syntax_shape(raw, detail))
-        detail['repairable'] = can_repair_format(raw)
+        if detail.get('syntax_issue') == 'duplicate_key':
+            detail.update(repairable=False, repair_scope='punctuation_only',
+                          recovery='model_correction_required')
+        else:
+            detail['repairable'] = can_repair_format(raw)
         if isinstance(raw, str):
             if not raw.strip():
                 detail['protocol_mismatch'] = 'empty_public_output'
@@ -294,6 +298,8 @@ def can_repair_format(raw):
     try:
         parse_structured_json(raw)
     except StructuredJSONError as exc:
+        if 'duplicate_key' in exc.diagnostic:
+            return False
         return 'line' in exc.diagnostic and _format_fingerprint(raw) is not None
     return False
 

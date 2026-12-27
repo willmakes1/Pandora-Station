@@ -158,6 +158,98 @@ def test_routine_failure_does_not_change_profile_or_execute_an_action():
     assert client.modes[-1] == (True, True)
 
 
+def failed_routine_session():
+    session, client = mode_session()
+    client.routine_reasoning_effort = 'off'
+    client.dory_loops = 1
+    client.output = '{broken'
+    with pytest.raises(VisualDecisionError):
+        session.step(threading.Event())
+    assert client.modes[-1] == (False, False) and session.total_actions == 0
+    client.output = output([], recall={'kind': 'observations', 'ids': ['o1']})
+    session.step(threading.Event())
+    assert client.modes[-1] == (True, True) and not session.correction
+    return session, client
+
+
+def test_failed_routine_stays_at_configured_effort_through_memory_only_recovery():
+    session, client = failed_routine_session()
+    sampling = deepcopy(client.sampling)
+    session.step(threading.Event())
+    session.step(threading.Event())
+    assert client.modes == [(True, True), (False, False), (True, True), (True, True), (True, True)]
+    assert session.total_actions == 0
+    assert client.enable_thinking and client.routine_reasoning_effort == 'off' and client.dory_loops == 1
+    assert client.sampling == sampling
+
+
+@pytest.mark.parametrize('boundary', ['action', 'archive', 'goal', 'controls', 'image'])
+def test_failed_routine_recovery_clears_at_actual_scope_boundaries(boundary):
+    session, client = failed_routine_session()
+    if boundary == 'action':
+        # An accepted input advances the occurrence even when every pixel stays
+        # identical; the next memory continuation may use the routine policy.
+        def unchanged(action, request_id):
+            session.environment.actions.append((action, request_id))
+            return deepcopy(session.environment.current)
+        session.environment.step = unchanged
+        before = session.evidence.summary()['current_observation_id']
+        client.output = output()
+        session.step(threading.Event())
+        assert client.modes[-1] == (True, True) and session.total_actions == 1
+        assert session.evidence.summary()['current_observation_id'] != before
+        assert session.state['observation'] == frame()
+    elif boundary == 'archive':
+        session = VisualSession(Environment(), session.planner)
+        session.start()
+        assert session.evidence.summary()['current_observation_id'] == 'o1'
+    elif boundary == 'goal':
+        session.goal = 'Inspect the same fixture for a different task.'
+    elif boundary == 'controls':
+        session.state['action_schema']['title'] = 'Updated controls'
+    else:
+        session.state['observation'] = frame((99, 1, 2, 255))
+        session.state['observation_frames'] = [session.state['observation']]
+    client.output = output([], recall={'kind': 'observations', 'ids': ['o1']})
+    session.step(threading.Event())
+    assert client.modes[-1] == (True, True)
+    session.step(threading.Event())
+    assert client.modes[-1] == (False, False)
+
+
+def test_routine_memory_without_failure_keeps_the_selected_off_policy():
+    session, client = mode_session()
+    client.routine_reasoning_effort = 'off'
+    session.step(threading.Event())
+    session.step(threading.Event())
+    assert client.modes == [(True, True), (False, False), (False, False)]
+
+
+def test_recovery_never_enables_a_disabled_main_thinking_setting():
+    session, client = failed_routine_session()
+    client.enable_thinking = False
+    session.step(threading.Event())
+    session.step(threading.Event())
+    assert client.modes[-2:] == [(False, False), (False, False)]
+    assert not client.enable_thinking and client.dory_loops == 1
+
+
+@pytest.mark.parametrize('main_thinking', [True, False])
+def test_failure_at_main_user_effort_does_not_latch_future_routine_calls(main_thinking):
+    client = ModeClient()
+    client.enable_thinking = main_thinking
+    session = VisualSession(Environment(), CachedVisualDecisionAdapter(client, 'test-model'))
+    session.start()
+    client.output = '{broken'
+    with pytest.raises(VisualDecisionError):
+        session.step(threading.Event())
+    client.output = output([], recall={'kind': 'observations', 'ids': ['o1']})
+    session.step(threading.Event())
+    assert client.modes[-1] == (main_thinking, main_thinking)
+    session.step(threading.Event())
+    assert client.modes[-1] == (False, False)
+
+
 def test_unrelated_dependency_backlog_does_not_block_current_retrieval():
     session, client = mode_session()
     ledger = session.evidence

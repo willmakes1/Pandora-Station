@@ -114,7 +114,7 @@ def validate_workflow(value):
 
 def workflow_metadata(value):
     value = validate_workflow(value)
-    return {'id': value, 'version': 10 if value == 'compact' else 7, 'title': WORKFLOW_LABELS[value],
+    return {'id': value, 'version': 12 if value == 'compact' else 9, 'title': WORKFLOW_LABELS[value],
             'scope': 'Visual request presentation only; same actions, evidence, validation and thinking policy.'}
 
 

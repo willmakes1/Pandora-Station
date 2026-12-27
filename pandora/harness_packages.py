@@ -32,7 +32,8 @@ PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_ena
     'agent_reasoning_effort', 'visual_trial_workflow', 'character_limits', 'workspace_read_chars'})
 TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_workflow', 'visual_evidence', 'structured_response', 'schema_correction',
     'blender_scene_contract', 'design_contract', 'document_contract', 'fabrication_contract',
-    'action_sequences', 'workspace_sequences', 'planning_reasoning', 'idle_evidence', 'prompt_layout'})
+    'action_sequences', 'workspace_sequences', 'planning_reasoning', 'idle_evidence', 'prompt_layout',
+    'working_record', 'observer_comparison', 'trial_models'})
 _HASH = re.compile(r'[a-f0-9]{64}')
 _PRE_PATCH_HARNESS_SHA256 = '994c9b1effe02c9f2c4dc55d3fba67a0cfff6792594a375f75fc4074a90a2435'
 _BLOCKED_KEYS = frozenset({'agenda_id', 'project_id', 'session_id', 'speaker_id', 'activity_id',

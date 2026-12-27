@@ -1125,7 +1125,7 @@ def test_host_schema_prompt_matches_pinned_upstream_template_input(system):
     {'actions': [{'kind': 'invented'}], 'notes': '', 'reason': 'Inspect.'},
     {'actions': [{'kind': 'read'}], 'notes': '', 'reason': 'Inspect.', 'extra': 'unrequested'},
 ])
-def test_rejected_public_reply_is_available_for_same_frame_repair_without_private_reasoning(bad):
+def test_same_frame_repair_reuses_only_well_shaped_public_drafts(bad):
     from pandora.visual_decision import CachedVisualDecisionAdapter, VisualDecisionError
     from tests.test_visual_decision import frame
     schema = {'oneOf': [
@@ -1146,6 +1146,15 @@ def test_rejected_public_reply_is_available_for_same_frame_repair_without_privat
     result = planner.decide(observation, action_schema=schema, goal='Inspect.', correction=str(caught.value))
     assert result['actions'] == [{'kind': 'read'}]
     data = json.loads(client.requests[-1][1]['messages'][1]['content'][0]['text'].split('\n', 1)[0])
-    assert data['rejected_response'] == raw and data['rejected_response_applied'] is False
+    assert data['rejected_response_applied'] is False
+    if 'extra' in bad:
+        assert 'rejected_response' not in data
+        assert 'unrequested' not in json.dumps(data)
+        focus = data['correction_focus']
+        assert 'fresh response object' in focus['instruction']
+        assert any(field.get('validator') == 'additionalProperties' and 'extra' in field['extra_fields']
+                   for field in focus['fields'])
+    else:
+        assert data['rejected_response'] == raw
     assert 'PRIVATE' not in json.dumps(client.requests[-1][1])
 

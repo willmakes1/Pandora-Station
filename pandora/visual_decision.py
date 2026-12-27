@@ -565,6 +565,8 @@ class CachedVisualDecisionAdapter:
         self._previous_archive = None
         self._failed_format_repairs = set()
         self._failed_schema_corrections = set()
+        self._routine_recovery_scope = None
+        self._reduced_request_scope = None
 
     def _independent_memory_candidate(self, value, schema, ledger, action_schema, notes_before, cancel):
         """Honor explicit independent transactions; never infer that permission."""
@@ -674,6 +676,28 @@ class CachedVisualDecisionAdapter:
     def decide(self, observation, *, action_schema, goal, recent=(), notes='', correction='', cancel=None,
                observation_frames=None, execution=None, history_actions_omitted=0,
                sequence_checkpoint=None, previous_session=None, evidence_ledger=None, recalled_evidence=None):
+        cancel = cancel if cancel is not None else threading.Event()
+        self._reduced_request_scope = None
+        try:
+            return self._decide(observation, action_schema=action_schema, goal=goal, recent=recent,
+                notes=notes, correction=correction, cancel=cancel, observation_frames=observation_frames,
+                execution=execution, history_actions_omitted=history_actions_omitted,
+                sequence_checkpoint=sequence_checkpoint, previous_session=previous_session,
+                evidence_ledger=evidence_ledger, recalled_evidence=recalled_evidence)
+        except VisualDecisionError as exc:
+            if (not cancel.is_set() and not isinstance(exc, VisualEvidenceError)
+                    and self._reduced_request_scope is not None):
+                # A rejected reduced-effort response is no longer a routine
+                # continuation. An accepted memory-only recovery cannot erase
+                # that failure while the same observation/task remains active.
+                self._routine_recovery_scope = self._reduced_request_scope
+            raise
+        finally:
+            self._reduced_request_scope = None
+
+    def _decide(self, observation, *, action_schema, goal, recent=(), notes='', correction='', cancel=None,
+                observation_frames=None, execution=None, history_actions_omitted=0,
+                sequence_checkpoint=None, previous_session=None, evidence_ledger=None, recalled_evidence=None):
         from .conversation import LocalServiceError, bounded_messages, conversation_budget
         cancel = cancel if cancel is not None else threading.Event()
         # Two fresh archives may both start at o1 with identical pixels. Keep
@@ -1004,6 +1028,14 @@ class CachedVisualDecisionAdapter:
         same_state = (same_task and previous_receipt.get('current_image') == current_identity
                       and previous_receipt.get('observation_id') ==
                       data.get('evidence_summary', {}).get('current_observation_id'))
+        # Occurrence IDs advance after every accepted action, even unchanged
+        # pixels. A fresh archive, task, control set or observation clears this
+        # local recovery; committed reads/writes alone do not.
+        recovery_scope = ((weakref.ref(evidence_ledger),
+                           data['evidence_summary']['current_observation_id'],
+                           goal, schema, current_identity) if evidence_ledger is not None else None)
+        if self._routine_recovery_scope != recovery_scope:
+            self._routine_recovery_scope = None
         if (correction and same_state and not previous_receipt.get('evidence_decision_id')
                 and previous_receipt.get('response_text')):
             # Only the last public final response, never hidden reasoning or
@@ -1011,7 +1043,26 @@ class CachedVisualDecisionAdapter:
             data['rejected_response'] = previous_receipt['response_text']
             data['rejected_response_applied'] = False
             validation = previous_receipt.get('response_validation', {})
-            if validation.get('category') == 'schema_violation':
+            # Scalar correction can preserve a useful public draft. A malformed
+            # object shape instead needs a new decision from the same evidence;
+            # copying it into the input packet can anchor the next response to
+            # the same invalid nesting or extra state fields.
+            structural = any(error.get('validator') in ('additionalProperties', 'required', 'type')
+                for error in validation.get('errors', [validation]) if isinstance(error, dict))
+            if validation.get('category') == 'invalid_json':
+                # Ambiguous syntax is not a reusable decision draft. Feeding it
+                # back inside the observation packet encouraged exact copies of
+                # conflicting keys and state fields. The full rejected bytes
+                # remain in the receipt; reconstruct from unchanged evidence.
+                data.pop('rejected_response', None)
+                data['correction_focus'] = {
+                    'fields': [{key: deepcopy(validation[key]) for key in (
+                        'pointer', 'validator', 'message', 'syntax_issue',
+                        'duplicate_key', 'duplicate_count') if key in validation}],
+                    'instruction': 'Generate a fresh response object from the current evidence and response schema. '
+                        'Input/state fields are not the response template. Write each property once; '
+                        'omit unused optional fields. The rejected output was not applied.'}
+            elif validation.get('category') == 'schema_violation':
                 # Keep the full diagnostic in the journal. Only collapse the
                 # duplicate machine-generated JSON suffix, never caller text.
                 suffix = json.dumps(validation, ensure_ascii=False)
@@ -1019,13 +1070,19 @@ class CachedVisualDecisionAdapter:
                     data['previous_output_error'] = correction[:-len(suffix)].rstrip()
                 data['correction_focus'] = {
                     'fields': [{key: deepcopy(error[key]) for key in ('pointer', 'validator', 'allowed_values',
-                                'missing_fields', 'extra_fields', 'expected_type', 'received_type', 'enum_field_mismatch',
+                                'missing_fields', 'extra_fields', 'allowed_fields', 'expected_type', 'received_type', 'enum_field_mismatch',
                                 'constraint', 'received_characters') if key in error}
                                for error in validation.get('errors', [validation])],
                     'instruction': validation.get('row_guidance') or
                     'Correct the reported fields. Preserve unaffected decisions. Use values allowed for each field.'}
                 if validation.get('more_errors'):
                     data['correction_focus']['more_errors'] = True
+                if structural:
+                    data.pop('rejected_response', None)
+                    data['correction_focus']['instruction'] = (
+                        'Generate a fresh response object from the unchanged evidence and response schema. '
+                        'Use the allowed fields at each reported location, not input/state fields. '
+                        'The rejected output was not applied.')
         if temporal is not None:
             data['temporal_frames'] = temporal_identity
             data['control_coordinates'] = 'Action coordinates refer to the final current image, never the contact-sheet layout.'
@@ -1132,6 +1189,7 @@ class CachedVisualDecisionAdapter:
             repeated = bool(signature and same_stream and signature == previous_receipt.get('_review_signature'))
             blockers = []
             for flag, active in (('correction', correction), ('changed_premise', changed_premise),
+                                 ('routine_recovery', self._routine_recovery_scope is not None),
                                  ('local_repeat', local_repeat), ('recalled_images', recalled_frames),
                                  ('prediction_mismatch', previous_receipt.get('prediction_execution', {}).get(
                                      'pixel_comparison', {}).get('matched') is False)):
@@ -1352,6 +1410,7 @@ class CachedVisualDecisionAdapter:
         # Request-local copy shares the resident server, not mutable thinking
         # configuration. No model/context reload and no change to GUI defaults.
         request_client = copy(self.client) if light_effort else self.client
+        self._reduced_request_scope = recovery_scope if light_effort else None
         if light_effort == 'off':
             request_client.enable_thinking = False
         elif light_effort:
@@ -1402,7 +1461,8 @@ class CachedVisualDecisionAdapter:
                             'line', 'column', 'offset', 'message', 'errors', 'more_errors',
                             'missing_fields', 'extra_fields', 'allowed_fields', 'expected_type', 'received_type',
                             'allowed_values', 'constraint', 'received_characters', 'repairable', 'repair_scope', 'recovery',
-                            'enum_field_mismatch', 'protocol_mismatch', 'finish_reason'):
+                            'enum_field_mismatch', 'protocol_mismatch', 'finish_reason', 'syntax_issue',
+                            'duplicate_key', 'duplicate_count', 'diagnostic_truncated'):
                     if key not in validation:
                         continue
                     value = validation[key]

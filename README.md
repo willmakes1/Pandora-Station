@@ -4,9 +4,9 @@
 
 **A desktop workbench for local AI agents.**
 
-**[Release v2.3.0](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.0)** · **[Windows + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.0/Pandora-Station-Windows-v2.3.0.zip)** · **[macOS](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.0/Pandora-Station-macOS-v2.3.0.zip)**
+**[Release v2.3.1](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.1)** · **[Windows + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-Windows-v2.3.1.zip)** · **[macOS](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-macOS-v2.3.1.zip)**
 
-[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What's new](docs/guide/Release-v2.3.0.md)
+[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What's new](docs/guide/Release-v2.3.1.md)
 
 </div>
 
@@ -18,7 +18,7 @@ Pandora Station combines local inference, persistent memory, a tool-enabled sand
 
 <sub>[Open full-size image](assets/docs/station.png)</sub>
 
-**v2.3.0** adds experimental **Lookup Drafting** and **Shared Q4 lanes**, a direct **Dory Q4_K_M** source, and optimized native K-quant execution. Fixed loop depth stays independent of thinking controls. [Release notes](docs/guide/Release-v2.3.0.md).
+**v2.3.1** improves visual comparisons, keeps verified findings available between steps and pauses repeated invalid trial responses. [Release notes](docs/guide/Release-v2.3.1.md).
 
 ## Dory 2.0 on CUDA
 
@@ -30,9 +30,9 @@ Custom **Windows x64 / NVIDIA CUDA** inference provides GPU execution and sampli
 
 | Download | First step |
 | --- | --- |
-| [Windows x64 + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.0/Pandora-Station-Windows-v2.3.0.zip) | Extract the entire ZIP and open `Pandora.cmd`. [Windows guide](docs/guide/Installation.md) |
-| [macOS 13+ · Apple silicon or Intel](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.0/Pandora-Station-macOS-v2.3.0.zip) | Install native Python 3.12, then run `bash Pandora.command setup` in the extracted folder. [Mac guide](docs/guide/macOS.md) |
-| [Source](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.0/Pandora-Station-Source-v2.3.0.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
+| [Windows x64 + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-Windows-v2.3.1.zip) | Extract the entire ZIP and open `Pandora.cmd`. [Windows guide](docs/guide/Installation.md) |
+| [macOS 13+ · Apple silicon or Intel](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-macOS-v2.3.1.zip) | Install native Python 3.12, then run `bash Pandora.command setup` in the extracted folder. [Mac guide](docs/guide/macOS.md) |
+| [Source](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-Source-v2.3.1.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
 
 Open **Models → Setup** to review hardware recommendations and download sizes. Choose your installed model in **Agent Config**. Upgrading? [Back up your agent first](docs/guide/Agent-Profiles.md).
 

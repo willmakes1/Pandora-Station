@@ -156,7 +156,7 @@
     {
       "source": "pandora/__init__.py",
       "target": "app/pandora/__init__.py",
-      "sha256": "a833ec055a83bb55f46c08958073aa11f130632f4b01824cc12a45a51664bec4",
+      "sha256": "b5980b2e3021b067184410a3818deedbc6297dc38ebb8882b783e1e6b3abc860",
       "identical": true
     },
     {
@@ -192,7 +192,7 @@
     {
       "source": "pandora/agenda_decision.py",
       "target": "app/pandora/agenda_decision.py",
-      "sha256": "e72b164e7eb19ff393ad0cf812ae50eed56727d0fc439dd9d9e7cda07d273f9d",
+      "sha256": "a2a96527be9c71f368abd284b0bdfa4bbc65ddab9d719dc97f1ab5568bb8004d",
       "identical": true
     },
     {
@@ -498,7 +498,7 @@
     {
       "source": "pandora/cached_llama.py",
       "target": "app/pandora/cached_llama.py",
-      "sha256": "325f28f09ec42d9a6feb95a883da850e41d2e97f4c1d1cdf6b2794b687c4e517",
+      "sha256": "274816b4fff6ddc0b75b5beaeb7fe5129a41247d1d2ffad06d63dde26668fbcb",
       "identical": true
     },
     {
@@ -1224,7 +1224,7 @@
     {
       "source": "pandora/harness_packages.py",
       "target": "app/pandora/harness_packages.py",
-      "sha256": "84026f62334965529ff762acdfa9c1c503f9ce2f80bd8154d9f41c09f0ddc3d6",
+      "sha256": "56ac71678401375be6ef53764951b30b0a438652407b3667797ec55cfa2d5671",
       "identical": true
     },
     {
@@ -1242,7 +1242,7 @@
     {
       "source": "pandora/harness_profiles.py",
       "target": "app/pandora/harness_profiles.py",
-      "sha256": "c6f3c19d83016fb88a17c0b2deb8cbd7e0fe13b7ceab8d1f6e3076528a67dfaa",
+      "sha256": "7078238d9912d8bb7e11f693982e657a6474e6f4464bbb4bd9dc8685ff88b231",
       "identical": true
     },
     {
@@ -1266,7 +1266,7 @@
     {
       "source": "pandora/harness_templates.py",
       "target": "app/pandora/harness_templates.py",
-      "sha256": "15407d79316c17143231abc7fc7823267d2be13d065e6d4155f9c735cce526b9",
+      "sha256": "22b67fde5692da94bee4ed418ca44ac6c652abd6903b4be707c867dd2a8bbf6a",
       "identical": true
     },
     {
@@ -1404,7 +1404,7 @@
     {
       "source": "pandora/inspection_continuity.py",
       "target": "app/pandora/inspection_continuity.py",
-      "sha256": "40c3f265f3f497cdb52df3f06bbf0e75fa3cd79672fb5948ae38aedaec0215ef",
+      "sha256": "e79634ae043bafaa7993b2595003435e9c44d1aca5f5200637e47bb349af6039",
       "identical": true
     },
     {
@@ -1638,7 +1638,7 @@
     {
       "source": "pandora/observer_comparison.py",
       "target": "app/pandora/observer_comparison.py",
-      "sha256": "d4469e6dff14c4996b51468f7a528ae63db5f2e39136701441a08b3ee067baab",
+      "sha256": "5e954c9cb8680be02c4cd2a6a8059cb09c886b4be6581976dc5d1be0533506cb",
       "identical": true
     },
     {
@@ -1896,7 +1896,7 @@
     {
       "source": "pandora/problem_solving.py",
       "target": "app/pandora/problem_solving.py",
-      "sha256": "b53fdd3ac6e423c48d635620dffd3b6d1ed47015f9f7440a9fbb6104d9a88e3e",
+      "sha256": "f05cdb82be266763e174bad278fa1ba01c1d2ac21d5972dcbaead7ed90ff0ebf",
       "identical": true
     },
     {
@@ -2676,7 +2676,7 @@
     {
       "source": "pandora/strata_tools.py",
       "target": "app/pandora/strata_tools.py",
-      "sha256": "54caea0ca5889f6f3928c7f14993cca1600cc1707fc1646965150ab03e91238d",
+      "sha256": "c1834d2b000ec18933541b9a2465b4a7705cb6db48aba36a46b63953428f18b9",
       "identical": true
     },
     {
@@ -2694,13 +2694,13 @@
     {
       "source": "pandora/structured_json.py",
       "target": "app/pandora/structured_json.py",
-      "sha256": "e860fe62d390552f9c2b546262f0db5983f5b343e712bfbd810589c48d6bfa3c",
+      "sha256": "9da57afafc80215363617055e7a942db8f8a0ba3363776056a6756b559c8926a",
       "identical": true
     },
     {
       "source": "pandora/structured_response.py",
       "target": "app/pandora/structured_response.py",
-      "sha256": "cfb9dde53a4bb41cfe9a62fac154202c835f34240fa8328b52fff6521d22d1c3",
+      "sha256": "d6da8783da1a6907dc76b77e98af6ceaf8be9495d6609f3ca7c3eb14684f53e1",
       "identical": true
     },
     {
@@ -2826,7 +2826,7 @@
     {
       "source": "pandora/trial_models.py",
       "target": "app/pandora/trial_models.py",
-      "sha256": "14f1cd942927bff61f0597a4731a56550584e2a072d516436559aa09e552ded7",
+      "sha256": "209ae4a4f8213686ee2b3a7cadc24f24138f8758ea5166c73b961ba99228a014",
       "identical": true
     },
     {
@@ -2874,7 +2874,7 @@
     {
       "source": "pandora/visual_decision.py",
       "target": "app/pandora/visual_decision.py",
-      "sha256": "da9e3d16752ca5b0fcfab574df4daac26e73eb4d6fe4ffe0ca50e0f692527f2b",
+      "sha256": "2ad9214e17c1cbf9f1f1371bee6e504df564188ba3d60627f4768a83738a7199",
       "identical": true
     },
     {
@@ -2962,6 +2962,12 @@
       "identical": true
     },
     {
+      "source": "pandora/visual_recovery.py",
+      "target": "app/pandora/visual_recovery.py",
+      "sha256": "af3e69bf2ead8657a8ad3a21186d14b368832422f77f20a89c94f5f16324a53d",
+      "identical": true
+    },
+    {
       "source": "pandora/visual_repetition.py",
       "target": "app/pandora/visual_repetition.py",
       "sha256": "f019175b2128717715c96c0d2e72903be4dea3b7aecea88979d3d5341aeba3e5",
@@ -2988,7 +2994,7 @@
     {
       "source": "pandora/visual_trials.py",
       "target": "app/pandora/visual_trials.py",
-      "sha256": "a6789ade8b64180a32792a5121f7828941ae0612f81f13ab89147f93da4ade21",
+      "sha256": "80475ee7e4e7313a2ca955266710ac560e41ffc4729a9e53ecb4f6c6f15092ec",
       "identical": true
     },
     {
@@ -3006,7 +3012,7 @@
     {
       "source": "pandora/visual_workflow.py",
       "target": "app/pandora/visual_workflow.py",
-      "sha256": "dad6aef6a2a8051793a2b9eae05d0bbd2ffdc5d13bcb9428618b867d1c2d11d6",
+      "sha256": "a96dda5d7ffb3f6a796f44f1e4b9183b4a82426b44302781406d4edeed48aafa",
       "identical": true
     },
     {
@@ -3186,7 +3192,7 @@
     {
       "source": "pandora/working_record.py",
       "target": "app/pandora/working_record.py",
-      "sha256": "ab73ad0e280842000122388092960df66852dac2afa425ef50f08c96f7613774",
+      "sha256": "5bafd91c865acd0d9de1a1539c239c0b0d577ce2b6a7c20a8a0a8dd063f29606",
       "identical": true
     },
     {

@@ -191,6 +191,7 @@ def _schema_prompt_messages(messages, schema, *, metrics=None, route=False):
         original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
         metrics['agent_schema_characters_saved'] = original_chars - len(schema_text)
     directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching the JSON Schema below. "
+                 "Input packets are context, not response templates. Write each property only once. "
                  "Use double quotes for property names and string values. "
                  "Output JSON data itself, not XML/tool-call markers, Python syntax or an escaped JSON string. "
                  "No Markdown, headings, code fences, commentary or text outside the object. "

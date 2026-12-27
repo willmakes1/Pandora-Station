@@ -29,6 +29,14 @@ PAIR_PROMPT = (
     'Do not infer hidden state, rules, goals, success, causes or recommended actions. '
     'Separate uncertainty from facts. Stop after one complete JSON object.')
 
+PAIR_CONTINUATION_PROMPT = (
+    'A retained IMAGE 1 description is supplied as unverified model data from the same exact image. '
+    'Inspect both images. Return a complete fresh image_2 description and comparison. '
+    'Omit image_1 to reuse its description only if it remains adequate; return a complete replacement '
+    'image_1 if its description is wrong or misses a detail needed for this comparison. '
+    'Reuse its exact labels when retaining it. Do not infer that a previously omitted feature is new, '
+    'or that an omitted current feature disappeared. Keep unclear matches uncertain.')
+
 class PairDoesNotFit(ValueError):
     """Retain independent observations if a one-image reader cannot fit both."""
 
@@ -57,6 +65,17 @@ def pair_schema(single_schema):
             'uncertainties': {'type': 'array', 'items': {'type': 'string'}}},
             'required': ['correspondences', 'uncertainties'], 'additionalProperties': False}},
         'required': ['image_1', 'image_2', 'comparison'], 'additionalProperties': False}
+
+
+def continuation_schema(full_schema):
+    """Only omit the supplied reference inventory; the reconstructed pair stays strict."""
+    if (set(full_schema.get('properties', {})) != {'image_1', 'image_2', 'comparison'}
+            or full_schema.get('required') != ['image_1', 'image_2', 'comparison']
+            or full_schema.get('additionalProperties') is not False):
+        raise ValueError('Unsupported pair continuation schema.')
+    result = deepcopy(full_schema)
+    result['required'] = ['image_2', 'comparison']
+    return result
 
 def _pair_image_labels(evidence):
     labels = []

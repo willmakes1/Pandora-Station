@@ -1275,6 +1275,12 @@ class CachedLlamaClient(LlamaCppClient):
         return self._uses_strata(getattr(self, 'model_id', None))
 
     @property
+    def response_schema_in_prompt(self):
+        # Presentation is assembled before leasing the worker. Use the same
+        # selected-runtime route; native llama.cpp keeps its field guidance.
+        return self._uses_strata(getattr(self, 'model_id', None))
+
+    @property
     def tool_argument_format(self):
         # Strata adds stream tags after JSON validation. Never ask the model
         # for a tag that its own response contract explicitly rejects.

@@ -93,11 +93,12 @@ class Review:
     def packet(self):
         if not self.flags:
             return {}
+        from .working_record import reassess_prompt
         return {'signals': list(self.flags), 'evidence': list(self.refs),
                 **({'period': self.period} if self.period else {}),
                 'meaning': ('Same unresolved result. Check the prerequisite or change the approach before retrying.'
                             if 'repeated_issue' in self.flags else
-                            'Review the premise or seek new evidence. Repetition alone proves no failure.')}
+                            reassess_prompt())}
 
     def effort(self, *, routine=False, changed=False, requested='auto', unresolved=False,
                already_shown=(), checked_followup=False, consecutive_checks=0):

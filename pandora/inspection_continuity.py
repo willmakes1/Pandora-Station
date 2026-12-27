@@ -138,6 +138,7 @@ def observation(row, event, key):
 def prior_purposes(rows, brief, agenda_id, eligibility, *, limit=2, workspace=None):
     """Retain a question and a revisable answer within the same evidence scope."""
     from .project_preflight import LEGACY_STARTUP_NOTICE
+    from .project_brief import fresh_receipt
     from .work_eligibility import assert_activity_eligible
     task = brief.get('task_id')
     if (not task or brief.get('status') != 'in_progress' or brief.get('brief_scope_changed')
@@ -145,6 +146,7 @@ def prior_purposes(rows, brief, agenda_id, eligibility, *, limit=2, workspace=No
         return []
     recent, findings, seen, versions = [], [], set(), {}
     scope = pending = run = None
+    session = operation_boundary = None
     log_pages = {}
     for row in rows:
         try:
@@ -159,8 +161,29 @@ def prior_purposes(rows, brief, agenda_id, eligibility, *, limit=2, workspace=No
             assert_activity_eligible(row, eligibility, source_refs=(task,))
             read = _read(row)
             if not read:
-                break
+                # An accepted operation can carry a finding about the read it
+                # followed. It cannot certify that finding after its effects.
+                _, receipt = fresh_receipt(row) or ({}, {})
+                if not receipt or ctx.get('delivered_to_model') is False:
+                    break
+                if session is not None and session != receipt['session_id']:
+                    break
+                session = receipt['session_id']
+                operation_boundary = operation_boundary or row['id']
+                scope = run = pending = None
+                versions, log_pages = {}, {}
+                summary = row['plan'].get('summary')
+                if isinstance(summary, str) and summary.startswith(FINDING_PREFIX):
+                    text = summary[len(FINDING_PREFIX):].strip()
+                    if text and len(text) <= 320:
+                        pending = (finding_source(ctx), text, row['id'])
+                continue
             route, params, result = read
+            receipt_session = row['result'].get('session_id')
+            if receipt_session is not None:
+                if session is not None and session != receipt_session:
+                    break
+                session = receipt_session
             if route.startswith(('vm_research_', 'vm_market_research_')) and (
                     not workspace or params.get('task_id') != workspace.get('task_id')
                     or result.get('task_id') != workspace.get('task_id')):
@@ -194,7 +217,21 @@ def prior_purposes(rows, brief, agenda_id, eligibility, *, limit=2, workspace=No
             # A decision can describe only the earlier read it actually saw.
             # Check both adjacent records before recalling that public note.
             if pending and pending[0] == row.get('id') and LEGACY_STARTUP_NOTICE not in pending[1]:
-                findings.append({'activity_id': row['id'], 'read': route, 'tentative_finding': pending[1]})
+                finding = {'activity_id': row['id'], 'read': route, 'tentative_finding': pending[1]}
+                if operation_boundary is not None:
+                    # Keep the authored takeaway addressable, without silently
+                    # treating pre-action evidence as current after an edit/run.
+                    finding.update(source='model', verified=False, authored_in_activity=pending[2],
+                        applicability={'current': False, 'reason': 'operation_since_inspection',
+                                       'after_activity_id': operation_boundary})
+                    revision = source.get('revision', result.get('workspace_revision', result.get('revision')))
+                    if type(revision) is int or _sha(revision):
+                        finding['source_revision'] = revision
+                    file = result.get('file') or result
+                    digest = file.get('sha256', file.get('content_sha256'))
+                    if _sha(digest):
+                        finding['source_content_sha256'] = digest
+                findings.append(finding)
                 if len(findings) >= limit:
                     break
             pending = None
@@ -202,9 +239,10 @@ def prior_purposes(rows, brief, agenda_id, eligibility, *, limit=2, workspace=No
             if isinstance(summary, str) and summary.startswith(FINDING_PREFIX):
                 text = summary[len(FINDING_PREFIX):].strip()
                 if text and len(text) <= 320:
-                    pending = (finding_source(ctx), text)
+                    pending = (finding_source(ctx), text, row['id'])
             intent = row['plan'].get('intent')
-            if (len(recent) >= limit or route in seen or not isinstance(intent, str) or not intent.strip()
+            if (operation_boundary is not None or len(recent) >= limit or route in seen
+                    or not isinstance(intent, str) or not intent.strip()
                     or route.startswith('vm_project_') and LEGACY_STARTUP_NOTICE in intent):
                 continue
             if intent == 'Fulfill the current conversation request.' or intent.startswith('Selected action: '):

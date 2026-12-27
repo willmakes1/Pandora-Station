@@ -17,6 +17,30 @@ EVIDENCE_ROOTS = ('inspection_result', 'visual_projects', 'design_followthrough'
                   'project_brief', 'decision_context')
 # Research participates in exact reuse only, never visual review migration.
 REUSE_ROOTS = (*EVIDENCE_ROOTS, 'active_research')
+
+TASK_STATE_PROMPT = (
+    'Reconcile the latest result with saved understanding: retain useful findings, revise conflicts, '
+    'and keep open questions explicit. Model claims retain their sources and uncertainty; plans are not outcomes. '
+    'Act on what is understood, or seek evidence for a specific uncertainty. Choose a sequence up to '
+    'the next result needed to decide. Record useful changes in notes or findings in this same decision; '
+    'reuse unchanged understanding without a separate review turn.')
+
+REASSESS_PROMPT = (
+    'Compare the latest result with the saved expectation. Identify the unresolved premise or missing evidence, '
+    'then choose an operation that can resolve it. Retain or revise sourced findings in this decision. '
+    'Intentional repetition is allowed when its expected effect is still justified; repetition alone proves no failure.')
+
+
+def task_state_prompt():
+    from .harness_templates import resolve_prompt
+    return resolve_prompt('working_record:TASK_STATE_PROMPT', TASK_STATE_PROMPT)
+
+
+def reassess_prompt():
+    from .harness_templates import resolve_prompt
+    return resolve_prompt('working_record:REASSESS_PROMPT', REASSESS_PROMPT)
+
+
 IDENTITY_FIELDS = frozenset({
     'id', 'activity_id', 'action', 'operation', 'project', 'session_id', 'source', 'authority',
     'task_id', 'work_item_id', 'project_id', 'workspace_revision', 'workspace_sha256', 'record_revision',

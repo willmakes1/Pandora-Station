@@ -56,12 +56,13 @@ GROUPS = (
   'Pinned responses remain in bounded RAM; after eviction/restart acquire a fresh snapshot explicitly. This is a code mechanism, not an editable scheduler.', ()),
  ('visual_frame', 'Frame / optional observer',
   'Capture the current public image and available controls. Native vision reads it directly; an explicitly selected observer can produce an unverified structured description for a text reasoner. '
-  'Selected image pairs include compact pixel-change locations for closer inspection. The observer describes before/after appearance and position; unresolved differences stay uncertain. These descriptions remain model interpretation. '
+  'Selected image pairs include compact pixel-change locations for closer inspection. An adjacent exact reference can reuse a validated description; both images remain visible and the observer can replace that description. Current evidence is always read afresh. '
+  'The observer describes before/after appearance and position; unresolved differences stay uncertain. These descriptions remain model interpretation. '
   'Reference images are included only when selected by the visual workflow. Model selection, observer and trial configuration remain in Trials.', ()),
  ('visual_evidence', 'Scoped evidence and recall',
   'Read the current session ledger: observation identities, cited conclusions, belief dependencies, working memory and recent batch feedback. '
   'Recent model-authored intent and its premises are prioritized alongside explicit references; the host does not decide which claims are true. '
-  'A short same-session history keeps earlier notes readable without promoting them to current facts. '
+  'Notes carry current understanding, useful findings, open questions and intent. A short same-session history keeps earlier notes readable without promoting them to current facts. '
   'A just-expired observation finding is shown once with its original revision; the model can explicitly keep a useful finding for the session. '
   'Automatic prediction-review references stay in separate status cards, so historical premises cannot evict the current focus. '
   'Explicit recall retrieves a selected page without moving the environment. Text conclusions can be reused without re-analyzing archived images. '
@@ -70,7 +71,7 @@ GROUPS = (
   'The shared decision loop reviews actions and images from this session. '
   'The model can act, recall evidence, revise beliefs or preview a sequence against observed transitions. '
   'A preview stops at unknown or conflicting results and never moves the environment. '
-  'Eligible memory follow-ups on an unchanged observation use a smaller request with thinking off. '
+  'Eligible memory follow-ups on an unchanged observation use a smaller request and the configured routine-thinking policy. '
   'A repeated transition that matches its projection may use lower reasoning effort. Conflicts restore configured effort. '
   'Compact shortens instructions. Both layouts keep the same actions and scoring. Existing trials retain their saved settings.',
   ('visual_trial_workflow', 'enable_thinking', 'agent_reasoning_budget')),
@@ -96,11 +97,10 @@ GROUPS = (
   'Review the current prediction and conflicts affecting active premises. Older records stay searchable. '
   'The model can report matched, mismatched or uncertain and cite the earlier decision. Its outcome report remains unverified; '
   'host pixel matches confirm only the predicted pixel-change boolean, never the full expected effect or goal progress.', ()),
- ('visual_reconsider', 'Reconsider premises',
-  'Use a mismatch or uncertainty to revisit the cited premises, propose an alternative or choose a next check. '
-  'Save useful new or revised findings with evidence in belief_updates; session findings survive later observations. '
-  'Uncertain interpretations remain hypotheses. Relevant unresolved dependencies stay visible through compact session recall. Belief revisions remain explicit model choices; '
-  'the host does not invent corrections or supply a game strategy.', ()),
+ ('visual_reconsider', 'Update understanding',
+  'Compare the latest outcome with saved understanding in the current decision. Retain useful findings, revise conflicts and identify the next missing evidence. '
+  'Projects and visual tasks share this editable guidance. Notes retain compact understanding; structured beliefs add evidence and revision tracking when useful. '
+  'The model chooses actions up to the next needed observation. Intentional repetition remains allowed. This adds no separate inference or host-authored conclusions.', ()),
  ('web_gate', 'Operator web permissions',
   'Web access is off by default. The operator controls allowed HTTPS sites and a separate interaction permission in Settings. '
   'Every request and redirect is checked; profile imports and agent tools cannot grant these permissions.', ()),
@@ -116,7 +116,7 @@ STAGE_TEMPLATES = {'conversation': 'conversation', 'memory': 'memory', 'reasonin
                    'visual_frame': 'observer', 'visual_evidence': 'visual_evidence',
                    'visual': 'visual_decision', 'visual_validation': 'structured_response',
                    'visual_actions': 'visual_interaction', 'visual_predict': 'visual_predictions',
-                   'visual_compare': 'visual_predictions', 'visual_reconsider': 'visual_predictions',
+                   'visual_compare': 'visual_predictions', 'visual_reconsider': 'working_record',
                    'web_gate': 'agent_web_policy', 'web_observe': 'browser_tools', 'web_act': 'workspace_registry'}
 VISUAL_POSITIONS = {
  'conversation': [0, 0], 'user_updates': [-310, 0], 'memory': [310, 0], 'reasoning': [620, 0],
@@ -535,8 +535,8 @@ def harness_profile(settings):
               ('visual', 'visual_predict'), ('visual_predict', 'visual_validation'), ('visual_validation', 'visual_actions'),
               ('visual_actions', 'visual_frame'), ('tools', 'web_gate'), ('web_gate', 'web_observe'),
               ('web_observe', 'web_act'), ('web_act', 'web_observe')]]
-    # Optional reviews are branches in the runtime, not mandatory inference
-    # stages. This is a read-only projection: no scheduler reads these edges.
+    # State reconciliation and focused reviews share the current decision;
+    # these edges do not schedule additional inference stages.
     conditions = {
         ('assessment', 'read_continuation'): 'Only an unchanged assessed goal with an eligible successful pinned read.',
         ('read_continuation', 'tools'): 'The model chose the next saved page; rebind the receipt and validate normally.',
@@ -545,9 +545,9 @@ def harness_profile(settings):
         ('tools', 'user_updates'): 'An executing tool finishes first; retain its receipt for the next decision.',
         ('reasoning', 'tools'): 'No queued update requires reconsideration; normal schema and permission checks still apply.',
         ('limits', 'tools'): 'Shared request snapshot supplies optional text caps; this is configuration, not an inference stage.',
-        ('visual_evidence', 'visual_compare'): 'A prediction, repeated observation or conflicting result needs review in the next decision.',
-        ('visual_compare', 'visual_reconsider'): 'Only when the model chooses to revisit uncertain or contradicted premises.',
-        ('visual_reconsider', 'visual'): 'Optional review returns to the same decision; no separate mandatory reasoning pass.',
+        ('visual_evidence', 'visual_compare'): 'Latest results and saved understanding enter the same decision; predictions, repetition or conflicts add focused comparison.',
+        ('visual_compare', 'visual_reconsider'): 'Reconcile evidence with saved understanding; revise findings when useful.',
+        ('visual_reconsider', 'visual'): 'Continue the same decision to choose operations; no additional inference stage.',
         ('visual', 'visual_predict'): 'The same decision can optionally predict whether the final image should change.',
         ('visual_predict', 'visual_validation'): 'Prediction accompanies the action response; it does not add a model call.',
     }

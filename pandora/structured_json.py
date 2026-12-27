@@ -22,20 +22,42 @@ class StructuredJSONError(ValueError):
     def __init__(self, audit):
         super().__init__('Expected one complete strict JSON document.')
         self.audit = audit
-        self.diagnostic = dict(audit.get('diagnostic', {}))
+        candidate = audit.get('candidate_diagnostic', {})
+        # A permitted frame/punctuation pass can expose a semantic ambiguity.
+        # Report that decisive rejection rather than suggesting separators fix it.
+        self.diagnostic = dict(candidate if 'duplicate_key' in candidate else audit.get('diagnostic', {}))
+
+
+class _DuplicateKeyError(ValueError):
+    def __init__(self, path, key, count):
+        super().__init__('Duplicate JSON fields are not permitted.')
+        location, pointer = [], ''
+        for part in path:
+            token = '/' + str(part).replace('~', '~0').replace('/', '~1')
+            if len(location) >= 32 or len(pointer) + len(token) > 2048:
+                break
+            location.append(part)
+            pointer += token
+        # Oversized locations name an exact ancestor, never a fabricated key.
+        # Only the key preview is clipped; no duplicate value is retained.
+        self.detail = {'path': location, 'pointer': pointer,
+                       'duplicate_key': key[:256], 'duplicate_count': count}
+        if len(location) != len(path) or len(key) > 256:
+            self.detail['diagnostic_truncated'] = True
 
 
 def _syntax_diagnostic(error):
     """Keep positions and parser explanations, never copy rejected content."""
     detail = {'category': 'invalid_json', 'validator': 'json', 'path': [],
               'pointer': '', 'phase': 'parse'}
-    if isinstance(error, json.JSONDecodeError):
+    if isinstance(error, _DuplicateKeyError) or getattr(error, 'duplicate_detail', None):
+        detail['message'] = 'Duplicate JSON fields are not permitted.'
+        detail.update(error.detail if isinstance(error, _DuplicateKeyError) else error.duplicate_detail)
+    elif isinstance(error, json.JSONDecodeError):
         detail.update(line=error.lineno, column=error.colno, offset=error.pos,
                       message=error.msg)
     elif isinstance(error, RecursionError):
         detail['message'] = 'JSON nesting exceeds the parser capacity.'
-    elif 'Duplicate JSON' in str(error):
-        detail['message'] = 'Duplicate JSON fields are not permitted.'
     elif 'Nonfinite' in str(error):
         detail['message'] = 'Nonfinite JSON numbers are not permitted.'
     else:
@@ -47,13 +69,39 @@ def _sha256(text):
     return hashlib.sha256(text.encode('utf-8', errors='surrogatepass')).hexdigest()
 
 
-def _unique_object(pairs):
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError('Duplicate JSON fields are not permitted.')
-        value[key] = item
-    return value
+class _ObjectPairs(list):
+    """Distinguish decoded objects from arrays until uniqueness is checked."""
+
+
+def _unique_document(value):
+    """Materialize once, retaining parent locations without recursive traversal."""
+    if not isinstance(value, list):
+        return value
+    result = {} if isinstance(value, _ObjectPairs) else []
+    stack = [(value, result, iter(enumerate(value)), [])]
+    while stack:
+        source, target, entries, path = stack[-1]
+        try:
+            index, item = next(entries)
+        except StopIteration:
+            stack.pop()
+            continue
+        if isinstance(source, _ObjectPairs):
+            key, child = item
+            if key in target:
+                # Only an invalid object needs this key-only count pass.
+                count = sum(name == key for name, _ in source)
+                raise _DuplicateKeyError(path + [key], key, count)
+        else:
+            key, child = index, item
+        converted = ({} if isinstance(child, _ObjectPairs) else []) if isinstance(child, list) else child
+        if isinstance(source, _ObjectPairs):
+            target[key] = converted
+        else:
+            target.append(converted)
+        if isinstance(child, list):
+            stack.append((child, converted, iter(enumerate(child)), path + [key]))
+    return result
 
 
 def _finite_float(raw):
@@ -68,8 +116,28 @@ def _nonfinite(raw):
 
 
 def _strict_loads(text):
-    return json.loads(text, object_pairs_hook=_unique_object,
-                      parse_float=_finite_float, parse_constant=_nonfinite)
+    objects = []
+    def retain_pairs(pairs):
+        value = _ObjectPairs(pairs)
+        objects.append(value)
+        return value
+    try:
+        value = json.loads(text, object_pairs_hook=retain_pairs,
+                           parse_float=_finite_float, parse_constant=_nonfinite)
+    except json.JSONDecodeError as exc:
+        # Match the old hook's rejection of a duplicate in a completed inner
+        # object even when an outer separator/suffix also fails. Only invalid
+        # input needs this scan. Incomplete parents cannot supply an exact path.
+        for pairs in objects:
+            seen = set()
+            for key, _ in pairs:
+                if key in seen:
+                    duplicate = _DuplicateKeyError([], key, sum(name == key for name, _ in pairs))
+                    exc.duplicate_detail = dict(duplicate.detail, diagnostic_truncated=True)
+                    raise
+                seen.add(key)
+        raise
+    return _unique_document(value)
 
 
 def _unambiguous_preamble(prefix):
@@ -142,6 +210,8 @@ def _framed_object(raw, *, extra_start=None):
     candidate = candidate.strip(' \t\r\n')
     try:
         value = _strict_loads(candidate)
+    except _DuplicateKeyError:
+        raise
     except (ValueError, RecursionError):
         return None
     if isinstance(value, dict):
@@ -191,7 +261,8 @@ def parse_structured_json(raw):
     enclosing brace pair and trailing commas outside strings. Strict input is
     unchanged. Ambiguous candidates, duplicate keys, nonfinite numbers and
     incomplete output fail closed; no field, value or missing delimiter is added.
-    Audit data contains hashes and fixed categories, never response content.
+    Audit data contains hashes, categories and bounded duplicate-key locations,
+    never rejected values.
     """
     if not isinstance(raw, str):
         raise TypeError('Structured JSON input must be text.')
@@ -208,7 +279,11 @@ def parse_structured_json(raw):
         audit.update(normalized_sha256=audit['original_sha256'], syntax_status='strict')
         return StructuredJSONResult(value, audit)
 
-    framed = _framed_object(raw, extra_start=extra_start)
+    try:
+        framed = _framed_object(raw, extra_start=extra_start)
+    except _DuplicateKeyError as exc:
+        audit['candidate_diagnostic'] = _syntax_diagnostic(exc)
+        raise StructuredJSONError(audit) from None
     if framed is not None:
         candidate, value, kind = framed
         audit.update(normalized_sha256=_sha256(candidate), syntax_status='repaired', repair_kinds=[kind])
