@@ -89,6 +89,23 @@ def _nonnull(schema):
     return kept[0] if len(kept) == 1 else {'anyOf': kept}
 
 
+def evidence_response_schema(action_schema, reference_catalog, followup):
+    """One source for the public archive contract and its prompt-only view."""
+    from .visual_decision import BELIEF_UPDATES_SCHEMA, RECALL_SCHEMA
+    from .visual_predictions import prediction_properties
+    base = {'type': 'object', 'properties': {
+        'actions': {'type': 'array', 'items': action_schema, 'minItems': 0},
+        'notes': {'type': 'string'}, 'reason': {'type': 'string'},
+        'recall': {'anyOf': [RECALL_SCHEMA, {'type': 'null'}]},
+        'belief_updates': BELIEF_UPDATES_SCHEMA,
+        'next_reasoning': {'type': 'string', 'enum': list(followup)},
+        'memory_commit': {'type': 'string', 'enum': ['atomic', 'independent'],
+            'description': 'Default atomic. Independent permits deferring invalid belief updates/review and proposed notes only when actions need none of those changes.'},
+        **prediction_properties()},
+        'required': ['actions', 'notes', 'reason'], 'additionalProperties': False}
+    return build_response_schema(base, reference_catalog, allow_preview=True)
+
+
 def build_response_schema(base_schema, reference_catalog, *, allow_preview=False):
     """Constrain structure and known public references without choosing an action.
 

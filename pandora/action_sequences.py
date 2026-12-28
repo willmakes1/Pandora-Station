@@ -1,6 +1,28 @@
 """Execute an explicitly chosen sequence; no planning, inference or replay policy."""
 from __future__ import annotations
 
+import time
+
+
+class LinkedCancellation:
+    """Parent interruption also cancels a child. The reverse is never true."""
+    def __init__(self, external, local):
+        self.external, self.local = external, local
+
+    def is_set(self):
+        return self.local.is_set() or self.external.is_set()
+
+    def set(self):
+        self.local.set()
+
+    def wait(self, timeout=None):
+        end = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            if end is not None and time.monotonic() >= end:
+                return False
+            self.local.wait(.05 if end is None else min(.05, max(0., end-time.monotonic())))
+        return True
+
 
 def run_action_sequence(actions, *, execute, cancel, start_index=0,
                         should_stop=None, on_result=None):

@@ -428,8 +428,19 @@ class RepeatedRejectedPlanner(Planner):
             raise
 
 
-def test_identical_completed_rejections_pause_then_resume_same_game_with_fresh_retry_count(tmp_path):
-    planner = RepeatedRejectedPlanner(4, fail_after=1)
+@pytest.mark.parametrize('equivalent_empty', [False, True])
+def test_identical_completed_rejections_pause_then_resume_same_game_with_fresh_retry_count(tmp_path, equivalent_empty):
+    class EmptyPlanner(RepeatedRejectedPlanner):
+        def decide(self, observation, **kwargs):
+            try:
+                return super().decide(observation, **kwargs)
+            except VisualDecisionError:
+                self.last_receipt.update(
+                    response_text=json.dumps(dict(actions=[], notes='', reason=f'Explanation {self.invalid}')),
+                    response_validation=dict(category='schema_violation', validator='minItems',
+                                             constraint=1, path=['actions']))
+                raise
+    planner = (EmptyPlanner if equivalent_empty else RepeatedRejectedPlanner)(4, fail_after=1)
     runner, _, environments = make_runner(tmp_path,
         TrialConfig(('model',), ('fixture',), repetitions=1), planner=planner)
     cancel, pause, reached = threading.Event(), threading.Event(), threading.Event()
@@ -447,7 +458,11 @@ def test_identical_completed_rejections_pause_then_resume_same_game_with_fresh_r
         assert len(planner.notes_seen) == 4 and not runner.results
         progress = json.loads((runner.folder/'progress.json').read_text())
         assert progress['status'] == 'paused' and progress['recovery_kind'] == 'format'
-        assert progress['repeated_invalid_response']['consecutive_identical'] == 3
+        repeated = progress['repeated_invalid_response']
+        assert repeated['consecutive_identical'] == (1 if equivalent_empty else 3)
+        if equivalent_empty:
+            assert repeated['consecutive_equivalent'] == 3
+            assert 'no operation' in next(e for e in events if e['type'] == 'recovery_paused')['message']
         pause.clear()
         thread.join(3)
         assert not thread.is_alive()

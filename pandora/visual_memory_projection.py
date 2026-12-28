@@ -81,7 +81,7 @@ def compact_repeated_reviews(packet, previous, observation_id):
             continue
         card = {key: row[key] for key in (
             'decision_id', 'prediction_id', 'review_state', 'unresolved_belief_ids',
-            'before_observation_id', 'after_observation_id', 'pixel_comparison',
+            'before_observation_id', 'after_observation_id', 'pixel_comparison', 'measurement_comparison',
             'depends_on', 'dependency_revision_ids', 'recall', 'evidence_recall') if key in row}
         if 'outcome_review' in row:
             card['outcome_review'] = {key: row['outcome_review'][key] for key in

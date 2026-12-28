@@ -228,8 +228,10 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
                  strata_prefill=STRATA_PREFILL_DEFAULT, ple_mode='ram', run_directory=None,
                  vision_gpu_device='cpu', prompt_cache=True,
                  vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
-                 helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None):
+                 helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None, strata_dflash2=False):
     """Prepare an owned loopback process; caller applies GPU selection and spawns."""
+    if type(strata_dflash2) is not bool or (strata_dflash2 and engine != 'strata'):
+        raise RuntimeUnsupported('The Qwen4 parallel engine requires Strata.')
     if engine == 'strata':
         from .strata_runtime import build_launch as build_strata_launch
         if model_family != 'qwen4' or cpu_moe or n_cpu_moe is not None or ple is not None or ple_mode != 'ram':
@@ -239,7 +241,7 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
         return build_strata_launch(executable, model_path, port=port, context=context, gpu=gpu,
             threads=threads, threads_batch=threads_batch, projector=projector, alias=alias,
             secret=secret, gpu_reserve_mib=gpu_reserve_mib, env=env, mtp=mtp,
-            mtp_enabled=mtp_enabled, strata_prefill=strata_prefill,
+            mtp_enabled=mtp_enabled, mtp_depth=mtp_depth, strata_prefill=strata_prefill, strata_dflash2=strata_dflash2,
             run_directory=run_directory, vision_gpu_device=vision_gpu_device,
             vision_min_tokens=vision_min_tokens, vision_max_tokens=vision_max_tokens,
             prompt_cache=prompt_cache, helper_gpu_device=helper_gpu_device, helper_cache_mib=helper_cache_mib)

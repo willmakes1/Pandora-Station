@@ -137,7 +137,9 @@ def architecture_cards(settings):
          'checkpoints. Mode continue resumes the remaining steps. Mode status reads durable receipts. '
          'The model chooses sequence length and checkpoints; there is no fixed operation-count or lifetime cutoff. '
          'A step can bind a local inspection path, comparison before_path, project run ID or launch revision '
-         'from an earlier successful receipt using bindings and a JSON Pointer. Checkpoint for judgment. Every step retains '
+         'from an earlier successful receipt using bindings and a JSON Pointer. A step check compares its receipt '
+         'before continuing. Only a definite mismatch can select a declared alternative final step. Unknowns stop '
+         'for a revised plan. Checkpoint for judgment. Every step retains '
          'ordinary tool permissions, revision checks and sandboxing. Cancellation, failed results or uncertain execution '
          'preserve committed work and stop pending steps. Completed operations are not replayed. A checkpoint or completed '
          'sequence is not verified project completion. This capability supplies no agenda, objective or periodic activity.',

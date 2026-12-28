@@ -81,12 +81,13 @@ def _branch_shape(schema, root, *, properties=True):
     return result
 
 
-def _closed_form_for_keys(branches, root, value):
-    """Use a required distinguishing key even when its *value* is invalid.
+def _closed_form_for_keys(branches, root, value, *, exclusive=False):
+    """Find the relevant closed form for a rejected object.
 
     For example, report an invalid update ID rather than suggesting the
     caller delete it to satisfy a create form. This only selects diagnostics.
     """
+    from jsonschema import Draft202012Validator
     if not isinstance(value, dict) or len(branches) < 2:
         return None
     forms = [_resolve_schema_node(branch, root) for branch in branches]
@@ -94,11 +95,44 @@ def _closed_form_for_keys(branches, root, value):
                and form.get('additionalProperties') is False and not form.get('patternProperties')
                and isinstance(form.get('properties'), dict) for form in forms):
         return None
-    matches = [i for i, form in enumerate(forms)
-               if value.keys() <= form['properties'].keys() and set(form.get('required', ())) <= value.keys()]
-    if len(matches) == 1:
-        return matches[0]
-    return None
+    if exclusive:
+        # Only an explicit selector can focus oneOf. A selected operation
+        # can have missing or unexpected arguments, so don't filter by keys.
+        matches = range(len(forms))
+    else:
+        candidates = [i for i, form in enumerate(forms) if value.keys() <= form['properties'].keys()]
+        matches = [i for i in candidates if set(forms[i].get('required', ())) <= value.keys()]
+        if not matches and len(candidates) == 1:
+            # A known selector unique to this form identifies an incomplete
+            # record. Report its missing fields without suggesting removal
+            # of the selector to satisfy a different form.
+            index = candidates[0]
+            form = forms[index]
+            keys = value.keys() & set(form.get('required', ()))
+            for i, other in enumerate(forms):
+                if i != index:
+                    keys.difference_update(other['properties'])
+            for key in keys:
+                tag = _resolve_schema_node(form['properties'][key], root)
+                if (isinstance(tag, dict) and ('enum' in tag or 'const' in tag)
+                        and tag.keys() <= {'type', 'enum', 'const', 'title', 'description'}
+                        and Draft202012Validator(tag).is_valid(value[key])):
+                    return index
+        if len(matches) <= 1:
+            return matches[0] if matches else None
+    # A selector can be optional in the normal form and required with a
+    # literal value in a special form. Use only tags declared on every
+    # candidate, independent of key order. Never guess on ambiguous tags.
+    compatible = set(matches)
+    for key in set(value).intersection(*(forms[i]['properties'] for i in matches)):
+        tags = [_resolve_schema_node(forms[i]['properties'][key], root) for i in matches]
+        if not all(isinstance(tag, dict) and ('const' in tag or 'enum' in tag) for tag in tags):
+            continue
+        for i, tag in zip(matches, tags):
+            selector = {k: tag[k] for k in ('const', 'enum') if k in tag}
+            if not Draft202012Validator(selector).is_valid(value[key]):
+                compatible.discard(i)
+    return compatible.pop() if len(compatible) == 1 else None
 
 
 def schema_diagnostics(value, schema, *, max_errors=8):
@@ -119,24 +153,26 @@ def schema_diagnostics(value, schema, *, max_errors=8):
             # needs that property's diagnostic, not a suggestion to become null.
             # Only narrow diagnostics when its explicit JSON type selects the
             # non-null branch. Validation and ambiguous unions stay unchanged.
-            if item.validator == 'anyOf' and isinstance(item.validator_value, list):
+            if item.validator in ('anyOf', 'oneOf') and item.context and isinstance(item.validator_value, list):
                 branches = item.validator_value
                 # E.g. nonempty actions select the action branch, so memory-only
                 # alternatives must not advise deleting actions or a prediction.
                 # This filters explanations only; the full schema already failed.
                 # A single available form is unambiguous even if the error
                 # itself (e.g. an invalid enum) fails the shape comparison.
-                form = 0 if len(branches) == 1 else _closed_form_for_keys(branches, schema, item.instance)
+                exclusive = item.validator == 'oneOf'
+                form = (0 if len(branches) == 1 else
+                        _closed_form_for_keys(branches, schema, item.instance, exclusive=exclusive))
                 matches = [form] if form is not None else [
                     i for i, branch in enumerate(branches)
-                    if Draft202012Validator(_branch_shape(branch, schema)).is_valid(item.instance)]
+                    if not exclusive and Draft202012Validator(_branch_shape(branch, schema)).is_valid(item.instance)]
                 if len(matches) == 1:
                     relevant = [child for child in item.context
                                 if child.schema_path and child.schema_path[0] == matches[0]]
                     if relevant:
                         pending = relevant + pending
                         continue
-                if len(branches) == 2 and {'type': 'null'} in branches and item.instance is not None:
+                if not exclusive and len(branches) == 2 and {'type': 'null'} in branches and item.instance is not None:
                     index = 1 - branches.index({'type': 'null'})
                     expected = branches[index].get('type') if isinstance(branches[index], dict) else None
                     if expected and Draft202012Validator({'type': expected}).is_valid(item.instance):

@@ -66,6 +66,8 @@ def test_schema_enum_correction_uses_only_public_data_and_keeps_actions_exact():
     assert set(packet) == {'fields', 'public_response'}
     assert json.loads(packet['public_response']) == original
     assert packet['fields'][0]['pointer'] == '/belief_updates/0/kind'
+    assert packet['fields'][0]['enum_field_mismatch'] == {
+        'value': 'hypothesis', 'valid_for_sibling_fields': ['status']}
     assert adapter.last_receipt['response_validation']['category'] == 'accepted_after_schema_correction'
     assert adapter.last_receipt['schema_correction']['accepted']
     assert adapter.last_receipt['metrics']['agent_output_tokens'] == 110
@@ -166,6 +168,66 @@ def placement_case(**fields):
 CONFIRM = {'corrections': [{'pointer': '/belief_updates', 'value': 'confirm'}]}
 
 
+@pytest.mark.parametrize('row', [
+    {'id': 'b2', 'status': 'retired'},
+    {'id': 'b2', 'status': 'supported', 'confidence': .7, 'support': ['o1'], 'counter': []},
+    {'id': 'b2', 'claim': 'Second premise.', 'status': 'hypothesis', 'revision': 1},
+])
+def test_revision_requires_model_confirmation_of_exact_public_record(row):
+    ledger, source = placement_case()
+    source['belief_updates'] = [row]
+    original = deepcopy(source)
+    before = deepcopy(ledger._rows)
+    client = SchemaClient(source=source, patch=CONFIRM)
+    _, decision, _ = run(client, ledger)
+    expected = dict(row, claim='Second premise.')
+    expected.pop('revision', None)
+    assert decision == dict(original, belief_updates=[expected])
+    assert ledger._rows == before and client.source == original
+    assert client.modes == [(False, True), (True, False)]
+    packet = json.loads(client.calls[-1][1]['content'])
+    assert packet['moves'][0]['current_claim'] == 'Second premise.'
+    assert packet['moves'][0]['current_revision'] == 1
+    assert packet['moves'][0]['submitted'] == row
+    assert 'Keep these exact notes.' not in str(packet) and 'actions' not in packet
+
+
+@pytest.mark.parametrize('row', [
+    {'id': 'b2'}, {'id': 'b2', 'claim': '', 'status': 'supported', 'revision': 1},
+    {'id': 'b2', 'status': 'hypothesis', 'revision': True},
+    {'id': 'b2', 'status': 'hypothesis', 'revision': 2},
+    {'id': 'b2', 'status': 'supported', 'support': ['o999']},
+    {'id': 'b2', 'status': 'supported', 'kind': 'plan'},
+    {'id': 'b2', 'status': 'supported', 'alias': 'new'},
+    {'id': 'b2', 'status': 'supported', 'revision': 1, 'claim': 'Changed.'},
+    {'id': 'b999', 'status': 'hypothesis'}, {'status': 'retired'},
+])
+def test_revision_cannot_guess_an_id_claim_status_or_clear_unknown_fields(row):
+    ledger, source = placement_case()
+    source['belief_updates'] = [row]
+    before = deepcopy(ledger._rows)
+    client = SchemaClient(source=source, patch=CONFIRM)
+    with pytest.raises(VisualDecisionError):
+        run(client, ledger)
+    assert client.modes == [(False, True)] and ledger._rows == before
+
+
+def test_revision_changed_while_confirming_invalidates_proposal():
+    ledger, source = placement_case()
+    source['belief_updates'] = [{'id': 'b2', 'status': 'retired'}]
+    class ConcurrentClient(SchemaClient):
+        def stream_structured_chat(self, *args, **kwargs):
+            yield from super().stream_structured_chat(*args, **kwargs)
+            ledger.begin_decision('', belief_updates=[{
+                'id': 'b2', 'claim': 'Second premise.', 'status': 'supported'}])
+    client = ConcurrentClient(source=source, patch=CONFIRM)
+    with pytest.raises(VisualDecisionError):
+        run(client, ledger)
+    assert ledger.lookup('beliefs', ids=['b2'])['items'][0]['status'] == 'supported'
+    assert client.modes == [(False, True), (True, False)]
+    assert not client.last_metrics['agent_schema_correction']['accepted']
+
+
 @pytest.mark.parametrize('client_cls', [SchemaClient, CycleClient])
 def test_alias_marker_gets_one_small_confirmation_with_unchanged_references(client_cls):
     ledger, source = placement_case(alias='@new_claim', support=['o1'])
@@ -179,6 +241,7 @@ def test_alias_marker_gets_one_small_confirmation_with_unchanged_references(clie
     expected['belief_updates'][0]['alias'] = 'new_claim'
     assert result == expected and ledger._rows == before
     assert client.source == source and client.modes == [(False, True), (True, False)]
+    assert 'bare alias' in client.calls[-1][0]['content']
     packet = json.loads(client.calls[-1][1]['content'])
     assert set(packet) == {'fields', 'moves'}
     assert packet['moves'] == [{'row': 0, 'from_alias': '@new_claim', 'to_alias': 'new_claim',

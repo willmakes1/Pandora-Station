@@ -521,7 +521,7 @@ class TrialRunner:
         return {'evidence_protocol': 'public-evidence-bundles-beliefs-v6',
             'working_memory': 'focus_and_premises; relevant_conflicts; background_by_revision',
             'observed_paths': 'exact_prefix_before_dispatch; same_controls_and_epoch_only; advisory',
-            'spatial_feedback': 'native_endpoint_regions_and_batch_counts; no_semantic_labels',
+            'spatial_feedback': 'native_endpoint_regions_and_batch_counts; recent_measured_effects; advisory_near_returns; no_semantic_labels',
             'memory_commit_policy': 'atomic_default; explicit_independent_validated_actions_may_defer_invalid_optional_memory; no_deferred_dependencies_or_replay',
             'prediction_policy': 'optional_model_expectation_and_outcome_review; executed_prefix_evidence; no_host_truth_assignment',
             'reference_policy': 'atomic_aliases_and_exact_lookup; model_authored_lifetimes; scoped_dependency_review',
@@ -771,8 +771,9 @@ class TrialRunner:
                                         else:
                                             repetition = repeated_invalid.observe(decision_diagnostics, exc,
                                                 before=before_recovery_state, after=recovery_state(session))
+                                        equivalent_empty = (repetition or {}).get('consecutive_equivalent', 0)
                                         repetition_diagnostic = ({'repeated_invalid_response': repetition}
-                                            if repetition and repetition['consecutive_identical'] > 1 else {})
+                                            if repetition and max(repetition['consecutive_identical'], equivalent_empty) > 1 else {})
                                         self._event({'type': 'inference_error' if inference_failure else 'invalid_decision', **identity,
                                             'error': str(exc), 'consecutive': bad,
                                             'recovery_kind': recovery_kind, 'retry_after_seconds': retry_delay,
@@ -802,6 +803,9 @@ class TrialRunner:
                                                 'sequence': session.state.get('sequence'), 'game_unchanged': True,
                                                 'message': (exc.failure.operator_action + ' The live game is unchanged.'
                                                     if inference_failure and not retry_inference else
+                                                    'Three decisions requested no operation on the same observation. '
+                                                    'The live game is unchanged. Resume trial to retry.'
+                                                    if repeated_invalid.should_pause and equivalent_empty else
                                                     'The same completed response was rejected three times on the unchanged observation. '
                                                     'The live game is unchanged. Resume trial to retry.'
                                                     if repeated_invalid.should_pause else
@@ -934,7 +938,7 @@ class TrialRunner:
     @staticmethod
     def _harness_identity():
         from .benchmark_manifest import VISUAL_DECISION_SOURCES
-        names = ('visual_trials.py', 'visual_recovery.py', *VISUAL_DECISION_SOURCES,
+        names = ('visual_trials.py', *VISUAL_DECISION_SOURCES,
                  'visual_experience.py', 'expert_library.py',
                  'strata_vision.py', 'strata_vision_server.py', 'gpu_resource_leases.py',
                  'vision_messages.py', 'strata_tools.py', 'strata_runtime.py', 'strata_qwen36.py',

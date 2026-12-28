@@ -4,7 +4,8 @@ Core connectors describe code, not an alternative hidden scheduler. Attribute
 edits use normal settings; each request still freezes its own settings snapshot.
 """
 from copy import deepcopy
-from .cache import is_dory_model, is_dory_q4_model
+import sys
+from .cache import is_dory_model, is_dory_q4_model, QWEN4_IQ4_XS_ID
 from .config import (DORY_LOOP_CHOICES, DORY_LOOPS_DEFAULT, validate_dory_loops,
                      DORY_DRAFT_TOKEN_CHOICES, DORY_DRAFT_TOKENS_DEFAULT, validate_dory_draft_tokens,
                      DORY_DRAFT_WINDOW_CHOICES, DORY_DRAFT_WINDOW_MAX_DEFAULT, validate_dory_draft_window_max,
@@ -41,7 +42,7 @@ GROUPS = (
   ('character_limits', 'workspace_read_chars', *WORKING_MEMORY_DEFAULTS, *_VISION_TOKEN_FIELDS)),
  ('runtime', 'Runtime and cache', 'Resident model routing and prefix reuse. Model/runtime changes apply on the next load; trials keep their snapshot.',
   ('agent_strata_prompt_cache', 'agent_strata_prefill', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
-   'agent_qwen4_mtp', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS,
+   'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS,
    'agent_reasoning_effort', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
    'agent_model_engines', 'agent_gpu_layers')),
  ('tools', 'Validate and execute', 'Validate arguments, preserve sandbox permissions, then record actual tool receipts.',
@@ -153,8 +154,10 @@ DESCRIPTIONS = {
  'agent_strata_vision_max_tokens': 'Qwen4 on Strata only. Higher image caps can use more GPU memory. Keep this at or above the minimum.',
  'enable_thinking': 'Allow model reasoning for decisions. Routine retrieval and syntax-only repairs can use the cheaper request-local policy.',
  'reflection_max_cycles_per_hour': 'Zero means no configured hourly cap; this does not bypass explicit Pause or sandbox permissions.',
- 'agent_qwen4_mtp': 'Qwen4 native llama.cpp speculative draft head. Strata has its own speculation path; it does not load this sidecar.',
- 'agent_qwen4_mtp_depth': 'Maximum tokens proposed at once when Qwen4 MTP is enabled in llama.cpp. Larger drafts can take longer to verify.',
+ 'agent_qwen4_mtp': 'Use the cached Qwen4 draft head with native llama.cpp.',
+ 'agent_strata_qwen4_mtp': 'Requires a local Qwen4 draft pack and extra GPU memory. Prepare once with python scripts/prepare_strata_mtp.py.',
+ 'agent_strata_qwen4_dflash2': 'Use parallel drafting for Qwen4 IQ4_XS on Windows with the verified Strata engine and DFlash2 pack. MTP and the expert helper stay off while this is enabled. Their saved settings are preserved.',
+ 'agent_qwen4_mtp_depth': 'Maximum tokens proposed together before Qwen4 verifies them. Shared by Strata and llama.cpp.',
  'agent_llama_batch': 'Qwen4 on llama.cpp groups this many prompt tokens in one logical batch.',
  'agent_llama_ubatch': 'Tokens processed together on the device. Smaller values use less working memory. Keep at or below the logical batch.',
  'agent_llama_reserve_mib': 'Minimum free GPU memory requested during automatic fitting. Use 0 for automatic or 1,024–16,384 MiB to increase the reserve.',
@@ -212,7 +215,7 @@ WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_s
                    'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window', *LLAMA_QWEN4_DEFAULTS,
                    *_VISION_TOKEN_FIELDS,
                    'agent_qwen4_engine', 'agent_context', 'agent_native_threads', 'agent_native_batch_threads',
-                   'agent_qwen4_mtp', 'agent_model_engines', 'agent_gpu_layers'}
+                   'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_model_engines', 'agent_gpu_layers'}
 FLOAT_SETTINGS = {'agent_temperature', 'agent_top_p', 'agent_min_p', 'agent_llama_moe_cpu_share'}
 TEXT_SETTINGS = {'agent_improvement_mode', 'system_prompt_override', 'conversation_tool_instruction', 'memory_instruction',
                  'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort', 'agent_routine_reasoning_effort', 'visual_trial_workflow'}
@@ -240,6 +243,12 @@ def _field_schema(key, *, gpu_ids=()):
         rule['enum'] = ENUMS[key][:]
     if key == 'agent_strata_prefill':
         rule.update(type='integer', title='Strata prefill · tokens')
+    if key == 'agent_qwen4_mtp':
+        rule.update(default=False, title='llama.cpp · Qwen4 MTP (Experimental)')
+    if key == 'agent_strata_qwen4_mtp':
+        rule.update(default=False, title='Strata · Qwen4 MTP (Experimental)')
+    if key == 'agent_strata_qwen4_dflash2':
+        rule.update(default=False, title='Parallel engine · DFlash2 (experimental)')
     if key == 'agent_qwen4_mtp_depth':
         rule.update(type='integer', title='MTP draft depth')
     if key == 'dory_loops':
@@ -439,7 +448,22 @@ def validate_import_context(settings, changes):
     elif provider == 'qwen3_omni':
         report['runtime_context_limit'] = 65536
     if changes.get('agent_qwen4_mtp') and (model not in QWEN4_MODEL_IDS or report['engine'] != 'llama_cpp_qwen4'):
-        errors.append('The imported MTP setting needs the Qwen4 native llama.cpp profile; it is not a Strata or generic-model control.')
+        errors.append('The imported llama.cpp MTP setting requires Qwen4 on native llama.cpp.')
+    parallel_supported = (sys.platform == 'win32' and provider == 'llama_cached'
+                          and model == QWEN4_IQ4_XS_ID and report['engine'] == 'strata')
+    parallel = parallel_supported and merged.get('agent_strata_qwen4_dflash2') is True
+    if changes.get('agent_strata_qwen4_dflash2') and not parallel_supported:
+        errors.append('The imported DFlash2 setting requires Qwen4 IQ4_XS on Strata for Windows.')
+    if parallel:
+        if merged.get('reasoning_gpu_device') == 'cpu':
+            errors.append('The Qwen4 parallel engine requires an NVIDIA reasoning GPU.')
+        warnings.append('Parallel drafting requires the local Strata parallel engine and DFlash2 pack. '
+                        'Saved MTP and expert helper preferences stay inactive while it is enabled.')
+    if changes.get('agent_strata_qwen4_mtp'):
+        if model not in QWEN4_MODEL_IDS or report['engine'] != 'strata':
+            errors.append('The imported Strata MTP setting requires Qwen4 on Strata.')
+        elif not parallel:
+            warnings.append('Strata MTP requires a local Qwen4 draft pack. Prepare it with python scripts/prepare_strata_mtp.py.')
     dory = provider == 'llama_cached' and is_dory_model(model)
     if changes.get('agent_strata_prompt_cache') and report['engine'] not in ('strata', 'strata_dory'):
         warnings.append('Strata prompt reuse is dormant for the selected runtime; it will not change this model’s cache behavior.')
@@ -491,14 +515,34 @@ def validate_import_context(settings, changes):
     return report
 
 
+def inactive_qwen4_drafting_settings(settings):
+    """Keep dormant runtime preferences local when editing or sharing a profile."""
+    from .cache import QWEN4_MODEL_IDS
+    from .model_runtimes import runtime_engine_for
+    switches = {'strata': 'agent_strata_qwen4_mtp', 'llama_cpp_qwen4': 'agent_qwen4_mtp'}
+    inactive = {*switches.values(), 'agent_strata_qwen4_dflash2'}
+    if settings.get('agent_provider') == 'llama_cached' and settings.get('agent_model') in QWEN4_MODEL_IDS:
+        try:
+            engine = runtime_engine_for(settings)
+            if sys.platform == 'win32' and settings['agent_model'] == QWEN4_IQ4_XS_ID and engine == 'strata':
+                inactive.discard('agent_strata_qwen4_dflash2')
+                if settings.get('agent_strata_qwen4_dflash2') is True:
+                    return inactive | {'agent_qwen4_mtp_depth', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib'}
+            inactive.discard(switches.get(engine))
+        except ValueError:
+            pass  # An unavailable runtime has no active MTP switch.
+    return inactive
+
+
 def harness_profile(settings):
     from .gpu_devices import gpu_inventory
     gpu_ids = [row['uuid'] for row in gpu_inventory()]
+    inactive_drafting = inactive_qwen4_drafting_settings(settings)
     nodes = []
     for index, (ident, title, description, keys) in enumerate(GROUPS):
         values, schemas = {}, {}
         for key in keys:
-            if key not in settings:
+            if key not in settings or key in inactive_drafting:
                 continue
             if key in ('agent_dory_adaptive_draft', 'agent_dory_draft_window_max'):
                 continue  # Preserve legacy imports without presenting two experimental modes.

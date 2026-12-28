@@ -61,6 +61,10 @@ def _result_summary(activity):
     if status != 'completed':
         return ''
     if action == 'mini_task':
+        if result.get('operation') == 'action_sequence':
+            from .mini_task import task_outcome
+            if (task_outcome(activity['plan'], result) or {}).get('review_required'):
+                return 'Sequence paused for review. Check the last result before continuing.'
         if result.get('source') == 'pandora.improvement_experiments':
             experiment = result.get('experiment') or {}
             if experiment:
@@ -92,6 +96,9 @@ def _result_summary(activity):
                 return f'Sandbox {operation} exited successfully. Content quality remains unverified.'
             return f'Sandbox {operation} completed' + (f' · {path}' if path else '') + '.'
     if action == 'run_skill' and result.get('stopped_after_vm_failure') is True:
+        from .skill_workspace import skill_review_required
+        if skill_review_required(result):
+            return 'Skill paused for review. Later steps did not run.'
         return 'A VM step failed; remaining skill steps did not run.'
     if action == 'read_self':
         review = result.get('draft_goal_review') or {}

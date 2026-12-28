@@ -1114,8 +1114,10 @@ def test_host_schema_prompt_matches_pinned_upstream_template_input(system):
     assert host_prefix == upstream_prefix
     assert json.loads(host_format.split('JSON Schema:\n', 1)[1]) == json.loads(
         upstream_format.split('JSON Schema:\n', 1)[1])
-    assert all(rule in host_format for rule in ('double quotes', 'not XML/tool-call markers',
-        'Python syntax', 'escaped JSON string', 'No Markdown', 'only allowed fields'))
+    directive = host_format.split('JSON Schema:\n', 1)[0]
+    assert all(rule in directive for rule in ('exactly one JSON object matching this schema',
+        'double quotes', 'Write each key once'))
+    assert len(directive) < 210
     assert {k: v for k, v in actual[0].items() if k != 'content'} == {
         k: v for k, v in expected[0].items() if k != 'content'}
     assert actual[1:] == expected[1:] and messages == original

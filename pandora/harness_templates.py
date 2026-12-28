@@ -34,7 +34,8 @@ _ANNOTATIONS = {'title', 'description', 'examples', 'default', '$comment'}
 _ASSEMBLY_BOUND = frozenset({'visual_decision:SYSTEM_PROMPT', 'visual_predictions:PREDICTION_PROTOCOL',
                            'visual_workflow:COMPACT_SYSTEM_PROMPT', 'visual_workflow:COMPACT_EVIDENCE_PROMPT',
                            'working_record:TASK_STATE_PROMPT', 'working_record:REASSESS_PROMPT',
-                           'observer_comparison:PAIR_CONTINUATION_PROMPT'})
+                           'observer_comparison:PAIR_CONTINUATION_PROMPT',
+                           'observer_comparison:PAIR_INCREMENTAL_PROMPT'})
 
 
 def _hash(value):
@@ -414,6 +415,13 @@ def _request_scope(snapshot):
 
 def _snapshot(snapshot):
     return snapshot if snapshot is not None else (_scope.get() if _scope.get() is not None else load_snapshot())
+
+
+@contextmanager
+def current_template_scope():
+    """Use the same template revision for cache checks, provider calls and corrections."""
+    with snapshot_scope(_snapshot(None)):
+        yield
 
 
 def has_schema_overrides():

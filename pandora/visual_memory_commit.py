@@ -31,12 +31,39 @@ def _mentions_alias(value, aliases):
     return False
 
 
+def _revision_confirmation(row, index, ledger):
+    """Offer one exact current record, never an inferred claim or status."""
+    if ('status' not in row or 'alias' in row
+            or not re.fullmatch(r'b[1-9][0-9]*', row.get('id', ''))):
+        return None
+    current = ledger.lookup('beliefs', ids=[row['id']], limit=1)['items'][0]
+    if (current['id'] != row['id'] or not current['applicability']['current']
+            or current['dependency_review']['needed'] or current['status'] in ('retired', 'contradicted')):
+        return None
+    # Do not treat a revision number as a field to silently discard, or
+    # complete a partial rewrite of a claim's meaning from an old record.
+    if 'revision' in row:
+        if type(row['revision']) is not int or row['revision'] != current['revision']:
+            return None
+    if 'claim' in row:
+        if row['claim'] != current['claim']:
+            return None
+    elif row.keys() - {'id', 'revision', 'status', 'support', 'counter', 'confidence'}:
+        return None
+    move = {'row': index, 'current_revision': current['revision'], 'current_claim': current['claim'],
+            'submitted': deepcopy(row), 'effect': 'Keep this exact claim and submit only the proposed update. '
+                'The revision number is read-only.'}
+    row['claim'] = current['claim']
+    row.pop('revision', None)
+    return move
+
+
 def proposed_belief_placement(value, ledger):
     """Prepare a confirmation, never a commit. Input is a private working copy.
 
-    Only correct a declaration marker, move a new name to alias, or move an
-    exact, live premise to depends_on. Each change requires model confirmation.
-    No replacement IDs, counter-evidence, revision shortcuts or inferred clears.
+    Confirm a declaration marker, a new name, the placement of a live premise
+    or the exact text of one current revision. Each needs model confirmation.
+    No replacement IDs, inferred statuses, counter-evidence or inferred clears.
     Recheck the whole transaction before asking, then again on the normal path.
     """
     from .visual_predictions import validate_prediction_fields
@@ -49,6 +76,12 @@ def proposed_belief_placement(value, ledger):
     try:
         revised = {row['id'] for row in updates if 'id' in row}
         for i, row in enumerate(updates):
+            if 'revision' in row or 'claim' not in row:
+                move = _revision_confirmation(row, i, ledger)
+                if move is None:
+                    return None
+                moves.append(move)
+                continue
             alias = row.get('alias')
             if isinstance(alias, str) and alias.startswith('@'):
                 name = alias[1:]
@@ -98,11 +131,11 @@ def proposed_belief_placement(value, ledger):
             row['depends_on'] = dependencies + misplaced
             moves.append({'row': i, 'claim': row['claim'], 'from_support': misplaced,
                           'to_depends_on': misplaced, 'effect': 'required premises, not direct evidence'})
-        if not moves:
+        if not moves or (len(moves) > 1 and any('current_revision' in move for move in moves)):
             return None
         ledger.validate_belief_updates(updates)
         if value.get('recall') is not None:
-            ledger.lookup(**value['recall'])
+            ledger.validate_recall(value['recall'])
         validate_prediction_fields(value, ledger, planned_actions=len(value['actions']))
     except (ValueError, KeyError, TypeError, IndexError, RecursionError):
         return None
@@ -163,7 +196,7 @@ The caller must retain its ordinary execution checks and persist the receipt.
         if recall is not None:
             if not Draft202012Validator(RECALL_SCHEMA).is_valid(recall):
                 return None
-            ledger.lookup(**recall)
+            ledger.validate_recall(recall)
         validate_prediction_fields(core, ledger, planned_actions=len(core['actions']))
 
         # A valid optional group commits normally; independent is not a command

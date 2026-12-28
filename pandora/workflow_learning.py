@@ -6,6 +6,7 @@ import json
 import re
 
 from .harness_store import validate_workflow
+from .decision_checks import usable_receipt
 from .workspace_run_history import _host_receipt
 from .workspace_sequences import _failure, _resolve_step, review_checkpoint, validate_sequence_payload
 
@@ -25,7 +26,7 @@ def _checked(snapshot, steps):
             or snapshot.get('total_steps') != len(steps) or snapshot.get('remaining_steps') != 0
             or end.get('step') != len(steps) or end.get('status') != 'completed'
             or end.get('operation') != operation or receipt.get('operation') != operation
-            or receipt.get('ok') is not True or _failure(receipt) or review_checkpoint(receipt)):
+            or not usable_receipt(receipt) or _failure(receipt) or review_checkpoint(receipt)):
         return False
     result = receipt.get('result') or {}
     if operation == 'research':
@@ -44,6 +45,9 @@ def _draft(plan):
     """
     nodes, inputs = [], {}
     for i, step in enumerate(plan['steps']):
+        if 'check' in step:
+            # A linear template cannot preserve a conditional execution path.
+            return None
         operation = step['operation']
         params = _resolve_step(step, i, plan['steps'])
         nested = operation == 'research'
@@ -103,12 +107,94 @@ def _draft(plan):
                 description='Review the steps and enter fresh inputs. The final check passed on previous runs.')
 
 
+def _scope(row, session):
+    context = row.get('context') or {}
+    brief = context.get('project_brief') or {}
+    return (row.get('harness_work_item_id'), row.get('harness_agenda_id') or context.get('working_agenda_id'),
+            row.get('project_id') or brief.get('project_id'), brief.get('revision'), session)
+
+
+def _paired(rows):
+    """Recognize an inspection immediately followed by a check on its subject.
+
+    The same safe pair must work on two different inputs in one active scope.
+    Don't reconstruct commands, bridge unrelated reads, or count sequence
+    children as separate examples. Inputs never become part of the draft.
+    """
+    from .inspection_continuity import same_objective
+    if len(rows) < 4:
+        return None
+    groups, excluded, seen = {}, set(), set()
+    for end, start in zip(rows, rows[1:]):
+        try:
+            left, right = _host_receipt(start), _host_receipt(end)
+            if not left or not right:
+                continue
+            first, before = left
+            last, after = right
+            task = start.get('harness_work_item_id')
+            if (not task or end.get('harness_work_item_id') != task
+                    or before['session_id'] != after['session_id'] or before['request_id'] == after['request_id']
+                    or not start.get('id') or not end.get('id') or start['id'] == end['id']
+                    or start.get('status') != 'completed' or not usable_receipt(before)
+                    or _failure(before) or review_checkpoint(before)):
+                continue
+            a, b = start.get('context') or {}, end.get('context') or {}
+            revision = (a.get('project_brief') or {}).get('revision')
+            if (not all(same_objective(c, task, revision) and c.get('origin') != 'action_sequence_step'
+                        for c in (a, b)) or (b.get('project_brief') or {}).get('revision') != revision):
+                continue
+            scope = _scope(start, before['session_id'])
+            if scope != _scope(end, after['session_id']):
+                continue
+            if first['operation'] == last['operation'] == 'research':
+                read, verify = json.loads(first['payload']), json.loads(last['payload'])
+                subject = read.get('task_id')
+                if (read.get('mode') != 'read' or verify.get('mode') != 'verify'
+                        or verify.get('task_id') != subject):
+                    continue
+            elif first['operation'] in ('read', 'read_lines', 'inspect_artifact') and last['operation'] in _CHECKS:
+                subject = first.get('path')
+                area = 'data' if first['operation'] == 'inspect_artifact' else 'work'
+                if last.get('path') != subject or last.get('area', 'data' if last['operation'] == 'geometry_check' else 'work') != area:
+                    continue
+            else:
+                continue
+            if not subject or before['request_id'] in seen or after['request_id'] in seen:
+                continue
+            plan = validate_sequence_payload(dict(mode='start', steps=[first, last]))
+            definition = _draft(plan)
+            if not definition:
+                continue
+            key = (scope, definition['id'])
+            result = after.get('result') or {}
+            verified = (result.get('arithmetic_reproducible') is True and result.get('inputs_current') is True
+                        if last['operation'] == 'research' else
+                        any(r.get('passed') is True or r.get('checks_passed') is True for r in (after, result)))
+            if (end.get('status') != 'completed' or not usable_receipt(after) or _failure(after)
+                    or review_checkpoint(after) or not verified):
+                excluded.add(key)
+                continue
+            if key in excluded:
+                continue
+            seen.update((before['request_id'], after['request_id']))
+            group = groups.setdefault(key, {})
+            group.setdefault(subject, (start['id'], end['id']))
+            if len(group) == 2:
+                return dict(definition=definition, activity_ids=[ref for pair in group.values() for ref in pair],
+                            repeats=2, distinct_inputs=2)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+            continue
+    return None
+
+
 def suggestion(rows):
     """Return one repeated draft from newest-first scoped activity rows, or None.
 
     Match one distinct start per completed sequence ID, including a later
     continuation. Status reads, partial runs and duplicate receipts add no votes.
     """
+    rows = list(rows)
     completed, seen, groups = {}, set(), {}
     for row in rows:
         try:
@@ -125,8 +211,9 @@ def suggestion(rows):
             identifier = snapshot['id']
             if not identifier or identifier in seen:
                 continue
-            scope = (row.get('harness_work_item_id'), row.get('harness_agenda_id'))
-            if snapshot['status'] == 'completed':
+            scope = _scope(row, receipt['session_id'])
+            if (snapshot['status'] == 'completed' and not snapshot.get('deduplicated')
+                    and not snapshot.get('continuation_blocked')):
                 completed.setdefault((scope, identifier), snapshot)
             if plan['mode'] != 'start' or (scope, identifier) not in completed:
                 continue
@@ -144,4 +231,4 @@ def suggestion(rows):
             # A retired tool contract or malformed record cannot seed a draft.
             continue
     return max((item for item in groups.values() if item['repeats'] >= 2),
-               key=lambda item: item['repeats'], default=None)
+               key=lambda item: item['repeats'], default=None) or _paired(rows)

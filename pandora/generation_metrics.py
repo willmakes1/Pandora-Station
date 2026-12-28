@@ -21,7 +21,7 @@ _NUMBERS = ('captured_at', 'elapsed_seconds', 'output_characters', 'reasoning_ch
             'agent_first_server_event_seconds', 'agent_template_seconds', 'agent_submitted_text_characters',
             'agent_schema_text_characters', 'agent_context_capacity', 'agent_requested_reasoning_budget_tokens',
             'agent_route_choice_count',
-            'agent_reasoning_budget_tokens', 'agent_dory_loops',
+            'agent_reasoning_budget_tokens', 'agent_dory_loops', 'agent_qwen4_mtp_depth',
             'agent_generation_seconds', 'agent_prompt_eval_seconds', 'agent_prompt_tokens_per_second',
             'agent_reused_prefix_tokens', 'agent_processed_prompt_tokens', 'agent_draft_tokens',
             'agent_accepted_draft_tokens', 'agent_worker_pid', 'agent_worker_load_seconds',
@@ -68,7 +68,7 @@ def _record(value):
         item = value.get(key)
         if type(item) in (int, float) and math.isfinite(item) and item >= 0:
             row[key] = item
-    for key in ('agent_worker_reused', 'agent_context_truncated'):
+    for key in ('agent_worker_reused', 'agent_context_truncated', 'agent_strata_qwen4_dflash2'):
         if type(value.get(key)) is bool:
             row[key] = value[key]
     # These are ratios of actual reported counts, not inferred tokens or savings.

@@ -34,7 +34,7 @@ SELECTOR_PURPOSES = {**OPERATION_PURPOSES,
     'design_update': 'Update criteria, verified source-geometry bindings, targets and status; supplied geometry governs.',
     'design_generate_component': "Generate one declared component's isolated concept image for its own mesh; declare components first.",
     'run_blender': 'Run saved bpy/Python in sandbox Blender; optional scene_output saves/reopens a new /data .blend.',
-    'action_sequence': 'Run one or more known workspace operations in order from one decision; optional preview, checkpoints and receipt bindings.',
+    'action_sequence': 'Run known workspace steps from one decision with optional preview, checkpoints, receipt checks and bindings.',
     'avatar_behavior_save': 'Save or replace an avatar performance/emotion preset with clip, expression and presentation controls.',
     'benchmark_report': 'Read/compare saved benchmark metrics/configuration; no game hints, execution or agenda changes.',
     'slice_model': 'Slice saved /data geometry with installed printer/material/process profiles; save G-code, never print.',
@@ -362,12 +362,16 @@ def operation_argument_guide(operation, *, payload_mode=None):
             'read_self workflows id=research.phases describes optional phase handoffs.')}
     if operation == 'action_sequence':
         return {'use_when': 'Choose one or more known steps to run in order without another model call between them. '
-            'Use mode=preview to compare proposed steps with past observations. '
+            'Use mode=preview to compare proposed steps with past observations and replay a first-step check on matching receipts. '
             'Preview executes zero steps and creates no sequence journal. A match does not verify the current outcome. '
             'Use mode=start separately to execute known steps with the same payload fields. '
             'The JSON payload takes the form {"mode":"start","steps":[existing mini_task parameter objects],'
             '"checkpoints":[1-based completed-step counts],"label":"optional name"}. '
             'The sequence stops at each chosen checkpoint and at its end. '
+            'A step can guard the next steps with "check":{"pointer":"/result/count","op":"gte","value":1}. '
+            'Compare a successful receipt using eq/ne or numeric lt/lte/gt/gte. A mismatch or unknown stops for '
+            'a revised plan. Only the check before the last step can include "otherwise":{"operation":"list"} '
+            'to replace the final step on definite mismatch. Supply a literal operation without bindings or checks. '
             '{"mode":"continue","id":"returned id"} continues the unexecuted tail; '
             '{"mode":"status","id":"returned id","offset":0,"limit":20} reads receipts. '
             'Omit a bound field and add bindings to its step, e.g. {"operation":"review_artifact","goal":"Check layout",'

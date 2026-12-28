@@ -29,6 +29,13 @@ def _duration(seconds):
     return f'{minutes}m {seconds:02d}s' if minutes < 60 else f'{minutes // 60}h {minutes % 60:02d}m'
 
 
+def _length_tip(size):
+    return (f"{size['tokens']:,.0f} output tokens · {size['tokens'] / size['median']:.1f}× "
+            f"the median of {size['median']:,g} across {size['samples']} earlier completions.\n"
+            "Same model, provider, phase and task label. Prompt sizes within a factor of two.\n"
+            "Long means at least 4,096 tokens and 4× the usual output. Length alone cannot establish repetition.")
+
+
 def _task_details(memory, task_id, data):
     """Use an already open profile. Keep titles and saved counts out of SQLite."""
     if memory is None or getattr(memory, '_graph', None) is None or getattr(memory, '_closed', False):
@@ -163,6 +170,7 @@ class PerformancePanel(QWidget):
         self.table.setRowCount(0)
         self.progress.hide()
         self.note.clear()
+        self.note.setToolTip('')
         self.summary.setText('Reading saved timings…')
         for value in self.cards.values():
             value.setText('—')
@@ -226,6 +234,7 @@ class PerformancePanel(QWidget):
             return
         key = self.view.currentData()
         info = self._data['analysis']
+        self.note.setToolTip('')
         for value in self.cards.values():
             value.parentWidget().setVisible(key != 'totals')
         repeats = f"{info['repeats']} repeat reads" if info['inspections'] else 'No tracked reads'
@@ -251,7 +260,14 @@ class PerformancePanel(QWidget):
                 rows.append(row)
             self._rows(headers, rows, 2, 0, groups=info[key])
             if phases:
-                self.note.setText('Sorted by total measured time. Rejected responses may also count as failures. A dash indicates missing measurements.')
+                lengths = info.get('long_outputs', {})
+                if lengths:
+                    largest = max(lengths.values(), key=lambda size: size['tokens'])
+                    self.note.setText(f"Long outputs · {len(lengths)}   Largest · {largest['tokens']:,.0f} tokens   "
+                                      "Hover for comparison.")
+                    self.note.setToolTip(_length_tip(largest))
+                else:
+                    self.note.setText('Sorted by total measured time. Rejected responses may also count as failures. A dash indicates missing measurements.')
             else:
                 prefix = (f"{info['starts']} sequence starts · {info['sequence_failures']} failed requests of {info['sequence_requests']}. "
                           if info['sequence_requests'] else '')
@@ -277,7 +293,8 @@ class PerformancePanel(QWidget):
         self.note.setText('Includes older work beyond retained events. Timings can overlap. Missing samples stay unknown.')
 
     def _recent(self):
-        rows = []
+        rows, tips = [], {}
+        lengths = self._data['analysis'].get('long_outputs', {})
         for event in self._data['events']:
             key = event.get('phase') or event.get('operation') or event['kind']
             title = _PHASES.get(key, key)
@@ -290,11 +307,18 @@ class PerformancePanel(QWidget):
                 state = 'passed' if event['passed'] else 'check failed'
             elif event.get('replayed'):
                 state += ' · replay'
+            elif event.get('id') in lengths:
+                state += ' · long'
+                tips[len(rows)] = _length_tip(lengths[event['id']])
             if event.get('sequence_step'):
                 title = '↳ ' + title
             rows.append([datetime.fromtimestamp(event['at']).strftime('%m-%d %H:%M:%S'),
                          title, state, event.get('seconds'), event.get('model', ''), event.get('task_id', '')])
         self._rows(['Time', 'Phase / tool', 'Outcome', 'Duration', 'Model', 'Task'], rows, 3, 1)
+        for index, tip in tips.items():
+            item = self.table.item(index, 2)
+            item.setForeground(QColor('#f0c67c'))
+            item.setToolTip(tip)
         self.note.setText(f'Newest {len(rows)} records. ↳ marks a sequence step. A completed call alone does not confirm success.')
 
     def _rows(self, headers, rows, duration, stretch, *, groups=None):

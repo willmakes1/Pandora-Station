@@ -22,6 +22,11 @@ from .visual_experience_adapter import VisualExperience
 from .problem_solving import invalid_reference_indices
 from .limits_policy import LIMIT_SPECS, WORKING_MEMORY_DEFAULTS
 
+SELECTION_DESCRIPTION = ('explicit references, current authored focus, linked premises, dependency changes, '
+                         'goal then notes relevance; not truth')
+COMPACT_RECEIPT_DESCRIPTION = ('Public evidence receipts, not verified claims; omitted fields have exact reads. '
+                               'Frame metadata contains no image interpretation.')
+
 
 class PublicObservation(TypedDict):
     frame_png: bytes
@@ -57,6 +62,7 @@ class BeliefAliasError(ValueError):
 
 class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMixin):
     def __init__(self):
+        self._inspection = None
         self._rows = {kind: {} for kind in ('frames', 'transitions', 'decisions', 'actions', 'starts',
                                           'beliefs', 'belief_revisions', 'observations')}
         self._pixels = {}
@@ -128,6 +134,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         while explicitly marking the discontinuity between their observations.
         """
         frame_id = self._ensure_frame(self._prepare(observation))
+        self._inspection = None
         self._start_id = f's{len(self._rows["starts"]) + 1}'
         self._rows['starts'][self._start_id] = {'id': self._start_id, 'frame_id': frame_id,
             'after_transition_count': len(self._rows['transitions'])}
@@ -450,7 +457,13 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         self._record_repetition(transition_id, action_id)
         self.experience.observe(self._rows['transitions'][transition_id],
             self._similarities.get(self._pixel_key(prepared_after[0]), ''))
-        self.experience.spatial.observe(decision_id, before_id, after_id, self._pixels)
+        delta = self.experience.spatial.observe(decision_id, before_id, after_id, self._pixels)
+        self.experience.record_effect(transition_id, action_id, delta)
+        test = decision.get('prediction', {}).get('measure')
+        if test and test.get('each'):
+            from .visual_measurements import comparison
+            self._rows['transitions'][transition_id]['measurement'] = comparison(
+                self._pixels, test, before_id, after_id)
         self._mark_prediction_executed(decision_id)
         return transition_id
 
@@ -727,7 +740,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
                 'review_needed_ids': needed_ids, 'background_review_count': len(backlog),
                 'scope_expired_count': sum(not self.applicability(row)['current'] for row in rows.values()),
                 'background_review_lookup': {'kind': 'beliefs', 'limit': 20},
-                'selection': 'explicit references, current authored focus, linked premises, dependency changes, goal then notes relevance; not truth',
+                'selection': SELECTION_DESCRIPTION,
                 'source': 'current_public_archive_only'}
         # Reserve no full working slots for background knowledge. A small,
         # detachable index keeps supported conclusions accessible even as
@@ -831,7 +844,39 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         return {'belief_ids': list(self._rows['beliefs']),
                 'reviewable_decision_ids': self._reviewable_decision_ids()}
 
-    def lookup(self, kind='transitions', *, offset=0, limit=20, ids=None, include_pixels=False,
+    @property
+    def inspection_names(self):
+        return self._inspection.names() if self._inspection is not None else []
+
+    def _inspector(self):
+        if self._inspection is None:
+            from .visual_inspection import VisualInspection
+            self._inspection = VisualInspection()
+        return self._inspection
+
+    def validate_recall(self, request):
+        """Preflight only. A rejected decision may never save a recipe."""
+        if request.get('kind') == 'inspect' and request.get('operation') == 'replay':
+            from .visual_measurements import replay
+            replay(self._pixels, self._rows['transitions'], request, validate_only=True)
+        elif request.get('kind') == 'inspect':
+            self._inspector().validate(self._pixels, **request)
+        else:
+            self.lookup(**request)
+
+    def commit_inspection(self, request):
+        if request and request.get('kind') == 'inspect' and 'save_as' in request:
+            self._inspector().commit(self._pixels, **request)
+
+    def lookup(self, kind='transitions', **options):
+        if kind == 'inspect':
+            if options.get('operation') == 'replay':
+                from .visual_measurements import replay
+                return replay(self._pixels, self._rows['transitions'], dict(options, kind=kind))
+            return self._inspector().lookup(self._pixels, kind=kind, **options)
+        return self._lookup_records(kind, **options)
+
+    def _lookup_records(self, kind, *, offset=0, limit=20, ids=None, include_pixels=False,
                image_ids=None, image_offset=0, image_limit=2, query=None):
         """Page records, or retrieve caller-selected IDs in the requested order.
 
@@ -955,8 +1000,7 @@ class VisualEvidenceLedger(VisualPredictionLedgerMixin, VisualRepetitionLedgerMi
         return {'records': records, 'already_visible_ids': present, 'omitted_ids': omitted,
                 'text_characters': used,
                 'compact': compact,
-                'meaning': ('Public evidence receipts, not verified claims; omitted fields have exact reads. '
-                            'Frame metadata contains no image interpretation.' if compact else
+                'meaning': (COMPACT_RECEIPT_DESCRIPTION if compact else
                             'Original public evidence, not verified claims. Frame metadata contains no image interpretation.')}
 
     def _bundle(self, ids, *, offset, limit, image_ids, image_offset, image_limit):

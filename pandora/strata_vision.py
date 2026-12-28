@@ -55,8 +55,32 @@ def _reader_architectures(folder):
         raise GPUSelectionError('The cached Strata vision build does not declare a usable CUDA architecture list.') from exc
 
 
+GTX_READER_SHA256 = '9e18ba5c002b340dae824d01e7bec8dab266bed614ace820eb95c9891a2d5b87'
+
+
+def _gtx_reader(executable, device):
+    """Use the optional verified Qwen4 reader only on non-Tensor Core GTX 16 hardware."""
+    if device.get('compute_capability') != '7.5' or not re.search(r'\bGTX 16\d\d\b', device.get('name', '')):
+        return None
+    from .alternative_runtime import _file_identity, _installed_sha
+    from .strata_runtime import VERSION
+    if executable.parent.name != VERSION:
+        return None
+    folder = executable.parent.parent / 'gtx-reader-v1'
+    reader = folder / 'strata-vision-gtx.exe'
+    try:
+        # Stock installs have no such folder. Never run unverified local builds
+        # or accept side-loaded libraries beside the optional executable.
+        if (not reader.is_file() or reader.resolve() != reader or list(folder.iterdir()) != [reader]
+                or _installed_sha(str(reader), _file_identity(reader)) != GTX_READER_SHA256):
+            return None
+    except (OSError, ValueError):
+        return None
+    return reader
+
+
 def build_vision_config(executable, model_path, projector, threads_batch,
-                        vision_gpu_device='cpu', reasoning_gpu_device=None, allow_shared=False,
+                        vision_gpu_device='cpu', reasoning_gpu_device=None, allow_shared=False, qwen4_reader=False,
                         vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT):
     """Return an isolated reader config; sharing requires a reserved profile.
 
@@ -98,4 +122,9 @@ def build_vision_config(executable, model_path, projector, threads_batch,
     config.update(gpu=True, cuda_device=device['index'], elastic=False,
                   env={'CUDA_VISIBLE_DEVICES': device['uuid'], 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID',
                        'PANDORA_GPU_UUID': device['uuid']})
+    if qwen4_reader and maximum <= 1024:
+        accelerated = _gtx_reader(executable, device)
+        if accelerated is not None:
+            config['exe'] = str(accelerated)
+            config['env']['PANDORA_VIT_SGEMM'] = '3'
     return config

@@ -290,6 +290,30 @@ def test_sequence_receipt_is_explicit_evidence_and_rejects_extra_evaluator_state
         decide(execution=dict(receipt, hidden_score=100))
 
 
+@pytest.mark.parametrize('mode', ['standard', 'compact'])
+def test_completed_execution_is_history_and_an_empty_rejection_is_not_a_new_plan(mode):
+    receipt = dict(status='completed', planned=2, completed=2, next_index=2, remaining_actions=[])
+    original = deepcopy(receipt)
+    raw = json.dumps(dict(actions=[], notes='REJECTED-NOTE', reason='REJECTED-CLAIM'))
+    client = Client(raw)
+    adapter = CachedVisualDecisionAdapter(client, 'test-model', workflow=mode)
+    args = dict(action_schema=ACTION_SCHEMA, goal='Inspect.', execution=receipt, notes='Committed note.')
+    with pytest.raises(VisualDecisionError) as rejected:
+        adapter.decide(frame(), **args)
+    assert adapter.last_receipt['response_text'] == raw
+    assert adapter.last_receipt['response_validation']['allowed_operations'] == ['nonempty actions']
+    client.output = json.dumps(dict(actions=[{'id':'ACTION1'}] * 2, notes='', reason='Observe.'))
+    result = adapter.decide(frame(), correction=str(rejected.value), **args)
+    packet = json.loads(client.calls[-1][1][1]['content'][0]['text'].split('\n', 1)[0])
+    assert packet['decision_scope']['goal_completion_verified'] is False
+    assert packet['decision_scope']['execution_status_applies_to'] == 'previous_sequence_only'
+    assert packet['previous_execution']['completed'] == 2 and receipt == original
+    assert ('remaining_actions' in packet['previous_execution']) == (mode == 'standard')
+    assert 'REJECTED-' not in str(packet) and packet['notes'] == 'Committed note.'
+    assert packet['rejected_response_applied'] is False
+    assert 'nonempty' in packet['correction_focus']['instruction'] and len(result['actions']) == 2
+
+
 def test_format_diagnostics_identify_wrong_keys_and_cannot_leak_to_another_scene():
     client = Client('{"id":"ACTION1"}')
     adapter = CachedVisualDecisionAdapter(client, 'test-model')

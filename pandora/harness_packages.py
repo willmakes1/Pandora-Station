@@ -17,7 +17,7 @@ from .limits_policy import WORKING_MEMORY_DEFAULTS
 FORMAT = 'pandora-harness'
 VERSION = 1
 MAX_PACKAGE_BYTES = 32 * 1024**2
-_QWEN_RUNTIME_SETTINGS = frozenset({'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_qwen4_mtp_depth',
+_QWEN_RUNTIME_SETTINGS = frozenset({'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_qwen4_mtp_depth',
     'agent_strata_prompt_cache', 'agent_strata_helper_cache_mib', 'agent_strata_vision_min_tokens',
     'agent_strata_vision_max_tokens', 'agent_strata_prefill', *LLAMA_QWEN4_DEFAULTS})
 PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_enabled',
@@ -196,6 +196,8 @@ def inventory(memory, settings, *, scan_content=True):
     # sampling profiles or another runtime's launch preferences with Dory.
     dory = settings.get('agent_provider') == 'llama_cached' and is_dory_model(settings.get('agent_model'))
     dormant = _QWEN_RUNTIME_SETTINGS if dory else {'dory_loops'}
+    from .harness_profiles import inactive_qwen4_drafting_settings
+    dormant = dormant | inactive_qwen4_drafting_settings(settings)
     engines = settings.get('agent_model_engines', {})
     active_engine = engines.get(settings.get('agent_model')) if dory and isinstance(engines, dict) else None
     if active_engine in ('strata', 'strata_dory'):

@@ -179,6 +179,8 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         'agent_temperature': 1.0, 'agent_top_p': 0.95,
         'agent_top_k': 20, 'agent_min_p': 0.0,
         'agent_qwen4_engine': 'strata' if strata_supported(hardware, primary) else 'llama_cpp_qwen4', 'agent_qwen4_mtp': False,
+        'agent_strata_qwen4_mtp': False,
+        'agent_strata_qwen4_dflash2': False,
         'agent_model_engines': {}, 'agent_cpu': not bool(primary),
         'agent_native_threads': threads, 'agent_native_batch_threads': threads,
         'reasoning_gpu_device': reasoning_gpu,

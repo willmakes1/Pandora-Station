@@ -203,6 +203,8 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
         self.checkpoint_seconds = (settings.get('memory_ram_checkpoint_seconds', 60)
                                    if checkpoint_seconds is None else checkpoint_seconds)
         self._checkpoint_storage = storage
+        from .project_experience import ReceiptWindow
+        self.decision_receipts = ReceiptWindow()
         if buffer_pool_mib is None:
             # Production gets the configured RAM budget; isolated temporary
             # graphs retain a smaller pool rather than reserving 1 GiB each.
@@ -1051,6 +1053,7 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
     @_website_after_work_change
     def reset(self):
         from .drafts import purge_draft_exports
+        self.decision_receipts.clear()
         from .harness_store import purge_run_journals
         purge_run_journals(self)
         with self._operation(write=True) as conn:
@@ -1111,6 +1114,7 @@ class MemoryStore(HarnessStoreMixin, ExpertLibraryMixin, PendingQuestionsMixin, 
             self._closed = True
 
     def close(self):
+        self.decision_receipts.clear()
         with _REGISTRY_LOCK:
             if self._closed:
                 return

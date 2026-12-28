@@ -14,7 +14,7 @@ PROFILE_FIELDS = ('agent_model', 'agent_provider', 'runtime_engine', 'agent_qwen
     'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens', 'visual_citation_chars',
     'working_memory_details', 'working_memory_conclusions',
     'agent_strata_prompt_cache', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_gpu_layers', 'agent_reasoning_effort', 'agent_cpu',
-    'agent_qwen4_mtp', 'agent_qwen4_mtp_depth', 'agent_strata_prefill', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead',
+    'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_qwen4_mtp_depth', 'agent_strata_prefill', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead',
     'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
     'agent_model_variant', 'sampling_revision', 'context_budget_revision')
 PROTOCOL_FIELDS = ('model_ids', 'environment_ids', 'repetitions', 'carry_notes', 'competition_mode',
@@ -119,7 +119,7 @@ def _configuration(saved):
             continue
         row = _selected(profile, PROFILE_FIELDS)
         row['cached_runtime_options'] = _selected(profile.get('cached_runtime_options'),
-            ('runtime_engine', 'threads_batch', 'gpu_reserve_mib', 'mtp_enabled', 'mtp_depth', 'strata_prefill', 'vision_gpu_device',
+            ('runtime_engine', 'threads_batch', 'gpu_reserve_mib', 'mtp_enabled', 'mtp_depth', 'strata_dflash2', 'strata_prefill', 'vision_gpu_device',
              'vision_min_tokens', 'vision_max_tokens', 'prompt_cache', 'reasoning_effort'))
         if row['cached_runtime_options'].get('runtime_engine') == 'llama_cpp_qwen4':
             from .benchmark_manifest import llama_tuning_fields

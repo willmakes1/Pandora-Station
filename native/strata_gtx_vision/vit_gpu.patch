@@ -1,0 +1,161 @@
+--- a/vit_gpu.cu
++++ b/vit_gpu.cu
+@@ -270,13 +270,13 @@
+     for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t) gridDim.x * blockDim.x) store_kind(out, i, in[i], kind);
+ }
+ 
+-#if defined(STRATA_VIT_HIP)
+ // n 16-bit values (K_F16: F16, else BF16) to float32 (STRATA_VIT_HPA16: a product computed with float32 accumulation and a 16-bit result, widened back)
+ __global__ void k_widen16(const uint16_t* __restrict__ in, size_t n, float* __restrict__ out, int kind) {
+     for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t) gridDim.x * blockDim.x)
+         out[i] = kind == K_F16 ? __half2float(__ushort_as_half(in[i])) : __uint_as_float((uint32_t) in[i] << 16);
+ }
+ 
++#if defined(STRATA_VIT_HIP)
+ // The fused attention for gfx11 (RDNA3 / RDNA3.5: gfx1100-1103, gfx1150, gfx1151; STRATA_VIT_FA=1): S = Q K^T, the softmax and O = P V of a chunk of queries for
+ // every head in one launch, flash-attention style, with the gfx11 WMMA instruction (16x16x16, F16 in, float32 accumulate, wave32).  One block = 4 waves =
+ // 64 queries of one head; each wave owns 16 queries and walks the keys in tiles of kFaKeys.  Per tile: the scores of the wave's 16 queries (float32, never
+@@ -466,6 +466,18 @@
+     bool q8_expand = false;           // STRATA_VIT_Q8_EXPAND=1: opt out of compact Q8_0 weight storage (#6470)
+     uint16_t* d_q8_f16 = nullptr;     // shared F16 dequant scratch for compact Q8_0 weight matrices (#6470)
+     size_t q8_scratch_elems = 0;
++
++#if !defined(STRATA_VIT_HIP)
++    // On GTX 16 cards the mixed BLAS path has no tensor cores. Widen the
++    // already-rounded operands exactly, preserving F32 accumulation and all
++    // existing activation, score and probability rounding boundaries.
++    int sgemm_mask = 0; // bit 0 projections, bit 1 attention
++    size_t max_matrix = 0, scratch_count = 0;
++    float* scratch = nullptr;   // shared between serial projections and attention
++    static void widen(const void* src, size_t n, float* dst) {
++        k_widen16<<<blocks_for(n), 256>>>((const uint16_t*)src, n, dst, (int)K_F16);
++    }
++#endif
+ 
+     int cap_patches = 0;
+     // Work buffers, sized for cap_patches patches N (D = width).  The GPU memory is what a reader costs next to the engine, so the matrix products run in
+@@ -714,6 +726,9 @@
+         w.cols = (int) t->ne[0];
+         w.rows = (int) t->ne[1];
+         const size_t n = (size_t) t->nelem();
++#if !defined(STRATA_VIT_HIP)
++        max_matrix = std::max(max_matrix, n);
++#endif
+         std::vector<unsigned char> raw;
+         if (t->type == GT_BF16 && bf16_mode == BF16_TO_F16) {    // BF16 -> F16 (K_HF) unless a weight is beyond F16's range
+             raw.resize(n * 2);
+@@ -786,6 +801,24 @@
+             wp = d_q8_f16;
+         }
+         bool done = false;
++#if !defined(STRATA_VIT_HIP)
++        if ((sgemm_mask & 1) && scratch && kind_a == CUDA_R_16F) {
++            const size_t nw = (size_t)w.rows * w.cols;
++            const size_t na = (size_t)M * w.cols;
++            if (nw + na <= scratch_count) {
++                widen(wp, nw, scratch);
++                widen(A, na, scratch + nw);
++                const cublasStatus_t status = cublasSgemm(blas, CUBLAS_OP_T, CUBLAS_OP_N,
++                    w.rows, M, w.cols, &alpha, scratch, w.cols, scratch + nw, w.cols,
++                    &beta, (float*)y, w.rows);
++                if (status != CUBLAS_STATUS_SUCCESS) {
++                    err = "FP32 projection failed (status " + std::to_string((int)status) + ")";
++                    return false;
++                }
++                done = true;
++            }
++        }
++#endif
+ #if defined(STRATA_VIT_HIPBLASLT)
+         if (lt_weights && kind_a != CUDA_R_32F)
+             done = lt_mm(true, false, w.rows, M, w.cols, wp, kind_a, w.cols, 0, A, kind_a, w.cols, 0, y, CUDA_R_32F, w.rows, 0, 1, lt_sol);
+@@ -860,6 +893,21 @@
+         }
+         d_out = d_ctx;
+         if (!ok) { cap_patches = 0; return false; }
++#if !defined(STRATA_VIT_HIP)
++        scratch = nullptr;
++        scratch_count = 0;
++        if (sgemm_mask) {
++            const size_t dense = (sgemm_mask & 1) ? max_matrix + R * std::max(D, F) : 0;
++            const size_t attention = (sgemm_mask & 2) ? 3 * N * D + sp_elems : 0;
++            // No scratch available (or a very large image): use the standard path.
++            const size_t count = std::max(dense, attention);
++            std::string reason;
++            if (count > 0 && count <= (size_t(128) << 20) && alloc(scratch, count, reason, false))
++                scratch_count = count;
++            else
++                std::fprintf(stderr, "strata-vision: using standard GEMM (FP32 scratch unavailable)\n");
++        }
++#endif
+         cap_patches = patches;
+         return true;
+     }
+@@ -927,7 +975,14 @@
+     bool pascal = false;
+     {   // Pascal (compute capability 6.x): the larger score chunk below; BF16 matrices take K_HF as on every other CUDA card (see bf16_mode)
+         cudaDeviceProp p;
+-        if (cudaGetDeviceProperties(&p, device) == cudaSuccess && p.major == 6) pascal = true;
++        if (cudaGetDeviceProperties(&p, device) == cudaSuccess) {
++            pascal = p.major == 6;
++            if (p.major == 7 && p.minor == 5 && std::strstr(p.name, "GTX 16")) m.sgemm_mask = 3;
++            if (const char* e = std::getenv("PANDORA_VIT_SGEMM")) {
++                if (e[0] >= '0' && e[0] <= '3' && !e[1]) m.sgemm_mask = e[0] - '0';
++            }
++            if (m.sgemm_mask) std::fprintf(stderr, "strata-vision: exact widening for SGEMM, mask=%d\n", m.sgemm_mask);
++        }
+         (void) cudaGetLastError();
+     }
+ #else
+@@ -1098,7 +1153,21 @@
+         stage(2);
+         // per chunk of queries: S = K Q^T (one batched product over the heads), softmax, O = V P (a head's matrix is a column slice of the [N][D] arrays:
+         // leading dimension D, batch stride HD)
+-        const int Np = (int) m.padded((size_t) N);      // the score rows' leading dimension (see size_buffers)
++        int Np = (int) m.padded((size_t) N);      // the score rows' leading dimension (see size_buffers)
++#if !defined(STRATA_VIT_HIP)
++        const bool wide_attn = (m.sgemm_mask & 2) && m.scratch;
++        const size_t ND = (size_t)N * D;
++        float* const q32 = m.scratch;
++        float* const k32 = wide_attn ? q32 + ND : nullptr;
++        float* const v32 = wide_attn ? k32 + ND : nullptr;
++        float* const s32 = wide_attn ? v32 + ND : nullptr;
++        if (wide_attn) {
++            Np = N; // no padding required for the FP32 path
++            m.widen(m.d_q16, ND, q32);
++            m.widen(m.d_k16, ND, k32);
++            m.widen(m.d_v16, ND, v32);
++        }
++#endif
+         int QC = (int) std::max<size_t>(1, std::min<size_t>((size_t) N, m.sp_elems / ((size_t) H * Np)));
+         const int qa = m.align_for((size_t) N);
+         if (qa > 1 && QC < N && QC >= qa) QC -= QC % qa;
+@@ -1129,6 +1198,28 @@
+ #endif
+         for (int q0 = 0; q0 < N; q0 += QC) {
+             const int qc = std::min(QC, N - q0);
++#if !defined(STRATA_VIT_HIP)
++            if (wide_attn) {
++                const float alpha = 1.0f, beta = 0.0f;
++                const long long stride = (long long)qc * N;
++                const size_t count = (size_t)H * stride;
++                const cublasStatus_t score = cublasSgemmStridedBatched(m.blas, CUBLAS_OP_T, CUBLAS_OP_N,
++                    N, qc, HD, &alpha, k32, D, HD, q32 + (size_t)q0 * D, D, HD,
++                    &beta, s32, N, stride, H);
++                if (score != CUBLAS_STATUS_SUCCESS) { err = "FP32 attention scores failed"; return false; }
++                k_cast<<<VitGpuImpl::blocks_for(count), 256>>>(s32, count, m.d_S, (int)K_F16);
++                stage(8);
++                if (N <= kSoftmaxThreads * kSoftmaxPer) softmax_rows(m.d_S, N, N, H * qc);
++                else k_softmax_rows_long<<<H * qc, kSoftmaxThreads>>>(m.d_S, N, N);
++                m.widen(m.d_S, count, s32);
++                stage(9);
++                const cublasStatus_t context = cublasSgemmStridedBatched(m.blas, CUBLAS_OP_N, CUBLAS_OP_N,
++                    HD, qc, N, &alpha, v32, D, HD, s32, N, stride,
++                    &beta, m.d_ctx + (size_t)q0 * D, D, HD, H);
++                if (context != CUBLAS_STATUS_SUCCESS) { err = "FP32 attention context failed"; return false; }
++                continue;
++            }
++#endif
+             if (!m.bgemm(true, false, N, qc, HD, m.d_k16, CUDA_R_16F, D, HD, m.d_q16 + (size_t) q0 * D, CUDA_R_16F, D, HD, m.d_S, CUDA_R_16F, Np,
+                          (long long) qc * Np, H, err))
+                 return false;

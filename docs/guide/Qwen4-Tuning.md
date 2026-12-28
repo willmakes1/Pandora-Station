@@ -20,6 +20,10 @@ Setup includes the matching **vision projector** (0.899 GB) if missing. Both ver
 
 Windows offers **llama.cpp** and **Strata** on supported hardware. Both versions share the runtime selection. Experimental RustingStrata is available only for UD-Q4_K_M. On [macOS](macOS.md), use a compatible native llama.cpp build with Metal or CPU.
 
+## Optional Strata acceleration
+
+On Windows with CUDA, choose **Qwen4 IQ4_XS** and **Strata**. In **Agent Config → Advanced → Runtime and cache**, use **Qwen4 MTP accelerator** to propose up to three tokens at a time, or try **Parallel engine · DFlash2 (experimental)**. DFlash2 takes precedence while enabled. Both require separate local model files. [Prepare the files](https://github.com/willmakes1/Pandora-Station/blob/v2.3.2/docs/QWEN4_STRATA_ACCELERATION.md) before enabling either option.
+
 ## Tune one setting at a time
 
 Open **Agent Config → Advanced → Runtime and cache**. Save each change and repeat the same prompt. Launch settings take effect on the next model load. A larger batch can use more memory without increasing the context window.

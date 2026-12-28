@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 from itertools import islice
+from threading import Lock
 import json
 import re
 
@@ -192,8 +193,10 @@ def _mini_task(row, ref):
     signature, body = _operation(params, session)
     nested = receipt.get('result')
     result = nested if isinstance(nested, dict) else {}
-    if op == 'action_sequence' and result.get('status') == 'preview':
+    if op == 'action_sequence' and (result.get('status') == 'preview' or result.get('deduplicated')):
         return None  # A forecast supplies no new operation or state evidence.
+    if op == 'action_sequence' and result.get('continuation_blocked'):
+        return Experience(ref, signature, complete=False)
     if op == 'review_artifact' and row['status'] == 'completed' and rejected_review(row['plan'], receipt):
         return Experience(ref, signature)  # No check verdict or state transition.
     complete = not any(r.get('status') in ('uncertain', 'interrupted', 'partial')
@@ -272,7 +275,102 @@ def _observation(row):
     return None
 
 
-def project_events(rows) -> list[Experience]:
+def observed_check(row, event):
+    """Retain only the identity and typed verdict of a fresh, completed check."""
+    if not event.complete or not event.operation or event.ref != row.get('id'):
+        return None
+    params, receipt = _host_receipt(row) or ({}, {})
+    operation = receipt.get('operation')
+    result = receipt.get('result')
+    result = result if isinstance(result, dict) else {}
+    if (not receipt or receipt.get('activity_id', event.ref) != event.ref
+            or any(r.get(k) for r in (receipt, result) for k in
+                   ('replayed', 'deduplicated', 'reused', 'no_new_evidence', 'continuation_blocked'))
+            or any(r.get('status') in ('pending', 'running', 'cancelled', 'blocked', 'unavailable')
+                   for r in (receipt, result))):
+        return None
+    if operation in RUN_OPERATIONS:
+        from .mini_task_contract import source_workspace_path
+        try:
+            if receipt.get('path') != source_workspace_path(params.get('path')):
+                return None
+        except (ValueError, TypeError):
+            return None
+        if receipt.get('execution_started') is not True or type(receipt.get('exit_code')) is not int:
+            return None
+        verdict = 'exit_zero' if receipt['exit_code'] == 0 else 'exit_nonzero'
+        if verdict == 'exit_zero' and event.check is False:
+            return None
+    elif operation in _CHECKS or operation in ('research', 'market_research'):
+        from .decision_checks import usable_receipt
+        if event.check is None or row.get('status') != 'completed' or not usable_receipt(receipt):
+            return None
+        if operation in _CHECKS and (not params.get('path') or receipt.get('path') != params['path']):
+            return None
+        verdict = 'passed' if event.check else 'failed'
+    else:
+        return None
+    return _key(receipt['request_id']), verdict
+
+
+def failure_comparison(observations):
+    """One nearest exact-call comparison for an existing review. No causal claim."""
+    if not observations or not observations[-1][1] or observations[-1][0].check is not False:
+        return {}
+    latest, (request, verdict) = observations[-1]
+    for earlier, check in reversed(observations[:-1]):
+        if not earlier.complete:
+            break
+        if earlier.operation != latest.operation:
+            continue
+        if not check or check[0] == request or earlier.ref == latest.ref:
+            break
+        value = dict(previous_activity=earlier.ref, previous=check[1], latest=verdict)
+        if earlier.before and latest.before:
+            value['snapshot'] = 'same' if earlier.before == latest.before else 'changed'
+        return {'same_call': value}
+    return {}
+
+
+class ReceiptWindow:
+    """One store's small projection of immutable, terminal Activity records.
+
+    The caller still reads the journal and checks eligibility and revision on
+    every use. Retain only opaque experience, never the Activity or payload.
+    Replacing the window atomically lets simultaneous readers see whole pages.
+    """
+    def __init__(self):
+        self._lock = Lock()
+        self._window = (None, {})
+
+    def clear(self):
+        with self._lock:
+            self._window = (None, {})
+
+    def events(self, rows, scope):
+        with self._lock:
+            previous = self._window
+        retained = {}
+        values = project_events(rows, previous=previous[1] if previous[0] == scope else None, retain=retained)
+        with self._lock:
+            if previous is self._window:
+                self._window = (scope, retained)
+        return values
+
+
+def _terminal_key(row):
+    if row.get('status') not in ('completed', 'failed') or row.get('run_token') != '':
+        return None
+    saved = _host_receipt(row)
+    if not saved:
+        return None
+    _, receipt = saved
+    key = (row.get('id'), row.get('updated_at'), row['status'], receipt['operation'],
+           receipt['session_id'], receipt['request_id'])
+    return key if all(isinstance(item, str) and 0 < len(item) <= 128 for item in key) else None
+
+
+def project_events(rows, *, previous=None, retain=None) -> list[Experience]:
     """Rebuild a bounded chronological window. Missing evidence stays unknown."""
     events, seen, scope = [], set(), {}
     for row in islice(rows, _WINDOW):
@@ -282,6 +380,14 @@ def project_events(rows) -> list[Experience]:
         if any(k in scope and scope[k] != v for k, v in current.items()):
             break
         scope.update(current)
+        key = _terminal_key(row) if retain is not None else None
+        if key and previous and key in previous:
+            event = previous[key]
+            if event.ref not in seen:
+                seen.add(event.ref)
+                events.append(event)
+                retain[key] = event
+            continue
         try:
             event = _observation(row)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -300,5 +406,7 @@ def project_events(rows) -> list[Experience]:
                 pass  # Optional comparison must never drop the underlying event.
         seen.add(event.ref)
         events.append(event)
+        if key:
+            retain[key] = event
     events.reverse()
     return events

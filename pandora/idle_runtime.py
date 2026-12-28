@@ -141,12 +141,14 @@ class IdleCoordinator(QObject):
         self._question_archive_pending = True
         self._stored_scan = None
         self._last_skill_review = None
+        self._next_question = None
         self._preview_activity_id = None
         self.engine = ReflectionEngine(controller.memory, controller.character_state)
         from .skill_runtime import SkillRunner
         self.skills = SkillRunner(self)
         self.worker = None
         self._pause_worker = None
+        self._ahead_worker = None
         self._refresh_pending = False
         self.cancel = threading.Event()
         self.activity = None
@@ -376,6 +378,7 @@ class IdleCoordinator(QObject):
 
     def working(self):
         return bool(self.activity or (self.worker and self.worker.is_alive())
+                    or (getattr(self, '_ahead_worker', None) and self._ahead_worker.is_alive())
                     or (self._pause_worker and self._pause_worker.is_alive()))
 
     def _show_work_status(self, payload, *, begin=False):
@@ -413,9 +416,14 @@ class IdleCoordinator(QObject):
                   or result.get('stopped_after_vm_failure') is True
                   or result.get('status') in ('failed', 'error', 'execution_failed', 'rejected', 'blocked')
                   or type(result.get('exit_code')) is int and result['exit_code'] != 0)
+        review = False
+        if action == 'run_skill' and result.get('stopped_after_vm_failure'):
+            from .skill_workspace import skill_review_required
+            review = skill_review_required(result)
         if action == 'mini_task':
             from .mini_task import task_outcome
             outcome = task_outcome(plan, result)
+            review = isinstance(outcome, dict) and outcome.get('review_required')
             if isinstance(outcome, dict) and outcome.get('status') == 'review_unavailable':
                 return self._show_work_status({'state': 'error',
                     'summary': 'Visual review report rejected. The result is still unassessed.',
@@ -423,6 +431,9 @@ class IdleCoordinator(QObject):
                     'action': 'activity'})
             if isinstance(outcome, dict) and outcome.get('status') == 'execution_failed':
                 failed = True
+        if review:
+            return self._show_work_status({'state': 'waiting', 'summary': 'Sequence paused for review.',
+                'next_step': 'Check the saved result in Activity.', 'action': 'activity'})
         if failed:
             return self._show_work_status({'state': 'error',
                 'summary': 'The last background step reported a failure.',
@@ -449,6 +460,7 @@ class IdleCoordinator(QObject):
             self.interrupt('User input paused this activity.')
 
     def interrupt(self, reason='Paused by user.', *, clear_pending=False):
+        self._next_question = None
         self._selection_recovery = None
         had_work = self.working()
         if clear_pending: self.pending.clear()
@@ -813,7 +825,10 @@ class IdleCoordinator(QObject):
                 decision = decision_memory(agenda, context, inspection_history, working_memory=recall_budget)
                 if decision:
                     if decision.get('work_item_id') and any(
-                            item['operation'] == 'action_sequence' for item in decision.get('operations_newest_first', ())):
+                            item['operation'] == 'action_sequence' or item['operation'] in
+                            ('audit_project', 'geometry_check', 'browser_test') or
+                            item['operation'] == 'research' and item.get('mode') == 'verify'
+                            for item in decision.get('operations_newest_first', ())):
                         from .workflow_suggestions import active_draft, draft_reference
                         draft = active_draft(c.memory, settings=settings, policy=self.engine.policy,
                             rows=inspection_history, task_id=decision['work_item_id'])
@@ -935,8 +950,15 @@ class IdleCoordinator(QObject):
         from .idle_evidence import context_reductions
         def candidates():
             yield context
-            reduced = reduce_recall(context)
-            if reduced is not context:
+            base = context
+            decision = context.get('decision_context')
+            if isinstance(decision, dict) and 'tentative_question' in decision:
+                # A disposable question must never displace committed evidence.
+                base = dict(context, decision_context={k: v for k, v in decision.items()
+                                                       if k != 'tentative_question'})
+                yield base
+            reduced = reduce_recall(base)
+            if reduced is not base:
                 yield reduced
             yield from context_reductions(reduced)
 
@@ -1232,6 +1254,9 @@ class IdleCoordinator(QObject):
 
     def _tick_ready(self):
         if self.closed: return
+        ahead = getattr(self, '_ahead_worker', None)
+        if ahead and ahead.is_alive() and not self.activity:
+            return
         if self.controller.settings.get('operator_activity_hold'):
             self._selection_recovery = None
             held_status = activity_hold_label(self.controller.settings['operator_activity_hold'], detailed=True)
@@ -1444,6 +1469,8 @@ class IdleCoordinator(QObject):
             context = self._user_update_context(activity, context)
             from .idle_evidence import eligible_planning_context
             context = eligible_planning_context(self.controller.memory, context)
+            question = getattr(self, '_next_question', None)
+            self._next_question = None
             self.activity = activity = dict(activity, context=context)
             self.phase = 'planning'
             from .tool_grounding import available_route_actions, validate_grounded_call
@@ -1461,7 +1488,11 @@ class IdleCoordinator(QObject):
             if catalog.get('drafts'):
                 context['draft_targets'] = {'source': 'host_verified_completed_drafts', 'complete': False,
                     'records': catalog['drafts'], 'meaning': 'Titles and IDs only, not permission or source text. Export only if useful to the current authorized work.'}
-            messages = self.messages(context, actions=actions, catalog=catalog)
+            # The proposal belongs only to this prompt, never to a checkpoint.
+            projected = context
+            if question and not activity.get('manual') and not activity.get('step'):
+                projected = question.attach(context, self.controller)
+            messages = self.messages(projected, actions=actions, catalog=catalog)
         except Exception as exc:
             self._fail(activity, self.cancel, exc); self.activity = None; self.phase = ''
             self._settle_storage(); return False
@@ -1987,6 +2018,7 @@ class IdleCoordinator(QObject):
                 raise ReflectionError('The requested clothing color slot is unavailable; the local avatar must be loaded.')
         self.status_text = 'Idle: ' + plan['intent']; self.refresh()
         def work():
+            ahead = None
             try:
                 if cancel.is_set(): return
                 # Recheck at dispatch: a user may park the task after planning.
@@ -2029,6 +2061,9 @@ class IdleCoordinator(QObject):
                         def validate_page(state):
                             pinned.bind(self.controller.memory, ['mini_task'], research_state=state)
                         page_options['validate_page'] = validate_page
+                    if primitive is None and not pinned:
+                        from .anticipation import prepare
+                        ahead = prepare(self, activity, settings, cancel)
                     def authorize_workspace_step():
                         if cancel.is_set() or getattr(self.controller, '_closed', False):
                             raise ReflectionError('Workspace activity interrupted.')
@@ -2040,12 +2075,19 @@ class IdleCoordinator(QObject):
                             self.engine._active(activity['id'], activity['run_token'], time.time())
                             if pinned and not page_options:
                                 pinned.bind(self.controller.memory, ['mini_task'])
+                        if ahead is not None:
+                            ahead.arm()
+                            self._ahead_worker = ahead.thread
                     from .skill_workspace import step_activity_id
                     index = (activity.get('result') or {}).get('next_step', 0) if primitive is not None else None
-                    result = execute_mini_task(params, activity_id=step_activity_id(activity['id'], index),
-                                              parent_activity_id=activity['id'],
-                                              cancel=cancel, controller=self.controller,
-                                              authorize=authorize_workspace_step, **page_options)
+                    try:
+                        result = execute_mini_task(params, activity_id=step_activity_id(activity['id'], index),
+                                                  parent_activity_id=activity['id'],
+                                                  cancel=cancel, controller=self.controller,
+                                                  authorize=authorize_workspace_step, **page_options)
+                    finally:
+                        if ahead is not None:
+                            ahead.drain()
                 elif action in {'code_assist','compare_plan'}:
                     result = self.controller.code_assist_service.submit(dict(params,operation='compare') if action=='compare_plan' else params, cancel=cancel)
                 elif action == 'repair_skill':
@@ -2215,6 +2257,7 @@ class IdleCoordinator(QObject):
                 else:
                     finished = self.engine.complete(activity['id'], activity['run_token'], result)
                     self.controller.emit('idle_complete', activity=finished, result=result,
+                                         **({'next_question': ahead.committed(finished)} if ahead else {}),
                                          idle_id=activity['id'], run_token=activity['run_token'])
             except Exception as exc:
                 self._fail(activity, cancel, exc)
@@ -2253,6 +2296,7 @@ class IdleCoordinator(QObject):
                 self._show_work_status(event['work_status'])
         elif kind == 'idle_complete':
             activity, result = event['activity'], event['result']
+            self._next_question = event.get('next_question')
             run_token = (self.activity or {}).get('run_token', activity['run_token'])
             self._planned_user_update_ids.pop((activity['id'], run_token), None)
             action = activity['plan']['action']
@@ -2274,12 +2318,11 @@ class IdleCoordinator(QObject):
             elif action == 'wait':
                 self.not_before = time.time() + result['rest_seconds']
             elif action == 'run_skill':
-                # Keep complete output/diagnostics in the saved activity receipt.
-                # Status below reports completion/failure without dumping code.
-                pass
+                from .skill_workspace import skill_review_required
             self.controller.window.set_character_state(self.controller.character_state.snapshot())
             self.status_text = (('Skill tests passed' if result.get('passed') is True else 'Skill tests failed')
-                                if action == 'test_skill' else 'Skill stopped after VM failure'
+                                if action == 'test_skill' else 'Skill paused for review'
+                                if action == 'run_skill' and skill_review_required(result) else 'Skill stopped after VM failure'
                                 if action == 'run_skill' and result.get('stopped_after_vm_failure') else
                                 'Completed Â· ' + activity['plan']['intent'])
             self._carry_activity_user_updates(activity)

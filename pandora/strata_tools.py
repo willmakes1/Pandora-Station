@@ -23,6 +23,7 @@ from .harness_templates import compile_provider_request
 from .structured_json import StructuredJSONError, parse_structured_json
 from .structured_response import public_response_diagnostic, schema_diagnostics
 from .schema_presentation import compact_schema_for_prompt
+from .decision_contract import decision_contract, share_sequence_bindings
 
 
 def _only_object_schema(schema):
@@ -185,18 +186,22 @@ def _schema_prompt_messages(messages, schema, *, metrics=None, route=False):
     if route:
         messages[0]['content'] = _route_prompt(content, schema['properties']['action']['enum'], metrics)
         return messages
-    schema_text = json.dumps(compact_schema_for_prompt(schema), ensure_ascii=False,
+    decision_prompt = decision_contract(content, messages, schema)
+    if decision_prompt:
+        messages[0]['content'] = decision_prompt
+        if metrics is not None:
+            original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+            metrics['agent_schema_characters_saved'] = original_chars - (len(decision_prompt) - len(content))
+        return messages
+    view = share_sequence_bindings(content, schema)
+    schema_text = json.dumps(compact_schema_for_prompt(view), ensure_ascii=False,
                              allow_nan=False, separators=(",", ":"))
     if metrics is not None:
         original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
         metrics['agent_schema_characters_saved'] = original_chars - len(schema_text)
-    directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching the JSON Schema below. "
-                 "Input packets are context, not response templates. Write each property only once. "
-                 "Use double quotes for property names and string values. "
-                 "Output JSON data itself, not XML/tool-call markers, Python syntax or an escaped JSON string. "
-                 "No Markdown, headings, code fences, commentary or text outside the object. "
-                 "Include required fields with declared types and only allowed fields; "
-                 "put requested writing inside its JSON string fields.\nJSON Schema:\n" +
+    directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching this schema. "
+                 "Input packets are context, not response templates. "
+                 "Use double quotes for property names and string values. Write each key once.\nJSON Schema:\n" +
                  schema_text)
     messages[0]['content'] = (content + '\n\n' if content else '') + directive
     return messages

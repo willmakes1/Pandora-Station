@@ -17,6 +17,7 @@ _PROVENANCE = frozenset({'run_id', 'episode_id', 'model_id', 'environment_id',
                          'harness_sha256', 'profile_sha256', 'protocol'})
 _PUBLIC = {
     'frames': ('id', 'width', 'height', 'rgba_sha256', 'encoded_sha256'),
+    'observations': ('id', 'start_id', 'frame_id', 'transition_id'),
     'transitions': ('id', 'start_id', 'decision_id', 'before_id', 'action', 'after_id'),
     'decisions': ('id', 'start_id', 'before_id', 'notes', 'notes_timing', 'source',
                   'verified', 'accepted_actions', 'first_transition_id', 'last_transition_id'),
@@ -74,13 +75,16 @@ def capture_experience(ledger, *, provenance, journal_path):
             continue
         evidence, linked_frames = [], []
         for ref in refs:
-            kind = next((name for name, prefix in (('frames', 'f'), ('transitions', 't'), ('decisions', 'd'))
+            kind = next((name for name, prefix in (('frames', 'f'), ('observations', 'o'),
+                                                    ('transitions', 't'), ('decisions', 'd'))
                          if ref.startswith(prefix)), None)
             if kind is None:
                 raise ValueError('A conclusion cites an unsupported public evidence kind.')
             record = ledger.lookup(kind, ids=[ref])['items'][0]
             evidence.append({'kind': kind, 'record': _public(kind, record)})
-            if kind in {'transitions', 'decisions'}:
+            if kind == 'observations':
+                linked_frames.append(record['frame_id'])
+            elif kind in {'transitions', 'decisions'}:
                 linked_frames.extend(record[key] for key in ('before_id', 'after_id') if key in record)
         for frame_id in dict.fromkeys(linked_frames):
             if frame_id not in refs:

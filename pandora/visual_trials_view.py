@@ -318,9 +318,9 @@ class VisualTrialsView(QDialog):
         self.workflow = QComboBox()
         for value in ('compact', 'standard'):
             self.workflow.addItem(WORKFLOW_LABELS[value], value)
-        self.workflow.setToolTip('Compact uses concise instructions and less repeated request text. Standard retains the previous presentation. '
-            'This applies only to new visual trials; model, context size, game rules and scoring are unchanged. '
-            'The choice is saved with each run and cannot change during a batch.')
+        self.workflow.setToolTip('Compact uses shorter instructions and exact pixel maps for simple changes. '
+            'Standard keeps the earlier presentation. Both keep the same action checks and scoring. '
+            'Applies to the next batch.')
         self.mode.addItem('Local practice', False)
         self.mode.addItem('Offline rehearsal', 'rehearsal')
         self.mode.addItem('Competition protocol · online', True)
@@ -345,7 +345,8 @@ class VisualTrialsView(QDialog):
         self.observer_enabled.setToolTip('Use a second local vision model to describe the images for the selected reasoner. '
             'Descriptions may lose information or be wrong. Both models and observer costs are recorded as one composed benchmark system.')
         self.observer_model = QComboBox()
-        self.observer_model.setToolTip('Native-vision model used only to report visible evidence, without game rules or suggested actions. Repeated identical images reuse its cached observation.')
+        self.observer_model.setToolTip('Reads visible details without task instructions. Compact can reuse an earlier reading '
+            'when a verified pixel map captures both frames. Text, complex changes and periodic checks get a fresh read.')
         self.observer_device = QComboBox()
         self.observer_device.addItem('App image GPU', 'auto')
         self.observer_device.addItem('CPU', 'cpu')

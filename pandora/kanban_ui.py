@@ -267,7 +267,7 @@ class KanbanPanel(QWidget):
         menu = QMenu(self.more)
         for title, command, help_text in (
             ('Phase starters…', 'phase_starters', 'Edit a reusable workflow for research, code, live app checks or documents. Saving starts no tasks.'),
-            ('Draft from runs…', 'learn_workflow', 'Select a task to turn repeated sequences with a passing check into an editable workflow. Nothing runs automatically.'),
+            ('Draft from runs…', 'learn_workflow', 'Turn repeated, verified steps into an editable workflow. Review it before saving.'),
             ('Tools && skills', 'catalog', 'Inspect built-in tools and learned skills; edit learned definitions using their existing validation.'),
             ('Trials', 'trials', 'Open visual benchmarks and ARC controls. Runs retain their own settings and memory boundaries.'),
             ('Limits && context', 'limits', 'Open the shared text/page budgets in Agent Config. Required fields, references and model context remain protected.'),

@@ -6,11 +6,16 @@ bindings, never invents predictions, judges success, or changes belief truth.
 from copy import deepcopy
 import json
 
+from .visual_measurements import MEASURE_SCHEMA
+
 
 PREDICTION_PROTOCOL = """For uncertain or consequential effects, optionally add prediction: a short observable
 expected result and depends_on belief IDs (or @aliases declared now). Optionally
 set pixels_changed to true if start and end pixels should differ, false if equal.
-The host checks only this comparison on completed sequences. At the next
+Or predict a pixel measure {expr, expected, each?} with inspect syntax. A lone
+a reads the result, a,b read before,after. each:true checks every step and
+pauses the remaining actions on mismatch or inconclusive evidence. Otherwise
+only the completed sequence is checked. Pixel tests do not verify claims. At the next
 checkpoint, compare the expectation with the supplied public evidence. If useful submit
 outcome_review for that decision: matched, mismatched or uncertain, plus what you
 observed. Judge only executed actions; an interrupted sequence is not automatically
@@ -26,6 +31,7 @@ PREDICTION_SCHEMA = {'type': 'object', 'properties': {
                  'description': 'Brief observable result expected after the proposed sequence.'},
     'pixels_changed': {'type': 'boolean',
                        'description': 'True predicts different start and end pixels after the full sequence.'},
+    'measure': MEASURE_SCHEMA,
     'depends_on': {'type': 'array', 'items': {'type': 'string'},
                    'description': 'Premise belief IDs or @aliases declared in this decision.'}},
     'required': ['expected'], 'additionalProperties': False}

@@ -16,7 +16,7 @@ import sys
 import time
 
 from .cache import CacheMissing, ModelCache, SPECS, QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID
-from .config import (DATA, SHARED_DATA, STRATA_VISION_TOKEN_DEFAULT,
+from .config import (DATA, SHARED_DATA, STRATA_VISION_TOKEN_DEFAULT, QWEN4_MTP_DEPTH_DEFAULT, validate_qwen4_mtp_depth,
                      STRATA_PREFILL_DEFAULT, validate_strata_prefill)
 
 VERSION = 'v0.2.26'
@@ -255,18 +255,176 @@ def derived_files(model_id=MODEL_ID, *, folder=None):
         raise CacheMissing('Strata derived Qwen4 cache is missing or changed; no conversion or download was attempted.') from exc
 
 
+MTP_ID = 'qwen4-mtp-q8'
+MTP_VOCAB_SHA256 = 'b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91'
+# terminal/tools/qwen4_mtp_rt.py --experts native, from our pinned Q8 sidecar.
+# The embedding and full output projection are shared with the target.
+MTP_PACK = {
+    'dense.bin': {'size': 67713024, 'sha256': 'e2a8a5de2682c9b7f7f293745cd06058debab3c2e9807b6413d1a04ba646450d'},
+    'dense.txt': {'size': 1660, 'sha256': 'e6be583a122872803dd3c02b476ca5a31de32e9c3a882c254b43a5d8830aad83'},
+    'experts.bin': {'size': 855638016, 'sha256': '1a5c664e05796ecb46cf2dccf53f0c8b7725862798f740b88df5fae4ee9b067b'},
+    'experts.txt': {'size': 93, 'sha256': 'a691c21d8f93d6a5474799799bcf17c1cfa7002dab09d00da1227d9b2cd9c8fc'},
+}
+
+
+def mtp_directory():
+    return DERIVED.with_name('strata-qwen4-mtp-native')
+
+
+def mtp_files(*, folder=None):
+    path = Path(folder or mtp_directory())
+    try:
+        # Even a fifth file can affect decoding (implicit draft_vocab.bin).
+        if {f.name for f in path.iterdir()} != set(MTP_PACK):
+            raise ValueError('Unexpected Strata draft pack contents.')
+        _inventory(path, MTP_PACK, set(MTP_PACK))
+        return path.resolve(strict=True)
+    except (OSError, ValueError) as exc:
+        raise CacheMissing('Missing or changed local Strata Qwen4 draft pack. Run python scripts/prepare_strata_mtp.py '
+                           'or turn off Strata MTP. No download was attempted.') from exc
+
+
+def mtp_source():
+    cache = ModelCache()
+    return cache.resolve(MTP_ID) / SPECS[MTP_ID].required[0]
+
+
+def mtp_args(depth, path, *, vocab=None):
+    validate_qwen4_mtp_depth(depth)
+    args = ['--mtp', str(path), '--spec-min-p', '0.5', '--coupled-draft']
+    # Restrict only the draft projection. Every proposed token must still
+    # match a sample from the full target vocabulary. Some portable runtime
+    # installs omit the optional multilingual shortlist, so retain full MTP.
+    if vocab is not None:
+        args.extend(['--mtp-draft-vocab', str(vocab)])
+    return args
+
+
+def draft_vocabulary():
+    from .alternative_runtime import _file_identity, _installed_sha
+    vocab = ROOT / 'strata' / ('source-' + VERSION) / 'terminal/data/draft_vocab.bin'
+    if vocab.is_file():
+        if _installed_sha(str(vocab), _file_identity(vocab)) != MTP_VOCAB_SHA256:
+            raise ValueError('The local Strata draft vocabulary differs from its verified copy.')
+        return vocab
+    return None
+
+
+QWEN4_RANKS_SHA256 = '0e0001755c0483faeab341816dbc47e98e0cfc465b4e1d64530f6e43b8b5a628'
+PARALLEL_VERSION = 'v0.2.34'
+PARALLEL_ENGINE_VERSION = '0.1.84'
+PARALLEL_RECEIPT_SHA256 = '485c70ef831670a4a4eab3f924a6d32260483ddf02483ce528369600270335c4'
+PARALLEL_EXE_SHA256 = 'c538aaa12c02b4c9f2e015a61f38ab1a8fdf6cf5b03a5211bd5c7f73258efb86'
+PARALLEL_PACK_SHA256 = 'f20f22aee50d2887aa8e9fbdb43b9f47f3df094962b5b437bb6a680899ecb6e6'
+PARALLEL_SPEC = 6
+PARALLEL_CONF = 0.35
+PARALLEL_LOOKUP_CHAIN = 2
+
+
+def parallel_paths():
+    """For diagnostics only. Launchers must use parallel_files()."""
+    root = ROOT / 'strata' / 'qwen4-parallel-v1'
+    return root / 'engine' / 'strata.exe', root / 'qwen4-dflash2.pack'
+
+
+def parallel_files(*, folder=None):
+    """Verify the complete isolated Windows CUDA component and Qwen4 drafter.
+
+    The ordinary 'strata-engine' release has the same executable name but a
+    different geometry. Only the pinned q4_lite build is compatible here.
+    """
+    base = Path(folder) if folder is not None else parallel_paths()[1].parent
+    component = base / 'engine'
+    pack = 'qwen4-dflash2.pack'
+    receipt = 'engine-component.json'
+    try:
+        if base.resolve(strict=True) != base.absolute() or component.resolve(strict=True) != component.absolute():
+            raise ValueError('Unexpected parallel cache link.')
+        marker = _receipt(component, receipt, PARALLEL_RECEIPT_SHA256)
+        if (marker['id'], marker['version'], marker['shape'], marker['variant']) != (
+                'strata-q4-lite', PARALLEL_ENGINE_VERSION, 'q4_lite', 'cuda12'):
+            raise ValueError('Expected the Qwen4 CUDA 12 component.')
+        files = {f['path']: {'sha256': f['sha256'], 'size': f['bytes']} for f in marker['files']}
+        if files['strata.exe']['sha256'] != PARALLEL_EXE_SHA256:
+            raise ValueError('Unexpected Qwen4 executable.')
+        _inventory(component, files, {'strata.exe', 'cudart64_12.dll', 'cublas64_12.dll', 'cublasLt64_12.dll'})
+        if {p.relative_to(component).as_posix() for p in component.rglob('*') if p.is_file()} != set(files) | {receipt}:
+            raise ValueError('Unexpected files in the parallel engine directory.')
+        # Ignore Strata's mutable .ok shortcut when attesting the actual bytes.
+        _inventory(base, {pack: {'size': 222655488, 'sha256': PARALLEL_PACK_SHA256}}, {pack})
+        ok = base / (pack + '.ok')
+        if ok.is_symlink() or (ok.exists() and (
+                not ok.is_file() or ok.stat().st_nlink != 1 or ok.stat().st_size > 4096)):
+            raise ValueError('Unexpected draft marker.')
+        return _inside(component, 'strata.exe'), _inside(base, pack)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise CacheMissing('The local Qwen4 parallel engine is missing or changed. Disable Parallel engine '
+                           'in Agent Config or run scripts/prepare_strata_parallel.py with verified local files.') from exc
+
+
+def parallel_args(pack, vocab):
+    if vocab is None:
+        raise CacheMissing('The parallel engine requires the verified local Strata draft vocabulary.')
+    return ['--spec', str(PARALLEL_SPEC), '--draft', 'dflash2', '--draft-model', str(pack),
+            '--draft-fallback', 'none', '--draft-tap', 'block-input', '--mtp-draft-vocab', str(vocab),
+            '--draft-conf', str(PARALLEL_CONF), '--lookup-chain', str(PARALLEL_LOOKUP_CHAIN)]
+
+
+def validate_parallel_start(metrics, log):
+    """Once per worker. An engine can accept the flags and still disable drafting."""
+    engine = metrics.get('engine') if isinstance(metrics, dict) else None
+    with Path(log).open('rb') as f:
+        lines = f.read(1024 * 1024).splitlines()
+    if (not isinstance(engine, dict) or engine.get('drafting') != 'dflash2' or engine.get('drafting_note')
+            or not any(line.startswith(b'strata serve: DFlash2 drafter on (') and
+                       b'no MTP layer is loaded' in line for line in lines)):
+        raise ValueError('Strata did not activate DFlash2. Disable Parallel engine to use the standard worker.')
+
+
+def _ranked_cache(primary, model_id, context, plan):
+    """Opt in with the pinned v0.2.34 STRP file. Never replace the derived pack.
+
+    Rank affects initial residency only. The engine may reclaim expert slots
+    for growing attention state. Shared allocations must stay fixed.
+    """
+    if (model_id != QWEN4_IQ4_XS_ID or context <= 32768
+            or plan.get('helper') or plan.get('shared_vision')):
+        return None
+    from .gpu_devices import gpu_inventory
+    folder = ROOT / 'strata'
+    name = 'qwen4_strp_ranks.bin'
+    if not (folder / name).is_file():
+        return None
+    try:
+        _inventory(folder, {name: {'size': 81944, 'sha256': QWEN4_RANKS_SHA256}}, {name})
+    except (OSError, ValueError):
+        return None
+    if any(card['uuid'].lower() == primary.lower() and card['compute_capability'] == '8.6'
+           and 10240 <= card['total_mib'] <= 16384 for card in gpu_inventory()):
+        return _inside(folder, name)
+    return None
+
+
 def build_launch(executable, model_path, *, port, context, run_directory, secret,
                  gpu=True, threads=8, threads_batch=12, projector=None, alias=MODEL_ID,
-                 gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None,
+                 gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None, mtp_depth=QWEN4_MTP_DEPTH_DEFAULT,
                  vision_gpu_device='cpu', prompt_cache=True, strata_prefill=STRATA_PREFILL_DEFAULT,
                  vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
-                 helper_gpu_device='cpu', helper_cache_mib=3072):
+                 helper_gpu_device='cpu', helper_cache_mib=3072, strata_dflash2=False):
     """Prepare an authenticated offline server; caller cleans run_directory."""
     from .alternative_runtime import RuntimeLaunch, RuntimeUnsupported, _local_file
     if not gpu:
         raise RuntimeUnsupported('This verified Strata profile requires a CUDA GPU; select llama.cpp for CPU use.')
-    if mtp_enabled or mtp is not None:
-        raise RuntimeUnsupported('Strata MTP sidecar support is not verified; disable MTP or select llama.cpp.')
+    if type(strata_dflash2) is not bool or (strata_dflash2 and (
+            sys.platform != 'win32' or alias != QWEN4_IQ4_XS_ID or mtp_enabled or helper_gpu_device != 'cpu')):
+        raise RuntimeUnsupported('DFlash2 needs Windows, Qwen4 IQ4_XS and one reasoning GPU without MTP.')
+    if type(mtp_enabled) is not bool or mtp_enabled != (mtp is not None):
+        raise ValueError('Strata MTP requires explicit opt-in and the matching cached Qwen4 sidecar.')
+    if mtp_enabled:
+        validate_qwen4_mtp_depth(mtp_depth)
+        if alias not in (MODEL_ID, QWEN4_IQ4_XS_ID) or _local_file(mtp, 'MTP') != mtp_source().resolve():
+            raise ValueError('Strata MTP requires a matching Qwen4 target and cached draft weights.')
+        draft = mtp_files()
     validate_strata_prefill(strata_prefill)
     checkpoint_every = prompt_cache_every(env)
     for name, value, lower, upper in [('port', port, 1, 65535), ('context', context, 512, 131072),
@@ -315,13 +473,22 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     args = ['--pack', str(derived / 'pack'), '--native', str(derived / 'trunk40.gguf'),
         '--native-dense-gguf', str(derived / 'trunk40.gguf'), '--ple-gguf', str(ple),
         '--expert-profile', str(derived / 'expert-profile.bin'), '--expert-cache', 'auto',
-        '--prefill', str(strata_prefill), '--max-context', str(context), '--kv', 'int8', '--spec', '2',
+        '--prefill', str(strata_prefill), '--max-context', str(context), '--kv', 'int8',
         '--ple-io', 'ram', '--pool-workers', str(threads), '--vram-reserve-mib', str(gpu_reserve_mib),
         *prompt_cache_args(prompt_cache, checkpoint_every)]
+    if strata_dflash2:
+        parallel_exe, pack = parallel_files()
+        vocab = draft_vocabulary()
+        args.extend(parallel_args(pack, vocab))
+    else:
+        # Strata counts the anchor token in its verification window.
+        args.extend(['--spec', str(1 + mtp_depth) if mtp_enabled else '2'])
+    if mtp_enabled:
+        args.extend(mtp_args(mtp_depth, draft, vocab=draft_vocabulary()))
     from .strata_vision import build_vision_config, vision_reserve_mib
     vision = build_vision_config(executable, derived / 'trunk40.gguf', expected_projector,
         threads_batch=threads_batch, vision_gpu_device=vision_gpu_device,
-        reasoning_gpu_device=selected_gpu, allow_shared=True,
+        reasoning_gpu_device=selected_gpu, allow_shared=True, qwen4_reader=True,
         vision_min_tokens=vision_min_tokens, vision_max_tokens=vision_max_tokens)
     reader_mib = vision_reserve_mib(vision_max_tokens)
     if plan['helper'] and vision.get('gpu') and vision['env']['CUDA_VISIBLE_DEVICES'].lower() == plan['helper'].lower():
@@ -348,6 +515,27 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         # 9 image tokens. Preserve spatial detail through encoder preprocessing;
         # this changes neither source pixels nor the action coordinate space.
         'vision': vision}
+    ranked = _ranked_cache(selected_gpu, model_id, context, plan)
+    if ranked:
+        args[args.index('--expert-profile') + 1] = str(ranked)
+        args.append('--kv-grow')
+        config['env'].update(STRATA_KV_GROW_INIT='32768', STRATA_GRAPH_PRIO='1')
+        plan['kv_initial_tokens'] = 32768
+    if strata_dflash2:
+        # Keep the original server, tokenizer and independent image reader.
+        # The server rewrites unpinned draft flags using its own model defaults.
+        if ranked:
+            # Batch the proposal projections and fuse their postprocessing on
+            # the measured Ampere path. No expert skipping or lower target precision.
+            config['env'].update(STRATA_PLE_BATCH='1', STRATA_DF_PLE='1')
+        config.update(exe=str(parallel_exe), cwd=str(parallel_exe.parent),
+                      lib_dirs=[str(parallel_exe.parent), str(executable.parent)],
+                      drafting='dflash2', dflash2={'pack': str(pack), 'tap': 'block-input'},
+                      user_args=['--spec', str(PARALLEL_SPEC), '--draft-conf', str(PARALLEL_CONF),
+                                 '--mtp-draft-vocab', str(vocab)])
+    elif mtp_enabled:
+        config['drafting'] = 'mtp'
+        config['env']['STRATA_SPEC_MIN_TEMP'] = '0.7'
     config_path = run_directory / 'strata-config.json'
     config_path.write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
     source = executable.parent.parent / ('source-' + VERSION)

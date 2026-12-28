@@ -16,6 +16,21 @@ Use the board to follow work, the graph to inspect the agent's stages and build 
 
 *Actual application UI with sample tasks and the core Harness map. This capture does not show an executed workflow.*
 
+## Decisions during execution
+
+**Act now.** A workspace sequence can check a returned field before taking another step. For example, an inspection can select a second read when it finds data or a different read when it finds none. The agent chooses both paths in advance. Each still needs the usual permissions and validation.
+
+- Attach a `check` with `pointer`, `op` and `value` to the step producing the receipt. A match continues. A confirmed mismatch pauses unless the penultimate step specifies an `otherwise` replacement for the final step.
+- Missing, ambiguous or partial evidence pauses the sequence. A changed objective also stops continuation. **Preview** can compare the first check with past results for the same operation. History never authorizes a new action.
+
+**Think ahead.** With continuous Activity enabled, an approved local job can keep running while the resident model considers what to ask next. **Running · thinking ahead** indicates that overlap. It skips short jobs, a busy worker and recent prompt-cache hits. The next planning turn can use one question if the saved result and current task still match. A user update takes priority.
+
+**Reuse a procedure.** Repeated verified sequences or an inspection followed by a successful check on two different inputs can surface in **Draft from runs**. Review the inputs and steps before saving. A suggestion cannot run itself.
+
+**Review a failure.** If the same check ran before, the next decision can compare its recorded outcomes and whether the input snapshot changed. In visual work the agent can compare recent effects of the same control and inspect the differences between similar views.
+
+Open **Memory → Timing → Recent events** and hover over **complete · long** to compare a generation with earlier calls. This label describes output length. The call completed successfully and the label alone cannot establish repetition.
+
 ## Tasks and verification
 
 Open a task to inspect its details, dependencies and verification requirements. Dragging it between columns changes its state; it does not execute a tool. Completed work still needs evidence. **Focus next** schedules a ready item at the next safe assessment boundary.

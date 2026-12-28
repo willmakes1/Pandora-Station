@@ -7,18 +7,19 @@ prior projects, game code, action advice, or the reasoner's private deliberation
 from __future__ import annotations
 
 from collections import OrderedDict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import copy, deepcopy
 import hashlib
 import base64
 import json
+import math
 import time
 import threading
 from pathlib import Path
 
 from .conversation import LocalServiceError, OllamaClient, bounded_messages, conversation_budget
 from .generation_diagnostics import tracked_generation
-from .harness_templates import compile_provider_request
+from .harness_templates import compile_provider_request, current_template_scope
 from .cache import is_dory_model, QWEN4_MODEL_IDS
 from .model_runtimes import QWEN36_MODEL_ID, runtime_choices
 
@@ -284,24 +285,30 @@ def _structured_text(client, model, messages, cancel, schema, *, thinking):
 class ImageObserver:
     """Reusable perception step; never changes the reasoner's tool protocol."""
 
-    def __init__(self, observer, *, observer_id):
+    def __init__(self, observer, *, observer_id, compact_pixels=False):
         self.observer, self.observer_id = observer, observer_id
+        self.compact_pixels = compact_pixels
+        self._measured = None
         self._observations = OrderedDict()
         self._comparisons = OrderedDict()
         self._cache_scope = None
         self._current_inventory = None
         self._continuation_supported = False
+        self._incremental_prompt = None
         self.last_metrics = {}
 
     def _sync_cache_scope(self):
         """An owned observer may be reconfigured without replacing its Python wrapper."""
         from .harness_templates import compile_messages, compile_schema, resolve_prompt
-        from .observer_comparison import PAIR_PROMPT, PAIR_CONTINUATION_PROMPT, pair_schema
+        from .observer_comparison import (PAIR_PROMPT, PAIR_CONTINUATION_PROMPT, PAIR_INCREMENTAL_PROMPT,
+                                          pair_schema, continuation_schema, incremental_schema)
         continuation_prompt = resolve_prompt('observer_comparison:PAIR_CONTINUATION_PROMPT', PAIR_CONTINUATION_PROMPT)
+        incremental_prompt = resolve_prompt('observer_comparison:PAIR_INCREMENTAL_PROMPT', PAIR_INCREMENTAL_PROMPT)
         prompts = [{'role': 'system', 'content': text} for text in
-                   (OBSERVER_PROMPT, PAIR_PROMPT, continuation_prompt)]
+                   (OBSERVER_PROMPT, PAIR_PROMPT, continuation_prompt, incremental_prompt)]
         compiled = compile_messages(prompts)
         schemas = [OBSERVER_SCHEMA, pair_schema(OBSERVER_SCHEMA)]
+        schemas.extend([continuation_schema(schemas[1]), incremental_schema(OBSERVER_SCHEMA)])
         effective = [compile_schema(schema) for schema in schemas]
         clients = [self.observer, getattr(self.observer, 'client', self.observer)]
         profiles = [{key: getattr(client, key, None) for key in
@@ -309,7 +316,7 @@ class ImageObserver:
                       'endpoint', 'gpu_device', 'gpu', 'vision_min_tokens', 'vision_max_tokens', 'max_images')}
                     for client in clients]
         try:
-            scope = json.dumps([self.observer_id, [id(client) for client in clients], profiles,
+            scope = json.dumps([self.observer_id, self.compact_pixels, [id(client) for client in clients], profiles,
                                 compiled, effective], sort_keys=True, separators=(',', ':'), allow_nan=False)
         except (ValueError, TypeError):
             scope = None  # Unknown custom client configuration cannot safely share cached evidence.
@@ -317,20 +324,59 @@ class ImageObserver:
             self._observations.clear()
             self._comparisons.clear()
             self._current_inventory = None
+            self._measured = None
             self._cache_scope = scope
-        self._continuation_supported = scope is not None and compiled[:2] == prompts[:2] and effective == schemas
+        self._continuation_supported = scope is not None and compiled[:2] == prompts[:2] and effective[:2] == schemas[:2]
+        # Custom continuation contracts keep their existing full-current request.
+        self._incremental_prompt = (incremental_prompt if self._continuation_supported
+            and continuation_prompt == PAIR_CONTINUATION_PROMPT and compiled[2] == prompts[2]
+            and effective[2:] == schemas[2:] else None)
+
+    @contextmanager
+    def _observer_attempt(self, *, correction):
+        """Account for a whole stream after close, never for an evidence cache hit."""
+        started = time.perf_counter() if correction else None
+        try:
+            yield
+        finally:
+            totals = self.last_metrics
+            calls = totals.get('agent_vision_observer_calls', 0)
+            totals['agent_vision_observer_calls'] = calls + 1
+            if not calls:
+                first = self.observer.last_metrics.get('agent_first_token_seconds')
+                if type(first) in (int, float) and math.isfinite(first) and first >= 0:
+                    totals['agent_vision_observer_first_token_seconds'] = first
+            if correction:
+                key = 'agent_vision_observer_correction_attempts'
+                totals[key] = totals.get(key, 0) + 1
+                key = 'agent_vision_observer_correction_seconds'
+                totals[key] = totals.get(key, 0.) + (time.perf_counter() - started)
+            # Do not turn a missing provider measurement into a zero or a
+            # misleading partial total when one request needed several calls.
+            for field in ('prompt_eval_seconds', 'generation_seconds', 'output_tokens',
+                          'prompt_tokens', 'processed_prompt_tokens', 'reused_prefix_tokens'):
+                key = 'agent_vision_observer_' + field
+                if calls and key not in totals:
+                    continue
+                value = self.observer.last_metrics.get('agent_' + field)
+                if (type(value) is int or (field.endswith('_seconds') and type(value) is float
+                                           and math.isfinite(value))) and value >= 0:
+                    totals[key] = totals.get(key, 0) + value
+                else:
+                    totals.pop(key, None)
 
     def _generate_evidence(self, part, cancel, *, schema=None, prompt=None, input_text=None, validate=None,
-                           response_schema=None, retained_evidence=None):
+                           response_schema=None, retained_evidence=None, incremental=None, inspection=None):
         from .agent_runtime import planning_reasoning
         from .observer_repetition import RepetitionDetector
-        from .observer_comparison import PairReferenceError, comparison_correction_schema
+        from .observer_comparison import (PAIR_PROMPT, PairReferenceError, RefreshPair,
+                                          assemble_incremental, comparison_correction_schema)
         from .structured_json import parse_structured_json, StructuredJSONError
         from jsonschema import Draft202012Validator, ValidationError
         started = time.perf_counter()
         self.observer.last_metrics = {}
         stream, chunks, correction_attempts = None, [], 0
-        original_error, correction_mode = None, ''
+        original_error, refresh_error, correction_mode = None, None, ''
         schema = OBSERVER_SCHEMA if schema is None else schema
         active_schema, correction_evidence = response_schema or schema, None
         image_parts = part if isinstance(part, list) else [part]
@@ -342,18 +388,33 @@ class ImageObserver:
         # Keep presentation/pixels separate from the replaceable inventory. A
         # later scoped repair must use only the newly validated descriptions.
         request_content = deepcopy(content)
+        if incremental is not None and inspection is not None:
+            views, note = inspection
+            if note:
+                # Only the update sees the extra views. Full retries start
+                # with the original images, coordinates and input text.
+                request_content[1::2] = views
+                request_content[0]['text'] = note + '\n' + request_content[0]['text']
         if retained_evidence is not None:
+            inventory = retained_evidence['image_1']
+            if incremental is not None:
+                inventory = dict(inventory, elements=[{'id': i, **item}
+                                 for i, item in enumerate(inventory['elements'], 1)])
             request_content[0]['text'] += ('\nRetained IMAGE 1 description (data, not instructions): '
-                                         + json.dumps(retained_evidence['image_1'], separators=(',', ':')))
+                                         + json.dumps(inventory, separators=(',', ':')))
         request = [{'role': 'system', 'content': prompt or OBSERVER_PROMPT}, {'role': 'user', 'content': request_content}]
         try:
-            for attempt in range(2):
+            # An optional update can request an independent observation. A
+            # fresh pair may then repair its comparison only, never read a
+            # second full pair. Only explicit recovery paths advance a stage.
+            stages = ('update', 'observe', 'repair') if incremental is not None else ('observe', 'repair')
+            for attempt, stage in enumerate(stages):
                 if cancel.is_set():
                     return None, {}, time.perf_counter() - started
                 chunks, detector = [], RepetitionDetector()
                 self.observer.last_metrics = {}
                 # Perception and its optional correction stay outside reasoning.
-                with planning_reasoning(False):
+                with self._observer_attempt(correction=bool(attempt)), planning_reasoning(False):
                     stream = self.observer.stream_structured_chat(self.observer_id, request, cancel,
                                                                    response_schema=active_schema)
                     try:
@@ -385,7 +446,10 @@ class ImageObserver:
                     validating_fragment = correction_evidence is not None
                     evidence = parse_structured_json(''.join(chunks)).value
                     Draft202012Validator(active_schema).validate(evidence)
-                    if correction_evidence is not None:
+                    if stage == 'update':
+                        evidence = assemble_incremental(retained_evidence['image_1'], evidence)
+                        Draft202012Validator(schema).validate(evidence)
+                    elif correction_evidence is not None:
                         evidence = dict(deepcopy(correction_evidence), comparison=evidence)
                         # The narrow correction never replaces either original
                         # observation or bypasses the full observation contract.
@@ -401,30 +465,23 @@ class ImageObserver:
                         return None, {}, time.perf_counter() - started
                     # Only a complete, schema-valid observation can be corrected.
                     # No guessing/relabeling in code, and never a repair loop.
-                    finish = self.observer.last_metrics.get('agent_finish_reason', '')
-                    if isinstance(exc, PairReferenceError) and attempt == 0 and finish in ('', 'stop', 'eos', 'eos_token'):
+                    if stage == 'observe' and isinstance(exc, PairReferenceError):
                         # Preserve safe structural feedback independently of the
                         # next request's metrics. Never retain rejected descriptions.
-                        original_error = deepcopy(exc.diagnostic)
-                        correction_mode = 'full_observation'
-                        correction_text = (
-                            'Correct the label-reference inconsistency in your previous observation using the same images. '
-                            'Each elements label must be unique within its own image, even for similar-looking elements. '
-                            'If changing a label, update its comparison references consistently. '
-                            'Preserve visible facts; do not invent elements to satisfy references. '
-                            'Use exact defined labels and report uncertain matches as uncertainty. '
-                            'Return one complete JSON object under the same schema. Validation: ')
+                        if incremental is None:
+                            original_error = deepcopy(exc.diagnostic)
                         if exc.diagnostic['reason'] == 'unknown_image_label':
                             # Freeze already-valid image inventories. Regenerating
                             # them during repair can introduce new dangling labels.
                             try:
                                 narrowed_schema = comparison_correction_schema(evidence, schema)
                             except (ValueError, ValidationError):
-                                # An unsupported custom shape retains the original
-                                # full-object correction and the same one-attempt
-                                # budget. Never guess how to weaken its contract.
+                                # Only an initial full observation can be regenerated.
+                                # An unsupported refreshed pair must fail closed.
                                 pass
                             else:
+                                if incremental is not None:
+                                    refresh_error = deepcopy(exc.diagnostic)
                                 active_schema = narrowed_schema
                                 correction_evidence = deepcopy(evidence)
                                 correction_mode = 'comparison_only'
@@ -455,13 +512,22 @@ class ImageObserver:
                                     + '\n' + repair_content[0]['text'])
                                 request = [{'role': 'system', 'content': correction_text},
                                            {'role': 'user', 'content': repair_content}]
-                        if correction_mode == 'full_observation':
+                                correction_attempts += 1
+                                continue
+                        if incremental is None:
+                            correction_mode = 'full_observation'
+                            correction_text = (
+                                'Correct the label-reference inconsistency in your previous observation using the same images. '
+                                'Each elements label must be unique within its own image, even for similar-looking elements. '
+                                'If changing a label, update its comparison references consistently. '
+                                'Preserve visible facts; do not invent elements to satisfy references. '
+                                'Use exact defined labels and report uncertain matches as uncertainty. '
+                                'Return one complete JSON object under the same schema. Validation: ')
                             request += [{'role': 'assistant', 'content': json.dumps(evidence, separators=(',', ':'))},
                                 {'role': 'user', 'content': correction_text
                                  + json.dumps(exc.diagnostic, separators=(',', ':'))}]
-                        correction_attempts = 1
-                        self.last_metrics['agent_vision_observer_correction_attempts'] = 1
-                        continue
+                            correction_attempts += 1
+                            continue
                     # Do not echo image descriptions or an invalid instance value.
                     if isinstance(exc, StructuredJSONError):
                         detail = dict(exc.diagnostic)
@@ -473,9 +539,21 @@ class ImageObserver:
                                                 + list(exc.absolute_schema_path)}
                     elif isinstance(exc, PairReferenceError):
                         detail = dict(exc.diagnostic)
+                    elif isinstance(exc, RefreshPair):
+                        detail = {'validator': 'incremental_observation', 'reason': str(exc),
+                                  'phase': 'evidence', 'path': []}
                     else:
                         detail = {'validator': 'observer_evidence', 'category': 'invalid_evidence',
                                   'phase': 'evidence', 'path': []}
+                    if stage == 'update':
+                        # A failed update gets one independent read.
+                        # No rejected update, old inventory or task enters this request.
+                        original_error, correction_mode, correction_attempts = detail, 'fresh_pair', 1
+                        incremental.update(mode='refresh', depth=0,
+                                           reason=detail.get('reason') or detail.get('validator', 'invalid'))
+                        active_schema, retained_evidence = schema, None
+                        request = [{'role': 'system', 'content': PAIR_PROMPT}, {'role': 'user', 'content': content}]
+                        continue
                     error = LocalServiceError('Observer did not return its required structured visual evidence. '
                                               + json.dumps(detail, separators=(',', ':')),
                                               failure_kind='observer_response_format')
@@ -489,8 +567,12 @@ class ImageObserver:
             if kind == 'response_format':
                 kind = 'observer_response_format'
             message = f"Vision observer {self.observer_id} failed: {exc}"
+            if refresh_error is not None:
+                message += (' Fresh pair error (comparison_only correction): '
+                            + json.dumps(refresh_error, separators=(',', ':')))
             if correction_attempts and original_error is not None:
-                message += (' Original observer error (' + correction_mode + ' correction): '
+                original_mode = 'fresh_pair' if refresh_error is not None else correction_mode
+                message += (' Original observer error (' + original_mode + ' correction): '
                             + json.dumps(original_error, separators=(',', ':')))
             failure = LocalServiceError(message,
                                         failure_kind=kind, status_code=getattr(exc, 'status_code', None))
@@ -503,9 +585,12 @@ class ImageObserver:
                 agent_vision_observer_call_seconds=time.perf_counter() - started,
                 agent_output_characters=sum(map(len, chunks)))
             if correction_attempts:
-                failure.metrics['agent_vision_observer_correction_attempts'] = correction_attempts
+                failure.metrics['agent_vision_observer_correction_attempts'] = self.last_metrics.get(
+                    'agent_vision_observer_correction_attempts', correction_attempts)
                 failure.metrics['agent_vision_observer_original_error'] = deepcopy(original_error)
                 failure.metrics['agent_vision_observer_correction_mode'] = correction_mode
+                if refresh_error is not None:
+                    failure.metrics['agent_vision_observer_refresh_error'] = deepcopy(refresh_error)
             if hasattr(exc, 'schema_diagnostic'):
                 failure.metrics['agent_schema_diagnostic'] = exc.schema_diagnostic
             if failure.finish_reason:
@@ -514,82 +599,158 @@ class ImageObserver:
                 failure.metrics['agent_repetition_diagnostic'] = exc.repetition_diagnostic
             raise failure from exc
 
+    def _measured_pair(self, images, metadata, key):
+        """No invented object links. Only consecutive, fully reconstructible scenes qualify."""
+        from .observer_comparison import MAX_INCREMENTAL_STEPS, PAIR_INCREMENTAL_PROMPT, localized_pair
+        if (not images or self._incremental_prompt != PAIR_INCREMENTAL_PROMPT
+                or not localized_pair(metadata)):
+            return None
+        first, second = metadata['images']
+        if (first['role'] not in ('before_previous_sequence', 'prior_observation')
+                or second['role'] != 'current_observation'):
+            return None
+        last = self._measured
+        if last and last['key'] == key:
+            return deepcopy(last['packet']), True
+        previous = last or self._current_inventory
+        if (not previous or previous['depth'] >= MAX_INCREMENTAL_STEPS
+                or any(first[k] != previous['image'][k] for k in
+                       ('width', 'height', 'image_sha256', 'rgba_sha256'))):
+            return None
+        anchor = last['anchor'] if last else previous
+        view = anchor['evidence']
+        if not view['elements'] or view['visible_text'] or not view['description'].strip():
+            return None  # Text needs a new transcription.
+        from .visual_scene import measure_scene
+        scene = measure_scene(images, metadata)
+        if scene is None:
+            return None
+        depth = previous['depth'] + 1
+        packet = dict(scene, depth=depth, anchor_description=view['description'],
+                      anchor_image_sha256=anchor['image']['image_sha256'])
+        self._measured = dict(key=key, image=second, anchor=anchor, depth=depth, packet=packet)
+        # This representation can never seed a language-model inventory.
+        self._current_inventory = None
+        return deepcopy(packet), False
+
     def _joint_evidence(self, content, cancel):
         from .observer_comparison import (PAIR_PROMPT, PAIR_CONTINUATION_PROMPT, image_roles, prepare_pair,
-            pair_schema, continuation_schema, validate_pair_references)
+            pair_schema, continuation_schema, validate_pair_references, incremental_schema,
+            MAX_INCREMENTAL_STEPS, localized_pair, inspection_views)
         from .harness_templates import resolve_prompt
         images = [part for part in content if part.get('type') == 'image_url']
+        decoded = [] if self.compact_pixels else None
         packed, metadata, key = prepare_pair(images, image_roles(content),
-            max_images=getattr(self.observer, 'max_images', 2))
-        if key in self._comparisons:
+            max_images=getattr(self.observer, 'max_images', 2), decoded=decoded)
+        if decoded and not cancel.is_set():
+            measured = self._measured_pair(decoded, metadata, key)
+            if measured:
+                scene, hit = measured
+                metadata['incremental'] = {'mode': 'measured', 'depth': scene['depth']}
+                return scene, metadata, 0., hit
+        previous = self._current_inventory
+        reference = metadata['images'][0]
+        adjacent = (self._continuation_supported and previous is not None
+            and reference['role'] in ('before_previous_sequence', 'prior_observation')
+            and metadata['images'][1]['role'] == 'current_observation'
+            and all(previous['image'][name] == reference[name] for name in
+                    ('image_sha256', 'rgba_sha256', 'width', 'height')))
+        refresh_due = adjacent and previous['depth'] >= MAX_INCREMENTAL_STEPS
+        if self._measured and self._measured['depth'] >= MAX_INCREMENTAL_STEPS:
+            refresh_due = True
+        cached = self._comparisons.get(key)
+        if cached and adjacent and cached['provenance'].get('reference_inventory', {}).get('retained'):
+            # A later full read can correct the inventory of the exact same pixels.
+            if cached['provenance']['reference_inventory']['inventory_sha256'] != previous['inventory_sha256']:
+                cached = None
+        if cached and not refresh_due:
             self._comparisons.move_to_end(key)
-            cached = self._comparisons[key]
-            self._remember_current(cached['evidence'], metadata, key)
+            self._remember_current(cached['evidence'], metadata, key, cached['provenance'])
             return deepcopy(cached['evidence']), dict(metadata, **deepcopy(cached['provenance'])), 0., True
-        # Only identities, dimensions, roles and literal pixel differences reach perception;
-        # goals, actions, previous notes and evaluator state never enter this call.
+        # Presentation and an optional exact-frame inventory only. No tasks or evaluator state.
         presentation = {'images': [{key: value for key, value in image.items()
             if key not in ('image_sha256', 'rgba_sha256')} for image in metadata['images']],
             'same_pixels': metadata['same_pixels']}
         if 'pixel_difference' in metadata:
             presentation['pixel_difference'] = metadata['pixel_difference']
+        if 'changed_pixels' in metadata:
+            presentation['changed_rgba_pixels'] = metadata['changed_pixels']
         if 'sheet' in metadata:
             presentation['sheet'] = metadata['sheet']
         full_schema = pair_schema(OBSERVER_SCHEMA)
         request_schema, retained, provenance = None, None, {}
         prompt = PAIR_PROMPT
+        if self._incremental_prompt:
+            prompt += ('\nUse short phrases. Group repeated structures with their layout intact. '
+                       'Focus correspondences on changes and uncertain matches. Skip redundant unchanged pairs.')
         input_text = ('Compare IMAGE 1 and IMAGE 2 using these presentation identities: '
                       + json.dumps(presentation, separators=(',', ':')))
-        previous = self._current_inventory
-        reference = metadata['images'][0]
-        if (self._continuation_supported and previous is not None
-                and reference['role'] in ('before_previous_sequence', 'prior_observation')
-                and metadata['images'][1]['role'] == 'current_observation'
-                and all(previous['image'][name] == reference[name] for name in
-                        ('image_sha256', 'rgba_sha256', 'width', 'height'))):
+        if self.compact_pixels and self._incremental_prompt:
+            input_text += ('\nUse short phrases. Skip redundant unchanged matches. '
+                           'visible_text is literal lettering in the image only. Use [] if none.')
+        incremental = inspection = None
+        if adjacent and not refresh_due:
             try:
                 request_schema = continuation_schema(full_schema)
             except ValueError:
                 pass  # Unsupported custom shapes retain the complete observation path.
             else:
                 retained = {'image_1': deepcopy(previous['evidence'])}
-                prompt += '\n' + resolve_prompt('observer_comparison:PAIR_CONTINUATION_PROMPT', PAIR_CONTINUATION_PROMPT)
+                if (self._incremental_prompt and retained['image_1']['elements'] and localized_pair(metadata)
+                        and not (self.compact_pixels and retained['image_1']['visible_text'])):
+                    prompt = self._incremental_prompt
+                    request_schema = incremental_schema(OBSERVER_SCHEMA,
+                        inventory_size=len(retained['image_1']['elements']))
+                    incremental = {'mode': 'update', 'depth': previous['depth'] + 1}
+                    provenance['incremental'] = incremental
+                    inspection = inspection_views(packed, metadata)
+                    if inspection[1]:
+                        provenance['inspection_views'] = True
+                else:
+                    prompt += '\n' + resolve_prompt('observer_comparison:PAIR_CONTINUATION_PROMPT', PAIR_CONTINUATION_PROMPT)
                 provenance['reference_inventory'] = {name: previous[name] for name in
                     ('source_pair_sha256', 'inventory_sha256')}
                 provenance['reference_inventory']['source_image_sha256'] = reference['image_sha256']
         evidence, _, elapsed = self._generate_evidence(packed, cancel,
             schema=full_schema, response_schema=request_schema, retained_evidence=retained,
-            prompt=prompt, input_text=input_text, validate=validate_pair_references)
+            prompt=prompt, input_text=input_text, validate=validate_pair_references, incremental=incremental,
+            inspection=inspection)
         if evidence is not None and not cancel.is_set():
             if retained is not None:
-                provenance['reference_inventory']['retained'] = evidence['image_1'] == retained['image_1']
+                provenance['reference_inventory']['retained'] = (
+                    (incremental is None or incremental['mode'] == 'update')
+                    and evidence['image_1'] == retained['image_1'])
             # Provenance belongs to the complete cached result, not to source pixels.
             provenance['evidence_sha256'] = hashlib.sha256(json.dumps(
                 [self._cache_scope, evidence, provenance], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             self._comparisons[key] = dict(evidence=deepcopy(evidence), provenance=deepcopy(provenance))
-            self._remember_current(evidence, metadata, key)
+            self._remember_current(evidence, metadata, key, provenance)
             while len(self._comparisons) > 128:
                 self._comparisons.popitem(last=False)
         return evidence, dict(metadata, **provenance), elapsed, False
 
-    def _remember_current(self, evidence, metadata, pair_key):
+    def _remember_current(self, evidence, metadata, pair_key, provenance):
         """One adjacent ordinary frame, never an inferred cross-frame object identity."""
+        self._measured = None
         self._current_inventory = None
         image = metadata['images'][1]
         if (not self._continuation_supported or image['role'] != 'current_observation'
                 or metadata['images'][0]['role'] not in ('before_previous_sequence', 'prior_observation')):
             return
         self._current_inventory = dict(image=deepcopy(image), evidence=deepcopy(evidence['image_2']),
+            depth=provenance.get('incremental', {}).get('depth', 0),
             source_pair_sha256=hashlib.sha256(pair_key.encode()).hexdigest(),
             inventory_sha256=hashlib.sha256(json.dumps(evidence['image_2'], sort_keys=True,
                                                        separators=(',', ':')).encode()).hexdigest())
 
+    @current_template_scope()
     def observe_messages(self, messages, cancel, *, sampling):
-        from .observer_comparison import PairDoesNotFit
+        from .observer_comparison import PairDoesNotFit, pixel_check
         self._sync_cache_scope()
         transformed, observations, elapsed, cache_hits = [], [], 0., 0
         comparisons = []
         self.last_metrics = dict(agent_vision_observer_model=self.observer_id,
+            agent_vision_observer_calls=0,
             agent_vision_observer_seconds=0., agent_vision_observer_cache_hits=0,
             agent_vision_observer_receipts=[], agent_visual_system='observer_plus_reasoner',
             agent_vision_observer_thinking_enabled=False, agent_vision_observer_comparisons=[])
@@ -622,11 +783,13 @@ class ImageObserver:
             image_parts = [part for part in row['content'] if part.get('type') == 'image_url']
             if len(image_parts) != 2:
                 self._current_inventory = None
+                self._measured = None
             if len(image_parts) == 2:
                 try:
                     joint, joint_metadata, duration, hit = self._joint_evidence(row['content'], cancel)
                 except PairDoesNotFit as exc:
                     self._current_inventory = None
+                    self._measured = None
                     fallback = {'status': 'joint_comparison_unavailable', 'reason': str(exc)}
                     comparisons.append(fallback)
                     parts.append('JOINT COMPARISON UNAVAILABLE: ' + json.dumps(fallback, separators=(',', ':')))
@@ -638,8 +801,23 @@ class ImageObserver:
                     cache_hits += int(hit)
                     if joint is None or cancel.is_set():
                         return cancelled()
+                    if joint_metadata.get('incremental', {}).get('mode') == 'measured':
+                        # Both original images were checked in measure_scene.
+                        # Keep receipts distinct from model-authored evidence.
+                        comparisons.append(dict(joint_metadata, status='verified_pixel_comparison',
+                                                evidence=deepcopy(joint)))
+                        for i, identity in enumerate(joint_metadata['images'], 1):
+                            observations.append(dict(image_sha256=identity['image_sha256'],
+                                joint_image_index=i, input_role={'role': identity['role']},
+                                status='verified_pixel_measurement'))
+                        from .visual_scene import present_scene
+                        transformed.append({**deepcopy(row), 'content': present_scene(row['content'], joint)})
+                        continue
                     comparison = dict(joint_metadata, status='unverified_model_comparison',
                                       evidence=deepcopy(joint['comparison']))
+                    measured = pixel_check(joint_metadata, joint['comparison'])
+                    if measured:
+                        comparison['pixel_check'] = measured
                     comparisons.append(comparison)
             for part in row['content']:
                 if part.get('type') == 'text':
@@ -678,6 +856,8 @@ class ImageObserver:
                 observations.append(record)
                 parts.append('IMAGE OBSERVATION (model interpretation, not direct pixels): ' + json.dumps(record, separators=(',', ':')))
                 if joint is not None and joint_index == 2:
+                    if measured:
+                        parts.append('MEASURED PIXELS (original inputs): ' + json.dumps(measured, separators=(',', ':')))
                     parts.append('IMAGE COMPARISON (model interpretation, not verified world effects): '
                                  + json.dumps({'same_pixels': joint_metadata['same_pixels'],
                                                **({'pixel_difference': joint_metadata['pixel_difference']}
@@ -724,13 +904,13 @@ class ObserverReasonerClient(_ReasonerEffort):
     """Explicit two-model visual system; cached observations remain unverified."""
     supports_images = True
 
-    def __init__(self, reasoner, observer, *, model_id, observer_id):
+    def __init__(self, reasoner, observer, *, model_id, observer_id, compact_pixels=False):
         self.reasoner, self.observer = reasoner, observer
         self.model_id, self.observer_id = model_id, observer_id
         self.sampling = dict(reasoner.sampling)
         self.enable_thinking = reasoner.enable_thinking
         self.last_metrics = {}
-        self.perception = ImageObserver(observer, observer_id=observer_id)
+        self.perception = ImageObserver(observer, observer_id=observer_id, compact_pixels=compact_pixels)
 
     def stream_structured_chat(self, model, messages, cancel, *, response_schema):
         self.last_metrics = {}
@@ -844,7 +1024,9 @@ def build_client(settings, model_id, *, resources, reasoning_client=None, server
         if device == 'auto':
             device = settings.get('image_gpu_device', 'cpu')
         profile.update(reasoning_gpu_device=device, image_gpu_device=device, enable_thinking=False,
-                       agent_strata_vision_gpu_device=device, agent_qwen4_mtp=False, agent_strata_helper_gpu_device='cpu',
+                       agent_strata_vision_gpu_device=device, agent_qwen4_mtp=False, agent_strata_qwen4_mtp=False,
+                       agent_strata_qwen4_dflash2=False,
+                       agent_strata_helper_gpu_device='cpu',
                        agent_context=settings.get('visual_observer_context', OBSERVER_CONTEXT),
                        agent_temperature=observer_temperature(model_id, settings.get('visual_observer_temperature')),
                        agent_max_tokens=performance['visual_observer_max_tokens'],
@@ -948,6 +1130,8 @@ class TrialPlannerFactory:
             'observer_threads': self.config.visual_observer_threads if observer else None,
             'observer_placement_policy': ('ollama_service_or_cpu' if observer.startswith('ollama:') else 'explicit_local_device') if observer else None,
             'observer_cache_policy': 'exact-image-per-observer-session' if observer else None,
+            'measured_scene_enabled': bool(observer and self.config.visual_workflow == 'compact'
+                                           and not self.template_snapshot['entries']),
             'external_memory_input': False, 'observer_status': 'unverified_model_interpretation' if observer else None}}
 
     def __call__(self, model_id, *, limits=None):
@@ -968,7 +1152,8 @@ class TrialPlannerFactory:
                                          visual_observer_threads=self.config.visual_observer_threads)
                 self.observer = build_client(observer_settings, observer_id, resources=self.resources,
                     observer=True, capabilities=self.catalog[observer_id])
-            client = ObserverReasonerClient(client, self.observer, model_id=model_id, observer_id=observer_id)
+            client = ObserverReasonerClient(client, self.observer, model_id=model_id, observer_id=observer_id,
+                compact_pixels=self.config.visual_workflow == 'compact' and not self.template_snapshot['entries'])
         planner = CachedVisualDecisionAdapter(client, model_id, limits=limits, workflow=self.config.visual_workflow)
         original_decide = planner.decide
         snapshot = deepcopy(self.template_snapshot)

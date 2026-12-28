@@ -25,7 +25,7 @@ The compact Watch strip shows level, inputs, inference time and elapsed time. Re
 
 Fresh attempts clear working evidence between full attempts. **Carry notes + feedback** retains the agent's own experience within the same model/game batch; it is a learning experiment, not independent repetition. Memory remains isolated across models and environments. Trials pin their configuration and template snapshot. Project work pauses during trials and resumes only when requested.
 
-New batches use **Compact** instructions to reduce repeated request text. The model, action contract, evidence, thinking policy and scoring rules are unchanged. **Set up → Advanced → Workflow** retains Standard as a fallback. Kanban's **Visual trials** graph shows the loop; select **Visual decision** to edit the workflow setting and its prompts. These edits apply to new batches. Historical runs without a recorded workflow retain Standard, and results record the selected workflow for comparison. Compact does not guarantee fewer reasoning tokens or better scores; compare measured results.
+Choose **Set up → Advanced → Workflow** before starting a batch. **Compact** is the default. **Standard** keeps the longer instructions and conventional observer path. Both use the same action checks and scoring rules. To edit prompts, open **Kanban → Visual trials → Visual decision**. Saved runs record the workflow for comparison.
 
 On Windows, install the game environment in the private workspace using its supported setup. On Mac, create the Lima workspace and run `bash Pandora.command arc` after reviewing its download prompt; see [macOS setup](macOS.md#optional-arc-environment). The app's general web-access switches are separate from the selected trial protocol.
 
@@ -49,7 +49,23 @@ flowchart LR
 
 The agent chooses its actions and may choose a sequence. Checkpoints stop execution when the environment requires a fresh decision, including a level transition. The harness supplies observations and validates actions; it does not supply a game solution. Saved notes and beliefs are model-authored claims, not guaranteed facts.
 
-Separate observers compare paired images together, keeping correspondence and uncertainty explicit. Image identities and action receipts remain independent of that interpretation. A small, source-linked history of earlier notes accompanies current notes; findings and questions can be retained through incremental belief updates. Historical notes are not current facts. Prompt-based providers avoid repeating field guidance already present in their schema; validation stays unchanged.
+With a separate observer, **Compact** can describe simple changes as exact color rectangles. The harness reconstructs both frames and checks every pixel before using this shortcut. It keeps the earlier description labeled as historical. A complex change, text reported in the reference, or a periodic refresh sends the images back through the observer. Native vision still receives images.
+
+The model can also inspect public frames on demand. It can crop a region, count colors, find connected regions, compare frames or test a short expression. For example, this recall request counts pixels that differ between two saved frames.
+
+```json
+{"kind":"inspect","operation":"measure","ids":["f1","f2"],"expr":"count(a!=b)","save_as":"difference"}
+```
+
+The result arrives at the next decision. An empty action list leaves the environment unchanged during inspection. The model can reuse a named calculation with new frame IDs in the same attempt. Saved calculations reset between attempts, even with **Carry notes + feedback**. They have no access to game internals, files or the network.
+
+### Check a prediction
+
+The harness keeps a short history of measured changes after accepted inputs. A near return means the display closely resembles an earlier view after a larger intervening change. The agent can inspect the remaining difference. Only exact observations qualify for path matching. No similarity score selects an action or changes the evaluation.
+
+The agent can attach a pixel measurement to a prediction. The default check compares the endpoint with the prediction. With `each: true`, the sequence pauses at the first mismatch or inconclusive observation. The next decision receives the measured value and the evidence reference when available.
+
+An inspection with `operation: replay` can test the same expression against up to eight saved transitions. The result shows matches, exceptions and unknowns. Replay reads public frames only and sends no input. Live trial actions remain sequential and isolated from project planning.
 
 ## Read results accurately
 

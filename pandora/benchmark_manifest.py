@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 from .config import DORY_LANES_DEFAULT, DORY_LOOKAHEAD_DEFAULT, DORY_DRAFT_TOKENS_DEFAULT, DORY_DRAFT_WINDOW_MAX_DEFAULT, DORY_PARALLEL_WINDOW_DEFAULT, LLAMA_QWEN4_DEFAULTS
-from .cache import is_dory_model, is_dory_q4_model
+from .cache import is_dory_model, is_dory_q4_model, QWEN4_IQ4_XS_ID
 
 
 PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinking',
@@ -28,7 +28,8 @@ PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinki
     'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature', 'agent_top_p',
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
-    'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_model_engines', 'agent_strata_vision_gpu_device',
+    'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2',
+    'agent_model_engines', 'agent_strata_vision_gpu_device',
     'agent_qwen4_mtp_depth', 'agent_strata_prefill', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead',
     'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
     'agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens',
@@ -59,7 +60,7 @@ PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice
     'reflection_instruction', 'memory_instruction', 'avatar_instruction', 'image_prompt_instruction',
     'creator_mission')
 PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
-RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'vision_gpu_device', 'prompt_cache',
+RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'strata_dflash2', 'vision_gpu_device', 'prompt_cache',
                        'vision_min_tokens', 'vision_max_tokens', 'mtp_depth', 'strata_prefill',
                        'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib', 'dory_loops', 'dory_self_draft', 'dory_lookup_draft', 'dory_q4_lanes', 'dory_lane_count', 'dory_lookahead',
                        'dory_draft_tokens', 'dory_adaptive_draft', 'dory_draft_window_max', 'dory_parallel_draft', 'dory_parallel_window')
@@ -67,9 +68,11 @@ RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mt
 # same decision path. Project-only changes must not alter visual trial identity.
 VISUAL_DECISION_SOURCES = (
     'problem_solving.py', 'prompt_layout.py', 'visual_decision.py', 'visual_workflow.py', 'visual_interaction.py',
+    'decision_checks.py', 'decision_contract.py', 'visual_measurements.py',
     'visual_evidence.py', 'visual_experience_adapter.py', 'visual_memory_projection.py', 'visual_changes.py',
+    'visual_inspection.py', 'visual_scene.py', 'visual_expression.py',
     'visual_memory_commit.py', 'visual_predictions.py', 'visual_prediction_ledger.py',
-    'visual_repetition.py', 'visual_response_schema.py', 'working_record.py', 'observer_comparison.py')
+    'visual_repetition.py', 'visual_recovery.py', 'visual_response_schema.py', 'working_record.py', 'observer_comparison.py')
 SOURCE_FILES = ('benchmark_manifest.py', 'visual_trials.py', 'visual_trials_controller.py',
     'strata_vision.py', 'strata_vision_server.py', 'strata_gpu_plan.py', 'gpu_resource_leases.py', 'image_runtime.py',
     'system_resources.py', 'native_runtime_diagnostics.py', 'inference_failures.py', 'visual_level_stats.py',
@@ -329,9 +332,18 @@ def _qwen4_engine(settings, options):
     return DEFAULT_QWEN4_ENGINE if engine == 'auto' else engine
 
 
-def _qwen4_mtp_enabled(settings, options):
-    return _qwen4_engine(settings, options) == 'llama_cpp_qwen4' and bool(
-        options.get('mtp_enabled', settings.get('agent_qwen4_mtp', False)))
+def _qwen4_drafting(model, settings, options):
+    """Resolve MTP and DFlash2 from the trial's frozen options before saved preferences."""
+    engine = _qwen4_engine(settings, options)
+    if engine == 'strata':
+        if (sys.platform == 'win32' and model == QWEN4_IQ4_XS_ID
+                and options.get('strata_dflash2', settings.get('agent_strata_qwen4_dflash2')) is True):
+            return False, True
+        # Older snapshots can include the native preference even on Strata.
+        mtp = settings.get('agent_strata_qwen4_mtp') is True and options.get('mtp_enabled', True) is True
+    else:
+        mtp = engine == 'llama_cpp_qwen4' and bool(options.get('mtp_enabled', settings.get('agent_qwen4_mtp', False)))
+    return mtp, False
 
 
 def _models(context):
@@ -349,10 +361,10 @@ def _models(context):
         if model == MODEL_ID:
             item['sidecar'] = _cached_asset(SIDECAR_ID, cache)
         if model in QWEN4_MODEL_IDS:
-            item['mtp'] = _cached_asset('qwen4-mtp-q8', cache)
             profile = context['profiles'][model]
-            item['mtp_enabled'] = _qwen4_mtp_enabled(dict(context.get('settings', {}), **profile),
-                                                     profile.get('cached_runtime_options') or {})
+            item['mtp_enabled'], item['strata_dflash2'] = _qwen4_drafting(
+                model, dict(context.get('settings', {}), **profile), profile.get('cached_runtime_options') or {})
+            item['mtp'] = None if item['strata_dflash2'] else _cached_asset('qwen4-mtp-q8', cache)
         results[model] = item
     return results
 
@@ -376,6 +388,43 @@ def _strata_vision_policy(settings, options, inventory):
 def _strata_prompt_cache(settings, options):
     """Strata prompt reuse as launched: the run's options, else the saved opt-in (default off)."""
     return bool(options.get('prompt_cache', settings.get('agent_strata_prompt_cache', False)))
+
+
+def _strata_parallel_runtime(row):
+    """Record the optional native engine separately from the original server and vision runtime."""
+    from . import strata_runtime as strata
+    executable, pack = strata.parallel_paths()
+    row['runtime_attestation'] = {
+        'frontend': row['runtime_attestation'], 'version': strata.PARALLEL_VERSION,
+        'engine_component': 'strata-q4-lite', 'engine_version': strata.PARALLEL_ENGINE_VERSION,
+        'expected_receipt_sha256': strata.PARALLEL_RECEIPT_SHA256,
+        'expected_executable_sha256': strata.PARALLEL_EXE_SHA256,
+        'expected_dflash2_pack_sha256': strata.PARALLEL_PACK_SHA256,
+        'draft_vocab_sha256': strata.MTP_VOCAB_SHA256}
+    row['runtime_version'] = {'version': strata.PARALLEL_VERSION, 'frontend': strata.VERSION,
+        'source': 'Pinned DFlash2 recipe. File metadata only. Worker verifies the engine and pack at launch.'}
+    row['frontend_executable'] = row.pop('executable')
+    row['cuda_build_label'] = 'strata-q4-lite CUDA 12'
+    for key, path in (('executable', executable), ('dflash2_pack', pack)):
+        try:
+            if not path.is_file():
+                raise FileNotFoundError
+            row[key] = _file_identity(path)
+        except OSError as exc:
+            row[key] = _unknown(exc)
+            row.update(_unknown(exc))
+    try:
+        if strata.draft_vocabulary() is None:
+            raise FileNotFoundError
+    except (OSError, ValueError) as exc:
+        row.update(_unknown(exc))
+        row['draft_vocabulary'] = _unknown(exc)
+    row['runtime_version']['status'] = row['status']
+    row['launch_policy'].update(speculation='DFlash2', spec_tokens=strata.PARALLEL_SPEC,
+        draft_fallback='none', draft_tap='block-input', draft_conf=strata.PARALLEL_CONF,
+        lookup_chain=strata.PARALLEL_LOOKUP_CHAIN,
+        gpu_required=True, expert_helper_selector='cpu', expert_helper_budget_mib=0,
+        expert_helper_note='Parallel drafting disables the expert helper.')
 
 
 def _runtime(context):
@@ -460,7 +509,7 @@ def _runtime(context):
                 row['executable'] = _file_identity(executable, hash_small=True)
                 row['cuda_build_label'] = ('CUDA12.4 from the pinned runtime archive name' if engine == 'llama_cpp_qwen4'
                                            else 'CUDA12.9 from the pinned runtime archive name' if engine == 'strata' else None)
-                mtp_enabled = _qwen4_mtp_enabled(settings, options)
+                mtp_enabled, dflash2 = _qwen4_drafting(model, settings, options)
                 depth = validate_qwen4_mtp_depth(options.get('mtp_depth', settings.get(
                     'agent_qwen4_mtp_depth', QWEN4_MTP_DEPTH_DEFAULT))) if mtp_enabled else None
                 row['launch_policy'].update(ple_device='cpu', ple_mode='ram', lazy_mode='off',
@@ -490,6 +539,11 @@ def _runtime(context):
                     derived = derived_directory(model)
                     row['runtime_attestation'].update(source_commit=SOURCE_COMMIT,
                         engine_version=ENGINE_VERSION, archive_sha256=ARCHIVE_SHA256)
+                    if mtp_enabled:
+                        from .strata_runtime import MTP_PACK, MTP_VOCAB_SHA256, draft_vocabulary
+                        row['runtime_attestation']['expected_mtp_pack'] = deepcopy(MTP_PACK)
+                        if draft_vocabulary():
+                            row['runtime_attestation']['draft_vocab_sha256'] = MTP_VOCAB_SHA256
                     # A fresh install can capture settings before conversion. The
                     # worker still requires a verified model before it can start.
                     try:
@@ -501,8 +555,11 @@ def _runtime(context):
                     row['launch_policy'].update(kv_type_k='int8', kv_type_v='int8',
                         auto_fit='expert-cache auto', actual_gpu_layers=None, split_mode=None,
                         flash_attention='runtime default', batch_size=prefill, prefill_batch=prefill, microbatch_size=None,
-                        ple_placement='original shard2 via --ple-gguf', mtp_enabled=False,
-                        mtp_max_draft_tokens=None, speculation='suffix/prompt lookup', spec_tokens=2,
+                        ple_placement='original shard2 via --ple-gguf',
+                        strata_dflash2=dflash2,
+                        speculation='MTP' if mtp_enabled else 'suffix/prompt lookup',
+                        spec_tokens=depth + 1 if mtp_enabled else 2,
+                        spec_min_p=0.5 if mtp_enabled else None, coupled_draft=mtp_enabled,
                         prompt_cache_enabled=prompt_cache,
                         conversation_cache_mib=CONVERSATION_CACHE_MIB if prompt_cache else 0,
                         prefix_cache_mib_at_capture=CONVERSATION_CACHE_MIB if prompt_cache else 0,
@@ -512,6 +569,8 @@ def _runtime(context):
                                                    else 'pandora_default'),
                         vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                         seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
+                    if dflash2:
+                        _strata_parallel_runtime(row)
             elif is_dory_model(model):
                 from . import dory_runtime
                 engine = options.get('runtime_engine', 'auto')

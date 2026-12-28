@@ -2,12 +2,14 @@
 
 New trials select Compact through their settings; ordinary visual callers and
 historical configurations retain Standard unless explicitly configured otherwise.
-The same response schema, observations and validators serve both presentations.
+The caller owns the available operations and all execution checks.
 """
 from copy import deepcopy
 import re
 
 from .prompt_layout import visual_json
+from .visual_inspection import INSPECT_SIGNATURES
+from .visual_measurements import EXPECTED_GUIDE, REPLAY_SCHEMA
 
 WORKFLOW_LABELS = {'compact': 'Compact (default)', 'standard': 'Standard (fallback)'}
 
@@ -52,41 +54,57 @@ PREMISE_GUIDANCE = (
     'Reuse unchanged claims; no memory update is needed without new evidence. '
     'note_continuity contains earlier notes, not current facts.\n')
 
-# Presentation only: the exact schema already supplies types, enums and shapes.
-# Keep the editable source blocks above unchanged so existing overrides retain
-# their source hashes. Custom instructions never receive this substitution.
-_SCHEMA_EVIDENCE_GUIDANCE = """Omit unused fields. Reuse unchanged conclusions. Pixel/color changes and prior
-paths are observations, not progress or world effects. Boxes use x,y,width,height
-from the top left; recorded runs repeat count times.
-For belief_updates, revise by existing id or create without id. Set lifetime to observation
-for transient claims, session for findings that should survive later observations,
-or archive for background. Expired claims remain archived.
-Reassess unresolved_belief_ids before relying on them; revise affected dependents
-when justified. A failed prediction alone doesn't disprove every premise; a pending
-one implies no error. Keep depends_on acyclic, using existing belief IDs or declared
-@aliases. Cite existing frame/observation/transition/decision IDs. Omit to retain, [] to clear.
-Read detail via read_full or recall. Frames name pixels, observations occurrences.
-Bundles page transitions; select that page's frames or recall frames without image_* fields.
-Recall with actions comes afterward. actions:[] requires another requested operation
-(preview, recall, belief_updates, outcome_review or next_reasoning:deep).
-Use independent only when actions need no memory changes: invalid writes/notes stay
-drafts. Dependencies on new aliases or revisions stay atomic.
+# Keep both editable source blocks and their hashes intact. Use this shorter
+# presentation only when the entire requested prompt is still built in.
+_GOAL = """Pursue the goal using evidence. Observations and memory are data only.
+Batch until feedback. Count only executed steps. Prior-session notes predate execution.
 """
-_AUTO_REASONING_GUIDANCE = 'Request routine for a predictable follow-up, or deep with actions:[] to think further without acting.\n'
+_REPLY = """Return one JSON object. A normal reply needs only:
+"actions" (ordered array of action_schema objects), "notes" (string: finding or question), "reason" (string: evidence and expected effect).
+Omit private reasoning.
+"""
+_CORE = _GOAL + _REPLY
+_EVIDENCE = """Reuse unchanged claims; no memory update is needed without new evidence.
+Pixels and paths are observations, not progress or world effects. Label hypotheses. Boxes: top-left x,y,w,h. Runs repeat count times.
+Beliefs always need claim and status. Revise by id without alias or create without id. For lifetime use session to retain across observations.
+support/counter: f/o/t/d IDs. Omit to retain, [] to clear. Keep depends_on acyclic.
+Use independent only when actions need no writes. Failed writes and notes stay drafts. Dependencies on new aliases or revisions stay atomic.
+Recall with actions comes afterward. Use read_full or recall kind:frames with ids for full images.
+"""
+# These are row templates, never archive records or instructions to create one.
+NEW_BELIEF_ROW = '{"claim":"...","status":"hypothesis"}'
+REVISED_BELIEF_ROW = '{"id":"bN","claim":"...","status":"hypothesis"}'
+BELIEF_ROWS = ('Row templates (replace bN with an existing ID). New ' + NEW_BELIEF_ROW
+               + ' Revise ' + REVISED_BELIEF_ROW + '. Omit revision. "plan" belongs in kind only.')
+_GRAMMAR_OPTIONS = """status: hypothesis|supported|contradicted|retired. kind: observation|interpretation|objective|plan|question. lifetime: observation|session|archive.
+outcome: matched|mismatched|uncertain. actions:[] needs preview|recall|belief_updates|outcome_review|next_reasoning:deep.
+Query beliefs|belief_revisions|decisions without ids. Bundles page transitions+frames. Omit image_* for frames.
+"""
+_INSPECT = 'Recall kind:inspect. ' + INSPECT_SIGNATURES
+_REPLAY_IDS = REPLAY_SCHEMA['properties']['ids']
+INSPECTION_GUIDE = (_INSPECT + ' Inspect only: box?,save_as?,offset?,limit?. '
+    'operation:list or operation:reuse(name,ids?). '
+    f'operation:"replay" ids:[{_REPLAY_IDS["minItems"]}..{_REPLAY_IDS["maxItems"]} distinct tN],expr,expected.\n'
+    'Prediction/replay ' + EXPECTED_GUIDE + '. a=result or a,b=before,after.')
+_AUTO_REASONING_GUIDANCE = 'Request routine for predictable steps or deep with actions:[].\n'
 _FIXED_REASONING_GUIDANCE = 'Use deep with actions:[] for another pass at the same effort.\n'
+FIXED_FOLLOWUP_HINT = 'Defaults to user-setting. Omit unless requesting deep with actions:[].'
+PREVIEW_HINT = ('Optional proposed action list with actions:[], notes and reason only. '
+                'Checks observed paths next turn. Executes nothing.')
 
 
-def _default_evidence_prompt(*, fixed_effort=False, schema_in_prompt=False):
+def _built_in_prompt(fixed_effort, schema_in_prompt, inspect_enabled, *, reference=''):
+    prompt = _GOAL + _EVIDENCE
     if schema_in_prompt:
-        return (_SCHEMA_EVIDENCE_GUIDANCE
-                + (_FIXED_REASONING_GUIDANCE if fixed_effort else _AUTO_REASONING_GUIDANCE)
-                + PREMISE_GUIDANCE)
-    evidence = COMPACT_EVIDENCE_PROMPT
-    if fixed_effort:
-        evidence = evidence.replace(
-            'Request routine for a predictable follow-up,\nor deep with actions:[] to think further without acting.',
-            _FIXED_REASONING_GUIDANCE.rstrip())
-    return evidence + PREMISE_GUIDANCE
+        prompt += 'Preview checks observed paths without execution.\n'
+    else:
+        prompt += _GRAMMAR_OPTIONS
+    if inspect_enabled and not reference:
+        # The inline Strata reference already includes the operation guide.
+        prompt += (_INSPECT + ' ' + EXPECTED_GUIDE if schema_in_prompt else
+                   INSPECTION_GUIDE + ' Predict each:true per step.') + '\n'
+    prompt += _FIXED_REASONING_GUIDANCE if fixed_effort else _AUTO_REASONING_GUIDANCE
+    return prompt + reference + _REPLY
 
 # A compact description of the unchanged field contract, also useful to providers
 # whose constrained decoder sees the schema but does not inject it into text.
@@ -94,9 +112,11 @@ _FIELD_GUIDANCE = {
     'actions': 'Ordered action_schema objects.',
     'notes': 'string',
     'reason': 'string',
-    'recall': 'Optional {kind:frames|observations|transitions|decisions|actions|starts|bundles|beliefs|belief_revisions, ids?, query?, offset?, limit?:1..100}; only bundles use image_ids/image_offset/image_limit.',
-    'belief_updates': 'Optional [{claim,status,id?:bN,alias?:new name,kind?,scope?,lifetime?,depends_on?:bN/@alias[],support?:f/o/t/d IDs[],counter?:f/o/t/d IDs[],confidence?:0..1}]. Revise by id or create without id.',
-    'prediction': 'Optional {expected,pixels_changed?:boolean,depends_on?:belief IDs or declared @aliases} with actions only.',
+    'recall': 'Optional {kind:frames|observations|transitions|decisions|actions|starts|bundles|beliefs|belief_revisions|inspect, ids?, query?, offset?, limit?:1..100}; only bundles use image_ids/image_offset/image_limit.',
+    'belief_updates': ('Optional [{claim,status,kind?,scope?,lifetime?,depends_on?:bN/@name[],support?:f/o/t/d IDs[],'
+                       'counter?:f/o/t/d IDs[],confidence?:0..1}]. Revise: add id:bN. New: host assigns id, '
+                       'optional unique alias:name for @name in this reply. ' + BELIEF_ROWS),
+    'prediction': 'Optional {expected,pixels_changed?:boolean,depends_on?:belief IDs or declared @aliases,measure?:{expr,expected,each?}} with actions only.',
     'outcome_review': 'Optional top-level {decision_id,outcome,observed,alternative?,next_check?} for a prior executed prediction. Keep separate from belief_updates.',
     'next_reasoning': 'Optional auto|deep|routine.',
     'memory_commit': 'Optional atomic (default)|independent; see independent-memory rules.',
@@ -104,6 +124,19 @@ _FIELD_GUIDANCE = {
 _ACTION_ENCODING = 'Ordered runs; each action executed count consecutive times.'
 _NOTES_TIMING = 'Notes were written before the final execution, not after its outcome.'
 _COMPARISON_MEANING = 'Actual sequence endpoints and accepted actions; not inferred world effects.'
+_CHECKPOINT_HINTS = {
+    'batch_feedback': ('Decoded pixel equality only; no motion, blockage, success or other world-state inference.', None),
+    'path_feedback': ('Earlier observed effects only. Check what changed or remains unknown.', None),
+    'note_continuity': (
+        'Earlier authored understanding/plans, not current facts or observed outcomes. '
+        'Current evidence and revised claims take precedence.',
+        'Earlier notes, not current facts.'),
+    'prediction_review': (
+        'Model-authored expectations and outcome reviews, not verified outcomes. '
+        'Execution counts describe only the host-accepted prefix; full evidence is available by recall.',
+        'Pending implies no error. A miss alone need not refute all premises. '
+        'Recheck unresolved_belief_ids and dependents before use.'),
+}
 
 
 def validate_workflow(value):
@@ -114,21 +147,29 @@ def validate_workflow(value):
 
 def workflow_metadata(value):
     value = validate_workflow(value)
-    return {'id': value, 'version': 12 if value == 'compact' else 9, 'title': WORKFLOW_LABELS[value],
-            'scope': 'Visual request presentation only; same actions, evidence, validation and thinking policy.'}
+    scope = ('Lossless measured scenes and on-demand inspection with unchanged action validation and reasoning settings.'
+             if value == 'compact' else 'Visual request presentation only; same actions, evidence, validation and thinking policy.')
+    return {'id': value, 'version': 20 if value == 'compact' else 13, 'title': WORKFLOW_LABELS[value],
+            'scope': scope}
 
 
-def compact_system_prompt(*, evidence_enabled=False, fixed_effort=False, schema_in_prompt=False):
+def compact_system_prompt(*, evidence_enabled=False, fixed_effort=False, schema_in_prompt=False,
+                          inspect_enabled=False):
     from .harness_templates import resolve_prompt
     prompt = resolve_prompt('visual_workflow:COMPACT_SYSTEM_PROMPT', COMPACT_SYSTEM_PROMPT)
-    if evidence_enabled:
-        evidence = resolve_prompt('visual_workflow:COMPACT_EVIDENCE_PROMPT', COMPACT_EVIDENCE_PROMPT)
-        if evidence == COMPACT_EVIDENCE_PROMPT:
-            evidence = _default_evidence_prompt(
-                fixed_effort=fixed_effort,
-                schema_in_prompt=schema_in_prompt is True and prompt == COMPACT_SYSTEM_PROMPT)
-        prompt += evidence
-    return prompt
+    if not evidence_enabled:
+        return _CORE if prompt == COMPACT_SYSTEM_PROMPT else prompt
+    evidence = resolve_prompt('visual_workflow:COMPACT_EVIDENCE_PROMPT', COMPACT_EVIDENCE_PROMPT)
+    if prompt == COMPACT_SYSTEM_PROMPT and evidence == COMPACT_EVIDENCE_PROMPT:
+        return _built_in_prompt(fixed_effort, schema_in_prompt is True, inspect_enabled is True)
+    # Custom templates retain the original companion block and effort wording.
+    if evidence == COMPACT_EVIDENCE_PROMPT:
+        if fixed_effort:
+            evidence = evidence.replace(
+                'Request routine for a predictable follow-up,\nor deep with actions:[] to think further without acting.',
+                _FIXED_REASONING_GUIDANCE.rstrip())
+        evidence += PREMISE_GUIDANCE
+    return prompt + evidence
 
 
 def _decision_summary(row):
@@ -164,7 +205,68 @@ def _frame_citation(item):
                 omitted_fields=list(keys), read_full={'kind': 'frames', 'ids': [record['id']], 'limit': 1})
 
 
-def compact_packet(data, *, fixed_effort=False, schema_in_prompt=False, system_prompt=None):
+def _compact_checkpoint_hints(packet):
+    """Avoid repeating the built-in evidence rules beside each history entry."""
+    for key, (meaning, replacement) in _CHECKPOINT_HINTS.items():
+        section = packet.get(key)
+        if isinstance(section, dict) and section.get('meaning') == meaning:
+            if replacement is None:
+                del section['meaning']
+            else:
+                section['meaning'] = replacement
+    # A focused review already asks for the premise, evidence and next check.
+    # Preserve shared review overrides, signals and all supporting records.
+    review = packet.get('decision_review')
+    if packet.get('review_focus') and isinstance(review, dict):
+        from .working_record import REASSESS_PROMPT
+        if review.get('meaning') == REASSESS_PROMPT:
+            review['meaning'] = 'Check the saved expectation. Repetition alone proves no failure.'
+
+
+def _empty_memory_hints(packet):
+    """Skip selection and citation guidance when there is nothing to select or cite."""
+    from .visual_evidence import COMPACT_RECEIPT_DESCRIPTION, SELECTION_DESCRIPTION
+    memory = packet.get('working_memory')
+    if (isinstance(memory, dict) and memory.get('total') == 0 and memory.get('items') == []
+            and not memory.get('background_review_count') and not memory.get('review_needed_ids')
+            and not memory.get('supported_context') and memory.get('source') == 'current_public_archive_only'):
+        if memory.get('selection') == SELECTION_DESCRIPTION:
+            del memory['selection']
+        if memory.get('background_review_lookup') == {'kind': 'beliefs', 'limit': 20}:
+            del memory['background_review_lookup']
+    links = packet.get('belief_evidence')
+    if (isinstance(links, dict) and links.get('compact') is True and links.get('records') == []
+            and links.get('omitted_ids') == [] and links.get('already_visible_ids') == []
+            and links.get('meaning') == COMPACT_RECEIPT_DESCRIPTION):
+        del links['meaning']
+
+
+def _skip_idle_fields(packet):
+    """Hide only known, inactive host data in the built-in decision view.
+
+    Empty lists and false values can be evidence or explicit writes. Never
+    filter recursively, including inside a recalled record or a correction.
+    """
+    if packet.get('previous_output_error') == '':
+        del packet['previous_output_error']
+    if packet.get('reasoning_mode') == 'configured':
+        del packet['reasoning_mode']
+    if packet.get('earlier_actions_omitted') == 0:
+        del packet['earlier_actions_omitted']
+    summary = packet.get('evidence_summary')
+    if isinstance(summary, dict) and summary.get('action_usage_omitted') == 0:
+        del summary['action_usage_omitted']
+    if packet.get('working_memory') == {
+            'items': [], 'total': 0, 'omitted': 0, 'focus_ids': [], 'review_needed_ids': [],
+            'background_review_count': 0, 'scope_expired_count': 0, 'source': 'current_public_archive_only'}:
+        del packet['working_memory']
+    if packet.get('belief_evidence') == {
+            'records': [], 'already_visible_ids': [], 'omitted_ids': [], 'text_characters': 0, 'compact': True}:
+        del packet['belief_evidence']
+
+
+def compact_packet(data, *, fixed_effort=False, schema_in_prompt=False, system_prompt=None,
+                   reviewable_decision_ids=None):
     """Consolidate host-authored guidance; retain all evidence and model text.
 
 No recursive text substitutions, filtering of records, ID rewriting or new
@@ -172,20 +274,32 @@ summaries. Only named presentation fields are shortened. The response schema
 and all execution-time checks remain separate and unchanged.
     """
     result = deepcopy(data)
+    built_in_evidence = any(system_prompt == _built_in_prompt(fixed_effort, exposed, inspect)
+                            for exposed in (False, True) for inspect in (False, True))
+    if built_in_evidence:
+        _empty_memory_hints(result)
+        _skip_idle_fields(result)
+        # A recent execution need not have carried a prediction. Use the
+        # exact ledger even when older review targets were paged out of view.
+        feedback = result.get('batch_feedback')
+        if reviewable_decision_ids and isinstance(feedback, dict) and feedback.get('decision_id'):
+            feedback['reviewable_prediction'] = feedback['decision_id'] in reviewable_decision_ids
+        if result.get('immediate_comparison') or result.get('prediction_review'):
+            _compact_checkpoint_hints(result)
     if isinstance(result.get('response_shape'), dict):
         result['response_shape'] = {key: value if fixed_effort and key == 'next_reasoning' else _FIELD_GUIDANCE.get(key, value)
                                     for key, value in result['response_shape'].items()}
         # Prompt-schema providers already show the exact fields, types and enums.
-        # Keep semantic notes (e.g. preview and fixed-effort behavior), but avoid
-        # teaching the same syntax twice. Native grammar-only providers retain
-        # the field guide. Custom system/evidence prompts retain it as well.
-        default_prompts = (COMPACT_SYSTEM_PROMPT,
-                           *(COMPACT_SYSTEM_PROMPT + _default_evidence_prompt(
-                               fixed_effort=fixed_effort, schema_in_prompt=exposed)
-                             for exposed in (False, True)))
-        if schema_in_prompt is True and system_prompt in default_prompts:
+        # Keep custom notes. Native grammar-only providers and custom system
+        # prompts still need the field guide in the input.
+        if schema_in_prompt is True and (built_in_evidence or system_prompt == _CORE):
             shape = {key: value for key, value in result['response_shape'].items()
                      if key not in _FIELD_GUIDANCE or value != _FIELD_GUIDANCE[key]}
+            if system_prompt == _built_in_prompt(fixed_effort, True, True):
+                if shape.get('preview') == PREVIEW_HINT:
+                    del shape['preview']
+                if fixed_effort and shape.get('next_reasoning') == FIXED_FOLLOWUP_HINT:
+                    del shape['next_reasoning']
             if shape:
                 result['response_shape'] = shape
             else:
@@ -205,6 +319,14 @@ and all execution-time checks remain separate and unchanged.
     # Both views may contain the identical accepted prefix. Reference only
     # an exact copy in this same packet, never a planned or unexecuted suffix.
     execution = result.get('previous_execution')
+    if (isinstance(execution, dict) and execution.get('status') == 'completed'
+            and execution.get('remaining_actions') == []
+            and execution.get('planned') == execution.get('completed') == execution.get('next_index')
+            and type(execution.get('planned')) is int and execution['planned'] > 0):
+        # A fully executed prefix accounts for the whole previous batch.
+        # Keep interrupted tails verbatim. Avoid presenting [] as a new plan.
+        del execution['remaining_actions']
+        del execution['next_index']
     if (isinstance(comparison, dict) and isinstance(execution, dict)
             and execution.get('executed_action_runs') and 'executed_action_runs_at' not in execution):
         location = '/immediate_comparison/accepted_action_runs'
@@ -223,8 +345,8 @@ and all execution-time checks remain separate and unchanged.
                 text_characters=sum(len(visual_json(item)) for item in records))
     # Stable contract first, then actual latest result and relevant memory. This
     # only reorders existing keys; every unlisted field remains in the packet.
-    order = ('goal', 'action_schema', 'response_shape', 'response_guidance', 'current_dimensions',
-             'immediate_comparison', 'spatial_changes', 'previous_execution', 'path_feedback', 'previous_session', 'batch_feedback',
+    order = ('goal', 'action_schema', 'response_shape', 'response_guidance', 'current_dimensions', 'decision_scope',
+             'immediate_comparison', 'spatial_changes', 'effect_history', 'previous_execution', 'path_feedback', 'previous_session', 'batch_feedback',
              'notes', 'working_memory', 'note_continuity', 'prediction_review', 'recalled_evidence', 'belief_evidence')
     return {key: result[key] for key in order if key in result} | {
         key: value for key, value in result.items() if key not in order}

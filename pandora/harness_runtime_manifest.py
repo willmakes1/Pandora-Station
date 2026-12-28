@@ -40,7 +40,7 @@ def _constraint(value, source, *, conditional=False):
 
 def runtime_tuning_manifest(settings, *, env=None):
     """Return a safe recipe and fingerprint; this result is never applied as knobs."""
-    from .cache import is_dory_model, is_dory_q4_model, QWEN4_MODEL_IDS, SPECS
+    from .cache import is_dory_model, is_dory_q4_model, QWEN4_IQ4_XS_ID, QWEN4_MODEL_IDS, SPECS
     from .model_runtimes import runtime_engine_for
     from .config import (QWEN4_MTP_DEPTH_DEFAULT, STRATA_PREFILL_DEFAULT, effective_llama_tuning, validate_llama_qwen4,
                          validate_qwen4_mtp_depth, validate_strata_prefill)
@@ -73,13 +73,19 @@ def runtime_tuning_manifest(settings, *, env=None):
     for key in ('agent_route_reasoning_budget', 'agent_lookup_reasoning_budget'):
         if type(values[key]) is not int or not 64 <= values[key] <= 131072:
             raise ValueError('Invalid stage thinking-token ceiling: ' + key)
-    for key in ('enable_thinking', 'agent_strata_prompt_cache', 'agent_qwen4_mtp'):
+    for key in ('enable_thinking', 'agent_strata_prompt_cache'):
         values[key] = _boolean(settings, key)
     if family == 'qwen4' and engine == 'strata':
         values['agent_strata_prefill'] = validate_strata_prefill(
             settings.get('agent_strata_prefill', STRATA_PREFILL_DEFAULT))
+        if model == QWEN4_IQ4_XS_ID and sys.platform == 'win32':
+            values['agent_strata_qwen4_dflash2'] = _boolean(settings, 'agent_strata_qwen4_dflash2')
+    dflash2 = values.get('agent_strata_qwen4_dflash2', False)
     if family == 'qwen4' and engine == 'llama.cpp':
         values.update(validate_llama_qwen4(settings))
+    if family == 'qwen4' and engine in ('strata', 'llama.cpp') and not dflash2:
+        mtp_key = 'agent_strata_qwen4_mtp' if engine == 'strata' else 'agent_qwen4_mtp'
+        values[mtp_key] = _boolean(settings, mtp_key)
         values['agent_qwen4_mtp_depth'] = validate_qwen4_mtp_depth(
             settings.get('agent_qwen4_mtp_depth', QWEN4_MTP_DEPTH_DEFAULT))
     effort = settings.get('agent_reasoning_effort', 'xhigh')
@@ -99,7 +105,6 @@ def runtime_tuning_manifest(settings, *, env=None):
                              DORY_PARALLEL_WINDOW_DEFAULT, validate_dory_parallel_window, validate_dory_draft_modes,
                              DORY_LANES_DEFAULT, DORY_LOOKAHEAD_DEFAULT, validate_dory_lane_count, validate_dory_lookahead)
         values['dory_loops'] = validate_dory_loops(settings.get('dory_loops', DORY_LOOPS_DEFAULT))
-        values.pop('agent_qwen4_mtp')
         if engine == 'strata_dory':
             values['agent_dory_self_draft'] = _boolean(settings, 'agent_dory_self_draft')
             values['agent_dory_lookup_draft'] = _boolean(settings, 'agent_dory_lookup_draft')
@@ -230,8 +235,16 @@ def runtime_tuning_manifest(settings, *, env=None):
             cli = ['<LLAMA_SERVER>', '--offline', '-m', '<MODEL>', '--override-kv', 'dory2.num_loops=int:' + count,
                    '-c', str(context), '--cache-type-k', kv, '--cache-type-v', kv]
     elif engine == 'strata':
-        versions.update(frontend=strata_runtime.VERSION, engine=strata_runtime.ENGINE_VERSION,
-                        source_commit=strata_runtime.SOURCE_COMMIT, archive_sha256=strata_runtime.ARCHIVE_SHA256)
+        versions['frontend'] = strata_runtime.VERSION
+        if dflash2:
+            versions.update(frontend_source_commit=strata_runtime.SOURCE_COMMIT,
+                frontend_archive_sha256=strata_runtime.ARCHIVE_SHA256, engine_component='strata-q4-lite',
+                engine=strata_runtime.PARALLEL_ENGINE_VERSION, engine_release=strata_runtime.PARALLEL_VERSION,
+                receipt_sha256=strata_runtime.PARALLEL_RECEIPT_SHA256, executable_sha256=strata_runtime.PARALLEL_EXE_SHA256,
+                dflash2_pack_sha256=strata_runtime.PARALLEL_PACK_SHA256, draft_vocab_sha256=strata_runtime.MTP_VOCAB_SHA256)
+        else:
+            versions.update(engine=strata_runtime.ENGINE_VERSION, source_commit=strata_runtime.SOURCE_COMMIT,
+                            archive_sha256=strata_runtime.ARCHIVE_SHA256)
         cache = values['agent_strata_prompt_cache']
         from .strata_vision import qwen4_vision_tokens, vision_reserve_mib
         if family == 'qwen4':
@@ -248,29 +261,51 @@ def runtime_tuning_manifest(settings, *, env=None):
                 else _constraint('auto', 'pinned model-specific Strata recipe'),
             vision_tokens=_constraint({'minimum': minimum, 'maximum': maximum}, 'strata_vision'),
             vision_device_constraint=_constraint(f'Compatible GPU with at least {reader_mib} MiB free. Qwen4 may share its primary with {reader_mib} MiB extra reserved. Shared placement must be confirmed on GPU at startup.', 'strata_vision'),
-            mtp_enabled=_constraint(False, 'MTP is unsupported by the pinned Strata adapter'),
             fit_max_tokens=_constraint(False, 'Strata frontend config'),
             schema_enforcement=_constraint('Schema prompt plus complete host validation; raw GBNF unsupported.', 'strata_tools'))
         checkpoint = None
         if family == 'qwen4':
             checkpoint = strata_runtime.prompt_cache_every(environment)
+            mtp = values.get('agent_strata_qwen4_mtp', False)
+            depth = values['agent_qwen4_mtp_depth'] if mtp else None
+            spec = strata_runtime.PARALLEL_SPEC if dflash2 else depth + 1 if mtp else 2
+            effective.update(mtp_enabled=mtp, mtp_max_draft_tokens=depth, spec_tokens=spec, strata_dflash2=dflash2,
+                             speculation='DFlash2' if dflash2 else 'MTP' if mtp else 'suffix/prompt lookup',
+                             spec_min_p=0.5 if mtp else None, coupled_draft=mtp)
+            if dflash2:
+                effective.update(draft_fallback='none', draft_tap='block-input', draft_conf=strata_runtime.PARALLEL_CONF,
+                                 lookup_chain=strata_runtime.PARALLEL_LOOKUP_CHAIN,
+                                 expert_helper_placement='off', expert_helper_cache_mib=None)
+                constraints['gpu_required'] = _constraint('NVIDIA CUDA', 'Strata Qwen4 parallel engine on Windows')
+                notes.append('DFlash2 requires the local parallel engine, draft pack and vocabulary. '
+                             'Saved MTP and expert helper preferences stay inactive while parallel drafting is enabled.')
             effective.update(prompt_reuse=cache, conversation_cache_mib=strata_runtime.CONVERSATION_CACHE_MIB if cache else 0,
                              checkpoint_every_tokens=checkpoint if cache else 0)
             constraints.update(conversation_cache_mib=_constraint(strata_runtime.CONVERSATION_CACHE_MIB if cache else 0, 'strata_runtime.prompt_cache_args'),
                 checkpoint_every_tokens=_constraint(checkpoint if cache else 0, 'startup environment' if strata_runtime.PROMPT_CACHE_EVERY_ENV in environment else 'pinned default'),
                 checkpoint_default_tokens=_constraint(strata_runtime.DEFAULT_PROMPT_CACHE_EVERY, 'strata_runtime'),
-                speculation_tokens=_constraint(2, 'suffix/prompt lookup; not MTP'),
+                mtp_enabled=_constraint(mtp, 'DFlash2 disables MTP' if dflash2 else
+                    'agent_strata_qwen4_mtp; requires cached qwen4-mtp-q8 and verified native draft pack', conditional=True),
+                speculation_tokens=_constraint(spec, 'DFlash2 verification window' if dflash2 else
+                                               'draft depth plus one verification position' if mtp else
+                                               'suffix/prompt lookup', conditional=mtp),
                 ple_storage=_constraint('RAM', 'explicit RAM PLE recipe'),
                 expert_cache=_constraint('auto', 'Strata expert cache'))
             exported_environment['PANDORA_STRATA_PROMPT_CACHE_EVERY'] = {
                 'value': checkpoint, 'explicit_override': strata_runtime.PROMPT_CACHE_EVERY_ENV in environment,
                 'active': cache, 'editable': False, 'source': 'launch environment; not imported automatically'}
+            draft_args = (strata_runtime.parallel_args('<DFLASH2_PACK>', '<DRAFT_VOCAB>') if dflash2
+                          else ['--spec', str(spec)])
             cli = ['<strata-engine>', '--pack', '<DERIVED_PACK>', '--native', '<TRUNK>', '--native-dense-gguf', '<TRUNK>',
                    '--ple-gguf', '<PLE>', '--expert-profile', '<EXPERT_PROFILE>', '--expert-cache', 'auto',
-                   '--prefill', str(prefill), '--max-context', str(context), '--kv', 'int8', '--spec', '2', '--ple-io', 'ram',
+                   '--prefill', str(prefill), '--max-context', str(context), '--kv', 'int8', '--ple-io', 'ram',
                    '--pool-workers', str(threads), '--vram-reserve-mib', '<DERIVED_HEADROOM>',
-                   *strata_runtime.prompt_cache_args(cache, checkpoint)]
+                   *strata_runtime.prompt_cache_args(cache, checkpoint), *draft_args]
+            if mtp:
+                cli += strata_runtime.mtp_args(depth, '<MTP_PACK>',
+                    vocab='<DRAFT_VOCAB>' if strata_runtime.draft_vocabulary() else None)
         else:
+            constraints['mtp_enabled'] = _constraint(False, 'Qwen3.6 Strata adapter')
             effective.update(prompt_reuse=cache, conversation_cache_mib=None if cache else 0,
                              checkpoint_every_tokens=None if cache else 0)
             constraints.update(conversation_cache_mib=_constraint('upstream default' if cache else 0, 'Qwen3.6 adapter leaves enabled caching to Strata'),

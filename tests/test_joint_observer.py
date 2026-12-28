@@ -83,6 +83,9 @@ def test_pixel_regions_reach_observer_and_reasoner_without_task_leakage_or_extra
         'IMAGE COMPARISON (model interpretation, not verified world effects): ', 1)[1]
     comparison = json.loads(comparison_text)
     assert comparison['pixel_difference'] == expected
+    assert 'MEASURED PIXELS' in converted[-1]['content']
+    measured = metrics['agent_vision_observer_comparisons'][0]['pixel_check']
+    assert measured['changed_rgba_pixels'] == 1 and 'Pixels differ' in measured['scope']
     assert comparison['evidence'] == value['comparison']  # No invented interpretation.
     assert metrics['agent_vision_observer_comparisons'][0]['pixel_difference'] == expected
     assert rows == original and len(observer.calls) == 1
@@ -149,6 +152,7 @@ def test_contact_sheet_keeps_inner_reference_and_current_cell_semantics():
     _, metrics = observe(ImageObserver(observer, observer_id='vision'), rows)
     role = metrics['agent_vision_observer_receipts'][0]['input_role']
     assert role == {'role': 'reference_history_current_contact_sheet', 'reference_cell': 1, 'current_cell': 4}
+    assert 'pixel_check' not in metrics['agent_vision_observer_comparisons'][0]
     assert 'SECRET' not in str(observer.calls)
     assert 'whole sheet as one moment' in observer.calls[0][1][0]['content']
 
@@ -159,6 +163,23 @@ def test_identical_inputs_are_explicit_and_still_have_two_separate_identities():
     _, metrics = observe(ImageObserver(Client('vision', value, True), observer_id='vision'), messages(image(), image()))
     assert metrics['agent_vision_observer_comparisons'][0]['same_pixels'] is True
     assert [r['joint_image_index'] for r in metrics['agent_vision_observer_receipts']] == [1, 2]
+
+
+def test_pixel_check_is_independent_of_the_model_report_and_preserves_unverified_claims():
+    value = pair()
+    perception = ImageObserver(Client('vision', value, True), observer_id='vision')
+    result, metrics = observe(perception, messages(image(), image()))
+    record = metrics['agent_vision_observer_comparisons'][0]
+    assert record['evidence'] == value['comparison']
+    assert record['pixel_check']['changed_rgba_pixels'] == 0
+    assert 'Identical pixels' in result[-1]['content']
+    value['comparison']['correspondences'][0]['change'] = 'unchanged'
+    result, metrics = observe(perception, messages())
+    record = metrics['agent_vision_observer_comparisons'][0]
+    assert record['pixel_check']['changed_rgba_pixels'] == 64 * 64
+    assert 'Pixels differ' in result[-1]['content'] and record['evidence'] == value['comparison']
+    result, metrics = observe(perception, messages(image(), image('red', size=(65, 64))))
+    assert 'MEASURED PIXELS' not in result[-1]['content']
 
 
 @pytest.mark.parametrize('problem', ['missing_image', 'wrong_type', 'bad_reference', 'bad_reference_first',

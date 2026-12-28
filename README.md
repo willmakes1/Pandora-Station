@@ -2,84 +2,57 @@
 
 # Pandora Station
 
-**A desktop workbench for local AI agents.**
+**Local AI agents for coding, research and design**
 
-**[Release v2.3.1](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.1)** · **[Windows + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-Windows-v2.3.1.zip)** · **[macOS](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-macOS-v2.3.1.zip)**
+[![Release v2.3.2](assets/docs/release.svg)](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.2) [![Download for Windows with WSL2](assets/docs/windows.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.2/Pandora-Station-Windows-v2.3.2.zip) [![Download for macOS 13+](assets/docs/macos.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.2/Pandora-Station-macOS-v2.3.2.zip)
 
-[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What's new](docs/guide/Release-v2.3.1.md)
+[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What’s new](docs/guide/Release-v2.3.2.md)
 
 </div>
 
-Pandora Station combines local inference, persistent memory, a tool-enabled sandbox and editable workflows. Use **HarleyQwen**, the default agent, or configure your own profile for coding, research, documents and design. Inspect files, tool calls and live previews while the agent works.
+Give **HarleyQwen** a project, follow the tool calls and inspect the result as it runs. Your models, files and agent memory stay on your machine by default. [Web access and email](docs/guide/Connections.md) start off.
 
-**Local by default.** Your model runs on your hardware. Pandora Station stores memory and project files locally. [Web access and email](docs/guide/Connections.md) are off until you enable them separately.
-
-![Pandora Station’s main window with Harley, the prompt panel and the live activity stream](assets/docs/station.png)
-
-<sub>[Open full-size image](assets/docs/station.png)</sub>
-
-**v2.3.1** improves visual comparisons, keeps verified findings available between steps and pauses repeated invalid trial responses. [Release notes](docs/guide/Release-v2.3.1.md).
-
-## Dory 2.0 on CUDA
-
-Custom **Windows x64 / NVIDIA CUDA** inference provides GPU execution and sampling, Q8_0 KV storage, exact-prefix prompt reuse and configurable loop depth. **Lookup Drafting** and **Shared Q4 lanes** are optional experimental controls. Choose the stock-lineage Q4_K_M model directly, or derive Q4_0 weights locally from the cached Q8 source. A Q8 source with Shared Q4 enabled runs at derived Q4 precision. This native engine has no Linux or macOS backend.
-
-**Observed 143.5 tokens/s** in a current manual run on an **RTX 3060 12 GB**, using derived Q4_0, one loop, four shared lanes and four-token lookahead; later continuations were **130–141 tokens/s**. The configured context capacity was **98,304 tokens**, not a filled context. These are workload measurements, not quality scores or guarantees. [Setup, speed preset and measurement conditions](docs/guide/Dory2-Engine.md).
+![Pandora Station with the prompt, agent and live activity stream](assets/docs/station.png)
 
 ## Get started
 
-| Download | First step |
+| Platform | First launch |
 | --- | --- |
-| [Windows x64 + WSL2](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-Windows-v2.3.1.zip) | Extract the entire ZIP and open `Pandora.cmd`. [Windows guide](docs/guide/Installation.md) |
-| [macOS 13+ · Apple silicon or Intel](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-macOS-v2.3.1.zip) | Install native Python 3.12, then run `bash Pandora.command setup` in the extracted folder. [Mac guide](docs/guide/macOS.md) |
-| [Source](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.1/Pandora-Station-Source-v2.3.1.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
+| [Windows x64 + WSL2](docs/guide/Installation.md) | Extract the Windows ZIP and open `Pandora.cmd`. |
+| [macOS 13+ · Apple silicon and Intel](docs/guide/macOS.md) | Install native Python 3.12. In the extracted folder, run `bash Pandora.command setup`. |
+| [Source ZIP](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.2/Pandora-Station-Source-v2.3.2.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
 
-Open **Models → Setup** to review hardware recommendations and download sizes. Choose your installed model in **Agent Config**. Upgrading? [Back up your agent first](docs/guide/Agent-Profiles.md).
+Choose a local model in **Models → Setup**. Downloads are separate. Upgrading? [Back up your agent first](docs/guide/Agent-Profiles.md).
 
-## Editable Harness and portable workflows
+## From code to a playable game
 
-[Kanban](docs/guide/Harness-Quickstart.md) combines the task board with a **Core map** of memory, reasoning and execution. Inspect built-in settings or connect registered operations into reusable workflows.
+HarleyQwen built **Mothlight** in Godot. Follow edits in [Code](docs/guide/Code-Workspace.md), check the console and launch a build with **Run/Play**.
 
-![Kanban’s node editor with the Reasoning step selected and its controls on the right](assets/docs/harness.png)
+![Mothlight in Code with the project tree, script and symbol outline](assets/docs/code-workspace.png)
 
-<sub>[Open full-size image](assets/docs/harness.png)</sub>
+Watch in **Visual Monitor** or take control and play. These images show a work in progress. For a hands-on example, import [Orbit Garden](docs/guide/Orbit-Garden.md).
 
-[Export a Harness](docs/guide/Sharing.md) to share workflows, prompts and tuning. A **Project Example** can include files and scripts. Keep full agent backups private. They’re unencrypted and can include conversations, memory and project files.
+![Mothlight running in Visual Monitor](assets/docs/mothlight.png)
 
-## Code workspace and live previews
+## Build a workflow once and share it
 
-HarleyQwen built **Mothlight**, a playable Godot project. **Code** provides the file tree, editor, console and Run/Play controls for following development.
+Use [Kanban](docs/guide/Harness-Quickstart.md) to connect tools, review memory settings and adjust how your agent makes decisions. [Export a workflow or a project example](docs/guide/Sharing.md) for another user. Keep full agent backups private. They can contain conversations and files.
 
-![Mothlight in Code with the Godot scene, script and symbol outline](assets/docs/code-workspace.png)
+![Kanban workflow graph with the controls for the Reasoning step](assets/docs/harness.png)
 
-<sub>[Open full-size image](assets/docs/code-workspace.png)</sub>
+## Run and compare local models
 
-**Visual Monitor** displays the running application, supports manual control and retains captured frames for review.
-
-![Mothlight in Visual Monitor. A tiny moth flies among lights and purple creatures under a starry sky. The counter shows one of twenty.](assets/docs/mothlight.png)
-
-<sub>[Open full-size image](assets/docs/mothlight.png)</sub>
-
-These screenshots show a real project in progress. Your workspace starts empty. [Set up the coding tools](docs/guide/Code-Workspace.md) or import [Orbit Garden](docs/guide/Orbit-Garden.md) for an offline example you can run and change.
-
-## Built-in ARC-AGI trials
-
-[ARC-AGI trials](docs/guide/ARC-Benchmarks.md#compare-runs) record model settings, memory policy, observations, actions and outcomes. Compare runs under the same protocol; technical failures are tracked separately from game progress. [Reasoning effort](docs/guide/Qwen4-Tuning.md#choose-reasoning-effort) can remain fixed or vary for eligible routine steps.
+- **[Qwen4](docs/guide/Qwen4-Tuning.md)** · Run with llama.cpp or try Strata on Windows. Optional MTP and experimental DFlash2 acceleration are available for IQ4_XS.
+- **[Dory 2.0](docs/guide/Dory2-Engine.md)** · Our Windows CUDA engine supports adjustable loop depth, prompt reuse, Lookup Drafting and Shared Q4 lanes.
+- **[ARC-AGI trials](docs/guide/ARC-Benchmarks.md)** · Compare settings, observations, actions and outcomes across runs.
 
 <details>
-<summary>See the Trials setup</summary>
+<summary>View the trial setup</summary>
 
-![ARC-AGI trial setup with demonstration data](assets/docs/arc-trials.png)
-
-<sub>[Open full-size image](assets/docs/arc-trials.png)</sub>
+![Visual trials setup with model, observer and memory controls](assets/docs/arc-trials.png)
 
 </details>
 
-## Explore more
+[Research and design](docs/guide/Workflows.md) · [Pair a second computer](docs/guide/Swarm.md) · [Report a bug](https://github.com/willmakes1/Pandora-Station/issues)
 
-[How the agent loop works](docs/guide/Home.md#how-the-pieces-fit) · [Research, documents and 3D design](docs/guide/Workflows.md) · [Project examples](docs/guide/Project-Examples.md) · [Pair a second computer](docs/guide/Swarm.md)
-
-[Report a bug](https://github.com/willmakes1/Pandora-Station/issues) with your OS, model, runtime and steps to reproduce it. Remove private information from logs first.
-
-Original code and documentation use [0BSD](LICENSE). Third-party software, models and assets retain their own terms, including PyQt's GPLv3 obligations for redistribution. [Licenses and notices](LICENSES/).
-
+Original code and documentation use [0BSD](LICENSE). Third-party software, models and assets have [separate terms](LICENSES/), including PyQt’s GPLv3 redistribution requirements.

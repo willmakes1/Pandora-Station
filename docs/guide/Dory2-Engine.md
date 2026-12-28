@@ -1,6 +1,6 @@
 # Dory 2.0 CUDA engine
 
-**v2.3.0 · Windows x64 with NVIDIA CUDA.** This custom backend has no Linux or macOS implementation. Pandora Station's existing Mac backends remain available.
+**Windows x64 with NVIDIA CUDA.** This custom backend has no Linux or macOS implementation. Pandora Station's existing Mac backends remain available.
 
 ## Runtime
 

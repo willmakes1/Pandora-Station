@@ -18,6 +18,7 @@ import time
 import uuid
 
 from .action_sequences import run_action_sequence
+from .decision_checks import compare, usable_receipt
 from .harness_bindings import PAYLOAD_FIELDS, json_pointer, resolve_payload_bindings
 from .structured_json import _strict_loads
 
@@ -41,10 +42,20 @@ def sequence_payload_schema():
                 'description': 'Copy values from earlier successful step receipts by 1-based number and JSON Pointer. '
                                'Omit the corresponding literal. Each destination is validated again before use.',
                 'properties': {key: reference for key in ('path', 'before_path', *PAYLOAD_FIELDS)}}
+    check = {'type': 'object', 'required': ['pointer', 'op', 'value'], 'additionalProperties': False,
+             'description': 'Continue on a match in this successful receipt. Missing or ambiguous evidence stops. '
+                            'Only the penultimate step can name an otherwise operation to replace the final step '
+                            'on definite mismatch. Otherwise takes a literal step without checks or bindings.',
+             'properties': {
+                 'pointer': {'type': 'string', 'pattern': r'^(?:/(?:[^~/\x00-\x1f]|~[01])+)+(?![\s\S])'},
+                 'op': {'enum': ['eq', 'ne', 'gt', 'gte', 'lt', 'lte']},
+                 'value': {'anyOf': [{'type': 'number'}, {'type': 'boolean'}, {'type': 'string'}]},
+                 'otherwise': {'type': 'object', 'required': ['operation'],
+                               'properties': {'operation': {'type': 'string'}, 'check': False, 'bindings': False}}}}
     return {'oneOf': [
         {'type': 'object', 'properties': {'mode': {'enum': ['start', 'preview']},
             'steps': {'type': 'array', 'minItems': 1, 'items': {'type': 'object', 'required': ['operation'],
-                      'properties': {'operation': {'type': 'string'}, 'bindings': bindings}}},
+                      'properties': {'operation': {'type': 'string'}, 'bindings': bindings, 'check': check}}},
             'checkpoints': {'type': 'array', 'uniqueItems': True,
                             'items': {'type': 'integer', 'minimum': 1}},
             'label': {'type': 'string'}},
@@ -67,6 +78,7 @@ def _resolve_step(step, index, steps, read_receipt=None):
     """Preflight with type witnesses, then bind only data, never an executable operation."""
     from .mini_task_contract import validate_mini_task
     fields = dict(step)
+    fields.pop('check', None)
     bindings = fields.pop('bindings', {})
     operation = fields.get('operation')
     if not bindings:
@@ -116,6 +128,16 @@ def _decode(payload):
         raise ValueError('Sequence payload must be a JSON object.') from exc
 
 
+def _checked_operation(step, index, steps):
+    if step.get('operation') == 'action_sequence':
+        raise ValueError('Nested action sequences are not supported.')
+    if 'payload' in step:
+        _decode(step['payload'])  # Nested JSON modes must also be unambiguous.
+    checked = _resolve_step(step, index, steps)
+    # Type witnesses are never journaled or sent to a tool.
+    return step if 'bindings' in step else checked
+
+
 def validate_sequence_payload(payload):
     """Validate every operation before any journal or workspace mutation."""
     from jsonschema import Draft202012Validator
@@ -126,13 +148,16 @@ def validate_sequence_payload(payload):
     if value['mode'] in ('start', 'preview'):
         steps = []
         for index, step in enumerate(value['steps']):
-            if step.get('operation') == 'action_sequence':
-                raise ValueError('Nested action sequences are not supported.')
-            if 'payload' in step:
-                _decode(step['payload'])  # Nested JSON modes must also be unambiguous.
-            checked = _resolve_step(step, index, steps)
-            # Type witnesses are never journaled or sent to a tool.
-            steps.append(step if 'bindings' in step else checked)
+            steps.append(_checked_operation(step, index, steps))
+            if 'check' in step:
+                check = step['check']
+                if check['op'] not in ('eq', 'ne') and type(check['value']) not in (int, float):
+                    raise ValueError('Ordered receipt checks require a number.')
+                if 'otherwise' in check:
+                    if index != len(value['steps']) - 2:
+                        raise ValueError('Only the penultimate step can select an alternative final operation.')
+                    check['otherwise'] = _checked_operation(check['otherwise'], index + 1, steps)
+                steps[-1]['check'] = check
         points = value.get('checkpoints', [])
         if any(type(point) is not int or point > len(steps) for point in points):
             raise ValueError('Checkpoints are completed-step counts within this sequence.')
@@ -278,8 +303,63 @@ def review_checkpoint(receipt):
     return None
 
 
+def _receipt_check(index, step, receipt, child_id):
+    """Use a successful, matching receipt only. No guessing from text or truthiness."""
+    check = step['check']
+    outcome = 'unknown'
+    if (usable_receipt(receipt) and receipt.get('operation') == step['operation']
+            and ('request_id' not in receipt or receipt['request_id'] == str(
+                uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + child_id)))
+            and ('activity_id' not in receipt or receipt['activity_id'] == uuid.UUID(child_id).hex)):
+        exists, actual = json_pointer(receipt, check['pointer'])
+        if exists:
+            outcome = compare(actual, check['op'], check['value'])
+    route = ('next' if outcome == 'matched' else
+             'otherwise' if outcome == 'mismatch' and 'otherwise' in check else 'stop')
+    return dict(step=index+1, pointer=check['pointer'], op=check['op'], outcome=outcome, route=route)
+
+
+def _active_steps(plan, state):
+    """A terminal alternative occupies the same single cursor slot and child identity."""
+    steps = plan['steps']
+    if (state.get('receipt_check') or {}).get('route') == 'otherwise':
+        return [*steps[:-1], steps[-2]['check']['otherwise']]
+    return steps
+
+
+def _guard_scope(memory, parent):
+    """A conditional choice belongs to the objective that authorized it."""
+    lookup = getattr(memory, 'get_activity', None)
+    if not callable(lookup):
+        return None
+    activity = lookup(parent)
+    if not activity:
+        return None
+    from .work_eligibility import assert_work_eligible
+    context = activity.get('context') or {}
+    agenda = activity.get('harness_agenda_id') or context.get('working_agenda_id')
+    brief = context.get('project_brief') or {}
+    task = activity.get('harness_work_item_id') or brief.get('task_id')
+    project = activity.get('project_id') or brief.get('project_id')
+    if not (agenda or task or project):
+        return None
+    assert_work_eligible(memory, activity=activity, work_item_id=task, project_id=project)
+    if agenda and memory.current_agenda().get('id') != agenda:
+        raise ValueError('The active agenda changed before the conditional step.')
+    revision = None
+    if task:
+        current = memory.work_brief(agenda_id=agenda) if agenda else memory.work_brief(ident=task)
+        revision = current.get('revision') if current else None
+        if (not current or current.get('task_id') != task or current.get('status') != 'in_progress'
+                or current.get('brief_scope_changed') or (current.get('checklist') or {}).get('scope_changed')
+                or brief.get('revision', revision) != revision or brief.get('task_id', task) != task):
+            raise ValueError('The task changed before the conditional step.')
+    return hashlib.sha256(json.dumps([agenda, task, project, revision]).encode()).hexdigest()
+
+
 def _snapshot(folder, plan, state, *, offset=0, limit=20, receipts=False):
-    total = len(plan['steps'])
+    steps = _active_steps(plan, state)
+    total = len(steps)
     rows = []
     for index in range(offset, min(total, offset+limit)):
         path = _safe(folder/'steps'/f'{index}.json')
@@ -288,18 +368,23 @@ def _snapshot(folder, plan, state, *, offset=0, limit=20, receipts=False):
             record.update(status='blocked', error=state.get('error'))
         if state.get('phase') == 'inflight' and index == state['next_index'] and not path.exists():
             record['status'] = 'inflight'
-        item = {'index': index, 'step': index+1, 'operation': plan['steps'][index]['operation'],
+        item = {'index': index, 'step': index+1, 'operation': steps[index]['operation'],
                 'status': record['status']}
+        if 'receipt_check' in record:
+            item['receipt_check'] = record['receipt_check']
         if receipts:
-            item['parameters'] = plan['steps'][index]
+            item['parameters'] = steps[index]
             item.update({k: v for k, v in record.items() if k in {'receipt', 'error', 'activity_id'}})
             if (record.get('receipt') or {}).get('activity_id'):
                 item['activity_id'] = record['receipt']['activity_id']
         rows.append(item)
-    blocked = state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain', 'blocked'}
+    blocked = (state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain', 'blocked'}
+               or state.get('continuation_blocked'))
     continuation = {'mode': 'continue', 'id': folder.name}
     read = {'mode': 'status', 'id': folder.name, 'offset': offset, 'limit': limit}
     next_call = read if blocked or state['status'] == 'completed' else continuation
+    if state.get('continuation_blocked'):
+        next_call = dict(read, offset=max(0, state['next_index'] - 1), limit=1)
     result = {'id': folder.name, 'label': plan.get('label', ''), 'status': state['status'],
         'phase': state.get('phase'), 'next_index': state['next_index'],
         'completed_steps': state['next_index'] - int(state['status'] == 'failed'), 'total_steps': total,
@@ -314,6 +399,10 @@ def _snapshot(folder, plan, state, *, offset=0, limit=20, receipts=False):
         'meaning': 'Executed operations are receipts, not proof that the overall task or design is correct.'}
     if state.get('checkpoint_reason'):
         result['checkpoint_reason'] = state['checkpoint_reason']
+    if 'receipt_check' in state:
+        result['receipt_check'] = state['receipt_check']
+    if state.get('continuation_blocked'):
+        result['continuation_blocked'] = True
     # Deliver the chosen endpoint's actual evidence, without dumping every
     # intermediate tool result. Existing tools already paginate their outputs.
     if not receipts and state['next_index']:
@@ -322,7 +411,7 @@ def _snapshot(folder, plan, state, *, offset=0, limit=20, receipts=False):
         if last_path.exists():
             last = _read(last_path)
             result['checkpoint_result'] = {'index': index, 'step': index+1,
-                'operation': plan['steps'][index]['operation'], 'status': last['status'],
+                'operation': steps[index]['operation'], 'status': last['status'],
                 'receipt': last.get('receipt'),
                 'read_saved': {'mode': 'status', 'id': folder.name, 'offset': index, 'limit': 1}}
     return result
@@ -376,14 +465,22 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
                 start=0, boundary=min(plan['checkpoints'], default=len(plan['steps'])), continuing=False)
             if scope:
                 plan['preflight_scope'] = scope
+            if any('check' in step for step in plan['steps']):
+                plan['guard_scope'] = _guard_scope(memory, parent)
             _write(plan_path, plan, storage)
             state = {'status': 'ready', 'phase': 'ready', 'next_index': 0}
             _write(state_path, state, storage)
         else:
             plan, state = _read(plan_path), _read(state_path)
             # Changes in the tool registry cannot bypass current authority.
-            validate_sequence_payload({k: plan[k] for k in ('mode', 'steps', 'checkpoints', 'label') if k in plan})
-        if state.get('phase') == 'inflight' or state['status'] in {'failed', 'uncertain', 'blocked'}:
+            original = {k: plan[k] for k in ('mode', 'steps', 'checkpoints', 'label') if k in plan}
+            validate_sequence_payload(original)
+            if any('check' in step for step in plan['steps']) and 'guard_scope' not in plan:
+                raise ValueError('Missing decision scope. Review the receipts before replanning.')
+            if hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest() != plan['request_sha256']:
+                raise ValueError('Saved sequence parameters changed; review receipts before replanning.')
+        if (state.get('continuation_blocked') or state.get('phase') == 'inflight'
+                or state['status'] in {'failed', 'uncertain', 'blocked'}):
             return dict(_snapshot(folder, plan, state), continuation_blocked=True,
                         recovery='Inspect saved receipts and actual workspace state; create a revised sequence. No step was replayed.')
         if state['status'] == 'completed':
@@ -394,11 +491,6 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
             return dict(_snapshot(folder, plan, state), deduplicated=True)
         start = state['next_index']
         boundary = min((p for p in plan['checkpoints'] if p > start), default=len(plan['steps']))
-        if mode == 'continue':
-            _, preflight = sequence_preflight(plan, memory=memory, activity_id=parent,
-                start=start, boundary=boundary, continuing=True)
-        _write(request_path, {'started_at': time.time(), 'from_index': start}, storage)
-        failure = None
 
         def read_receipt(index):
             record = _read(folder/'steps'/f'{index}.json')
@@ -410,10 +502,33 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
                 raise ValueError(f'Step {index+1} has no matching successful receipt.')
             return receipt
 
+        if mode == 'continue':
+            if start and 'check' in plan['steps'][start-1]:
+                # A crash or stale journal must never silently choose a different endpoint.
+                child = str(uuid.uuid5(uuid.NAMESPACE_URL, f'pandora:sequence:{identifier}:{start-1}'))
+                confirmed = _receipt_check(start-1, plan['steps'][start-1], read_receipt(start-1), child)
+                if confirmed != state.get('receipt_check') or confirmed['route'] == 'stop':
+                    raise ValueError('Saved receipt check does not confirm this continuation.')
+            _, preflight = sequence_preflight(dict(plan, steps=_active_steps(plan, state)),
+                memory=memory, activity_id=parent, start=start, boundary=boundary, continuing=True)
+        _write(request_path, {'started_at': time.time(), 'from_index': start}, storage)
+        failure = None
+        # The immutable journal retains both authorized choices. Only the local
+        # execution list can replace its final item, before that item is visited.
+        steps = list(_active_steps(plan, state))
+        check = state.get('receipt_check')
+
         def execute(params, index):
             nonlocal state
             if cancel.is_set():
                 raise InterruptedError('Sequence interrupted before the next operation.')
+            if 'guard_scope' in plan and (index or mode == 'continue'):
+                try:
+                    if plan['guard_scope'] != _guard_scope(memory, parent):
+                        raise ValueError('The conditional sequence belongs to a different task or revision.')
+                except Exception as exc:
+                    state.update(status='blocked', phase='ready', error=str(exc), updated_at=time.time())
+                    raise
             if 'bindings' in params:
                 try:
                     params = _resolve_step(params, index, plan['steps'], read_receipt)
@@ -421,23 +536,38 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
                     # No dispatched action or unknown effect at this index.
                     state.update(status='blocked', phase='ready', error=str(exc), updated_at=time.time())
                     raise
+            elif 'check' in params:
+                params = {k: v for k, v in params.items() if k != 'check'}
             child_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'pandora:sequence:{identifier}:{index}'))
             # Write-ahead marker commits BEFORE any potential side effect.
             state = {'status': 'running', 'phase': 'inflight', 'next_index': index,
                      'updated_at': time.time(), 'activity_id': child_id}
+            if check:
+                state['receipt_check'] = check
             _write(state_path, state, storage)
             return dispatch(deepcopy(params), child_id)
 
         def record(index, params, receipt):
-            nonlocal state, failure
+            nonlocal state, failure, check
             receipt = _json(receipt)
             failure = _failure(receipt)
             record_status = 'failed' if failure else 'completed'
-            _write(folder/'steps'/f'{index}.json', {'index': index, 'status': record_status,
-                'receipt': receipt, 'error': failure, 'activity_id': state.get('activity_id')}, storage)
+            row = {'index': index, 'status': record_status,
+                   'receipt': receipt, 'error': failure, 'activity_id': state.get('activity_id')}
+            if not failure and 'check' in params:
+                check = _receipt_check(index, params, receipt, row['activity_id'])
+                row['receipt_check'] = check
+                if check['route'] == 'otherwise':
+                    steps[-1] = params['check']['otherwise']
+            _write(folder/'steps'/f'{index}.json', row, storage)
             state = {'status': 'failed' if failure else 'running', 'phase': 'ready',
                      'next_index': index+1, 'updated_at': time.time(), 'error': failure}
-            if not failure and index+1 < len(plan['steps']):
+            if check:
+                state['receipt_check'] = check
+            if check and check['route'] == 'stop':
+                state.update(status='checkpoint', continuation_blocked=True,
+                             checkpoint_reason=f"Step {index+1} check {check['outcome']}. Inspect the receipt and replan.")
+            elif not failure and index+1 < len(plan['steps']):
                 reason = review_checkpoint(receipt)
                 if reason:
                     state.update(status='checkpoint', checkpoint_reason=reason)
@@ -452,13 +582,15 @@ def execute_workspace_sequence(payload, *, activity_id, cancel, dispatch, root=N
                 return 'Model-selected checkpoint reached.'
             return None
 
-        outcome = run_action_sequence(plan['steps'], execute=execute, cancel=cancel,
+        outcome = run_action_sequence(steps, execute=execute, cancel=cancel,
             start_index=start, should_stop=checkpoint, on_result=record)
         if outcome['status'] in {'error', 'uncertain'}:
             if state['status'] != 'blocked':
                 state.update(status='uncertain', error=outcome.get('error'), updated_at=time.time())
         elif failure:
             state['status'] = 'failed'
+        elif state.get('continuation_blocked'):
+            state['status'] = 'checkpoint'
         elif outcome['status'] == 'completed':
             state.update(status='completed', phase='ready')
         elif outcome['status'] == 'interrupted':

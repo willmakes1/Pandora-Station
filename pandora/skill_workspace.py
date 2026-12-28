@@ -138,7 +138,21 @@ def step_evidence(step, result):
 
 
 def failed_step(evidence):
-    return ((evidence.get('workspace_receipt') or {}).get('outcome') or {}).get('status') in {'execution_failed', 'prerequisite_required'}
+    """Stop both skill runners at a failed operation, operator hold or guarded checkpoint."""
+    outcome = (evidence.get('workspace_receipt') or {}).get('outcome') or {}
+    return (outcome.get('status') in {'execution_failed', 'prerequisite_required', 'blocked'}
+            or outcome.get('review_required') is True)
+
+
+def skill_review_required(progress):
+    """Only a recorded workspace stop can override the skill's generic failure message."""
+    rows = progress.get('results') if isinstance(progress, dict) else None
+    if (not isinstance(rows, list) or not rows or not isinstance(rows[-1], dict)
+            or progress.get('stopped_after_vm_failure') is not True):
+        return False
+    receipt = rows[-1].get('workspace_receipt')
+    return (isinstance(receipt, dict) and receipt.get('source') == 'pandora.skill_workspace'
+            and isinstance(receipt.get('outcome'), dict) and receipt['outcome'].get('review_required') is True)
 
 
 def run_receipts(call, result):

@@ -23,7 +23,7 @@ from .config import (DORY_LOOPS_DEFAULT, DORY_DRAFT_TOKENS_DEFAULT, validate_dor
                      validate_dory_draft_modes)
 from .config import (DATA, SHARED_DATA, profile_environment, STRATA_VISION_TOKEN_DEFAULT,
                      STRATA_PREFILL_DEFAULT, QWEN4_MTP_DEPTH_DEFAULT, validate_strata_vision_tokens,
-                     validate_strata_prefill, validate_qwen4_mtp_depth, LLAMA_QWEN4_DEFAULTS,
+                     validate_strata_prefill, validate_qwen4_mtp_depth, validate_strata_qwen4_dflash2, LLAMA_QWEN4_DEFAULTS,
                      effective_llama_tuning)
 from .conversation import LlamaCppClient, LocalServiceError, MODEL_TIMEOUT, bounded_messages, conversation_budget
 from .owned_process import OwnedProcessJob
@@ -99,9 +99,14 @@ def cached_runtime_options(settings):
         engine = runtime_engine_for(settings)
         native = engine == 'llama_cpp_qwen4'
         result.update(runtime_engine=engine,
-                      mtp_enabled=native and bool(settings.get('agent_qwen4_mtp', False)),
+                      mtp_enabled=(settings.get('agent_strata_qwen4_mtp') is True if engine == 'strata'
+                                   else native and bool(settings.get('agent_qwen4_mtp', False))),
                       # Qwen4's level while reasoning is on (Strata and llama.cpp); OFF is enable_thinking=False.
                       reasoning_effort=effort if effort in ('low', 'high', 'xhigh') else 'xhigh')
+        if (sys.platform == 'win32' and engine == 'strata' and settings['agent_model'] == QWEN4_IQ4_XS_ID
+                and validate_strata_qwen4_dflash2(settings.get('agent_strata_qwen4_dflash2', False))):
+            # The saved MTP and helper preferences resume when DFlash2 is off.
+            result.update(strata_dflash2=True, mtp_enabled=False)
         if result['mtp_enabled']:
             result['mtp_depth'] = validate_qwen4_mtp_depth(settings.get('agent_qwen4_mtp_depth', QWEN4_MTP_DEPTH_DEFAULT))
         if native:
@@ -163,7 +168,8 @@ def cached_runtime_options(settings):
             from .strata_vision import qwen4_vision_tokens
             result['strata_prefill'] = validate_strata_prefill(settings.get('agent_strata_prefill', STRATA_PREFILL_DEFAULT))
             result['vision_min_tokens'], result['vision_max_tokens'] = qwen4_vision_tokens(settings)
-            result['helper_gpu_device'] = settings.get('agent_strata_helper_gpu_device', 'cpu')
+            result['helper_gpu_device'] = ('cpu' if result.get('strata_dflash2') else
+                                           settings.get('agent_strata_helper_gpu_device', 'cpu'))
             result['helper_cache_mib'] = settings.get('agent_strata_helper_cache_mib', 3072)
     return result
 
@@ -264,6 +270,8 @@ class CachedLlamaServer:
     def __init__(self):
         self.lease = threading.Lock()
         self.lock = threading.RLock()
+        self._resident_text = None
+        self._previous_miss = False
         self.process = self.job = self.log = self.identity = self.keyfile = None
         self.runtime_directory = None
         # Strata prompt reuse of the resident worker. Kept beside the identity,
@@ -318,6 +326,8 @@ class CachedLlamaServer:
 
     def close(self, *, cancelled=False):
         with self.lock:
+            self._resident_text = None
+            self._previous_miss = False
             from .gpu_resource_leases import unregister
             unregister(self)
             if self.process is not None:
@@ -346,6 +356,50 @@ class CachedLlamaServer:
                 self.runtime_directory = None
             self.process = self.job = self.log = self.identity = self.keyfile = None
             self.prompt_cache = False
+
+    def _can_spare_prefix(self, metrics):
+        """Give a new prefix one foreground opportunity before borrowing."""
+        reused = metrics.get('agent_reused_prefix_tokens')
+        if not self.prompt_cache:
+            self._previous_miss = False
+            return not reused
+        # A cold fill has no hits yet. Unknown cache state, a hit or a
+        # previous borrow restarts the two-consecutive-misses requirement.
+        previous = self._previous_miss
+        self._previous_miss = type(reused) is int and reused == 0
+        return previous and self._previous_miss
+
+    @contextmanager
+    def borrow_text(self, ticket, cancel):
+        """One opportunistic request on this exact, already loaded worker.
+
+        No worker admission, GPU handoff, unload, model switch, or queue.
+        The regular exclusive inference lease still owns the entire request.
+        """
+        if ticket is None or cancel.is_set() or not self.lease.acquire(blocking=False):
+            yield None
+            return
+        try:
+            client = None
+            with self.lock:
+                saved = self._resident_text
+                if (saved and saved[0] is ticket and saved[1] is self.process
+                        and self.process.poll() is None and not cancel.is_set()):
+                    _, _, make_client, options, controls = saved
+                    self._resident_text = None
+                    self._previous_miss = False
+                    client = make_client(self.endpoint, api_key=self.secret, **options)
+                    for name, value in controls.items():
+                        setattr(client, name, value)
+            yield client
+        finally:
+            self.lease.release()
+
+    def text_ticket(self, model):
+        saved = self._resident_text
+        if saved and self.identity and self.identity[0] == model and not self.lease.locked():
+            return saved[0]
+        return None
 
     @contextmanager
     def _park_vision(self, expected_process, cancel):
@@ -540,8 +594,10 @@ class CachedLlamaServer:
         if qwen4:
             from .alternative_runtime import build_launch
             mtp_enabled = bool(identity[8])
+            parallel = engine == 'strata' and identity[15:] == ('dflash2',)
             strata_prefill = identity[14] if engine == 'strata' and len(identity) > 14 else STRATA_PREFILL_DEFAULT
-            mtp_depth = identity[9] if engine == 'llama_cpp_qwen4' and mtp_enabled and len(identity) > 9 else QWEN4_MTP_DEPTH_DEFAULT
+            depth_slot = 15 if engine == 'strata' else 9
+            mtp_depth = identity[depth_slot] if mtp_enabled and len(identity) > depth_slot else QWEN4_MTP_DEPTH_DEFAULT
             mtp = (ModelCache().resolve('qwen4-mtp-q8') / SPECS['qwen4-mtp-q8'].required[0]
                    if mtp_enabled else None)
             if engine == 'strata':
@@ -555,6 +611,7 @@ class CachedLlamaServer:
                                   vision_gpu_device=vision_gpu_device, prompt_cache=self.prompt_cache,
                                   vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                                   helper_gpu_device=helper_gpu_device, helper_cache_mib=helper_cache_mib,
+                                  **({'strata_dflash2': True} if parallel else {}),
                                   **({'llama_tuning': llama_tuning} if llama_tuning else {}),
                                   run_directory=self.runtime_directory.name if self.runtime_directory else None)
             command, env = list(launch.command), launch.env
@@ -598,14 +655,21 @@ class CachedLlamaServer:
                     schema_method='prompt_and_host_validation', vision_device=vision_gpu_device,
                     vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                     conversation_cache_mib=CONVERSATION_CACHE_MIB if self.prompt_cache else 0,
-                    kv_cache='int8', lookup_spec=2, strata_prefill=strata_prefill, prompt_cache_enabled=self.prompt_cache,
+                    kv_cache='int8', lookup_spec=mtp_depth + 1 if mtp_enabled else 2,
+                    strata_prefill=strata_prefill, prompt_cache_enabled=self.prompt_cache,
                     prompt_cache_every_tokens=prompt_cache_every(env) if self.prompt_cache else 0,
                     prompt_cache_every_source=('prompt_cache_off' if not self.prompt_cache
                                                else 'startup_environment' if PROMPT_CACHE_EVERY_ENV in env
                                                else 'pandora_default'),
-                    ple_placement='Strata_explicit_RAM_PLE', mtp_enabled=False)
+                    ple_placement='Strata_explicit_RAM_PLE', mtp_enabled=mtp_enabled)
                 config = json.loads((Path(self.runtime_directory.name) / 'strata-config.json').read_text(encoding='utf8'))
                 metadata['strata_gpu_plan'] = config.get('pandora_gpu_plan', {})
+                if parallel:
+                    from .strata_runtime import PARALLEL_VERSION, PARALLEL_ENGINE_VERSION, PARALLEL_SPEC
+                    metadata.update(runtime=file_identity(Path(config['exe'])), server_version=VERSION,
+                                    runtime_version=PARALLEL_VERSION, engine_version=PARALLEL_ENGINE_VERSION,
+                                    strata_dflash2=True, lookup_spec=PARALLEL_SPEC,
+                                    draft_pack=file_identity(Path(config['dflash2']['pack'])))
             elif engine == 'llama_cpp_qwen4':
                 metadata.update(vision_device=vision_gpu_device, kv_cache='q8_0')
         elif strata36:
@@ -661,7 +725,7 @@ class CachedLlamaServer:
     @contextmanager
     def connect(self, model, options, gpu, threads, cancel, *, gpu_device='auto',
                 threads_batch=None, gpu_reserve_mib=2048, runtime_engine='auto', mtp_enabled=False,
-                mtp_depth=QWEN4_MTP_DEPTH_DEFAULT, strata_prefill=STRATA_PREFILL_DEFAULT,
+                mtp_depth=QWEN4_MTP_DEPTH_DEFAULT, strata_prefill=STRATA_PREFILL_DEFAULT, strata_dflash2=False,
                 vision_gpu_device='cpu', prompt_cache=False, status_callback=None,
                 vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
                 helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None, dory_loops=DORY_LOOPS_DEFAULT,
@@ -740,6 +804,10 @@ class CachedLlamaServer:
         from .alternative_runtime import DEFAULT_QWEN4_ENGINE
         effective_engine = DEFAULT_QWEN4_ENGINE if runtime_engine == 'auto' else runtime_engine
         qwen4_strata = model in QWEN4_MODEL_IDS and effective_engine == 'strata'
+        if validate_strata_qwen4_dflash2(strata_dflash2) and (
+                not qwen4_strata or model != QWEN4_IQ4_XS_ID or not gpu or mtp_enabled or helper_gpu_device != 'cpu'):
+            raise LocalServiceError('Parallel engine requires Strata, Qwen4 IQ4_XS and one reasoning GPU without MTP.',
+                                    failure_kind='configuration')
         qwen4_native = model in QWEN4_MODEL_IDS and effective_engine == 'llama_cpp_qwen4'
         native_vision = None
         if qwen4_native:
@@ -748,7 +816,7 @@ class CachedLlamaServer:
         if qwen4_strata:
             validate_strata_vision_tokens(vision_min_tokens, vision_max_tokens)
             validate_strata_prefill(strata_prefill)
-        elif model in QWEN4_MODEL_IDS and mtp_enabled:
+        if model in QWEN4_MODEL_IDS and mtp_enabled:
             validate_qwen4_mtp_depth(mtp_depth)
         if qwen4_native and gpu and sys.platform == 'win32' and vision_gpu_device != 'cpu':
             from .gpu_resource_leases import vision_loading_lease
@@ -837,6 +905,10 @@ class CachedLlamaServer:
                 vision = resolve_gpu(vision_gpu_device, role='speech') if vision_gpu_device != 'cpu' else None
                 identity += (vision['uuid'] if vision else 'cpu', helper or 'cpu',
                              helper_cache_mib if helper else 3072, vision_min_tokens, vision_max_tokens, strata_prefill)
+                if strata_dflash2:
+                    identity += ('dflash2',)
+                elif mtp_enabled:
+                    identity += (mtp_depth,)
             elif qwen4_native:
                 # Reserve is already in identity[6]. Include only effective
                 # overrides so editing a disabled field never reloads the model.
@@ -892,11 +964,12 @@ class CachedLlamaServer:
                 if client_type not in (StrataToolClient, Qwen4ToolClient):
                     # Only the Qwen4-native clients read reasoning levels.
                     options.pop('reasoning_effort', None)
-                client = client_type(self.endpoint, api_key=self.secret,
-                                     **dict(options, supports_images=(model in VISION_PROJECTORS or
-                                         bool(model.startswith('local-gguf-') and cached_projector(model)))))
+                client_options = dict(options, supports_images=(model in VISION_PROJECTORS or
+                                      bool(model.startswith('local-gguf-') and cached_projector(model))))
+                client = client_type(self.endpoint, api_key=self.secret, **client_options)
             if fresh:
-                notice(('Waiting for model initialization · ' if dory else
+                notice(('Loading Qwen4 parallel engine · DFlash2 · ' if strata_dflash2 else
+                        'Waiting for model initialization · ' if dory else
                         'Waiting for model and vision initialization · ') + model)
                 deadline = time.monotonic() + MODEL_TIMEOUT
                 try:
@@ -946,6 +1019,14 @@ class CachedLlamaServer:
                         if time.monotonic() >= deadline:
                             raise LocalServiceError("Cached llama.cpp did not finish loading within 48 hours.")
                         cancel.wait(.2)
+                    if strata_dflash2 and not cancel.is_set():
+                        from .strata_runtime import validate_parallel_start
+                        try:
+                            validate_parallel_start(client._json('/metrics'),
+                                                    Path(self.runtime_directory.name) / 'engine.log')
+                        except (ValueError, OSError) as exc:
+                            raise LocalServiceError(str(exc), failure_kind='configuration') from exc
+                        notice('Qwen4 parallel engine · DFlash2 active')
                     with self.lock:
                         if not cancel.is_set() and self.process is process and self._worker_diagnostic is not None:
                             metadata = self._worker_diagnostic['metadata']
@@ -966,13 +1047,23 @@ class CachedLlamaServer:
                             self.keyfile = None
                         if cancel.is_set():
                             self.close(cancelled=True)
-                    if shared_vision and not cancel.is_set():
-                        actual_vision = client._json('/v1/pandora/vision/status')
-                        if actual_vision.get('actual_device') != identity[4]:
+                    if is_strata and not dory and vision_gpu_device != 'cpu' and not cancel.is_set():
+                        # Shared placement is mandatory. A separate reader can
+                        # fall back to CPU, or lack this endpoint on older builds.
+                        try:
+                            reader = client._json('/v1/pandora/vision/status')
+                        except (LocalServiceError, OSError, ValueError):
+                            if shared_vision:
+                                raise
+                            reader = None
+                        actual = reader.get('actual_device') if isinstance(reader, dict) else None
+                        if shared_vision and actual != identity[4]:
                             raise LocalServiceError('Strata vision did not load on the selected reasoning GPU. '
                                 'Free VRAM or choose a separate vision device in Agent Config.', failure_kind='configuration')
-                        if self._worker_diagnostic is not None:
-                            self._worker_diagnostic['metadata']['vision_device_actual'] = actual_vision['actual_device']
+                        with self.lock:
+                            state = self._worker_diagnostic
+                            if state is not None and state['process'] is process and actual in ('cpu', identity[9]):
+                                state['metadata']['vision_device_actual'] = actual
                 except BaseException as error:
                     with self.lock:
                         if isinstance(error, Exception) and not cancel.is_set():
@@ -1005,7 +1096,9 @@ class CachedLlamaServer:
             }
             if qwen4_strata:
                 client.generation_runtime_metrics['agent_strata_prefill'] = strata_prefill
-            elif model in QWEN4_MODEL_IDS and mtp_enabled:
+                if strata_dflash2:
+                    client.generation_runtime_metrics['agent_strata_qwen4_dflash2'] = True
+            if model in QWEN4_MODEL_IDS and mtp_enabled:
                 client.generation_runtime_metrics['agent_qwen4_mtp_depth'] = mtp_depth
             if qwen4_native:
                 client.generation_runtime_metrics['agent_vision_device_requested'] = native_vision or 'cpu'
@@ -1052,8 +1145,21 @@ class CachedLlamaServer:
                     client.generation_runtime_metrics['agent_strata_gpu_plan'] = state['metadata'].get('strata_gpu_plan')
                     from .generation_metrics import cache_runtime_metrics
                     client.generation_runtime_metrics.update(cache_runtime_metrics(state['metadata']))
+            self._resident_text = None
             try:
                 yield None if cancel.is_set() else client
+                # A different prompt can evict a useful KV prefix. Yield to an
+                # established cache and skip cancelled, failed or cold workers.
+                # Retain constructor arguments only, never messages or callbacks.
+                metrics = getattr(client, 'last_metrics', None) or {}
+                if (not cancel.is_set() and isinstance(metrics, dict)
+                        and metrics.get('agent_output_tokens') and self.process is process
+                        and self._can_spare_prefix(metrics)):
+                    controls = {name: getattr(client, name) for name in (
+                        'dory_loops', 'dory_prompt_cache', 'dory_self_draft', 'dory_lookup_draft',
+                        'dory_q4_lanes', 'dory_plain_q4', 'dory_lane_count', 'dory_lookahead'
+                    )} if dory else {}
+                    self._resident_text = (object(), process, client_type, client_options, controls)
             except LocalServiceError as error:
                 if not cancel.is_set():
                     with self.lock:
@@ -1079,7 +1185,7 @@ class CachedLlamaClient(LlamaCppClient):
     def __init__(self, server, *, gpu, threads, model_id=None, gpu_device='auto',
                  threads_batch=None, gpu_reserve_mib=2048, reasoning_budget_tokens=1024,
                  runtime_engine='auto', mtp_enabled=False, vision_gpu_device='cpu', prompt_cache=False,
-                 mtp_depth=QWEN4_MTP_DEPTH_DEFAULT, strata_prefill=STRATA_PREFILL_DEFAULT,
+                 mtp_depth=QWEN4_MTP_DEPTH_DEFAULT, strata_prefill=STRATA_PREFILL_DEFAULT, strata_dflash2=False,
                  vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
                  reasoning_effort='xhigh', helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None,
                  route_reasoning_budget_tokens=65536, lookup_reasoning_budget_tokens=16384,
@@ -1145,6 +1251,10 @@ class CachedLlamaClient(LlamaCppClient):
         if self.dory_parallel_draft and runtime_engine != 'strata_dory':
             raise ValueError('Parallel drafting requires Dory CUDA.')
         self.mtp_enabled = bool(mtp_enabled)
+        self.strata_dflash2 = validate_strata_qwen4_dflash2(strata_dflash2)
+        if self.strata_dflash2 and (runtime_engine != 'strata' or model_id != QWEN4_IQ4_XS_ID or
+                                     not gpu or gpu_device == 'cpu' or self.mtp_enabled or helper_gpu_device != 'cpu'):
+            raise ValueError('DFlash2 requires Strata Qwen4 IQ4_XS with MTP and the expert helper disabled.')
         self.mtp_depth = validate_qwen4_mtp_depth(mtp_depth)
         self.llama_tuning = effective_llama_tuning({} if llama_tuning is None else llama_tuning, gpu=gpu)
         self.strata_prefill = validate_strata_prefill(strata_prefill)
@@ -1204,8 +1314,11 @@ class CachedLlamaClient(LlamaCppClient):
         if (model or self.model_id) not in QWEN4_MODEL_IDS:
             return {}
         if self._uses_strata(model or self.model_id):
+            draft = {'mtp_depth': self.mtp_depth} if self.mtp_enabled and (model or self.model_id) in QWEN4_MODEL_IDS else {}
+            if self.strata_dflash2 and (model or self.model_id) == QWEN4_IQ4_XS_ID:
+                draft['strata_dflash2'] = True
             return dict(vision_min_tokens=self.vision_min_tokens, vision_max_tokens=self.vision_max_tokens,
-                        strata_prefill=self.strata_prefill)
+                        strata_prefill=self.strata_prefill, **draft)
         controls = dict(mtp_depth=self.mtp_depth) if self.mtp_enabled else {}
         if self.runtime_engine in ('llama_cpp_qwen4', 'auto') and self.llama_tuning != LLAMA_QWEN4_DEFAULTS:
             controls['llama_tuning'] = dict(self.llama_tuning)

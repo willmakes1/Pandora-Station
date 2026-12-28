@@ -511,7 +511,8 @@ def with_execution_context(memory, brief, *, history=None, agenda_id=''):
     eligibility = eligibility_context(memory, limit=None)
     context = execution_context(history, brief['task_id'], eligibility=eligibility)
     bound = bound_history(brief, history, eligibility, agenda_id)
-    review = project_review(brief, history, eligibility, agenda_id=agenda_id, bound=bound)
+    review = project_review(brief, history, eligibility, agenda_id=agenda_id, bound=bound,
+                            receipts=getattr(memory, 'decision_receipts', None))
     value = dict(brief, decision_review=review) if review else brief
     if bound:
         gap = output_review(brief, bound, agenda_id=agenda_id)

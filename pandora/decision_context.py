@@ -286,6 +286,20 @@ def decision_memory(agenda, context, rows, *, working_memory=None):
         result = row.get('result')
         if isinstance(result, dict) and isinstance(result.get('ok'), bool):
             entry['tool_ok'] = result['ok']
+            if args['operation'] == 'action_sequence':
+                from .workspace_run_history import _host_receipt
+                batch = result.get('result')
+                if isinstance(batch, dict) and _host_receipt(row):
+                    if batch.get('status') in ('completed', 'checkpoint', 'interrupted', 'failed',
+                                               'uncertain', 'blocked', 'running', 'ready', 'preview'):
+                        entry['sequence_status'] = batch['status']
+                    for flag in ('continuation_blocked', 'deduplicated'):
+                        if batch.get(flag) is True:
+                            entry[flag] = True
+                    check = batch.get('receipt_check')
+                    if (isinstance(check, dict) and check.get('outcome') in ('matched', 'mismatch', 'unknown')
+                            and check.get('route') in ('next', 'otherwise', 'stop')):
+                        entry['receipt_check'] = {k: check[k] for k in ('outcome', 'route')}
         if miss:
             entry['precondition'] = miss
         if calls and all(calls[-1].get(k) == v for k, v in entry.items()) and (
@@ -320,7 +334,9 @@ def decision_memory(agenda, context, rows, *, working_memory=None):
                 and not any(entry.get('precondition') for entry in calls)):
             distinct = {}
             for entry in calls:
-                ident = (entry['operation'], entry.get('mode'), entry.get('status'), entry.get('tool_ok'))
+                ident = (entry['operation'], entry.get('mode'), entry.get('status'), entry.get('tool_ok'),
+                         entry.get('sequence_status'), entry.get('continuation_blocked'), entry.get('deduplicated'),
+                         (entry.get('receipt_check') or {}).get('outcome'), (entry.get('receipt_check') or {}).get('route'))
                 if ident in distinct:
                     kept = distinct[ident]
                     kept['count'] = kept.get('count', 1) + entry.get('count', 1)
@@ -328,6 +344,8 @@ def decision_memory(agenda, context, rows, *, working_memory=None):
                     distinct[ident] = entry
             calls = list(distinct.values())
     if calls:
+        # Tool receipts describe operations. The agenda has separate completion checks.
+        value['goal_completion_verified'] = False
         value['operations_newest_first'] = calls
     return value if calls or 'checks' in value or 'workspace' in value or 'prior_inspections' in value else {}
 

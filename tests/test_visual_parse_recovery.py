@@ -10,6 +10,30 @@ from tests.test_strata_tools import FakeClient, MODEL, delta, request_schema
 from tests.test_visual_decision import ACTION_SCHEMA, frame
 
 
+@pytest.mark.parametrize('expr', ['count(a==#123456)', 'count(#123456)'])
+def test_bad_color_expression_retries_only_the_reported_field(expr):
+    draft = dict(actions=[{'id': 'ACTION1'}], notes='', reason='Inspect.',
+                 prediction=dict(expected='no match', measure=dict(expr=expr, expected=0)))
+    client = FakeClient(events=[delta(json.dumps(draft), finish='stop'), '[DONE]'])
+    adapter = CachedVisualDecisionAdapter(client, MODEL, workflow='compact')
+    image = frame()
+    ledger = VisualEvidenceLedger()
+    ledger.start(image)
+    before = deepcopy(ledger._rows)
+    args = dict(action_schema=ACTION_SCHEMA, goal='Inspect.', evidence_ledger=ledger)
+    with pytest.raises(VisualDecisionError) as failure:
+        adapter.decide(image, **args)
+    assert adapter.last_receipt['action_selected'] is False
+    assert "count(a=='#123456')" in str(failure.value)
+    draft['prediction']['measure']['expr'] = "count(a=='#123456')"
+    client.events = [delta(json.dumps(draft), finish='stop'), '[DONE]']
+    assert adapter.decide(image, correction=str(failure.value), **args)['prediction'] == draft['prediction']
+    packet = json.loads(client.requests[-1][1]['messages'][1]['content'][0]['text'].split('\n', 1)[0])
+    assert packet['correction_focus']['fields'] == [
+        {'pointer': '/prediction/measure/expr', 'validator': 'measure_expression'}]
+    assert not packet['rejected_response_applied'] and ledger._rows == before
+
+
 @pytest.mark.parametrize('thinking', [False, True])
 def test_duplicate_output_retry_reconstructs_without_copying_ambiguous_draft(thinking):
     raw = '{"actions":[{"id":"ACTION1"}],"notes":"","reason":"first","reason":"second"}'
@@ -55,6 +79,48 @@ def test_changed_observation_does_not_reuse_parse_failure_focus():
     assert 'correction_focus' not in text and 'rejected_response' not in text
 
 
+@pytest.mark.parametrize('options', [{}, {'next_reasoning': 'auto', 'memory_commit': 'atomic'}])
+def test_empty_provider_decision_reselects_without_replaying_rejected_claims(options, monkeypatch):
+    # Compact renders a reference instead of serializing the validation schema.
+    # Compare the effective schemas across preflight and transmission, on
+    # both the first decision and the retry.
+    from pandora import strata_tools
+    schemas = []
+    present = strata_tools._schema_prompt_messages
+    def capture(messages, schema, **kwargs):
+        schemas.append(deepcopy(schema))
+        return present(messages, schema, **kwargs)
+    monkeypatch.setattr(strata_tools, '_schema_prompt_messages', capture)
+    raw = json.dumps(dict(actions=[], notes='UNCOMMITTED', reason='REJECTED-RATIONALE', **options))
+    client = FakeClient(events=[delta(raw, finish='stop'), '[DONE]'])
+    adapter = CachedVisualDecisionAdapter(client, MODEL, workflow='compact')
+    observation = frame()
+    ledger = VisualEvidenceLedger()
+    ledger.start(observation)
+    args = dict(action_schema=ACTION_SCHEMA, goal='Inspect.', evidence_ledger=ledger)
+    with pytest.raises(VisualDecisionError) as error:
+        adapter.decide(observation, **args)
+    assert adapter.last_receipt['response_text'] == raw and len(client.requests) == 1
+    first_count = len(schemas)
+    before = deepcopy(ledger._rows)
+    retry = dict(actions=[], notes='Read evidence.', reason='Check source.',
+                 recall=dict(kind='frames', ids=['f1'], offset=0, limit=1))
+    client.events = [delta(json.dumps(retry), finish='stop'), '[DONE]']
+    result = adapter.decide(observation, correction=str(error.value), **args)
+    assert result['actions'] == [] and result['recall'] == retry['recall']
+    body = client.requests[-1][1]
+    packet = json.loads(body['messages'][1]['content'][0]['text'].split('\n', 1)[0])
+    assert 'rejected_response' not in packet and packet['rejected_response_applied'] is False
+    assert 'UNCOMMITTED' not in str(body) and 'REJECTED-RATIONALE' not in str(body)
+    assert packet['correction_focus']['fields'] == [{'pointer': '/actions', 'validator': 'minItems'}]
+    assert packet['previous_output_error'] == 'No operation selected. Nothing was applied.'
+    assert 0 < first_count < len(schemas)
+    assert all(schema == schemas[0] for schema in schemas)
+    assert schemas[0]['$defs']['actions']['minItems'] == 1
+    assert body['messages'][0]['content'] == client.requests[0][1]['messages'][0]['content']
+    assert ledger._rows == before and len(client.requests) == 2
+
+
 def test_nested_extra_fields_require_fresh_shape_without_changing_action_checks():
     invalid = {'actions': [{'id': 'ACTION1', 'kind': 'frames', 'ids': []}],
                'notes': '', 'reason': 'Inspect.'}
@@ -73,3 +139,29 @@ def test_nested_extra_fields_require_fresh_shape_without_changing_action_checks(
     assert fields and fields[0]['pointer'] == '/actions/0'
     assert 'id' in fields[0]['allowed_fields'] and 'kind' in fields[0]['extra_fields']
     assert len(client.requests) == 2  # No hidden context-free action rewrite.
+
+
+@pytest.mark.parametrize('workflow', ['standard', 'compact'])
+def test_incomplete_revision_retry_keeps_row_guidance_without_replaying_draft(workflow):
+    invalid = dict(actions=[{'id': 'ACTION1'}], notes='UNCOMMITTED', reason='REJECTED-RATIONALE',
+                   belief_updates=[{'id': 'b1', 'confidence': .6}])
+    client = FakeClient(events=[delta(json.dumps(invalid), finish='stop'), '[DONE]'])
+    ledger = VisualEvidenceLedger()
+    ledger.start(frame())
+    ledger.begin_decision('', belief_updates=[{'claim': 'Earlier record.', 'status': 'hypothesis'}])
+    before = deepcopy(ledger._rows)
+    adapter = CachedVisualDecisionAdapter(client, MODEL, workflow=workflow)
+    args = dict(action_schema=ACTION_SCHEMA, goal='Inspect.', evidence_ledger=ledger)
+    with pytest.raises(VisualDecisionError) as error:
+        adapter.decide(frame(), **args)
+    assert len(client.requests) == 1 and not adapter.last_receipt['action_selected']
+    client.events = [delta('{"actions":[{"id":"ACTION1"}],"notes":"","reason":"Observe."}', finish='stop'), '[DONE]']
+    adapter.decide(frame(), correction=str(error.value), **args)
+    text = client.requests[-1][1]['messages'][1]['content'][0]['text']
+    packet = json.JSONDecoder().raw_decode(text)[0]
+    focus = packet['correction_focus']
+    assert 'fresh response object' in focus['instruction'] and 'claim and status' in focus['instruction']
+    assert focus['fields'] == [{'pointer': '/belief_updates/0', 'validator': 'required',
+                                'missing_fields': ['claim', 'status']}]
+    assert 'rejected_response' not in packet and 'UNCOMMITTED' not in text and 'REJECTED-RATIONALE' not in text
+    assert ledger._rows == before

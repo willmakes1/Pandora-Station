@@ -10,7 +10,7 @@ import json
 
 from .problem_solving import DecisionLoop
 from .inspection_continuity import same_objective
-from .project_experience import project_events, proposed_operation
+from .project_experience import failure_comparison, observed_check, project_events, proposed_operation
 from .work_eligibility import assert_activity_eligible, eligibility_context
 from .workspace_run_history import _host_receipt
 
@@ -23,23 +23,30 @@ class TurnExperience:
     """
     def __init__(self):
         self.loop = DecisionLoop()
+        self._checks = []
 
     def observe(self, call, response):
         if (not isinstance(response, dict) or response.get('status') not in ('completed', 'failed')
                 or not isinstance(call, dict) or response.get('action') != call.get('action')):
             self.loop = DecisionLoop()
+            self._checks.clear()
             return
-        events = project_events([{'id': response.get('activity_id'), 'status': response['status'],
-                                  'plan': call, 'result': response.get('result')}])
+        row = {'id': response.get('activity_id'), 'status': response['status'],
+               'plan': call, 'result': response.get('result')}
+        events = project_events([row])
         if events:
             self.loop.observe(events[0])
+            self._checks = self._checks[-8:] + [(events[0], observed_check(row, events[0]))]
         elif (not isinstance(response.get('result'), dict)
               or response['result'].get('execution_scope') != 'sequence_preview'):
             self.loop = DecisionLoop()
+            self._checks.clear()
 
     def packet(self):
         packet = self.loop.review().packet()
         packet.pop('period', None)
+        if 'check_failed' in packet.get('signals', ()):
+            packet.update(failure_comparison(self._checks))
         return packet
 
 
@@ -77,22 +84,32 @@ def bound_history(brief, history, eligibility, agenda_id=''):
 
 
 def _observations(brief, history, eligibility, agenda_id='', *, unwrap_checkpoints=False,
-                  review_failures=False, bound=None):
+                  review_failures=False, bound=None, receipts=None):
     if bound is None:
         bound = bound_history(brief, history, eligibility, agenda_id)
     if unwrap_checkpoints:
         bound = [row for i, row in enumerate(bound)
                  if i + 1 == len(bound) or not _checkpoint_wrapper(row, bound[i + 1], review_failures)]
-    loop = DecisionLoop(project_events(bound))
+    scope = (agenda_id, brief.get('task_id'), brief.get('project_id'), brief.get('revision'),
+             eligibility.get('reset_at') if eligibility else None)
+    events = receipts.events(bound, scope) if receipts is not None else project_events(bound)
+    loop = DecisionLoop(events)
     last = next((row for row in bound if row.get('id') == loop.latest.ref), {}) if loop.latest else {}
-    return loop, last
+    comparison = {}
+    if review_failures and loop.latest and loop.latest.check is False:
+        # Reuse the checked Activity page. Only evaluate receipts for the same call.
+        rows = {r['id']: r for r in bound[:32] if isinstance(r.get('id'), str)}
+        comparison = failure_comparison([
+            (event, observed_check(rows.get(event.ref, {}), event)
+             if event.operation == loop.latest.operation else None) for event in events[-9:]])
+    return loop, last, comparison
 
 
-def project_review(brief, history, eligibility, *, agenda_id='', bound=None):
+def project_review(brief, history, eligibility, *, agenda_id='', bound=None, receipts=None):
     """Use the very same activity page that supplied the saved work checkpoint."""
     history = list(history)
-    loop, last = _observations(brief, history, eligibility, agenda_id, unwrap_checkpoints=True,
-                               review_failures=True, bound=bound)
+    loop, last, comparison = _observations(brief, history, eligibility, agenda_id, unwrap_checkpoints=True,
+                               review_failures=True, bound=bound, receipts=receipts)
     review = loop.review()
     current = bool(last and history and isinstance(history[0], dict) and last.get('id') == history[0].get('id'))
     snapshots = {}
@@ -113,6 +130,8 @@ def project_review(brief, history, eligibility, *, agenda_id='', bound=None):
         return {}
     result = dict(review.packet(), **snapshots, effort=review.effort(), task_id=brief['task_id'],
                   revision=brief.get('revision'), observed_at=last.get('created_at', ''))
+    if current:
+        result.update(comparison)
     repeated = loop.repeated_inspections()
     # A source page may have been reached through different tools. Reuse
     # the existing range/digest match without conflating their operations.
@@ -183,7 +202,7 @@ def _checkpoint_wrapper(row, child, review_failures=False):
     if receipt.get('operation') != 'action_sequence':
         return False
     batch = receipt.get('result')
-    if not isinstance(batch, dict):
+    if not isinstance(batch, dict) or batch.get('continuation_blocked') or batch.get('deduplicated'):
         return False
     endpoint = batch.get('checkpoint_result')
     _, observed = _host_receipt(child) or ({}, {})
@@ -202,7 +221,7 @@ def _checkpoint_wrapper(row, child, review_failures=False):
             and observed.get('ok') is True)
 
 
-def _preview_history(memory, activity_id, *, source=None):
+def _preview_history(memory, activity_id, *, source=None, samples=None):
     source = source or _preview_source(memory, activity_id)
     if not source:
         return DecisionLoop(), ''
@@ -213,19 +232,60 @@ def _preview_history(memory, activity_id, *, source=None):
     eligibility = eligibility_context(memory, limit=None)
     assert_activity_eligible(parent, eligibility, source_refs=(brief['task_id'],))
     history = (row for row in memory.list_activities(limit=64) if _same_context(row, agenda_id, project))
-    loop, last = _observations(brief, history, eligibility, agenda_id, unwrap_checkpoints=True)
+    bound = bound_history(brief, history, eligibility, agenda_id)
+    if samples is not None:
+        samples.extend(bound[:32])
+    loop, last, _ = _observations(brief, history, eligibility, agenda_id, unwrap_checkpoints=True,
+                               bound=bound, receipts=getattr(memory, 'decision_receipts', None))
     receipt = _host_receipt(last)
     return loop, receipt[1]['session_id'] if receipt else ''
+
+
+def _check_history(step, session, samples):
+    """Replay the first explicit predicate on exact prior calls in this scope.
+
+    No searching for an action, no conditional branch selection and no raw
+    receipt values. A newer counterexample cannot be averaged away.
+    """
+    from .decision_checks import compare, history_summary, usable_receipt
+    from .harness_bindings import json_pointer
+    from .workspace_sequences import _failure
+    check = step['check']
+    key = proposed_operation({k: v for k, v in step.items() if k != 'check'}, session)
+    if not session or not key:
+        return None
+    observations, seen = [], set()
+    for row in samples:
+        pair = _host_receipt(row)
+        if not pair or row.get('status') not in ('completed', 'failed') or not row.get('id'):
+            continue
+        params, receipt = pair
+        if (receipt['session_id'] != session or receipt['request_id'] in seen
+                or params.get('operation') != step['operation'] or proposed_operation(params, session) != key):
+            continue
+        seen.add(receipt['request_id'])
+        outcome = 'unknown'
+        if row['status'] == 'completed' and usable_receipt(receipt) and not _failure(receipt):
+            found, actual = json_pointer(receipt, check['pointer'])
+            if found:
+                outcome = compare(actual, check['op'], check['value'])
+        observations.append((row['id'], outcome))
+    return history_summary(observations) if observations else None
 
 
 def _project_prefix(steps, loop, session, start, boundary, binding):
     """Project exact inputs only. All reported step numbers are one-based and absolute."""
     end = min(boundary, binding - 1 if binding else len(steps))
-    projection = loop.project(proposed_operation(steps[i], session) if session else ''
+    guard = next((i + 1 for i in range(start, end) if steps[i].get('check')), None)
+    if guard:
+        end = guard
+    projection = loop.project(proposed_operation({k: v for k, v in steps[i].items() if k != 'check'}, session) if session else ''
                               for i in range(start, end))
     value = projection.public()
     if projection.first_unconfirmed is not None:
         value['first_unconfirmed_step'] += start
+    elif guard and end < len(steps):
+        value.update(stop='pending_check', first_unconfirmed_step=end + 1)
     elif end < len(steps):
         value.update(stop='pending_binding' if end < boundary else 'checkpoint', first_unconfirmed_step=end + 1)
     return value
@@ -271,9 +331,14 @@ def preview_steps(request, *, memory=None, activity_id=None):
     steps = request['steps']
     checkpoints = request.get('checkpoints') or []
     boundary = min(checkpoints, default=len(steps))
-    loop, session = _preview_history(memory, activity_id)
+    samples = [] if steps[0].get('check') and not steps[0].get('bindings') else None
+    loop, session = _preview_history(memory, activity_id, samples=samples)
     binding = next((i for i, step in enumerate(steps, 1) if step.get('bindings')), None)
     value = _project_prefix(steps, loop, session, 0, boundary, binding)
+    if samples:
+        history = _check_history(steps[0], session, samples)
+        if history:
+            value['historical_first_check'] = history
     return {'status': 'preview', 'execution_started': False, 'completed_steps': 0,
             'total_steps': len(steps), 'remaining_steps': len(steps), 'checkpoints': checkpoints,
             'first_binding_step': binding, 'projection': value,

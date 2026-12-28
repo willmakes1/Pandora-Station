@@ -4,7 +4,7 @@ The model selects replacements; the host only restricts their locations and
 validates the complete original contract. Ordinary schema corrections are
 scalar-only. A separate ledger diagnostic can offer withdrawal of a single
 newly proposed cyclic dependency. A trusted validator may also offer one
-fixed field relocation for confirmation. Neither can substitute references.
+fixed record edit for confirmation. Neither can substitute references.
 """
 from copy import copy, deepcopy
 import hashlib
@@ -15,7 +15,7 @@ import re
 import time
 
 from .structured_json import StructuredJSONError, parse_structured_json
-from .structured_response import json_pointer, schema_diagnostics
+from .structured_response import _sibling_enum_match, json_pointer, schema_diagnostics
 
 
 _COMPLETE = {'stop', 'eos', 'eos_token'}
@@ -146,7 +146,12 @@ def correction_plan(value, schema, *, protected_roots=(), shorten_roots=()):
             allowed = error.validator_value
             if not _scalar(original) or not isinstance(allowed, list) or not allowed or not all(map(_scalar, allowed)):
                 return None
-            rows.append({'path': path, 'pointer': json_pointer(path), 'allowed_values': deepcopy(allowed)})
+            row = {'path': path, 'pointer': json_pointer(path), 'allowed_values': deepcopy(allowed)}
+            # Explain a misplaced enum using the same schema as the validator.
+            # Never copy it into the sibling field or pick a replacement here.
+            if mismatch := _sibling_enum_match(error, schema):
+                row['enum_field_mismatch'] = mismatch
+            rows.append(row)
         return merge(rows)
 
     return collect(Draft202012Validator(schema).iter_errors(value)) or []
@@ -434,8 +439,8 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
     Only pass dependency_cycle from the local ledger's failed validation
     of this same input. The caller revalidates the graph before committing.
     group_confirmation pairs a single field name with a trusted host validator
-    that proposes an exact relocation inside it. The model can only consent or
-    abstain; no replacement values or paths can come from the correction.
+    that proposes an exact edit inside it. The model can only consent or
+    abstain. The proposal must be reproducible from unchanged public records.
     """
     from jsonschema import Draft202012Validator
     from .agent_runtime import planning_reasoning
@@ -494,18 +499,25 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
     patch_schema = _patch_schema(plan)
     packet = {'fields': plan, 'public_response': public_response}
     prompt = STRUCTURED_RESPONSE_CORRECTION_PROMPT
+    if any('enum_field_mismatch' in field for field in plan):
+        prompt += ' A sibling match explains the mistake. Change only the listed field, never its sibling.'
     if proposed is not None:
         # Supply just the affected public fields, never replay actions, prompts
         # or images. The validator already checked the complete candidate.
         packet = {'fields': plan, 'moves': moves}
         prompt = _CONFIRM_PLACEMENT_PROMPT
+        if all('from_alias' in move and 'to_alias' in move for move in moves):
+            # A context-free reviewer otherwise sees no declaration syntax.
+            # Keep confirmation explicit, including its option to abstain.
+            prompt = ('A declaration uses a bare alias. Only references use @. '
+                      'Claims and references stay unchanged. ' + prompt)
     elif dependency_cycle is not None:
         packet['cycle'] = dependency_cycle['cycle']
         patch_schema['properties']['corrections']['maxItems'] = 1
         prompt = _CYCLE_CORRECTION_PROMPT
     messages = [
         {'role': 'system', 'content': prompt},
-        {'role': 'user', 'content': json.dumps(packet, ensure_ascii=False, allow_nan=False)},
+        {'role': 'user', 'content': json.dumps(packet, ensure_ascii=False, allow_nan=False, separators=(',', ':'))},
     ]
     before = deepcopy(getattr(client, 'last_metrics', {}))
     receipt = {'attempted': True, 'accepted': False, 'thinking_enabled': False, 'image_count': 0,
@@ -568,7 +580,10 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
             if not approved:
                 raise failure('invalid_correction', 'Schema correction supplied an unapproved scalar value or type.')
             if proposed is not None:
-                # The restricted response contains one exact confirmation.
+                # The record or its revision could have changed while the
+                # model was confirming. Never apply consent to a new proposal.
+                if prepare(deepcopy(original)) != prepared:
+                    raise failure('stale_confirmation', 'The proposed correction changed during confirmation.')
                 candidate = proposed
                 continue
             parent = _at_path(candidate, field['path'][:-1])

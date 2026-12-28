@@ -2056,7 +2056,21 @@ class MainWindow(QMainWindow):
         self._agent_runtime_provider = None
         self.agent_qwen4_mtp = QCheckBox('Qwen4 MTP accelerator · experimental')
         self.agent_qwen4_mtp.setProperty('nextTurnPreference', True)
-        self.agent_qwen4_mtp.setToolTip('llama.cpp only: use the cached draft head for speculative decoding. Additional GPU/RAM is needed; acceleration depends on the workload. Strata uses its own verified speculation path and does not load this sidecar.')
+        self.agent_qwen4_mtp.setToolTip(
+            'Use the cached Qwen4 draft head with llama.cpp. Requires extra memory. '
+            'Speed depends on the workload. Strata has a separate switch.')
+        self.agent_strata_qwen4_mtp = QCheckBox('Qwen4 MTP accelerator · experimental')
+        self.agent_strata_qwen4_mtp.setProperty('nextTurnPreference', True)
+        self.agent_strata_qwen4_mtp.setToolTip(
+            'Strata requires a local Qwen4 draft pack and extra GPU memory. '
+            'Prepare it once from the cached MTP model with python scripts/prepare_strata_mtp.py. '
+            'Speed depends on the workload. Existing trials keep their saved settings.')
+        self.agent_strata_qwen4_dflash2 = QCheckBox('Parallel engine · DFlash2 (experimental)')
+        self.agent_strata_qwen4_dflash2.setProperty('nextTurnPreference', True)
+        self.agent_strata_qwen4_dflash2.setToolTip(
+            'Use DFlash2 for parallel drafting on Qwen4 IQ4_XS. This turns off MTP and the expert helper '
+            'while keeping their settings. Context and vision placement stay the same. '
+            'Save settings and start a new trial batch to use this engine.')
         self.agent_qwen4_engine.currentIndexChanged.connect(self._remember_agent_runtime)
         self.agent_tab_model.currentIndexChanged.connect(lambda: self._sync_agent_model(self.agent_tab_model))
         self.agent_model.currentIndexChanged.connect(lambda: self._sync_agent_model(self.agent_model))
@@ -2114,7 +2128,9 @@ class MainWindow(QMainWindow):
             'Dory reuses matching prefixes at the same loop depth, including with self-draft. '
             'Qwen3.6 uses its own cache defaults. Off reads each prompt in full. Changes restart Strata on the next request.')
         acceleration_layout.addWidget(self.agent_strata_prompt_cache)
+        acceleration_layout.addWidget(self.agent_strata_qwen4_dflash2)
         acceleration_layout.addWidget(self.agent_qwen4_mtp)
+        acceleration_layout.addWidget(self.agent_strata_qwen4_mtp)
         self.agent_dory_self_draft = QCheckBox('LoopDraft (Experimental)')
         self.agent_dory_self_draft.setProperty('nextTurnPreference', True)
         self.agent_dory_self_draft.setChecked(DEFAULTS['agent_dory_self_draft'])
@@ -2196,8 +2212,8 @@ class MainWindow(QMainWindow):
              'speed up long prompts and use more GPU memory. Lower this if loading fails. '
              'Context length and prompt cache spacing stay the same.'),
             ('agent_qwen4_mtp_depth', 'MTP depth', QWEN4_MTP_DEPTH_CHOICES,
-             'Maximum draft tokens checked together by Qwen4 on llama.cpp. Start with 1 when '
-             'experts use system memory. Requires the MTP accelerator and its cached draft model.'),
+             'Maximum tokens proposed together before Qwen4 verifies them. '
+             'Strata and llama.cpp share this depth. Start with 1 when experts use system memory.'),
         ):
             if key == 'agent_dory_draft_tokens':
                 acceleration_layout.addWidget(self.agent_dory_lookup_draft)
@@ -2243,6 +2259,8 @@ class MainWindow(QMainWindow):
         self.agent_dory_parallel_draft.toggled.connect(self._sync_qwen4_tuning)
         self.dory_loops.currentIndexChanged.connect(self._sync_qwen4_tuning)
         self.agent_qwen4_mtp.toggled.connect(self._sync_qwen4_tuning)
+        self.agent_strata_qwen4_mtp.toggled.connect(self._sync_qwen4_tuning)
+        self.agent_strata_qwen4_dflash2.toggled.connect(self._sync_qwen4_tuning)
         self.agent_llama_tuning = self._build_llama_tuning()
         acceleration_layout.addWidget(self.agent_llama_tuning)
         decision_row = QHBoxLayout()
@@ -3368,16 +3386,10 @@ class MainWindow(QMainWindow):
         self._sync_vision_observer_controls()
         self.attach_image_action.setEnabled(self._chat_supports_images() and not self._busy)
         self._sync_reasoning_controls()
-        qwen4 = provider == 'llama_cached' and self.agent_model.currentData() in QWEN4_MODEL_IDS
         self._sync_agent_runtime_control()
         self._sync_strata_vision_selection()
-        self.agent_qwen4_mtp.setEnabled(qwen4 and self.agent_qwen4_engine.currentData() == 'llama_cpp_qwen4')
         self._sync_qwen4_tuning()
         self._sync_vision_device_control()
-        helper_enabled = (provider == 'llama_cached' and self.agent_qwen4_engine.currentData() == 'strata'
-                          and self.agent_tab_model.currentData() in QWEN4_MODEL_IDS)
-        self.agent_strata_helper_gpu_device.setEnabled(helper_enabled)
-        self.agent_strata_helper_cache_mib.setEnabled(helper_enabled)
         self.ollama_endpoint.setEnabled(provider == "ollama")
         self.llama_endpoint.setEnabled(provider == "llama_cpp")
         self.agent_cpu.setEnabled(provider == "ollama")
@@ -3661,7 +3673,16 @@ class MainWindow(QMainWindow):
         self.agent_llama_n_cpu_moe.setEnabled(cuda)
         self.agent_llama_moe_cache_mib.setEnabled(cuda)
         self.agent_llama_moe_cpu_share.setEnabled(cuda and self.agent_llama_moe_cache_mib.value() > 0)
-        self.agent_qwen4_mtp.setVisible(native)
+        strata = qwen4 and engine == 'strata' and self._platform_name != 'darwin'
+        supports_dflash2 = strata and cuda and self.agent_model.currentData() == QWEN4_IQ4_XS_ID
+        standard_strata = strata and not (supports_dflash2 and self.agent_strata_qwen4_dflash2.isChecked())
+        self.agent_strata_helper_gpu_device.setEnabled(standard_strata)
+        self.agent_strata_helper_cache_mib.setEnabled(standard_strata)
+        for field, active in ((self.agent_strata_qwen4_dflash2, supports_dflash2),
+                              (self.agent_qwen4_mtp, native), (self.agent_strata_qwen4_mtp, standard_strata)):
+            field.setVisible(active)
+            field.setEnabled(active)
+        mtp_on = (self.agent_qwen4_mtp if native else self.agent_strata_qwen4_mtp).isChecked()
         dory_cuda = dory and engine == 'strata_dory'
         self.agent_dory_recommended.setVisible(dory)
         self.agent_dory_recommended.setEnabled(dory and gpu and self._platform_name == 'win32'
@@ -3706,7 +3727,7 @@ class MainWindow(QMainWindow):
                 (self.agent_dory_draft_window_max, self.agent_dory_draft_window_max_label, False, False),
                 (self.agent_dory_parallel_window, self.agent_dory_parallel_window_label, False, False),
                 (self.agent_strata_prefill, self.agent_strata_prefill_label, qwen4 and engine == 'strata', True),
-                (self.agent_qwen4_mtp_depth, self.agent_qwen4_mtp_depth_label, native, self.agent_qwen4_mtp.isChecked())):
+                (self.agent_qwen4_mtp_depth, self.agent_qwen4_mtp_depth_label, native or standard_strata, mtp_on)):
             for widget in (field, caption):
                 widget.setVisible(visible)
                 widget.setEnabled(visible and enabled)
@@ -5189,7 +5210,9 @@ class MainWindow(QMainWindow):
             "agent_llama_n_cpu_moe": self.agent_llama_n_cpu_moe.value(),
             "agent_llama_moe_cache_mib": self.agent_llama_moe_cache_mib.value(),
             "agent_llama_moe_cpu_share": self.agent_llama_moe_cpu_share.value(),
-            "agent_qwen4_mtp": self.agent_qwen4_mtp.isChecked() and self._agent_qwen4_engine_setting == 'llama_cpp_qwen4',
+            "agent_qwen4_mtp": self.agent_qwen4_mtp.isChecked(),
+            "agent_strata_qwen4_mtp": self.agent_strata_qwen4_mtp.isChecked(),
+            "agent_strata_qwen4_dflash2": self.agent_strata_qwen4_dflash2.isChecked(),
             "fast_spoken_replies": self.fast_spoken_replies.isChecked(),
             "coding_specialist_enabled": self.coding_specialist_enabled.isChecked(),
             "coding_specialist_model": self._coding_specialist_selection,
@@ -5353,6 +5376,10 @@ class MainWindow(QMainWindow):
             self._sync_agent_runtime_control(force=True)
         if 'agent_qwen4_mtp' in settings:
             self.agent_qwen4_mtp.setChecked(bool(settings['agent_qwen4_mtp']))
+        if 'agent_strata_qwen4_mtp' in settings:
+            self.agent_strata_qwen4_mtp.setChecked(settings['agent_strata_qwen4_mtp'] is True)
+        if 'agent_strata_qwen4_dflash2' in settings:
+            self.agent_strata_qwen4_dflash2.setChecked(settings['agent_strata_qwen4_dflash2'] is True)
         for key in draft_fields:
             if key in settings:
                 field = getattr(self, key)

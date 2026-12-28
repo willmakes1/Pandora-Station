@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 
+from .action_sequences import LinkedCancellation as _Cancellation
 from .conversation import LocalServiceError
 from .inference_failures import CANCELLATION_ERRORS
 from .visual_decision import (CachedVisualDecisionAdapter, VisualDecisionError, VisualInferenceError,
@@ -165,7 +166,7 @@ class VisualSession:
                             or next(_validator(RECALL_SCHEMA)[1].iter_errors(recall), None) is not None):
                         raise VisualDecisionError('Recall requires a valid evidence request using existing archive IDs.')
                     try:
-                        self.evidence.lookup(**recall)
+                        self.evidence.validate_recall(recall)
                     except (ValueError, KeyError, TypeError) as exc:
                         raise VisualDecisionError(str(exc)) from exc
                 validate_followup(decision, followup_choices(getattr(self.planner, 'client', None)))
@@ -233,6 +234,7 @@ class VisualSession:
             evidence_decision = self.evidence.begin_decision(decision['notes'], belief_updates=belief_updates,
                 prediction=decision.get('prediction'), outcome_review=decision.get('outcome_review'),
                 planned_actions=len(actions), deferred_memory=deferred_memory)
+            self.evidence.commit_inspection(recall)
             saved_decision = self.evidence.lookup('decisions', ids=[evidence_decision])['items'][0]
             revision_ids = [row['revision_id'] for row in saved_decision.get('belief_updates', [])]
             belief_revisions = (self.evidence.lookup('belief_revisions', ids=revision_ids,
@@ -268,6 +270,8 @@ class VisualSession:
             projection = self.evidence.experience.project(actions, self.evidence.current_frame_id)
             before_observation = deepcopy(_pixels(self.state))
             failure = []
+            check_each = committed.get('prediction', {}).get('measure', {}).get('each', False)
+            measurement_stop = None
 
             def execute(action, index):
                 # The whole batch was checked against this schema before any
@@ -314,12 +318,18 @@ class VisualSession:
                         'total_actions':self.total_actions, 'environment_seconds':elapsed}
 
             def record(index, action, result):
+                nonlocal measurement_stop
                 receipt = {'index':index, 'action':deepcopy(action), **result}
                 self.last_sequence_receipts.append(receipt)
                 before = (before_observation if index == 0 else
                           _pixels(self.last_sequence_receipts[-2]['state']))
-                self.evidence.record_transition(before, action, _pixels(result['state']),
-                                                decision_id=evidence_decision)
+                transition = self.evidence.record_transition(before, action, _pixels(result['state']),
+                                                             decision_id=evidence_decision)
+                if check_each and index + 1 < len(actions):
+                    row = self.evidence.lookup('transitions', ids=[transition])['items'][0]
+                    status = row['measurement']['result']
+                    if status != 'matched':
+                        measurement_stop = f'Predicted pixel measure {status} at {transition}. Observe before continuing.'
                 self.planner.last_receipt['batch_feedback'] = self.evidence.last_batch_feedback(evidence_decision)
                 # Caller-owned audit persistence completes before another action.
                 # A failure here leaves this action committed and blocks replay.
@@ -334,8 +344,8 @@ class VisualSession:
                 if self.state.get('observation_epoch') != initial_epoch:
                     return 'The environment changed; observe before selecting more actions.'
                 if self.checkpoint_callback is not None:
-                    return self.checkpoint_callback()
-                return None
+                    return self.checkpoint_callback() or measurement_stop
+                return measurement_stop
 
             execution = run_action_sequence(actions, execute=execute, cancel=cancel,
                                             should_stop=checkpoint, on_result=record)
@@ -410,25 +420,6 @@ class VisualSession:
                     close()
             except Exception as exc:
                 self.close_error = '; '.join(filter(None, (getattr(self, 'close_error', ''), str(exc))))
-
-
-class _Cancellation:
-    def __init__(self, external, local):
-        self.external, self.local = external, local
-
-    def is_set(self):
-        return self.local.is_set() or self.external.is_set()
-
-    def set(self):
-        self.local.set()
-
-    def wait(self, timeout=None):
-        end = None if timeout is None else time.monotonic() + timeout
-        while not self.is_set():
-            if end is not None and time.monotonic() >= end:
-                return False
-            self.local.wait(.05 if end is None else min(.05, max(0., end-time.monotonic())))
-        return True
 
 
 class VisualInteractionService:

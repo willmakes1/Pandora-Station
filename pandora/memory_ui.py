@@ -113,6 +113,10 @@ class MemoryPanel(QWidget):
         self.activity_settings.clicked.connect(lambda: self._open_activity(True))
         shortcuts.addWidget(self.activity_shortcut)
         shortcuts.addWidget(self.activity_settings)
+        self.timing_button = QPushButton('Timing…')
+        self.timing_button.setToolTip('Review local model and tool timings. Hover over long completions for the comparison.')
+        self.timing_button.clicked.connect(self._show_timing)
+        shortcuts.addWidget(self.timing_button)
         shortcuts.addStretch()
         content.addLayout(shortcuts)
         storage = self._card('Storage and checkpoints', advanced=True)
@@ -375,6 +379,23 @@ class MemoryPanel(QWidget):
             if widget.toolTip():
                 widget.setToolTipDuration(15000)
         self.set_busy(False)
+
+    def _show_timing(self):
+        from .performance_ui import PerformancePanel
+        dialog = self.findChild(QDialog, 'activityTiming')
+        if dialog is None:
+            dialog = QDialog(self)
+            dialog.setObjectName('activityTiming')
+            dialog.setWindowTitle('Pandora Station · Timing')
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            panel = PerformancePanel(dialog)
+            panel.view.setCurrentIndex(panel.view.findData('events'))
+            QVBoxLayout(dialog).addWidget(panel)
+            bounds = self.screen().availableGeometry()
+            dialog.resize(min(980, int(bounds.width() * .92)), min(600, int(bounds.height() * .85)))
+        dialog.showNormal()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _open_activity(self, advanced):
         if self._external_settings:

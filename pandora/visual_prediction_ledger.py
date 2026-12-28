@@ -6,6 +6,11 @@ import re
 from .limits_policy import WorkingMemoryBudget
 
 
+def prediction_mismatch(receipt):
+    return (receipt.get('pixel_comparison', {}).get('matched') is False
+            or receipt.get('measurement_comparison', {}).get('result') == 'mismatch')
+
+
 def _pixel_comparison_view(comparison):
     """Annotate a detached receipt, including old records, without judging prose.
 
@@ -74,7 +79,7 @@ class VisualPredictionLedgerMixin:
         if prediction is not None:
             if planned_actions == 0:
                 raise ValueError('A prediction requires at least one planned action.')
-            if (not isinstance(prediction, dict) or set(prediction) - {'expected', 'depends_on', 'pixels_changed'}
+            if (not isinstance(prediction, dict) or set(prediction) - {'expected', 'depends_on', 'pixels_changed', 'measure'}
                     or not isinstance(prediction.get('expected'), str) or not prediction['expected'].strip()
                     or not isinstance(prediction.get('depends_on', []), list)):
                 raise ValueError('A prediction needs nonempty expected text and optional belief depends_on references.')
@@ -89,6 +94,10 @@ class VisualPredictionLedgerMixin:
             clean_prediction = {'expected': prediction['expected'], 'depends_on': []}
             if 'pixels_changed' in prediction:
                 clean_prediction['pixels_changed'] = prediction['pixels_changed']
+            if 'measure' in prediction:
+                from .visual_measurements import validate_measure
+                validate_measure(prediction['measure'])
+                clean_prediction['measure'] = deepcopy(prediction['measure'])
             normalizations = []
             for index, original in enumerate(prediction.get('depends_on', [])):
                 ref = original
@@ -221,12 +230,16 @@ class VisualPredictionLedgerMixin:
             expected = prediction['pixels_changed']
             receipt['pixel_comparison'] = {'source': 'host', 'expected_changed': expected,
                 'observed_changed': observed, 'matched': expected == observed}
+        if 'measure' in prediction:
+            from .visual_measurements import measurement_receipt
+            receipt['measurement_comparison'] = measurement_receipt(
+                self._pixels, prediction['measure'], receipt, self._rows['transitions'],
+                self._decision_transitions[decision_id])
         previous = decision.get('prediction_execution')
         if previous is not None and previous != receipt:
             raise ValueError('A finalized prediction execution receipt cannot be rewritten.')
         decision['prediction_execution'] = receipt
-        if (prediction['dependency_revisions'] and 'pixel_comparison' in receipt
-                and not receipt['pixel_comparison']['matched']):
+        if prediction['dependency_revisions'] and prediction_mismatch(receipt):
             self._index_prediction_conflict(decision_id)
         return deepcopy(receipt)
 
@@ -246,10 +259,13 @@ class VisualPredictionLedgerMixin:
             if review_id is not None:
                 review = self._rows['decisions'][review_id]['outcome_review']
                 reason.update(review_decision_id=review_id, outcome=review['outcome'])
-            comparison = target.get('prediction_execution', {}).get('pixel_comparison')
-            if comparison and not comparison['matched'] and self.applicability(belief)['current']:
-                reason['pixel_comparison'] = _pixel_comparison_view(comparison)
-            if review_id is not None or 'pixel_comparison' in reason:
+            receipt = target.get('prediction_execution', {})
+            mismatch = prediction_mismatch(receipt) and self.applicability(belief)['current']
+            if mismatch and receipt.get('pixel_comparison', {}).get('matched') is False:
+                reason['pixel_comparison'] = _pixel_comparison_view(receipt['pixel_comparison'])
+            if mismatch and receipt.get('measurement_comparison', {}).get('result') == 'mismatch':
+                reason['measurement_comparison'] = deepcopy(receipt['measurement_comparison'])
+            if review_id is not None or mismatch:
                 reasons.append(reason)
         return reasons
 
@@ -274,8 +290,7 @@ class VisualPredictionLedgerMixin:
             review_ids = self._prediction_reviews.get(decision_id, [])
             adverse_id = self._prediction_adverse_reviews.get(decision_id)
             unresolved = []
-            comparison = decision.get('prediction_execution', {}).get('pixel_comparison')
-            if adverse_id is not None or (comparison and not comparison['matched']):
+            if adverse_id is not None or prediction_mismatch(decision.get('prediction_execution', {})):
                 unresolved = [key for key, revision in prediction['dependency_revisions'].items()
                               if self._rows['beliefs'][key]['revision'] == revision
                               and self.applicability(self._rows['beliefs'][key])['current']]
@@ -323,8 +338,10 @@ class VisualPredictionLedgerMixin:
                 blockers.add('unresolved_prediction')
             if receipt.get('status') != 'completed':
                 blockers.add('incomplete_execution')
-            if receipt.get('pixel_comparison', {}).get('matched') is False:
+            if prediction_mismatch(receipt):
                 blockers.add('prediction_mismatch')
+            if receipt.get('measurement_comparison', {}).get('result') == 'inconclusive':
+                blockers.add('measurement_inconclusive')
             if waiting:
                 # depends_on is the authored list. dependency_revisions also
                 # pins its entire ancestry for validation, not for priority.
@@ -441,6 +458,8 @@ class VisualPredictionLedgerMixin:
                 item['pixels_changed'] = prediction['pixels_changed']
             if receipt and 'pixel_comparison' in receipt:
                 item['pixel_comparison'] = _pixel_comparison_view(receipt['pixel_comparison'])
+            if receipt and 'measurement_comparison' in receipt:
+                item['measurement_comparison'] = deepcopy(receipt['measurement_comparison'])
             if len(prediction['expected']) > 600:
                 item['expected_characters'] = len(prediction['expected'])
             if review_id is not None:

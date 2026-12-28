@@ -1029,7 +1029,8 @@ def task_outcome(call, observed):
     if observed.get('execution_scope') == 'operator_file_hold' and observed.get('execution_started') is False:
         return {'scope': 'operator_file_hold', 'status': 'blocked', 'operation': observed.get('operation'),
                 'request_id': observed.get('request_id'), 'execution_started': False,
-                'workspace_changed': False, 'correctness_verified': False, 'recovery': observed.get('error')}
+                'workspace_changed': False, 'correctness_verified': False, 'review_required': True,
+                'recovery': observed.get('error')}
     if (call.get('parameters') or {}).get('operation') in {'research', 'market_research'}:
         from .research_tools import research_outcome
         outcome = research_outcome(call, observed)
@@ -1092,9 +1093,25 @@ def task_outcome(call, observed):
             return outcome
         outcome.update(scope='existing_workspace_operations', sequence={key: result[key] for key in
             ('id', 'status', 'next_index', 'total_steps', 'completed_steps', 'remaining_steps', 'next_checkpoint',
-             'next_call', 'read_receipts', 'checkpoint_result', 'checkpoint_reason', 'error', 'steps', 'next_offset') if key in result},
+             'next_call', 'read_receipts', 'checkpoint_result', 'checkpoint_reason', 'receipt_check',
+             'continuation_blocked', 'deduplicated', 'executed_this_call', 'error', 'steps', 'next_offset') if key in result},
             note='Execution receipts only; a checkpoint or completed sequence does not verify the whole project. '
                  'Inspect a failed or uncertain step before choosing a revised sequence. Completed steps are not replayed.')
+        # A successful invocation can still have a guard that stopped the work.
+        # A status read only describes that earlier attempt. It has no branch of its own.
+        check = result.get('receipt_check')
+        pending = isinstance(check, dict) and (
+            result.get('status') != 'completed' or check.get('route') == 'stop')
+        if not failed and (result.get('continuation_blocked') or pending):
+            from .structured_json import _strict_loads
+            try:
+                request = _strict_loads(call['parameters']['payload'])
+            except (KeyError, TypeError, ValueError, RecursionError):
+                request = None
+            if not (isinstance(request, dict) and request.get('mode') == 'status'
+                    and request.get('id') == result.get('id') and result.get('id')):
+                outcome.update(review_required=True,
+                    note='Sequence paused. Inspect the recorded check before choosing any further action.')
     if str(observed.get('operation','')).startswith('design_'):
         result = observed.get('result') or {}
         outcome.update(scope='local_project_design_history',

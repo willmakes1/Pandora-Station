@@ -142,6 +142,12 @@ def validate_qwen4_mtp_depth(value):
     return value
 
 
+def validate_strata_qwen4_dflash2(value):
+    if type(value) is not bool:
+        raise ValueError('Qwen4 DFlash2 must be true or false.')
+    return value
+
+
 def validate_dory_loops(value):
     if type(value) not in (int, str) or value not in DORY_LOOP_CHOICES:
         raise ValueError('Dory loops must be an integer from 1 to 4 or auto.')
@@ -226,6 +232,7 @@ def validate_dory_draft_modes(adaptive, parallel, *, lookup=False, self_draft=Fa
 
 
 _LAUNCH_VALIDATORS = {'agent_strata_prefill': validate_strata_prefill,
+                      'agent_strata_qwen4_dflash2': validate_strata_qwen4_dflash2,
                       'agent_dory_self_draft': validate_dory_self_draft,
                       'agent_dory_lookup_draft': validate_dory_lookup_draft,
                       'agent_dory_q4_lanes': validate_dory_q4_lanes,
@@ -337,7 +344,8 @@ DEFAULTS = {
     "agent_native_batch_threads": 8,
     "agent_qwen4_engine": "llama_cpp_qwen4" if sys.platform == 'darwin' else "strata", "agent_qwen4_mtp": False, "agent_model_engines": {},
     "agent_strata_prefill": STRATA_PREFILL_DEFAULT,
-    "agent_qwen4_mtp_depth": QWEN4_MTP_DEPTH_DEFAULT,
+    "agent_qwen4_mtp_depth": QWEN4_MTP_DEPTH_DEFAULT, "agent_strata_qwen4_mtp": False,
+    "agent_strata_qwen4_dflash2": False,
     "dory_loops": DORY_LOOPS_DEFAULT, "agent_dory_self_draft": False, "agent_dory_lookup_draft": False,
     "agent_dory_plain_q4": False, "agent_dory_q4_lanes": False, "agent_dory_lane_count": DORY_LANES_DEFAULT,
     "agent_dory_lookahead": DORY_LOOKAHEAD_DEFAULT,

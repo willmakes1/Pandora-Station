@@ -1,15 +1,98 @@
 from copy import deepcopy
+import json
 from types import SimpleNamespace
 
 import pytest
 
-from pandora.visual_recovery import RepeatedInvalidResponse, recovery_state
+from pandora.visual_recovery import RepeatedInvalidResponse, is_empty_decision_rejection, recovery_state
 
 
 def receipt():
     return {'response_text': '{"next_reasoning":"auto","next_reasoning":null}',
             'response_validation': {'category': 'invalid_json', 'message': 'Duplicate JSON fields.'},
             'metrics': {'agent_provider_finish_reason': 'stop'}}
+
+
+def empty_receipt(i, *, host=False):
+    issue = dict(validator='minItems', path=['actions'], constraint=1)
+    validation = (dict(category='missing_operation', path=['actions']) if host else
+                  dict(issue, category='schema_violation', errors=[issue], more_errors=False))
+    value = dict(actions=[], notes=f'Note {i}', reason=f'Reason {i}')
+    return dict(response_text=json.dumps(value), response_validation=validation,
+                metrics={'agent_provider_finish_reason': 'stop'})
+
+
+@pytest.mark.parametrize('host', [False, True])
+def test_equivalent_empty_decisions_pause_without_claiming_identical_output(host):
+    guard = RepeatedInvalidResponse()
+    hashes = set()
+    for i in range(1, 4):
+        current = empty_receipt(i, host=host)
+        if i == 2:
+            current['response_text'] = json.dumps(dict(json.loads(current['response_text']),
+                belief_updates=[], recall=None, prediction=None, outcome_review=None,
+                next_reasoning='auto', memory_commit='atomic'))
+        original = deepcopy(current)
+        diagnostic = guard.observe(current, 'No operation.', before='state', after='state')
+        assert current == original
+        assert diagnostic['consecutive_identical'] == 1
+        assert diagnostic['consecutive_equivalent'] == i
+        assert guard.should_pause is (i == 3)
+        assert 'Note' not in str(diagnostic) and 'Reason' not in str(diagnostic)
+        hashes.add(diagnostic['response_sha256'])
+    assert len(hashes) == 3
+    guard.reset()
+    assert not guard.should_pause
+    assert guard.observe(current, 'No operation.', before='state', after='state')['consecutive_equivalent'] == 1
+
+
+@pytest.mark.parametrize('patch', [
+    {'actions': [{'id': 'one'}]}, {'actions': None}, {'actions': {}}, {'notes': 4}, {'reason': None},
+    {'unknown': None}, {'preview': [{'id': 'one'}]}, {'recall': {'kind': 'beliefs'}},
+    {'belief_updates': [{}]}, {'outcome_review': {}}, {'next_reasoning': 'deep'}, {'prediction': {}},
+])
+def test_invalid_types_and_other_operations_never_merge_with_empty_responses(patch):
+    for host in (False, True):
+        current = empty_receipt(1, host=host)
+        raw = json.dumps(dict(json.loads(current['response_text']), **patch))
+        assert not is_empty_decision_rejection(raw, current['response_validation'])
+
+
+@pytest.mark.parametrize('change', ['state', 'during_step', 'error', 'category', 'truncated', 'another_error',
+                                    'syntax', 'duplicate_key', 'trailing_comma', 'incomplete', 'other_path'])
+def test_equivalent_rejections_need_same_unchanged_state_and_single_complete_failure(change):
+    guard = RepeatedInvalidResponse()
+    for i in (1, 2):
+        guard.observe(empty_receipt(i), 'No operation.', before='state', after='state')
+    current = empty_receipt(3)
+    validation = current['response_validation']
+    before = after = 'state'
+    error = 'No operation.'
+    if change == 'state':
+        before = after = 'other'
+    elif change == 'during_step':
+        after = 'other'
+    elif change == 'error':
+        error = 'Other error.'
+    elif change == 'category':
+        current = empty_receipt(3, host=True)
+    elif change == 'truncated':
+        validation['more_errors'] = True
+    elif change == 'another_error':
+        validation['errors'].append(dict(path=['notes'], validator='maxLength'))
+    elif change == 'syntax':
+        current['response_text'] = current['response_text'][:-1]
+    elif change == 'duplicate_key':
+        current['response_text'] = '{"actions":[{}],' + current['response_text'][1:]
+    elif change == 'trailing_comma':
+        current['response_text'] = current['response_text'][:-1] + ',}'
+    elif change == 'incomplete':
+        current['metrics']['agent_provider_finish_reason'] = 'cancelled'
+    elif change == 'other_path':
+        validation['path'] = ['belief_updates']
+    guard.observe(current, error, before=before, after=after)
+    assert not guard.should_pause
+    assert guard.observe(empty_receipt(4), 'No operation.', before='state', after='state')['consecutive_equivalent'] == 1
 
 
 def test_only_third_identical_completed_rejection_on_unchanged_state_pauses():

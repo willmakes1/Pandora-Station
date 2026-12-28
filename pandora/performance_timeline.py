@@ -1,4 +1,5 @@
 """Small, content-free operational receipts. Never alter an action or its result."""
+from collections import deque
 from contextvars import ContextVar
 from contextlib import closing
 from functools import wraps
@@ -107,10 +108,35 @@ def record_generation(row, *, directory=None):
     return record(event, directory=directory)
 
 
+def _compare_length(history, event):
+    """On-demand only. Length is descriptive and cannot establish repetition."""
+    if (event.get('state') != 'complete' or event.get('validation_failed') or event.get('replayed')
+            or not event.get('model') or not event.get('provider') or not event.get('phase')):
+        return
+    prompt, output = _number(event.get('prompt_tokens')), _number(event.get('output_tokens'))
+    if not prompt or not output:
+        return
+    scope = tuple(event.get(k) for k in ('model', 'provider', 'phase', 'operation', 'task_id'))
+    if scope not in history:
+        history[scope] = deque(maxlen=16)
+    recent = history[scope]
+    # A small routing response growing a few words is uninteresting. Compare
+    # substantial outputs with similarly sized inputs, excluding this turn.
+    result = None
+    if output >= 4096 and len(recent) >= 5:
+        prior = [n for p, n in recent if prompt / 2 <= p <= prompt * 2]
+        if len(prior) >= 5:
+            typical = median(prior)
+            if output >= 4 * typical:
+                result = dict(tokens=output, median=typical, samples=len(prior))
+    recent.append((prompt, output))
+    return result
+
+
 def _analysis(events):
     """Separate measured execution, explicit checks and sequence wrappers."""
-    stages, tools, seen = {}, {}, set()
-    info = dict(retained=len(events), generations=0, calls=0, failures=0, rejected=0,
+    stages, tools, seen, lengths = {}, {}, set(), {}
+    info = dict(retained=len(events), generations=0, calls=0, failures=0, rejected=0, long_outputs={},
                 checks=0, passed=0, inspections=0, repeats=0, sequence_steps=0,
                 linked_calls=0, starts=0, sequence_requests=0, sequence_failures=0)
     for event in reversed(events):
@@ -126,6 +152,9 @@ def _analysis(events):
         if generation:
             info['generations'] += 1
             key = event.get('phase') or op or 'generation'
+            size = _compare_length(lengths, event)
+            if size:
+                info['long_outputs'][event['id']] = size
         else:
             info['calls'] += 1
             info['failures'] += int(failed)
