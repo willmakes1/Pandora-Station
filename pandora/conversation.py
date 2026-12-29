@@ -1022,6 +1022,9 @@ class LlamaCppClient(OllamaClient):
         template_started = time.perf_counter()
         path, payload = self._completion_request(payload, cancel)
         self.last_metrics['agent_template_seconds'] = time.perf_counter() - template_started
+        tracker = getattr(self, '_generation_tracker', None)
+        if tracker is not None:
+            tracker.request_controls(payload)
         if cancel.is_set():
             return
         if expected_images:

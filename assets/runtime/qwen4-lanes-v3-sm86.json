@@ -1,0 +1,10 @@
+{
+  "version": 3,
+  "commit": "eb6613fa60b2cf8ce565bd240950988ff67baf22",
+  "rows": 16,
+  "size": 153382400,
+  "sha256": "9e027be1b04e63b3ab6f78db293ddd7fc07c8ebe97722c680601a84572661dbd",
+  "capabilities": [
+    "coordinated_prefetch"
+  ]
+}

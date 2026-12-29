@@ -39,6 +39,7 @@ class TrialConfig:
     goal: str = 'Play the game. Your goal is to win.'
     competition_mode: bool = False
     competition_rehearsal: bool = False
+    research_rehearsal: bool = False
     visual_observer_model: str = ''
     visual_observer_device: str = 'auto'
     visual_observer_context: int = OBSERVER_CONTEXT
@@ -50,6 +51,7 @@ class TrialConfig:
     visual_observer_image_tokens: int | None = None
     visual_observer_max_tokens: int = 0
     visual_observer_threads: int = 8
+    research_rehearsal_required: bool = False
 
     def __post_init__(self):
         from .visual_workflow import validate_workflow
@@ -71,6 +73,14 @@ class TrialConfig:
             raise ValueError('Choose an explicit memory mode and goal.')
         if type(self.competition_mode) is not bool or type(self.competition_rehearsal) is not bool:
             raise ValueError('Competition Mode must be an explicit boolean.')
+        if type(self.research_rehearsal) is not bool:
+            raise ValueError('Research rehearsal must be an explicit boolean.')
+        if type(self.research_rehearsal_required) is not bool:
+            raise ValueError('Rehearse each decision must be an explicit boolean.')
+        if self.research_rehearsal_required and not self.research_rehearsal:
+            raise ValueError('Rehearse each decision requires Research rehearsal.')
+        if self.research_rehearsal and (self.competition_mode or self.competition_rehearsal):
+            raise ValueError('The selected evaluation protocol does not permit isolated research branches.')
         if self.competition_mode and self.competition_rehearsal:
             raise ValueError('Select online Competition Mode or offline rehearsal, not both.')
         if not isinstance(self.visual_observer_model, str):
@@ -277,9 +287,15 @@ class TrialRunner:
             event['level_progress'] = self._level_tracker.progress(elapsed)
         # UI callbacks receive pixels in memory; durable events use content hashes.
         # Never serialize a full model reasoning stream or arbitrary environment state.
-        safe = {k: v for k, v in event.items() if k not in {'frame_png', 'observation_frames'}}
+        safe = {k: v for k, v in event.items() if k not in {'frame_png', 'observation_frames', 'keyframes'}}
+        if event.get('type') == 'rehearsal':
+            safe['keyframes'] = [self._frame(frame) for frame in event.get('keyframes', ())]
         self._write(self.folder / 'events.jsonl',
                     (json.dumps(safe, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8'), append=True)
+        if event.get('type') == 'rehearsal':
+            if callback:
+                callback(event)
+            return  # A side branch must not replace the live run status.
         progress = {key: event[key] for key in ('type', 'run_id', 'episode_id', 'model_id', 'environment_id',
                     'episode', 'moves', 'resets', 'elapsed_seconds', 'error', 'game_unchanged',
                     'consecutive', 'sequence', 'recovery', 'recovery_kind', 'retry_after_seconds',
@@ -530,6 +546,9 @@ class TrialRunner:
             'evaluation_mode': ('competition' if self.config.competition_mode else
                 'competition_rehearsal' if self.config.competition_rehearsal else
                 'continual_learning' if self.config.carry_notes else 'fresh_attempts'),
+            'research_rehearsal': self.config.research_rehearsal,
+            'research_rehearsal_required': self.config.research_rehearsal_required,
+            'branch_results': 'research_only_not_live_evidence' if self.config.research_rehearsal else 'disabled',
             'environment_service': 'official_api' if self.config.competition_mode else 'offline_cached',
             'harness': 'custom_harley_visual',
             'arc_verified_evaluation': False,
@@ -599,7 +618,7 @@ class TrialRunner:
             self._write(self.folder / 'levels.csv', stream.getvalue().encode('utf-8'))
         return summary
 
-    def run(self, cancel, pause_event, on_event=None):
+    def run(self, cancel, pause_event, on_event=None, *, on_rehearsal_preview=None):
         if self._used:
             raise RuntimeError('A recorded trial run cannot be replayed in place; create a new run.')
         self._used = True
@@ -672,6 +691,19 @@ class TrialRunner:
                                 if self.config.carry_notes and learning_evidence is not None and hasattr(session, 'evidence'):
                                     session.evidence = learning_evidence
                                 session.start()
+                                if self.config.research_rehearsal:
+                                    def rehearsal_event(event, identity=identity):
+                                        self._event({'type': 'rehearsal', **identity, **event}, on_event)
+                                    preview_options = {}
+                                    if callable(on_rehearsal_preview):
+                                        def rehearsal_preview(event, identity=identity):
+                                            # Direct worker-thread display delivery. No frame
+                                            # storage, event journal, metrics or live status write.
+                                            on_rehearsal_preview({**event, 'run_id': self.run_id, **identity})
+                                        preview_options['preview_callback'] = rehearsal_preview
+                                    session.enable_rehearsal(callback=rehearsal_event,
+                                        competition=self.config.competition_mode or self.config.competition_rehearsal,
+                                        required=self.config.research_rehearsal_required, **preview_options)
                                 self._level_tracker = LevelTracker(session.state, identity,
                                     elapsed_seconds=self.clock()-started)
                                 self._level_episode_id, self._episode_started = identity['episode_id'], started
@@ -901,6 +933,10 @@ class TrialRunner:
                                         status = 'error'
                                     try:
                                         session.close()
+                                        if self.config.research_rehearsal:
+                                            row['research_rehearsal'] = True
+                                            row['research_rehearsal_required'] = self.config.research_rehearsal_required
+                                            row['rehearsal_costs'] = session.rehearsal.stats if session.rehearsal else {}
                                         if getattr(session, 'close_error', None):
                                             raise RuntimeError(session.close_error)
                                     except Exception as exc:
@@ -946,6 +982,9 @@ class TrialRunner:
                  'local_model_registry.py', 'vision_defaults.py', 'arc_environment.py',
                  'arc_competition.py', 'arc_competition_worker.py',
                  'arc_environment_worker.py', 'arc_scoring.py', 'conversation.py',
-                 'cached_llama.py', 'qwen_reasoned_tools.py', 'action_sequences.py', 'visual_level_stats.py')
+                 'cached_llama.py', 'qwen_reasoned_tools.py', 'action_sequences.py', 'visual_level_stats.py',
+                 'fast_controller.py', 'fast_controller_runtime.py', 'controller_delegation.py', 'rehearsal_contract.py', 'rehearsal_environment.py',
+                 'rehearsal_model.py', 'rehearsal_runtime.py',
+                 'visual_residency.py')
         return {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
                 for name in names if Path(__file__).with_name(name).is_file()}

@@ -27,7 +27,8 @@ from .config import (DEFAULTS, STRATA_PREFILL_CHOICES, QWEN4_MTP_DEPTH_CHOICES,
                      DORY_LOOP_CHOICES, DORY_DRAFT_TOKEN_CHOICES, DORY_DRAFT_WINDOW_CHOICES, DORY_PARALLEL_WINDOW_CHOICES,
                      DORY_LANE_CHOICES, DORY_LOOKAHEAD_CHOICES, DORY_RECOMMENDED_DEFAULTS,
                      has_dory_preferences, recommended_dory_settings,
-                     model_tuning_for, LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS)
+                     model_tuning_for, model_tuning_family, FCM_DEFAULTS, FCM_BOUNDS,
+                     LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS)
 from .cache import DORY2_MODEL_ID, DORY2_MODEL_IDS, is_dory_model, is_dory_q4_model, QWEN4_MODEL_IDS, QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, SPECS
 from .chat_display import preview as chat_preview, MAX_VISIBLE_MESSAGES
 from .conversation_tools import tool_instruction, conversation_action_names
@@ -1582,7 +1583,7 @@ class MainWindow(QMainWindow):
         self.enable_thinking = QCheckBox("Enable reasoning")
         self.enable_thinking.setProperty("nextTurnPreference", True)
         self.enable_thinking.setToolTip("Allow reasoning before a reply. Changes apply to the next turn and can increase response time. Dory loops are set separately in Advanced.")
-        self.enable_thinking.setChecked(False)
+        self.enable_thinking.setChecked(DEFAULTS['enable_thinking'])
         # The checkbox also serves as Dory's reasoning switch at fixed depth.
         self._agent_reasoning_effort = DEFAULTS['agent_reasoning_effort']
         self.agent_reasoning_level_label = label('Reasoning level', 'muted')
@@ -2040,6 +2041,11 @@ class MainWindow(QMainWindow):
         observer_layout.addWidget(label('Image understanding', 'section'))
         specialist, specialist_layout = panel()
         specialist_layout.addWidget(label('Task routing and spoken replies', 'section'))
+        controller, controller_layout = panel()
+        controller_layout.addWidget(label('Fast controller', 'section'))
+        controller_layout.addWidget(label(
+            'The main reasoner plans and delegates short assignments to a small local controller. '
+            'Both use current evidence; reviews return to the main reasoner.', 'muted', True))
         connections, connection_layout = panel()
         connection_layout.addWidget(label('Model services', 'section'))
         connection_layout.addWidget(label('Endpoints are used only by the selected external provider.', 'muted', True))
@@ -2051,6 +2057,7 @@ class MainWindow(QMainWindow):
         self._agent_model_engines = {}
         self._agent_model_tuning = {}
         self._dory_active = False
+        self._agent_tuning_family = 'shared'
         self._dory_preferences_initialized = False
         self._agent_runtime_model = None
         self._agent_runtime_provider = None
@@ -2065,12 +2072,18 @@ class MainWindow(QMainWindow):
             'Strata requires a local Qwen4 draft pack and extra GPU memory. '
             'Prepare it once from the cached MTP model with python scripts/prepare_strata_mtp.py. '
             'Speed depends on the workload. Existing trials keep their saved settings.')
-        self.agent_strata_qwen4_dflash2 = QCheckBox('Parallel engine · DFlash2 (experimental)')
+        self.agent_strata_qwen4_dflash2 = QCheckBox('Qwen acceleration (experimental)')
         self.agent_strata_qwen4_dflash2.setProperty('nextTurnPreference', True)
         self.agent_strata_qwen4_dflash2.setToolTip(
-            'Use DFlash2 for parallel drafting on Qwen4 IQ4_XS. This turns off MTP and the expert helper '
-            'while keeping their settings. Context and vision placement stay the same. '
-            'Save settings and start a new trial batch to use this engine.')
+            'Use the current compatible local engine and prepared DFlash2 drafter for Qwen4 IQ4_XS on Strata. '
+            'MTP and the expert helper are inactive while enabled. '
+            'Save and start a new trial; running trials keep their settings.')
+        self.agent_strata_qwen4_coordinated = QCheckBox('Coordinated prefetch (experimental)')
+        self.agent_strata_qwen4_coordinated.setProperty('nextTurnPreference', True)
+        self.agent_strata_qwen4_coordinated.setToolTip(
+            'Warm likely experts while drafts run; trim costly draft suffixes when supported. '
+            'Exact routing and output checks remain unchanged. Speed depends on the workload. '
+            'Unsupported workers use ordinary DFlash2. Save and start a new trial to apply.')
         self.agent_qwen4_engine.currentIndexChanged.connect(self._remember_agent_runtime)
         self.agent_tab_model.currentIndexChanged.connect(lambda: self._sync_agent_model(self.agent_tab_model))
         self.agent_model.currentIndexChanged.connect(lambda: self._sync_agent_model(self.agent_model))
@@ -2129,6 +2142,7 @@ class MainWindow(QMainWindow):
             'Qwen3.6 uses its own cache defaults. Off reads each prompt in full. Changes restart Strata on the next request.')
         acceleration_layout.addWidget(self.agent_strata_prompt_cache)
         acceleration_layout.addWidget(self.agent_strata_qwen4_dflash2)
+        acceleration_layout.addWidget(self.agent_strata_qwen4_coordinated)
         acceleration_layout.addWidget(self.agent_qwen4_mtp)
         acceleration_layout.addWidget(self.agent_strata_qwen4_mtp)
         self.agent_dory_self_draft = QCheckBox('LoopDraft (Experimental)')
@@ -2301,6 +2315,91 @@ class MainWindow(QMainWindow):
         self.coding_specialist_enabled.toggled.connect(lambda enabled: self.coding_specialist_model.setEnabled(enabled and bool(self._coding_specialist_available)))
         specialist_layout.addWidget(self.coding_specialist_enabled)
         specialist_layout.addWidget(self.coding_specialist_model)
+        self.agent_fcm_enabled = QCheckBox('Enable fast controller · experimental')
+        self.agent_fcm_enabled.setChecked(FCM_DEFAULTS['agent_fcm_enabled'])
+        self.agent_fcm_enabled.setToolTip(
+            'Optional second model for bounded assignments and main-selected tool arguments. '
+            'The main reasoner keeps planning and memory authority. Uses its own device setting. '
+            'Off uses the selected reasoner alone. Save and start a new trial batch to compare modes.')
+        self.agent_fcm_model = QComboBox()
+        self.agent_fcm_model.setAccessibleName('Fast controller model')
+        self.agent_fcm_model.setToolTip(
+            'Only compatible locally cached text models are selectable. LFM is listed first. '
+            'To test LFM alone, leave this off and select LFM as the main reasoning model in Basic.')
+        self._agent_fcm_selection = FCM_DEFAULTS['agent_fcm_model']
+        self._agent_fcm_available = []
+        controller_layout.addWidget(self.agent_fcm_enabled)
+        controller_layout.addWidget(self.agent_fcm_model)
+        controller_effort = QGridLayout()
+        self.agent_fcm_effort_mode = QComboBox()
+        self.agent_fcm_effort_mode.addItem('User setting only', 'user')
+        self.agent_fcm_effort_mode.addItem('Auto', 'auto')
+        self.agent_fcm_effort_mode.setAccessibleName('Fast controller effort mode')
+        self.agent_fcm_effort_mode.setToolTip('Independent of the main reasoner. User setting only keeps '
+            'the selected controller level. Auto starts Off; explicit scoped requests may raise it up to the ceiling.')
+        self.agent_fcm_reasoning_effort = QComboBox()
+        for value, title in (('off', 'Off'), ('on', 'On'), ('low', 'Low'), ('high', 'High'), ('xhigh', 'XHigh')):
+            self.agent_fcm_reasoning_effort.addItem(title, value)
+        self.agent_fcm_reasoning_effort.setAccessibleName('Fast controller reasoning level')
+        self.agent_fcm_reasoning_effort.setToolTip('Controller only. Auto treats this as a ceiling; Off never '
+            'permits thinking. Unsupported saved levels remain visible and must be changed before enabling this controller.')
+        self.agent_fcm_effort_label = label('Reasoning level', 'muted')
+        controller_effort.addWidget(label('Effort mode', 'muted'), 0, 0)
+        controller_effort.addWidget(self.agent_fcm_effort_label, 0, 1)
+        controller_effort.addWidget(self.agent_fcm_effort_mode, 1, 0)
+        controller_effort.addWidget(self.agent_fcm_reasoning_effort, 1, 1)
+        for field in (self.agent_fcm_effort_mode, self.agent_fcm_reasoning_effort):
+            field.setProperty('nextTurnPreference', True)
+        self.agent_fcm_effort_mode.currentIndexChanged.connect(self._sync_fcm_effort)
+        controller_layout.addLayout(controller_effort)
+        self.agent_fcm_device = QComboBox()
+        self.agent_fcm_device.addItem('CPU', 'cpu')
+        self.agent_fcm_device.setAccessibleName('Fast controller device')
+        self.agent_fcm_device.setProperty('nextTurnPreference', True)
+        self.agent_fcm_device.setToolTip(
+            'Independent controller placement. CPU avoids competition; choose a GPU only with memory room. '
+            'Applies on the next worker load. The main reasoner keeps its own device setting.')
+        controller_device_row = QHBoxLayout()
+        controller_device_row.addWidget(label('Controller device', 'muted'))
+        controller_device_row.addWidget(self.agent_fcm_device, 1)
+        controller_layout.addLayout(controller_device_row)
+        controller_tasks = QHBoxLayout()
+        controller_tasks.addWidget(label('Max concurrent tasks', 'muted'))
+        self.agent_fcm_max_workers = QSpinBox()
+        self.agent_fcm_max_workers.setRange(*FCM_BOUNDS['agent_fcm_max_workers'])
+        self.agent_fcm_max_workers.setValue(FCM_DEFAULTS['agent_fcm_max_workers'])
+        self.agent_fcm_max_workers.setAccessibleName('Fast controller max concurrent tasks')
+        self.agent_fcm_max_workers.setProperty('nextTurnPreference', True)
+        self.agent_fcm_max_workers.setToolTip('Maximum independent controller tasks sharing one resident model. '
+            'Each task keeps its full configured context; this does not divide the context window. '
+            'More tasks use more cache memory. Applies on the next controller load.')
+        controller_tasks.addWidget(self.agent_fcm_max_workers)
+        controller_layout.addLayout(controller_tasks)
+        controller_budgets = QGridLayout()
+        for column, (key, title, step, tip) in enumerate((
+                ('agent_fcm_context', 'Context · tokens', 1024,
+                 'Controller context only, including the current observation and the reasoner’s guidance. Maximum 32K.'),
+                ('agent_fcm_max_tokens', 'Output · tokens', 128,
+                 'Maximum generated tokens per controller step. Must remain smaller than its context.'),
+                ('agent_fcm_threads', 'CPU threads', 1,
+                 'CPU threads for the controller only. Default 4 leaves CPU capacity for the main reasoner.'))):
+            field = QSpinBox()
+            field.setRange(*FCM_BOUNDS[key])
+            field.setSingleStep(step)
+            field.setValue(FCM_DEFAULTS[key])
+            field.setToolTip(tip + ' Main reasoner context and sampling remain independent.')
+            field.setAccessibleName('Fast controller ' + title)
+            field.setProperty('nextTurnPreference', True)
+            setattr(self, key, field)
+            controller_budgets.addWidget(label(title, 'muted'), 0, column)
+            controller_budgets.addWidget(field, 1, column)
+        controller_layout.addLayout(controller_budgets)
+        self.agent_fcm_enabled.setProperty('nextTurnPreference', True)
+        self.agent_fcm_model.setProperty('nextTurnPreference', True)
+        self.agent_fcm_model.currentIndexChanged.connect(self._select_fcm_model)
+        self.agent_fcm_enabled.toggled.connect(self._sync_fcm_controls)
+        self.agent_fcm_context.valueChanged.connect(self._sync_fcm_controls)
+        self._refresh_fcm_models()
         connection_layout.addWidget(self.agent_cpu)
         from .gpu_devices import gpu_inventory
         try:
@@ -2311,6 +2410,7 @@ class MainWindow(QMainWindow):
         for gpu in installed_gpus:
             self.agent_strata_vision_gpu_device.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
             self.agent_strata_helper_gpu_device.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
+            self.agent_fcm_device.addItem(f"{gpu['name']} · {gpu['total_mib'] / 1024:g} GB", gpu['uuid'])
         for role, title in (('reasoning', 'Reasoning device'), ('speech', 'Speech / recognition device'),
                             ('studio', 'Studio voice device'), ('image', 'Image generation device')):
             field = QComboBox()
@@ -2551,7 +2651,7 @@ class MainWindow(QMainWindow):
                              ("Routine steps · tokens", self.agent_lookup_reasoning_budget)):
             sampler_layout.addWidget(label(title, "muted"))
             sampler_layout.addWidget(field)
-        for card in (acceleration, devices, observer, specialist, connections):
+        for card in (acceleration, devices, observer, controller, specialist, connections):
             self.agent_sections.add_card(card, advanced=True)
         from .limits_ui import LimitsPanel
         limits_card, limits_layout = panel()
@@ -3310,16 +3410,20 @@ class MainWindow(QMainWindow):
     def _sync_model_tuning(self):
         """Remember the inactive sampling and context profile across model changes."""
         dory = self._dory_selected()
-        if self._dory_active == dory:
+        model = self.agent_model.currentData() if self.agent_provider.currentData() == 'llama_cached' else ''
+        family = model_tuning_family(model)
+        if self._agent_tuning_family == family:
             return
         first_dory = dory and not self._dory_preferences_initialized and 'dory' not in self._agent_model_tuning
-        previous = {'agent_model': DORY2_MODEL_ID if self._dory_active else '',
+        previous_model = {'dory': DORY2_MODEL_ID, 'lfm': FCM_DEFAULTS['agent_fcm_model']}.get(self._agent_tuning_family, '')
+        previous = {'agent_model': previous_model,
                     'agent_context': self.agent_context.value(),
                     'agent_strata_prompt_cache': self.agent_strata_prompt_cache.isChecked(),
                     'dory_preferences_initialized': self._dory_preferences_initialized,
                     'agent_model_tuning': self._agent_model_tuning}
-        tuning = model_tuning_for(previous, DORY2_MODEL_ID if dory else '')
-        self._agent_model_tuning = {'shared' if dory else 'dory': self._current_model_tuning()}
+        tuning = model_tuning_for(previous, model)
+        self._agent_model_tuning[self._agent_tuning_family] = self._current_model_tuning()
+        self._agent_tuning_family = family
         self._dory_active = dory
         self.agent_context.setValue(tuning['agent_context'])
         self.agent_max_tokens.setValue(tuning['agent_max_tokens'])
@@ -3675,7 +3779,10 @@ class MainWindow(QMainWindow):
         self.agent_llama_moe_cpu_share.setEnabled(cuda and self.agent_llama_moe_cache_mib.value() > 0)
         strata = qwen4 and engine == 'strata' and self._platform_name != 'darwin'
         supports_dflash2 = strata and cuda and self.agent_model.currentData() == QWEN4_IQ4_XS_ID
-        standard_strata = strata and not (supports_dflash2 and self.agent_strata_qwen4_dflash2.isChecked())
+        parallel = supports_dflash2 and self.agent_strata_qwen4_dflash2.isChecked()
+        self.agent_strata_qwen4_coordinated.setVisible(parallel)
+        self.agent_strata_qwen4_coordinated.setEnabled(parallel)
+        standard_strata = strata and not parallel
         self.agent_strata_helper_gpu_device.setEnabled(standard_strata)
         self.agent_strata_helper_cache_mib.setEnabled(standard_strata)
         for field, active in ((self.agent_strata_qwen4_dflash2, supports_dflash2),
@@ -3742,6 +3849,7 @@ class MainWindow(QMainWindow):
         self.agent_effort_mode.setToolTip(
             'User setting only keeps your Reasoning level for each reasoning pass. '
             'Auto switching allows a lower level for routine steps, capped by your main level. '
+            'Workflow Reconsider requests another pass, not a higher effort. '
             'Trials keep the settings they start with.')
         self.agent_routine_reasoning_effort = QComboBox()
         for level in ('low', 'high', 'xhigh', 'off'):
@@ -3799,8 +3907,8 @@ class MainWindow(QMainWindow):
         self.agent_routine_reasoning_effort.setEnabled(auto and thinking)
         self.effort_summary.setVisible(not (auto and thinking))
         self.effort_summary.setText(
-            f'Every reasoning pass uses {self.agent_reasoning_level.currentText()}.' if thinking
-            else 'Reasoning is off in both modes.')
+            f'Using {self.agent_reasoning_level.currentText()} · extra passes keep this level.' if thinking
+            else 'Thinking off · workflow can still request another pass.')
 
     def _select_dory_routine_thinking(self, enabled):
         if self._dory_selected() and self.dory_loops.currentData() != 'auto':
@@ -3922,6 +4030,8 @@ class MainWindow(QMainWindow):
     def _vision_observer_settings(self):
         values = {'agent_provider': self.agent_provider.currentData(),
                   'agent_model': self.agent_model.currentData() or '',
+                  'agent_fcm_enabled': self.agent_fcm_enabled.isChecked(),
+                  'agent_fcm_model': self._agent_fcm_selection,
                   'visual_observer_overrides': deepcopy(self._vision_observer_overrides)}
         context = getattr(self, 'agent_context', None)
         values['agent_context'] = context.value() if context is not None else DEFAULTS['agent_context']
@@ -4698,10 +4808,15 @@ class MainWindow(QMainWindow):
                          'gemma4-e2b-huihui-qat': 'Gemma 4 E2B · Huihui QAT · vision',
                          'gemma4-e2b-google-qat': 'Gemma 4 E2B · Google QAT · vision',
                          OMNI_MODEL: OMNI_LABEL,
-                         "qwen35-4b-huihui-v1": "Qwen3.5-4B · Huihui"}.get(model, str(model))
+                         "qwen35-4b-huihui-v1": "Qwen3.5-4B · Huihui"}.get(model, SPECS[model].name if model in SPECS else str(model))
                 combo.addItem(title, str(model))
                 if model == OMNI_MODEL:
                     combo.setItemData(combo.count() - 1, PROFILE_NOTE, Qt.ItemDataRole.ToolTipRole)
+                elif model == FCM_DEFAULTS['agent_fcm_model']:
+                    combo.setItemData(combo.count() - 1,
+                        'Text-only standalone reasoner. Uses the published 32K context by default. '
+                        'A cached vision observer supplies image descriptions for visual trials. '
+                        'Turn Fast controller off to compare LFM alone with a hybrid setup.', Qt.ItemDataRole.ToolTipRole)
             if not models:
                 combo.addItem("No model found for this provider", "")
             index = combo.findData(previous)
@@ -4716,6 +4831,7 @@ class MainWindow(QMainWindow):
         self._cached_agent_models = list(models)
         self._vision_observer_catalog = None
         self.set_coding_specialist_models(models)
+        self._refresh_fcm_models()
         if self.agent_provider.currentData() == 'llama_cached':
             self.set_agent_models(models)
         else:
@@ -4746,6 +4862,61 @@ class MainWindow(QMainWindow):
         identifier = self.coding_specialist_model.currentData()
         if identifier in self._coding_specialist_available:
             self._coding_specialist_selection = identifier
+
+    def _refresh_fcm_models(self):
+        from .fast_controller import compatible_controller_models
+        self._agent_fcm_available = sorted(compatible_controller_models(self._cached_agent_models or []),
+            key=lambda identifier: (identifier != FCM_DEFAULTS['agent_fcm_model'], identifier))
+        combo = self.agent_fcm_model
+        blocker = QSignalBlocker(combo)
+        combo.clear()
+        if self._agent_fcm_selection not in self._agent_fcm_available:
+            spec = SPECS.get(self._agent_fcm_selection)
+            combo.addItem('Unavailable locally · ' + (spec.name if spec else self._agent_fcm_selection), None)
+            combo.model().item(0).setEnabled(False)
+        for identifier in self._agent_fcm_available:
+            spec = SPECS.get(identifier)
+            combo.addItem(spec.name if spec else identifier, identifier)
+        combo.setCurrentIndex(max(0, combo.findData(self._agent_fcm_selection)))
+        del blocker
+        self._sync_fcm_controls()
+
+    def _select_fcm_model(self):
+        identifier = self.agent_fcm_model.currentData()
+        if identifier in self._agent_fcm_available:
+            self._agent_fcm_selection = identifier
+            self._sync_fcm_controls()
+
+    def _sync_fcm_effort(self, *_args):
+        from .fcm_effort import supported_efforts
+        supported = supported_efforts(self._agent_fcm_selection)
+        automatic = self.agent_fcm_effort_mode.currentData() == 'auto'
+        self.agent_fcm_effort_label.setText('Effort ceiling' if automatic else 'Reasoning level')
+        self.agent_fcm_reasoning_effort.setAccessibleName('Fast controller ' + ('effort ceiling' if automatic else 'reasoning level'))
+        combo = self.agent_fcm_reasoning_effort
+        blocker = QSignalBlocker(combo)
+        for index in range(combo.count()):
+            value = combo.itemData(index)
+            title = 'XHigh' if value == 'xhigh' else value.capitalize()
+            available = value in supported
+            combo.setItemText(index, title if available else title + ' · unsupported')
+            combo.model().item(index).setEnabled(available)
+        del blocker
+
+    def _sync_fcm_controls(self, *_args):
+        enabled = self.agent_fcm_enabled.isChecked()
+        self.agent_fcm_model.setEnabled(enabled and bool(self._agent_fcm_available))
+        self.agent_fcm_effort_mode.setEnabled(enabled)
+        self.agent_fcm_reasoning_effort.setEnabled(enabled)
+        self._sync_fcm_effort()
+        self.agent_fcm_device.setEnabled(enabled)
+        self.agent_fcm_context.setEnabled(enabled)
+        self.agent_fcm_max_tokens.setEnabled(enabled)
+        self.agent_fcm_threads.setEnabled(enabled)
+        self.agent_fcm_max_workers.setEnabled(enabled)
+        self.agent_fcm_max_tokens.setMaximum(min(FCM_BOUNDS['agent_fcm_max_tokens'][1], self.agent_fcm_context.value() - 1))
+        if hasattr(self, 'agent_context'):
+            self._sync_vision_observer_controls()
 
     def set_metrics(self, metrics: dict):
         def value(*keys):
@@ -5175,6 +5346,15 @@ class MainWindow(QMainWindow):
             **self._current_model_tuning(),
             "sampling_revision": 1,
             "agent_model_tuning": deepcopy(self._agent_model_tuning),
+            "agent_fcm_enabled": self.agent_fcm_enabled.isChecked(),
+            "agent_fcm_model": self._agent_fcm_selection,
+            "agent_fcm_effort_mode": self.agent_fcm_effort_mode.currentData() or 'user',
+            "agent_fcm_reasoning_effort": self.agent_fcm_reasoning_effort.currentData() or 'off',
+            "agent_fcm_context": self.agent_fcm_context.value(),
+            "agent_fcm_max_tokens": self.agent_fcm_max_tokens.value(),
+            "agent_fcm_threads": self.agent_fcm_threads.value(),
+            "agent_fcm_max_workers": self.agent_fcm_max_workers.value(),
+            "agent_fcm_device": self.agent_fcm_device.currentData() or 'cpu',
             "agent_reasoning_budget": self.agent_reasoning_budget.value(),
             "agent_route_reasoning_budget": self.agent_route_reasoning_budget.value(),
             "agent_lookup_reasoning_budget": self.agent_lookup_reasoning_budget.value(),
@@ -5213,6 +5393,8 @@ class MainWindow(QMainWindow):
             "agent_qwen4_mtp": self.agent_qwen4_mtp.isChecked(),
             "agent_strata_qwen4_mtp": self.agent_strata_qwen4_mtp.isChecked(),
             "agent_strata_qwen4_dflash2": self.agent_strata_qwen4_dflash2.isChecked(),
+            "agent_strata_qwen4_coordinated": self.agent_strata_qwen4_coordinated.isChecked(),
+            "strata_shared_lanes": False,  # Retired preferences cannot reactivate on save.
             "fast_spoken_replies": self.fast_spoken_replies.isChecked(),
             "coding_specialist_enabled": self.coding_specialist_enabled.isChecked(),
             "coding_specialist_model": self._coding_specialist_selection,
@@ -5344,7 +5526,7 @@ class MainWindow(QMainWindow):
                 self.asr_language.addItem(code, code)
                 index = self.asr_language.count() - 1
             self.asr_language.setCurrentIndex(index)
-        for key in ('reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'):
+        for key in ('reasoning_gpu_device', 'speech_gpu_device', 'studio_gpu_device', 'image_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_fcm_device'):
             if key in settings:
                 selector = str(settings[key])
                 field = getattr(self, key)
@@ -5380,6 +5562,7 @@ class MainWindow(QMainWindow):
             self.agent_strata_qwen4_mtp.setChecked(settings['agent_strata_qwen4_mtp'] is True)
         if 'agent_strata_qwen4_dflash2' in settings:
             self.agent_strata_qwen4_dflash2.setChecked(settings['agent_strata_qwen4_dflash2'] is True)
+            self.agent_strata_qwen4_coordinated.setChecked(settings.get('agent_strata_qwen4_coordinated', False) is True)
         for key in draft_fields:
             if key in settings:
                 field = getattr(self, key)
@@ -5419,6 +5602,21 @@ class MainWindow(QMainWindow):
             self._coding_specialist_selection = str(settings["coding_specialist_model"])
         if "coding_specialist_enabled" in settings or "coding_specialist_model" in settings:
             self._refresh_coding_specialist_models()
+        if 'agent_fcm_enabled' in settings:
+            self.agent_fcm_enabled.setChecked(settings['agent_fcm_enabled'] is True)
+        if 'agent_fcm_model' in settings:
+            self._agent_fcm_selection = str(settings['agent_fcm_model'])
+            self._refresh_fcm_models()
+        for key in ('agent_fcm_context', 'agent_fcm_max_tokens', 'agent_fcm_threads', 'agent_fcm_max_workers'):
+            if key in settings:
+                getattr(self, key).setValue(int(settings[key]))
+        for key in ('agent_fcm_effort_mode', 'agent_fcm_reasoning_effort'):
+            if key in settings:
+                field = getattr(self, key)
+                index = field.findData(settings[key])
+                if index >= 0:
+                    field.setCurrentIndex(index)
+        self._sync_fcm_effort()
         if "agent_cpu" in settings:
             self.agent_cpu.setChecked(bool(settings["agent_cpu"]))
         for key in ("voxcpm_merge_lora", "voxcpm_trim_kv", "voxcpm_efficient_attention", "voxcpm_compact_memory", "voxcpm_cuda_graph", "studio_streaming"):

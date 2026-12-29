@@ -48,6 +48,13 @@ def test_terminal_metrics_keep_observed_counts_without_private_text(tmp_path, mo
     assert 'secret' not in json.dumps(doc) and 'private' not in json.dumps(doc)
 
 
+def test_shared_lanes_worker_receipt_only_reports_observed_version_and_budget():
+    from pandora.generation_metrics import _record
+    assert 'agent_strata_lane_version' not in _record({'agent_strata_shared_lanes': True})
+    observed = {'agent_strata_shared_lanes': True, 'agent_strata_lane_version': 2, 'agent_strata_lane_budget': 16}
+    assert observed.items() <= _record(observed).items()
+
+
 def test_cache_policy_receipt_preserves_actual_launch_without_inventing_hits():
     from pandora.generation_metrics import cache_runtime_metrics, _record
     from pandora.strata_runtime import DEFAULT_PROMPT_CACHE_EVERY

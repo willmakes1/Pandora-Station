@@ -34,9 +34,9 @@ def test_optional_inspection_guidance_tracks_capability_and_effort(exposed, fixe
     assert ('operation:reuse' in prompt) is not exposed
     assert ('Request routine' in prompt) is not fixed
     assert ('same effort' in prompt) is fixed
-    assert 'private reasoning' in prompt and 'no memory update is needed' in prompt
+    assert 'private reasoning' in prompt and 'Reuse unchanged claims' in prompt
     # Previously 2,444 characters even without the inspection capability.
-    assert len(prompt) < (1400 if exposed else 1950)
+    assert len(prompt) < (1400 if exposed else 1960) + len('Input packets are context, not response templates.\n')
     data = {'response_shape': dict(workflow._FIELD_GUIDANCE), 'inspection_names': ['detail']}
     packet = workflow.compact_packet(data, **options, system_prompt=prompt)
     assert ('response_shape' in packet) is not exposed
@@ -77,7 +77,7 @@ def test_compact_feedback_distinguishes_last_execution_from_review_target(expose
     assert 'reviewable_prediction' not in run.evidence.last_batch_feedback('d2')
     if not exposed:
         shape = data['response_shape']['belief_updates']
-        assert 'Revise: add id:bN' in shape and 'New: host assigns id' in shape
+        assert 'Revise (existing id, no alias)' in shape and 'omit id; host assigns it' in shape
     original = {'batch_feedback': {'decision_id': 'd2'}}
     assert workflow.compact_packet(original, system_prompt='Custom.', reviewable_decision_ids=['d1']) == original
 

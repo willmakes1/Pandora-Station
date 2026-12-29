@@ -19,6 +19,10 @@ STRATA_VISION_TOKEN_BOUNDS = (8, 16384)
 STRATA_VISION_TOKEN_DEFAULT = 1024
 STRATA_PREFILL_CHOICES = (256, 512, 1024, 2048, 4096)
 STRATA_PREFILL_DEFAULT = 4096
+STRATA_LANE_BUDGETS = (1, 2, 4, 8, 10, 12, 16, 24, 32, 48, 64, 128, 256, 512)
+STRATA_LANE_BUDGET_DEFAULT = 16
+STRATA_LANE_VERSIONS = (1, 2, 3)
+STRATA_LANE_VERSION_DEFAULT = 1  # Keep saved Shared Lanes profiles on their original worker.
 QWEN4_MTP_DEPTH_CHOICES = (1, 2, 3)
 QWEN4_MTP_DEPTH_DEFAULT = 1
 DORY_LOOP_CHOICES = (1, 2, 3, 4, 'auto')
@@ -33,6 +37,50 @@ DORY_LANE_CHOICES = (2, 3, 4)
 DORY_LANES_DEFAULT = 2
 DORY_LOOKAHEAD_CHOICES = tuple(range(1, 17)) + (24, 32, 48, 64, 96, 128)
 DORY_LOOKAHEAD_DEFAULT = 4
+FCM_DEFAULTS = {
+    'agent_fcm_enabled': False, 'agent_fcm_model': 'lfm25-350m-q8-0',
+    'agent_fcm_context': 8192, 'agent_fcm_max_tokens': 768, 'agent_fcm_threads': 4,
+    'agent_fcm_max_workers': 2,
+    'agent_fcm_device': 'cpu', 'agent_fcm_effort_mode': 'user', 'agent_fcm_reasoning_effort': 'off',
+}
+FCM_BOUNDS = {'agent_fcm_context': (1024, 32768), 'agent_fcm_max_workers': (1, 8),
+              'agent_fcm_max_tokens': (128, 4096), 'agent_fcm_threads': (1, 32)}
+
+
+def validate_fcm_setting(key, value):
+    if key == 'agent_fcm_enabled':
+        if type(value) is not bool:
+            raise ValueError('Fast controller must be true or false.')
+    elif key == 'agent_fcm_model':
+        if not isinstance(value, str) or not value or len(value) > 128 or any(
+                not (character.isascii() and (character.isalnum() or character in '-_.')) for character in value):
+            raise ValueError('Choose a registered local fast controller model ID.')
+    elif key == 'agent_fcm_device':
+        from .gpu_devices import validate_selector
+        return validate_selector(value)
+    elif key == 'agent_fcm_effort_mode':
+        if not isinstance(value, str) or value not in ('user', 'auto'):
+            raise ValueError('Fast controller effort mode must be user or auto.')
+    elif key == 'agent_fcm_reasoning_effort':
+        if not isinstance(value, str) or value not in ('off', 'on', 'low', 'high', 'xhigh'):
+            raise ValueError('Fast controller reasoning must be off, on, low, high or xhigh.')
+    elif key in FCM_BOUNDS:
+        low, high = FCM_BOUNDS[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f'{key} must be a whole number from {low} to {high}.')
+    else:
+        raise ValueError(f'Unknown fast controller option {key}.')
+    return value
+
+
+def validate_fcm_settings(settings):
+    values = {key: validate_fcm_setting(key, settings.get(key, default))
+              for key, default in FCM_DEFAULTS.items()}
+    if values['agent_fcm_max_tokens'] >= values['agent_fcm_context']:
+        raise ValueError('Fast controller output must be smaller than its context window.')
+    return values
+
+
 DORY_TUNING_DEFAULTS = {
     'agent_max_tokens': 0, 'agent_temperature': 1.0, 'agent_top_p': .95,
     'agent_top_k': 0, 'agent_min_p': 0., 'enable_thinking': True, 'agent_reasoning_effort': 'high',
@@ -148,6 +196,30 @@ def validate_strata_qwen4_dflash2(value):
     return value
 
 
+def validate_strata_coordinated(value):
+    if type(value) is not bool:
+        raise ValueError('Coordinated prefetch must be true or false.')
+    return value
+
+
+def validate_strata_shared_lanes(value):
+    if type(value) is not bool:
+        raise ValueError('Qwen4 Shared Lanes must be true or false.')
+    return value
+
+
+def validate_strata_lane_version(value):
+    if type(value) is not int or value not in STRATA_LANE_VERSIONS:
+        raise ValueError('Qwen4 Shared Lanes version must be 1, 2 or 3.')
+    return value
+
+
+def validate_strata_lane_budget(value):
+    if type(value) is not int or value not in STRATA_LANE_BUDGETS:
+        raise ValueError(f'Qwen4 candidate budget must be one of {STRATA_LANE_BUDGETS}.')
+    return value
+
+
 def validate_dory_loops(value):
     if type(value) not in (int, str) or value not in DORY_LOOP_CHOICES:
         raise ValueError('Dory loops must be an integer from 1 to 4 or auto.')
@@ -233,6 +305,10 @@ def validate_dory_draft_modes(adaptive, parallel, *, lookup=False, self_draft=Fa
 
 _LAUNCH_VALIDATORS = {'agent_strata_prefill': validate_strata_prefill,
                       'agent_strata_qwen4_dflash2': validate_strata_qwen4_dflash2,
+                      'agent_strata_qwen4_coordinated': validate_strata_coordinated,
+                      'strata_shared_lanes': validate_strata_shared_lanes,
+                      'strata_lane_version': validate_strata_lane_version,
+                      'strata_lane_budget': validate_strata_lane_budget,
                       'agent_dory_self_draft': validate_dory_self_draft,
                       'agent_dory_lookup_draft': validate_dory_lookup_draft,
                       'agent_dory_q4_lanes': validate_dory_q4_lanes,
@@ -330,9 +406,9 @@ DEFAULTS = {
     "asr_device": "cpu", "asr_cuda_library_path": "",
     "diarization_backend": "diart", "diarization_threads": 4,
     "agent_provider": "ollama", "llama_endpoint": "http://127.0.0.1:8080",
-    "enable_thinking": False,
+    "enable_thinking": True,
     # Qwen4 reasoning level while reasoning is on (low|high|xhigh); OFF is enable_thinking=False.
-    "agent_reasoning_effort": "xhigh",
+    "agent_reasoning_effort": "high",
     "agent_reasoning_budget": 65536,
     "agent_route_reasoning_budget": 65536,
     "agent_lookup_reasoning_budget": 16384,
@@ -346,6 +422,9 @@ DEFAULTS = {
     "agent_strata_prefill": STRATA_PREFILL_DEFAULT,
     "agent_qwen4_mtp_depth": QWEN4_MTP_DEPTH_DEFAULT, "agent_strata_qwen4_mtp": False,
     "agent_strata_qwen4_dflash2": False,
+    "agent_strata_qwen4_coordinated": False,
+    "strata_shared_lanes": False, "strata_lane_version": STRATA_LANE_VERSION_DEFAULT,
+    "strata_lane_budget": STRATA_LANE_BUDGET_DEFAULT,
     "dory_loops": DORY_LOOPS_DEFAULT, "agent_dory_self_draft": False, "agent_dory_lookup_draft": False,
     "agent_dory_plain_q4": False, "agent_dory_q4_lanes": False, "agent_dory_lane_count": DORY_LANES_DEFAULT,
     "agent_dory_lookahead": DORY_LOOKAHEAD_DEFAULT,
@@ -353,6 +432,7 @@ DEFAULTS = {
     "agent_dory_parallel_draft": False, "agent_dory_parallel_window": DORY_PARALLEL_WINDOW_DEFAULT,
     "agent_dory_adaptive_draft": False, "agent_dory_draft_window_max": DORY_DRAFT_WINDOW_MAX_DEFAULT,
     "agent_model_tuning": {},
+    **FCM_DEFAULTS,
     "dory_preferences_initialized": False,
     **LLAMA_QWEN4_DEFAULTS,
     "agent_strata_vision_gpu_device": "cpu",
@@ -402,6 +482,7 @@ DEFAULTS = {
     "website_theme": "blueprint",
     "website_auto_update": True,
     "visual_monitor_auto": True,
+    "visual_trial_rehearsal_popup": True,
     "reflection_enabled": False, "reflection_allow_images": True,
     "reflection_allow_knowledge": False, "reflection_idle_seconds": 0,
     "reflection_allow_learning": True, "reflection_allow_research": True, "reflection_allow_skills": True,
@@ -415,24 +496,39 @@ DEFAULTS = {
 }
 
 
+def model_tuning_family(model_id):
+    from .cache import is_dory_model
+    return 'dory' if is_dory_model(model_id) else 'lfm' if model_id == FCM_DEFAULTS['agent_fcm_model'] else 'shared'
+
+
 def model_tuning_for(settings, model_id):
-    """Return overrides only when switching between Dory and the existing shared controls.
+    """Restore each model family's independent sampling and context controls.
 
     The active profile always lives in the ordinary top-level settings. An
     inactive profile restores sampling, thinking, context and prompt reuse.
     """
-    from .cache import is_dory_model
-    target_dory = is_dory_model(model_id)
-    if target_dory == is_dory_model(settings.get('agent_model')):
+    family = model_tuning_family(model_id)
+    source_family = model_tuning_family(settings.get('agent_model'))
+    if family == source_family:
         return {}
-    defaults = DORY_TUNING_DEFAULTS if target_dory else DEFAULTS
+    defaults = DORY_TUNING_DEFAULTS if family == 'dory' else DEFAULTS
     values = {key: defaults[key] for key in DORY_TUNING_DEFAULTS}
     # Inherit context and prompt reuse until a family snapshot is available.
     # The GUI separately applies the first-time preset after checking hardware.
     values['agent_context'] = settings.get('agent_context', DEFAULTS['agent_context'])
     values['agent_strata_prompt_cache'] = settings.get('agent_strata_prompt_cache', DEFAULTS['agent_strata_prompt_cache'])
+    if family == 'lfm':
+        values.update(agent_context=32768, enable_thinking=False, agent_strata_prompt_cache=False)
     profiles = settings.get('agent_model_tuning')
-    saved = profiles.get('dory' if target_dory else 'shared') if isinstance(profiles, dict) else None
+    if source_family == 'lfm' and family != 'lfm':
+        # A first visit to another family must not inherit LFM's smaller window.
+        shared = profiles.get('shared', {}) if isinstance(profiles, dict) else {}
+        shared = shared if isinstance(shared, dict) else {}
+        context = shared.get('agent_context')
+        reuse = shared.get('agent_strata_prompt_cache')
+        values['agent_context'] = context if type(context) is int and 1024 <= context <= 262144 else DEFAULTS['agent_context']
+        values['agent_strata_prompt_cache'] = reuse if type(reuse) is bool else DEFAULTS['agent_strata_prompt_cache']
+    saved = profiles.get(family) if isinstance(profiles, dict) else None
     if isinstance(saved, dict):
         for key, low, high in (('agent_context', 1024, 262144), ('agent_max_tokens', 0, 65536),
                                ('agent_temperature', 0, 2),
@@ -511,7 +607,16 @@ def load_settings(*, startup=False) -> dict:
             atomic_json(path, migrated, durable=True)
             saved = migrated
     result = DEFAULTS | saved
+    if type(result['visual_trial_rehearsal_popup']) is not bool:
+        result['visual_trial_rehearsal_popup'] = DEFAULTS['visual_trial_rehearsal_popup']
     result['dory_preferences_initialized'] = has_dory_preferences(saved)
+    for key, default in FCM_DEFAULTS.items():
+        try:
+            result[key] = validate_fcm_setting(key, result[key])
+        except ValueError:
+            result[key] = default
+    if result['agent_fcm_max_tokens'] >= result['agent_fcm_context']:
+        result['agent_fcm_max_tokens'] = FCM_DEFAULTS['agent_fcm_max_tokens']
     for key, default in LLAMA_QWEN4_DEFAULTS.items():
         try:
             result[key] = validate_llama_setting(key, result[key])
@@ -557,6 +662,9 @@ def save_settings(settings: dict) -> None:
     from .limits_policy import validate_limit_overrides
     from .cache import is_dory_q4_model
     validate_llama_qwen4(settings)
+    validate_fcm_settings(settings)
+    if 'visual_trial_rehearsal_popup' in settings and type(settings['visual_trial_rehearsal_popup']) is not bool:
+        raise ValueError('Show rehearsal window must be on or off.')
     for key, validate in _LAUNCH_VALIDATORS.items():
         if key in settings:
             validate(settings[key])

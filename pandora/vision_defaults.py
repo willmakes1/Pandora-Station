@@ -78,9 +78,21 @@ def _result(model='', device='cpu', context=OBSERVER_CONTEXT, description='', te
                 **observer_performance(model, performance, settings))
 
 
+def controller_requires_observer(settings, model_ids):
+    """A separate text controller needs the current image described as evidence."""
+    if settings.get('agent_fcm_enabled') is not True:
+        return False
+    from .config import FCM_DEFAULTS
+    controller = settings.get('agent_fcm_model', FCM_DEFAULTS['agent_fcm_model'])
+    ids = (model_ids,) if isinstance(model_ids, str) else tuple(model_ids or ())
+    return bool(ids) and any(identifier != controller for identifier in ids)
+
+
 def native_observer_is_redundant(settings, model_ids, catalog, observer):
     """One native-vision reasoner already supplies the same model's perception."""
     ids = (model_ids,) if isinstance(model_ids, str) else tuple(model_ids or ())
+    if controller_requires_observer(settings, ids):
+        return False
     if not observer or ids != (observer,):
         return False
     row = next((row for row in catalog if isinstance(row, dict) and row.get('id') == observer), None)
@@ -109,6 +121,7 @@ def resolve_vision_defaults(settings, model_ids, catalog, devices):
     memory; the loader remains responsible for checking current availability.
     """
     ids = (model_ids,) if isinstance(model_ids, str) else tuple(model_ids or ())
+    controller_needs_text = controller_requires_observer(settings, ids)
     overrides = settings.get('visual_observer_overrides') or {}
     for identifier in ids:
         entry = overrides.get(identifier, {})
@@ -127,10 +140,12 @@ def resolve_vision_defaults(settings, model_ids, catalog, devices):
         # observer even when their cache is outside the generic GGUF catalog.
         from .vision_messages import provider_supports_images
         if provider_supports_images(settings.get('agent_provider'), settings.get('agent_model')):
-            return _result(description='Use the selected model’s native vision; no extra observer is needed.', settings=settings)
+            if not controller_needs_text:
+                return _result(description='Use the selected model’s native vision; no extra observer is needed.', settings=settings)
+            selected = [dict(id=ids[0], native_vision=True)]
     if not selected or any(row is None or not row.get('available', True) for row in selected):
         return _result(description='Select an available model to see its recommended vision setup.', settings=settings)
-    if all(row.get('native_vision', False) for row in selected):
+    if not controller_needs_text and all(row.get('native_vision', False) for row in selected):
         return _result(description='Use the selected model’s native vision; no extra observer is needed.', settings=settings)
     candidates = [row for row in rows.values() if row.get('available', True) and row.get('native_vision', False)]
     if not candidates:

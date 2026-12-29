@@ -67,6 +67,8 @@ For a consistent comparison, choose **User setting only**, select a **Reasoning 
 
 **Auto switching** can use the routine level after confirmed lookups, partial reads, visual memory checks and verified replays. Tool selection keeps its own token budget. New work and decisions flagged for review use the main level.
 
+In **Trials → Watch**, **Effort** shows the recorded request setting; **Next** shows the workflow instruction. **Reconsider** means another pass, not HIGH effort. Raw **Gen** output may still say `next_reasoning:deep`; that text is unchanged. A dash means metadata is unavailable. **User setting only** and **Auto switching** retain their existing behavior.
+
 Token ceilings still apply. Some syntax repairs and separate reviews always run with thinking off. [See the exceptions](Limits-Reference.md#thinking-and-generation) or [compare both modes in ARC](ARC-Benchmarks.md#compare-runs).
 
 ## Tool selection

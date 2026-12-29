@@ -18,6 +18,66 @@ MESSAGES = [{'role': 'user', 'content': 'Choose the next action using the observ
 PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg=='
 
 
+def test_coordinated_receipt_observes_only_current_request(tmp_path, monkeypatch):
+    from pandora.conversation import LlamaCppClient
+    from pandora.strata_runtime import coordinated_request_probe
+    log = tmp_path / 'engine.log'
+    marker = b'strata coordinated: active\n'
+    log.write_bytes(marker)
+    probe = coordinated_request_probe(log)
+    assert probe() is False  # A previous request cannot activate this one.
+    marker_for_request = [True]
+
+    @contextmanager
+    def transport(self, path, payload=None, timeout=None, *, cancel=None):
+        if marker_for_request[0]:
+            with log.open('ab') as stream:
+                stream.write(marker)
+        yield io.BytesIO(b'{}')
+
+    monkeypatch.setattr(LlamaCppClient, '_open', transport)
+    client = StrataToolClient()
+    client._coordinated_log_path = log
+    client.generation_runtime_metrics = {'agent_strata_coordinated_requested': True,
+                                         'agent_strata_coordinated_effective': False}
+    with client._open('/v1/chat/completions', {'model': MODEL}):
+        assert client.generation_runtime_metrics['agent_strata_coordinated_effective'] is False
+    assert client.generation_runtime_metrics['agent_strata_coordinated_effective'] is True
+    marker_for_request[0] = False
+    with client._open('/v1/chat/completions', {'model': MODEL}):
+        pass
+    assert client.generation_runtime_metrics['agent_strata_coordinated_effective'] is False
+    assert coordinated_request_probe(tmp_path / 'absent.log')() is False
+
+
+def test_coordinated_receipt_reaches_completed_generation_metrics(tmp_path, monkeypatch):
+    from pandora.conversation import LlamaCppClient
+    log = tmp_path / 'engine.log'
+    log.write_bytes(b'')
+
+    @contextmanager
+    def transport(self, path, payload=None, timeout=None, *, cancel=None):
+        with log.open('ab') as stream:
+            stream.write(b'strata coordinated: active\n')
+        event = {'choices': [{'delta': {'content': 'Ready.'}, 'finish_reason': 'stop'}]}
+        yield io.BytesIO(('data: ' + json.dumps(event) + '\n\ndata: [DONE]\n\n').encode())
+
+    monkeypatch.setattr(LlamaCppClient, '_open', transport)
+    receipts = []
+    monkeypatch.setattr('pandora.generation_metrics.persist_generation',
+                        lambda snapshot, metrics, **_: receipts.append(dict(metrics)) or True)
+    client = StrataToolClient(enable_thinking=False)
+    monkeypatch.setattr(client, 'models', lambda: [MODEL])
+    client.generation_metrics_enabled = True
+    client._coordinated_log_path = log
+    client.generation_runtime_metrics = {'agent_strata_coordinated_requested': True,
+                                         'agent_strata_coordinated_effective': False}
+    assert ''.join(client._stream_chat(MODEL, MESSAGES, Event())) == 'Ready.'
+    assert client.last_metrics['agent_strata_coordinated_requested'] is True
+    assert client.last_metrics['agent_strata_coordinated_effective'] is True
+    assert receipts[-1]['agent_strata_coordinated_effective'] is True
+
+
 def delta(content=None, *, reasoning=None, finish=None):
     row = {}
     if content is not None:
@@ -1073,6 +1133,7 @@ def test_local_validation_uses_same_sanitized_metadata(public, category, validat
     with pytest.raises(LocalServiceError) as caught:
         list(client.stream_structured_chat(MODEL, MESSAGES, Event(), response_schema=DIAGNOSTIC_SCHEMA))
     assert caught.value.public_response == public  # Public deltas remain available to recovery.
+    assert caught.value.response_complete is True
     detail = caught.value.response_validation
     assert {key: detail[key] for key in ('category', 'validator', 'path')} == {
         'category': category, 'validator': validator, 'path': path}

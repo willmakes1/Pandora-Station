@@ -228,8 +228,18 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
                  strata_prefill=STRATA_PREFILL_DEFAULT, ple_mode='ram', run_directory=None,
                  vision_gpu_device='cpu', prompt_cache=True,
                  vision_min_tokens=STRATA_VISION_TOKEN_DEFAULT, vision_max_tokens=STRATA_VISION_TOKEN_DEFAULT,
-                 helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None, strata_dflash2=False):
+                 helper_gpu_device='cpu', helper_cache_mib=3072, llama_tuning=None, strata_dflash2=False,
+                 strata_shared_lanes=False, strata_lane_budget=16, strata_lane_version=1, strata_coordinated=False,
+                 native_vision_enabled=True):
     """Prepare an owned loopback process; caller applies GPU selection and spawns."""
+    from .config import validate_strata_coordinated
+    if type(native_vision_enabled) is not bool:
+        raise ValueError('Native vision enablement must be boolean.')
+    if not native_vision_enabled:
+        projector = None
+    validate_strata_coordinated(strata_coordinated)
+    if type(strata_shared_lanes) is not bool or (strata_shared_lanes and not strata_dflash2):
+        raise RuntimeUnsupported('Shared Lanes requires DFlash2.')
     if type(strata_dflash2) is not bool or (strata_dflash2 and engine != 'strata'):
         raise RuntimeUnsupported('The Qwen4 parallel engine requires Strata.')
     if engine == 'strata':
@@ -242,9 +252,12 @@ def build_launch(engine, executable, model_path, *, port, context, gpu=True, thr
             threads=threads, threads_batch=threads_batch, projector=projector, alias=alias,
             secret=secret, gpu_reserve_mib=gpu_reserve_mib, env=env, mtp=mtp,
             mtp_enabled=mtp_enabled, mtp_depth=mtp_depth, strata_prefill=strata_prefill, strata_dflash2=strata_dflash2,
+            strata_coordinated=strata_coordinated,
+            strata_shared_lanes=strata_shared_lanes, strata_lane_budget=strata_lane_budget, strata_lane_version=strata_lane_version,
             run_directory=run_directory, vision_gpu_device=vision_gpu_device,
             vision_min_tokens=vision_min_tokens, vision_max_tokens=vision_max_tokens,
-            prompt_cache=prompt_cache, helper_gpu_device=helper_gpu_device, helper_cache_mib=helper_cache_mib)
+            prompt_cache=prompt_cache, helper_gpu_device=helper_gpu_device, helper_cache_mib=helper_cache_mib,
+            native_vision_enabled=native_vision_enabled)
     spec = require_capabilities(engine, model_family=model_family, vision=projector is not None)
     executable, model_path = _local_file(executable, 'Executable'), _local_file(model_path, 'Model')
     if executable.name != spec.executable and not (sys.platform == 'darwin' and engine == 'llama_cpp_qwen4'):

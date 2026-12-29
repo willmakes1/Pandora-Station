@@ -106,6 +106,24 @@ def evidence_response_schema(action_schema, reference_catalog, followup):
     return build_response_schema(base, reference_catalog, allow_preview=True)
 
 
+def with_controller_delegation(response_schema, action_schema):
+    """Add optional bounded delegation without changing any existing branch."""
+    from .controller_delegation import delegation_schema
+    contract = delegation_schema(action_schema)
+    if contract is None:
+        return response_schema
+    result = deepcopy(response_schema)
+    if 'anyOf' in result:
+        result.setdefault('$defs', {})['controller'] = contract
+        for branch in result['anyOf']:
+            # A hypothetical preview cannot grant execution authority.
+            if 'preview' not in branch.get('required', ()):
+                branch['properties']['controller'] = _ref('controller')
+    else:
+        result['properties']['controller'] = contract
+    return result
+
+
 def build_response_schema(base_schema, reference_catalog, *, allow_preview=False):
     """Constrain structure and known public references without choosing an action.
 

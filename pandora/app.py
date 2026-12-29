@@ -4212,6 +4212,8 @@ class Controller(InstallationControllerMixin, VisualTrialsControllerMixin, OmniC
             self.gemma_agent.close()
         if getattr(self, '_chat_image_observer', None) is not None:
             self._chat_image_observer.close()
+        if getattr(self, '_conversation_fcm', None) is not None:
+            self._conversation_fcm.close()
         if getattr(self, 'omni_agent', None) is not None:
             self.omni_agent.close()
         self.cached_llama.close()

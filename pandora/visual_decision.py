@@ -569,6 +569,8 @@ class CachedVisualDecisionAdapter:
 
     def _independent_memory_candidate(self, value, schema, ledger, action_schema, notes_before, cancel):
         """Honor explicit independent transactions; never infer that permission."""
+        if self._controller_response():
+            return None
         if cancel.is_set() or ledger is None:
             return None
         if isinstance(value, str):
@@ -591,6 +593,8 @@ class CachedVisualDecisionAdapter:
 
     def _try_schema_correction(self, client, raw, schema, cancel, *, dependency_cycle=None, ledger=None):
         """One isolated correction; ordinary validation still follows."""
+        if self._controller_response():
+            return None
         from .conversation import LocalServiceError
         from .harness_templates import compile_schema
         from .schema_correction import repair_schema_response, schema_correction_fingerprint
@@ -621,7 +625,7 @@ class CachedVisualDecisionAdapter:
             return None
         # Never use this context-free pass to choose actions or invent/replace
         # references. These fields require the main decision's evidence.
-        protected = ('actions', 'action', 'preview', 'recall',
+        protected = ('actions', 'action', 'preview', 'recall', 'rehearsal', 'controller',
             ('belief_updates', '*', 'id'), ('belief_updates', '*', 'alias'),
             ('belief_updates', '*', 'depends_on'), ('belief_updates', '*', 'support'),
             ('belief_updates', '*', 'counter'), ('prediction', 'depends_on'),
@@ -653,6 +657,8 @@ class CachedVisualDecisionAdapter:
 
     def _try_format_repair(self, client, raw, schema, cancel, diagnostic=None):
         """Repair completed public syntax only; unchanged failures never loop."""
+        if self._controller_response():
+            return None
         from .structured_response import can_repair_format, repair_structured_response
         from .conversation import LocalServiceError
         if not isinstance(raw, str) or not can_repair_format(raw):
@@ -674,17 +680,47 @@ class CachedVisualDecisionAdapter:
             self.last_receipt['format_repair_failure'] = deepcopy(getattr(exc, 'response_validation', {}))
             return None
 
+    def _controller_response(self):
+        bridge = getattr(self, 'fast_controller_bridge', None)
+        return bridge is not None and bridge.last_route == 'controller'
+
     def decide(self, observation, *, action_schema, goal, recent=(), notes='', correction='', cancel=None,
                observation_frames=None, execution=None, history_actions_omitted=0,
                sequence_checkpoint=None, previous_session=None, evidence_ledger=None, recalled_evidence=None):
         cancel = cancel if cancel is not None else threading.Event()
         self._reduced_request_scope = None
+        bridge = getattr(self, 'fast_controller_bridge', None)
+        if bridge is not None:
+            # Scope follows the actual archive/session, never a reusable frame
+            # hash or a model-generated identifier. A restart invalidates plans.
+            scope = json.dumps([id(evidence_ledger) if evidence_ledger is not None else id(self),
+                getattr(evidence_ledger, '_start_id', None), str(goal)], ensure_ascii=False)
+            bridge.begin_turn(hashlib.sha256(scope.encode('utf8')).hexdigest())
+            prior_receipt = deepcopy(self.last_receipt)
+            prior_archive = self._previous_archive
+        arguments = dict(action_schema=action_schema, goal=goal, recent=recent,
+            notes=notes, correction=correction, cancel=cancel, observation_frames=observation_frames,
+            execution=execution, history_actions_omitted=history_actions_omitted,
+            sequence_checkpoint=sequence_checkpoint, previous_session=previous_session,
+            evidence_ledger=evidence_ledger, recalled_evidence=recalled_evidence)
         try:
-            return self._decide(observation, action_schema=action_schema, goal=goal, recent=recent,
-                notes=notes, correction=correction, cancel=cancel, observation_frames=observation_frames,
-                execution=execution, history_actions_omitted=history_actions_omitted,
-                sequence_checkpoint=sequence_checkpoint, previous_session=previous_session,
-                evidence_ledger=evidence_ledger, recalled_evidence=recalled_evidence)
+            try:
+                decision = self._decide(observation, **arguments)
+            except VisualDecisionError:
+                if (bridge is None or bridge.last_route != 'controller' or cancel.is_set()
+                        or bridge.force_main):
+                    raise
+                # No execution or ledger commit occurs in this adapter. Reject
+                # the whole proposal and retry the original request once through
+                # the main model, including all original evidence and memory.
+                bridge.reject(deepcopy(self.last_receipt.get('response_validation', {})))
+                self.last_receipt = prior_receipt
+                self._previous_archive = prior_archive
+                self._reduced_request_scope = None
+                decision = self._decide(observation, **arguments)
+            if bridge is not None:
+                bridge.accept(decision, self.last_receipt)
+            return decision
         except VisualDecisionError as exc:
             if (not cancel.is_set() and not isinstance(exc, VisualEvidenceError)
                     and self._reduced_request_scope is not None):
@@ -748,6 +784,28 @@ class CachedVisualDecisionAdapter:
             references = evidence_ledger.reference_catalog()
             reviewable_decision_ids = references['reviewable_decision_ids']
             response_schema = evidence_response_schema(schema, references, followup)
+        controller_enabled = getattr(self, 'fast_controller_bridge', None) is not None
+        if controller_enabled:
+            from .visual_response_schema import with_controller_delegation
+            from .controller_delegation import delegation_schema
+            controller_enabled = delegation_schema(schema) is not None
+            response_schema = with_controller_delegation(response_schema, schema)
+        rehearsal_enabled = bool(getattr(self, 'rehearsal_enabled', False))
+        rehearsal_effort_policy = (getattr(self, 'rehearsal_controller_effort_policy', None)
+                                   if rehearsal_enabled else None)
+        rehearsal_context = getattr(self, 'rehearsal_context', None) or {}
+        from .rehearsal_contract import assignment_capacity
+        rehearsal_capacity = assignment_capacity(rehearsal_context) if rehearsal_enabled else None
+        rehearsal_required = (rehearsal_enabled and bool(getattr(self, 'rehearsal_required', False))
+            and (rehearsal_capacity > 0 if rehearsal_capacity is not None else
+                 (rehearsal_context.get('status') or {}).get('status') not in ('replaying', 'running')))
+        if rehearsal_enabled:
+            from .rehearsal_contract import with_rehearsal_schema
+            response_schema = with_rehearsal_schema(response_schema, schema,
+                controller_effort_policy=rehearsal_effort_policy, require_assignment=rehearsal_required,
+                max_assignments=rehearsal_capacity)
+            from .visual_workflow import required_action_fields
+            rehearsal_required = 'rehearsal' in required_action_fields(response_schema)
         current, current_identity = _frame(observation)
         temporal, temporal_identity, temporal_input = None, None, None
         if observation_frames is not None:
@@ -801,6 +859,29 @@ class CachedVisualDecisionAdapter:
                     'actions': 'nonempty ordered array of action_schema objects; observe after sequence',
                     'notes': 'string', 'reason': 'string'},
                 'response_guidance': 'Keep notes focused on what matters next. Give brief grounds for the decision.'}
+        if controller_enabled:
+            from .controller_delegation import CONTROLLER_GUIDANCE
+            data['response_shape']['controller'] = CONTROLLER_GUIDANCE
+        if rehearsal_enabled:
+            from .rehearsal_contract import rehearsal_guidance
+            data['response_shape']['rehearsal'] = rehearsal_guidance(rehearsal_effort_policy,
+                require_assignment=rehearsal_required, max_assignments=rehearsal_capacity)
+            from .harness_templates import has_schema_overrides
+            if has_schema_overrides() and rehearsal_capacity != 0:
+                # Provider compilation can still narrow this schema. Keep its
+                # full contract authoritative rather than quoting stale bounds.
+                data['response_shape']['rehearsal'] = (
+                    ('Required with main actions. ' if rehearsal_required else 'Optional with main actions. ')
+                    + 'Use the rehearsal fields and bounds in the current response schema.')
+            elif rehearsal_required:
+                from .visual_workflow import required_action_guidance
+                data['response_shape']['rehearsal'] += '\n' + required_action_guidance(response_schema)
+            if rehearsal_context:
+                data['rehearsal'] = deepcopy(rehearsal_context)
+            if rehearsal_effort_policy and rehearsal_effort_policy.get('allowed_requests'):
+                data.setdefault('rehearsal', {})['controller_effort_policy'] = deepcopy(rehearsal_effort_policy)
+            if getattr(self, 'rehearsal_required', False):
+                data.setdefault('rehearsal', {})['assignment_required'] = rehearsal_required
         recalled_frames, recalled_frame_ids = [], []
         if evidence_ledger is not None:
             data['evidence_summary'] = evidence_ledger.summary(latest_transitions=4, latest_decisions=3, latest_beliefs=0)
@@ -1092,7 +1173,7 @@ class CachedVisualDecisionAdapter:
                 data['correction_focus'] = {
                     'fields': [{key: deepcopy(error[key]) for key in ('pointer', 'validator', 'allowed_values',
                                 'missing_fields', 'extra_fields', 'allowed_fields', 'expected_type', 'received_type', 'enum_field_mismatch',
-                                'constraint', 'received_characters') if key in error}
+                                'constraint', 'received_characters', 'operation') if key in error}
                                for error in validation.get('errors', [validation])],
                     'instruction': validation.get('row_guidance') or
                     'Correct the reported fields. Preserve unaffected decisions. Use values allowed for each field.'}
@@ -1298,6 +1379,31 @@ class CachedVisualDecisionAdapter:
         del content[1]
         messages = [{'role': 'system', 'content': system_prompt},
                     {'role': 'user', 'content': content}]
+        if rehearsal_enabled and getattr(self, 'rehearsal_images', ()):
+            from .vision_messages import MAX_IMAGES
+            image_count = sum(part.get('type') == 'image_url' for part in content)
+            delivery = {'status': 'watch_only', 'reason': 'live_image_slots_in_use'}
+            if image_count < MAX_IMAGES:
+                branch_frames, cells = [], []
+                for request_id, frames in self.rehearsal_images:
+                    for index, pixels in enumerate(frames):
+                        branch_frames.append(pixels)
+                        cells.append({'cell': len(branch_frames), 'rehearsal': request_id,
+                            'role': 'origin checkpoint' if index == 0 else 'final branch observation'})
+                try:
+                    _, last_identity = _frame(branch_frames[-1])
+                    sheet, _ = _temporal_sheet(branch_frames, last_identity)
+                except VisualDecisionError:
+                    delivery['reason'] = 'branch_sheet_exceeds_image_bounds'
+                else:
+                    messages.append({'role': 'user', 'content': [
+                        {'type': 'text', 'text': 'Rehearsal contact sheet: NOT the current live image; '
+                         'no live evidence ID is assigned. ' + visual_json(cells)}, sheet]})
+                    delivery = {'status': 'branch_contact_sheet', 'cells': cells}
+            data.setdefault('rehearsal', {})['image_delivery'] = delivery
+            # Keep current/reference pixels and their normal limit authoritative.
+            packet_text = request_text()
+            content[0]['text'] = packet_text + '\n' + first_image_label
         try:
             while True:
                 try:
@@ -1441,6 +1547,9 @@ class CachedVisualDecisionAdapter:
             self.last_receipt['prior_current_pixels_equal'] = data['prior_current_pixels_equal']
         if cancel.is_set():
             raise VisualDecisionError('Visual decision cancelled; no action selected.')
+        bridge = getattr(self, 'fast_controller_bridge', None)
+        if bridge is not None:
+            bridge.prepare(deepcopy(data), decision_support=deepcopy(self.last_receipt.get('decision_support', {})))
         # Request-local copy shares the resident server, not mutable thinking
         # configuration. No model/context reload and no change to GUI defaults.
         request_client = copy(self.client) if light_effort else self.client
@@ -1536,8 +1645,8 @@ class CachedVisualDecisionAdapter:
                     repaired = self._try_format_repair(request_client, self.last_receipt['response_text'], response_schema, cancel, detail)
             if repaired is None:
                 raise VisualDecisionError('The public response did not match the required JSON schema. '
-                    'Return actions, notes and reason' + (' with only the declared optional fields' if evidence_ledger is not None else '')
-                    + ', using only allowed fields. '
+                    'Return one JSON object matching the current response contract; '
+                    'include its required fields and only declared optional fields. '
                     + json.dumps(detail, ensure_ascii=False)) from exc
             deferred = 'deferred_memory' in self.last_receipt
             receipt_key = ('response_before_memory_deferral' if deferred else
@@ -1557,7 +1666,8 @@ class CachedVisualDecisionAdapter:
                 self.client.last_metrics = deepcopy(self.last_receipt['metrics'])
             self.last_receipt['metrics']['agent_visual_reasoning_mode'] = self.last_receipt['reasoning_mode']
             self.last_receipt['metrics'].update(request_metrics)
-            self.last_receipt['metrics']['agent_visual_thinking_enabled'] = self.last_receipt['thinking_enabled']
+            self.last_receipt['thinking_enabled'] = self.last_receipt['metrics'].setdefault(
+                'agent_visual_thinking_enabled', self.last_receipt['thinking_enabled'])
             if evidence_ledger is not None:
                 self.last_receipt['metrics']['agent_memory_retrieval'] = deepcopy(memory_metrics)
         if cancel.is_set():
@@ -1589,6 +1699,17 @@ class CachedVisualDecisionAdapter:
             self.last_receipt['response_text'] = json.dumps(repaired, ensure_ascii=False, allow_nan=False)
             self.last_receipt['response_validation'] = {'category': 'accepted_after_format_repair'}
             self.last_receipt['metrics'].update(deepcopy(getattr(request_client, 'last_metrics', {})))
+        if self._controller_response():
+            # The main provider normally enforces the complete effective
+            # contract. The compact controller has a smaller decoding grammar,
+            # so restore that exact check before the semantic/reference checks.
+            from jsonschema import Draft202012Validator
+            from .harness_templates import compile_schema
+            from .structured_response import schema_diagnostics
+            effective_schema = compile_schema(response_schema)
+            if not Draft202012Validator(effective_schema).is_valid(decision):
+                self.last_receipt['response_validation'] = schema_diagnostics(decision, effective_schema)
+                raise VisualDecisionError('The controller proposal does not match the full response contract.')
         # Partial transport output must never acquire execution permission by
         # dropping optional fields, even if its JSON happens to be complete.
         completed = self.last_receipt['metrics'].get('agent_provider_finish_reason') in ('stop', 'eos', 'eos_token')
@@ -1600,6 +1721,10 @@ class CachedVisualDecisionAdapter:
             self.last_receipt['response_text'] = json.dumps(decision, ensure_ascii=False, allow_nan=False)
             self.last_receipt['response_validation'] = {'category': 'accepted_independent_core'}
         optional_fields = {'recall', 'belief_updates', 'next_reasoning', 'prediction', 'outcome_review', 'memory_commit', 'preview'} if evidence_ledger is not None else set()
+        if controller_enabled:
+            optional_fields.add('controller')
+        if rehearsal_enabled and rehearsal_capacity != 0:
+            optional_fields.add('rehearsal')
         fields = set(decision) if isinstance(decision, dict) else set()
         core_fields = fields - optional_fields
         if not isinstance(decision, dict) or core_fields not in ({'action', 'notes', 'reason'}, {'actions', 'notes', 'reason'}):
@@ -1610,7 +1735,14 @@ class CachedVisualDecisionAdapter:
                 'kind': 'envelope', 'received_type': type(decision).__name__,
                 'received_fields': fields, 'missing_fields': sorted(expected_fields - set(fields)),
                 'extra_fields': sorted(set(fields) - expected_fields - optional_fields)}
-            raise VisualDecisionError(f'Decision requires exactly {action_key}, notes and reason. '
+            if not optional_fields:
+                envelope_guidance = f'Decision requires exactly {action_key}, notes and reason. '
+            else:
+                from .visual_workflow import required_action_fields
+                required_fields = ', '.join(required_action_fields(response_schema))
+                envelope_guidance = ('Decision must match the current response contract. '
+                    f'For nonempty actions, required top-level fields: {required_fields}. ')
+            raise VisualDecisionError(envelope_guidance
                 + json.dumps(self.last_receipt['response_validation'], ensure_ascii=False))
         # Parse legacy singular decisions without changing their meaning. New
         # requests emit only the canonical array; never infer actions from prose.
@@ -1621,6 +1753,34 @@ class CachedVisualDecisionAdapter:
         except ValueError as exc:
             raise VisualDecisionError(str(exc)) from exc
         validate_followup(decision, followup)
+        if 'controller' in decision:
+            from .controller_delegation import validate_delegation
+            try:
+                if self._controller_response() or 'preview' in decision:
+                    raise ValueError('Only an accepted main decision can delegate controller work.')
+                validate_delegation(decision['controller'], schema)
+            except ValueError as exc:
+                self.last_receipt['response_validation'] = {
+                    'category': 'controller_delegation', 'path': ['controller'], 'message': str(exc)}
+                raise VisualDecisionError(str(exc)) from exc
+        if rehearsal_required and selected_actions and 'rehearsal' not in decision and not self._controller_response():
+            self.last_receipt['response_validation'] = {
+                'category': 'rehearsal', 'path': ['rehearsal'],
+                'message': 'This main action decision requires a model-chosen rehearsal assignment.'}
+            raise VisualDecisionError('Include a useful rehearsal assignment with this main action decision.')
+        if 'rehearsal' in decision:
+            from .rehearsal_contract import validate_rehearsal_request
+            try:
+                if (not rehearsal_enabled or self._controller_response() or 'preview' in decision
+                        or not selected_actions):
+                    raise ValueError('Only a main action decision may assign an enabled rehearsal.')
+                validate_rehearsal_request(decision['rehearsal'], schema,
+                    controller_effort_policy=rehearsal_effort_policy, max_assignments=rehearsal_capacity)
+            except ValueError as exc:
+                detail = getattr(exc, 'diagnostic', None)
+                self.last_receipt['response_validation'] = deepcopy(detail) if isinstance(detail, dict) else {
+                    'category': 'rehearsal', 'path': ['rehearsal'], 'message': str(exc)}
+                raise VisualDecisionError(str(exc)) from exc
         if decision.get('memory_commit', 'atomic') not in ('atomic', 'independent'):
             raise VisualDecisionError('memory_commit must be atomic or independent.')
         recalling = decision.get('recall') is not None and evidence_ledger is not None

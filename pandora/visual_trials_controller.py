@@ -49,7 +49,10 @@ def cached_visual_models():
 class VisualTrialsControllerMixin:
     def initialize_visual_trials(self):
         from .visual_interaction import VisualInteractionService
+        from .rehearsal_preview_mailbox import PreviewMailbox
         self.visual_trials = VisualInteractionService(self)
+        self._rehearsal_preview_mailbox = PreviewMailbox()
+        self._visual_trial_preview_settings = None
         self.visual_trials_view = None
         self._visual_trial_pending = None
         self._visual_trial_token = None
@@ -73,6 +76,8 @@ class VisualTrialsControllerMixin:
             self.visual_trials_view.resume_projects_requested.connect(self.resume_projects_after_trials)
             self.visual_trials_view.vision_defaults_changed.connect(self._save_trial_vision_defaults)
             self.visual_trials_view.workflow_changed.connect(self._save_trial_workflow)
+            self.visual_trials_view.rehearsal_preview_changed.connect(self._save_trial_rehearsal_preview)
+        self._sync_trial_rehearsal_preview()
         if self._visual_trial_token is None:
             self.visual_trials_view.set_vision_settings(self.current())
             self.visual_trials_view.set_workflow_settings(self.current())
@@ -106,6 +111,52 @@ class VisualTrialsControllerMixin:
         self.visual_trials_view.show()
         self.visual_trials_view.raise_()
         self.visual_trials_view.activateWindow()
+
+    def _sync_trial_rehearsal_preview(self):
+        view = self.visual_trials_view
+        if view is None:
+            return
+        current = self.current()
+        selected = self._visual_trial_preview_settings or current
+        from .cache import SPECS
+        model = selected.get('agent_fcm_model', '')
+        label = getattr(SPECS.get(model), 'name', model)
+        enabled = current.get('visual_trial_rehearsal_popup', True) is True
+        fcm_enabled = selected.get('agent_fcm_enabled') is True
+        view.set_rehearsal_preview_preferences(enabled=enabled, fcm_enabled=fcm_enabled, model_label=label,
+            max_workers=selected.get('agent_fcm_max_workers', 2))
+        self._rehearsal_preview_mailbox.set_enabled(enabled and fcm_enabled)
+
+    def _save_trial_rehearsal_preview(self, enabled):
+        """Display preference only; safe to change without touching a live run."""
+        if type(enabled) is not bool:
+            return
+        try:
+            save_settings(load_settings() | {'visual_trial_rehearsal_popup': enabled})
+        except (OSError, ValueError) as exc:
+            self._sync_trial_rehearsal_preview()
+            if self.visual_trials_view is not None:
+                self.visual_trials_view.status.setText('Could not save rehearsal display: ' + str(exc))
+            return
+        self.settings['visual_trial_rehearsal_popup'] = enabled
+        self._sync_trial_rehearsal_preview()
+
+    def _queue_trial_rehearsal_preview(self, token, frame):
+        """At most one queued Qt notification; PNGs stay in the bounded mailbox."""
+        if getattr(self, '_closed', False) or token != self._visual_trial_token:
+            return
+        mailbox = self._rehearsal_preview_mailbox
+        if mailbox.offer(token, frame):
+            try:
+                self.emit('visual_trial_progress', token=token, rehearsal_preview_ready=True)
+            except RuntimeError:
+                mailbox.take(token)
+
+    def _clear_trial_rehearsal_preview(self):
+        mailbox = getattr(self, '_rehearsal_preview_mailbox', None)
+        if mailbox is not None:
+            mailbox.clear()
+        self._visual_trial_preview_settings = None
 
     def _save_trial_workflow(self, workflow):
         """Persist the next trial's workflow without modifying an active batch."""
@@ -187,6 +238,10 @@ class VisualTrialsControllerMixin:
         self._visual_trial_token = uuid.uuid4().hex
         self._visual_trial_pause.clear()
         self._visual_trial_pending = (config, self.current() | {'visual_trial_workflow': config.visual_workflow})
+        self._visual_trial_preview_settings = {key: self._visual_trial_pending[1].get(key)
+            for key in ('agent_fcm_enabled', 'agent_fcm_model', 'agent_fcm_max_workers')}
+        self._rehearsal_preview_mailbox.bind(self._visual_trial_token)
+        self._sync_trial_rehearsal_preview()
         self.visual_trials_view.clear_results()
         self.visual_trials_view.set_running(True, draining=True)
         self.visual_trials_view.status.setText('Pausing project work · waiting for active workers to finish')
@@ -254,7 +309,10 @@ class VisualTrialsControllerMixin:
                         manifest_factory=lambda profiles: capture_benchmark_manifest(profiles, settings=settings),
                         experience_sink=lambda packets: publish_experiences(packets, memory=self.memory,
                             budget=getattr(self.idle, 'storage', None)))
-                    summary = runner.run(cancel, pause, lambda event: self.emit('visual_trial_progress', token=token, trial_event=event))
+                    preview = (lambda event: self._queue_trial_rehearsal_preview(token, event)) if settings.get('agent_fcm_enabled') else None
+                    summary = runner.run(cancel, pause,
+                        lambda event: self.emit('visual_trial_progress', token=token, trial_event=event),
+                        on_rehearsal_preview=preview)
                     if arena is not None:
                         summary = runner.record_competition_scorecard(arena.close(), status=summary['status'])
                 self.emit('visual_trial_progress', token=token, terminal=True, summary=summary)
@@ -268,6 +326,7 @@ class VisualTrialsControllerMixin:
             self.visual_trials_view.set_running(True)
         else:
             self._visual_trial_token = None
+            self._clear_trial_rehearsal_preview()
             self.visual_trials.release_benchmark()
             _sync_trial_header(self)
             self.visual_trial_timer.stop()
@@ -288,6 +347,7 @@ class VisualTrialsControllerMixin:
         if self._visual_trial_pending is not None:
             self._visual_trial_pending = None
             self._visual_trial_token = None
+            self._clear_trial_rehearsal_preview()
             self.visual_trials.release_benchmark()
             _sync_trial_header(self)
             self.visual_trial_timer.stop()
@@ -324,6 +384,12 @@ class VisualTrialsControllerMixin:
         if event.get('token') != self._visual_trial_token:
             return
         view = self.visual_trials_view
+        if event.get('rehearsal_preview_ready'):
+            frames = self._rehearsal_preview_mailbox.take_all(event['token'])
+            if view is not None:
+                for frame in frames:
+                    view.observe_rehearsal_preview(frame)
+            return
         generation = event.get('generation')
         if isinstance(generation, dict):
             if generation.get('stage'):
@@ -358,6 +424,7 @@ class VisualTrialsControllerMixin:
         if event.get('terminal'):
             self.visual_trial_timer.stop()
             self._visual_trial_token = None
+            self._clear_trial_rehearsal_preview()
             self.visual_trials.release_benchmark()
             _sync_trial_header(self)
             summary = event.get('summary') or {}

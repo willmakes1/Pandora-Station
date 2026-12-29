@@ -176,6 +176,10 @@ def test_source_checks_revision_dirty_files_and_added_imports(tmp_path, monkeypa
 
 @pytest.fixture
 def launch_inputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, 'ROOT', tmp_path / 'runtime')
+    monkeypatch.setattr(runtime, 'SHARED_DATA', tmp_path)
+    monkeypatch.setattr('pandora.gpu_devices.gpu_inventory', lambda: [])
+    monkeypatch.setattr(runtime, 'parallel_agent_draft', lambda pack: pack, raising=False)
     folder = tmp_path / 'runtime/strata' / runtime.VERSION
     inventory(folder, ['strata.exe', 'strata-vision.exe'])
     cache = tmp_path / 'models'
@@ -245,6 +249,165 @@ def test_parallel_engine_launch_with_independent_vision(launch_inputs, monkeypat
     monkeypatch.setattr(runtime, 'draft_vocabulary', lambda: None)
     with pytest.raises(CacheMissing):
         call()
+
+
+@pytest.mark.parametrize('component', ['verified', 'absent', 'unsupported', 'unknown_gpu', 'changed'])
+def test_ordinary_parallel_uses_verified_optimized_worker_without_lanes(launch_inputs, monkeypatch, tmp_path, component):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    model = runtime.QWEN4_IQ4_XS_ID
+    base = tmp_path / 'models' / model
+    inventory(base, SPECS[model].required)
+    launch_inputs.update(model_path=base / SPECS[model].required[0], context=98304)
+    launch_inputs['env'].update(PANDORA_QWEN_LANES='512', PANDORA_QWEN_LANES_V2='1',
+                                PANDORA_QWEN_LANES_V3='1', STRATA_RTX30_Q4_TREE='1')
+    monkeypatch.setattr(runtime, 'derived_files', lambda _: tmp_path / 'derived')
+    stock, pack = tmp_path / 'stock' / 'strata.exe', tmp_path / 'dflash2.pack'
+    monkeypatch.setattr(runtime, 'parallel_files', lambda: (stock, pack))
+    monkeypatch.setattr(runtime, 'draft_vocabulary', lambda: tmp_path / 'vocab.bin')
+    monkeypatch.setattr(runtime, '_ranked_cache', lambda *_: None)
+    capability = '8.9' if component == 'unsupported' else '8.6'
+    devices = [] if component == 'unknown_gpu' else [dict(uuid='GPU-selected', compute_capability=capability)]
+    monkeypatch.setattr('pandora.gpu_devices.gpu_inventory', lambda: devices)
+    monkeypatch.setattr(runtime, 'SHARED_LANES_V3_PIN', tmp_path / 'optimized.json')
+    worker = runtime.shared_lanes_path(3)
+    if component != 'absent':
+        worker.parent.mkdir(parents=True)
+        worker.write_bytes(b'changed' if component in ('changed', 'unsupported', 'unknown_gpu') else b'native')
+        runtime.SHARED_LANES_V3_PIN.write_text(json.dumps(dict(
+            version=3, commit=runtime.SHARED_LANES_COMMIT, rows=runtime.SHARED_LANES_SPEC,
+            size=6, sha256=hashlib.sha256(b'native').hexdigest())))
+    agent_pack = tmp_path / 'agent-dflash2.pack'
+    select_draft = Mock(return_value=agent_pack)
+    monkeypatch.setattr(runtime, 'parallel_agent_draft', select_draft)
+    call = lambda: alternative_runtime.build_launch(
+        'strata', **launch_inputs, alias=model, strata_dflash2=True, strata_shared_lanes=False)
+    if component == 'changed':
+        with pytest.raises(ValueError, match='verification failed'):
+            call()
+        select_draft.assert_not_called()
+        return
+    launch = call()
+    cfg = json.loads((tmp_path / 'strata-config.json').read_text())
+    optimized = component == 'verified'
+    expected_pack = agent_pack if optimized else pack
+    assert Path(cfg['exe']) == (worker.resolve() if optimized else stock)
+    assert cfg['dflash2']['pack'] == str(expected_pack)
+    assert str(stock.parent) in cfg['lib_dirs']
+    assert cfg['vision']['model'] == str(tmp_path / 'derived' / 'trunk40.gguf')
+    for key, expected in [('--draft-model', str(expected_pack)), ('--spec', '6'), ('--draft-conf', '0.35'),
+                          ('--lookup-chain', '2'), ('--max-context', '98304'), ('--kv', 'int8')]:
+        assert cfg['args'].count(key) == 1 and cfg['args'][cfg['args'].index(key) + 1] == expected
+    assert '--draft-cap' not in cfg['args'] and '--mtp' not in cfg['args']
+    assert not any(k.startswith('PANDORA_QWEN_LANES') for env in (launch.env, cfg['env']) for k in env)
+    assert 'STRATA_RTX30_Q4_TREE' not in cfg['env'] and 'STRATA_RTX30_Q4_TREE' not in launch.env
+    if optimized:
+        select_draft.assert_called_once_with(pack)
+        assert {k: cfg['env'][k] for k in runtime.parallel_core_env()} == runtime.parallel_core_env()
+    else:
+        select_draft.assert_not_called()
+        assert not set(runtime.parallel_core_env()).intersection(cfg['env'])
+
+
+def test_shared_lanes_selects_separate_verified_worker_and_bounds(launch_inputs, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    model = runtime.QWEN4_IQ4_XS_ID
+    base = tmp_path / 'models' / model
+    inventory(base, SPECS[model].required)
+    launch_inputs.update(model_path=base / SPECS[model].required[0], context=98304)
+    launch_inputs['env']['PANDORA_QWEN_LANES'] = '2048'
+    launch_inputs['env']['PANDORA_QWEN_LANES_V3'] = '1'
+    monkeypatch.setattr(runtime, 'derived_files', lambda _: tmp_path / 'derived')
+    stock = tmp_path / 'stock' / 'strata.exe'
+    monkeypatch.setattr(runtime, 'parallel_files', lambda: (stock, tmp_path / 'dflash2.pack'))
+    monkeypatch.setattr(runtime, 'draft_vocabulary', lambda: tmp_path / 'vocab.bin')
+    monkeypatch.setattr(runtime, '_ranked_cache', lambda *_: None)
+    monkeypatch.setattr('pandora.gpu_devices.gpu_inventory',
+                        lambda: [dict(uuid='GPU-selected', compute_capability='8.6')])
+    monkeypatch.setattr(runtime, 'ROOT', tmp_path)
+    monkeypatch.setattr(runtime, 'SHARED_LANES_PIN', tmp_path / 'pin.json')
+    worker = runtime.shared_lanes_path()
+    with pytest.raises(CacheMissing):
+        runtime.shared_lanes_files()
+    worker.parent.mkdir(parents=True)
+    worker.write_bytes(b'native')
+    runtime.SHARED_LANES_PIN.write_text(json.dumps(dict(commit=runtime.SHARED_LANES_COMMIT,
+        size=6, rows=runtime.SHARED_LANES_SPEC, sha256=hashlib.sha256(b'native').hexdigest())))
+    for budget in (1, 16, 512):
+        launch = alternative_runtime.build_launch('strata', **launch_inputs, alias=model,
+            strata_dflash2=True, strata_shared_lanes=True, strata_lane_budget=budget)
+        cfg = json.loads((tmp_path/'strata-config.json').read_text())
+        assert Path(cfg['exe']) == worker and str(stock.parent) in cfg['lib_dirs']
+        assert cfg['env']['PANDORA_QWEN_LANES'] == str(budget)
+        assert cfg['env']['STRATA_RTX30_Q4_EXACT'] == '1'
+        assert 'PANDORA_QWEN_LANES' not in launch.env
+        assert 'PANDORA_QWEN_LANES_V3' not in launch.env
+        assert 'PANDORA_QWEN_LANES_V3' not in cfg['env']
+        assert cfg['args'][cfg['args'].index('--spec')+1] == str(runtime.SHARED_LANES_SPEC)
+        assert '--lookup-chain' not in cfg['args'] and '--mtp' not in cfg['args']
+        assert cfg['args'][cfg['args'].index('--max-context')+1] == '98304'
+    worker.write_bytes(b'unsafe')
+    with pytest.raises(ValueError, match='verification failed'):
+        runtime.shared_lanes_files()
+    monkeypatch.setattr(runtime, 'SHARED_LANES_V3_PIN', tmp_path / 'v3.json')
+    v3 = runtime.shared_lanes_path(3)
+    v3.parent.mkdir(parents=True)
+    v3.write_bytes(b'worker3')
+    runtime.SHARED_LANES_V3_PIN.write_text(json.dumps(dict(
+        version=3, commit=runtime.SHARED_LANES_COMMIT, size=7, rows=runtime.SHARED_LANES_SPEC,
+        sha256=hashlib.sha256(v3.read_bytes()).hexdigest())))
+    launch = alternative_runtime.build_launch('strata', **launch_inputs, alias=model,
+        strata_dflash2=True, strata_shared_lanes=True, strata_lane_version=3, strata_lane_budget=16)
+    cfg = json.loads((tmp_path/'strata-config.json').read_text())
+    assert Path(cfg['exe']) == v3 and cfg['env']['PANDORA_QWEN_LANES_V3'] == '1'
+    assert cfg['env']['PANDORA_QWEN_LANES_V2'] == '1' and cfg['env']['STRATA_DF2_KV_FUSE'] == '1'
+    assert {k: cfg['env'][k] for k in ('STRATA_POOL_DEP', 'STRATA_FUSE_HITS', 'STRATA_SM86_Q8_PAIR')} == dict(STRATA_POOL_DEP='1', STRATA_FUSE_HITS='1', STRATA_SM86_Q8_PAIR='1')
+    assert cfg['env']['STRATA_VERIFY_DIRECT_ROWS'] == '1'
+    assert cfg['env']['STRATA_VERIFY_SPLIT_PLE'] == '1'
+    assert cfg['args'][cfg['args'].index('--max-context')+1] == '98304'
+    assert 'PANDORA_QWEN_LANES_V3' not in launch.env
+
+
+def test_shared_lanes_activation_requires_correct_budget_and_sampling(tmp_path):
+    log = tmp_path / 'engine.log'
+    metrics = {'engine': {'drafting': 'dflash2'}}
+    log.write_text('strata serve: DFlash2 drafter on (pack); no MTP layer is loaded\n'
+                   f'strata serve: Pandora Shared Lanes v1 budget=512 rows={runtime.SHARED_LANES_SPEC} target-sampling=depth\n')
+    runtime.validate_parallel_start(metrics, log, budget=512)
+    with pytest.raises(ValueError, match='confirm'):
+        runtime.validate_parallel_start(metrics, log, budget=16)
+    with pytest.raises(ValueError, match='confirm'):
+        runtime.validate_parallel_start(metrics, log, budget=512, version=2)
+    log.write_text('strata serve: DFlash2 drafter on (pack); no MTP layer is loaded\n'
+                   f'strata serve: Pandora Shared Lanes v2 budget=32 rows={runtime.SHARED_LANES_SPEC} target-sampling=probability\n')
+    runtime.validate_parallel_start(metrics, log, budget=32, version=2)
+    with pytest.raises(ValueError, match='confirm'):
+        runtime.validate_parallel_start(metrics, log, budget=32, version=3)
+    log.write_text(log.read_text().replace('v2 budget', 'v3 budget'))
+    runtime.validate_parallel_start(metrics, log, budget=32, version=3)
+    with pytest.raises(ValueError, match='confirm'):
+        runtime.validate_parallel_start(metrics, log, budget=32)
+
+
+def test_qwen_lanes_versions_use_distinct_pins_and_workers(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, 'ROOT', tmp_path)
+    monkeypatch.setattr(runtime, 'SHARED_LANES_PIN', tmp_path / 'one.json')
+    monkeypatch.setattr(runtime, 'SHARED_LANES_V2_PIN', tmp_path / 'two.json')
+    monkeypatch.setattr(runtime, 'SHARED_LANES_V3_PIN', tmp_path / 'three.json')
+    for version, pin in enumerate((runtime.SHARED_LANES_PIN, runtime.SHARED_LANES_V2_PIN, runtime.SHARED_LANES_V3_PIN), 1):
+        worker = runtime.shared_lanes_path(version)
+        worker.parent.mkdir(parents=True)
+        data = bytes([version])
+        worker.write_bytes(data)
+        pin.write_text(json.dumps(dict(version=version, commit=runtime.SHARED_LANES_COMMIT, size=len(data),
+                                       rows=runtime.SHARED_LANES_SPEC, sha256=hashlib.sha256(data).hexdigest())))
+        assert runtime.shared_lanes_files(version=version)[0] == worker.resolve()
+    runtime.SHARED_LANES_V3_PIN.write_bytes(runtime.SHARED_LANES_V2_PIN.read_bytes())
+    with pytest.raises(ValueError, match='verification failed'):
+        runtime.shared_lanes_files(version=3)
+    runtime.SHARED_LANES_V2_PIN.write_bytes(runtime.SHARED_LANES_PIN.read_bytes())
+    with pytest.raises(ValueError, match='verification failed'):
+        runtime.shared_lanes_files(version=2)
+    assert runtime.shared_lanes_files()[0] == runtime.shared_lanes_path().resolve()
 
 
 def test_parallel_worker_activation_requires_runtime_and_native_confirmation(tmp_path):
@@ -423,6 +586,24 @@ def test_launch_uses_private_local_auth_explicit_context_gpu_and_cpu_vision(laun
     assert not {'PYTHONPATH', 'LLAMA_API_KEY', 'STRATA_MCP', 'STRATA_SPEC', 'LLAMA_ARG_TOOLS'} & launch.env.keys()
     assert launch.env['HF_HUB_OFFLINE'] == launch.env['TRANSFORMERS_OFFLINE'] == '1'
     assert Path(launch.env['PYTHONPYCACHEPREFIX']).is_relative_to(launch_inputs['run_directory'])
+
+
+def test_external_observer_launch_omits_unused_reader_preserving_engine(launch_inputs):
+    alternative_runtime.build_launch('strata', **launch_inputs, alias=runtime.MODEL_ID)
+    path = launch_inputs['run_directory'] / 'strata-config.json'
+    normal = json.loads(path.read_text())
+    launch = alternative_runtime.build_launch('strata', **launch_inputs, alias=runtime.MODEL_ID,
+                                              native_vision_enabled=False)
+    text = json.loads(path.read_text())
+    assert 'vision' not in text
+    assert text['args'] == normal['args']
+    assert 'strata_vision_server.py' not in str(launch.command)
+    health = {'max_context': 65536, 'model': runtime.MODEL_ID, 'family': 'qwen4',
+              'images': False, 'api_key': True, 'loaded': True, 'service': 'strata'}
+    runtime.validate_health(health, context=65536, alias=runtime.MODEL_ID, native_vision_enabled=False)
+    with pytest.raises(ValueError):
+        runtime.validate_health(dict(health, images=True), context=65536, alias=runtime.MODEL_ID,
+                                native_vision_enabled=False)
 
 
 @pytest.mark.parametrize('interval', ['0', '512', '1024', '16384', '65536'])

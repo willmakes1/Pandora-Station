@@ -348,10 +348,16 @@ def bind_progress(client, callback, phase, action=None, operation=None):
     prior_metrics = dict(getattr(client, 'last_metrics', {}) or {})
     started = time.monotonic()
     options = getattr(client, 'sampling', None) or getattr(client, 'options', {})
-    initial = {'generation_id': uuid.uuid4().hex, 'phase': phase, 'action': action,
+    initial = {'generation_id': uuid.uuid4().hex, 'model': getattr(client, 'model_id', None),
+               'phase': phase, 'action': action,
                'operation': operation, 'state': 'running', 'elapsed_seconds': 0,
                'context_capacity': options.get('context_size') if isinstance(options, dict) else None}
     def publish(value):
+        if not _PRIVATE_GENERATION.get():
+            from .generation_stream import live_stream
+            live_stream.status(value['generation_id'], model=value.get('model') or '', phase=phase,
+                               state=value['state'], activity='waiting',
+                               only_if_current=value['state'] != 'running')
         if callable(callback):
             try:
                 callback(value)
@@ -406,6 +412,7 @@ class GenerationTracker:
         self.private = _PRIVATE_GENERATION.get()
         self.last_notification = -math.inf
         self.context = dict(getattr(client, 'generation_progress_context', None) or {})
+        self.reasoning_controls = {}
         from .generation_repetition import SourceRepetitionGuard
         self.repetition = SourceRepetitionGuard(self.context)
         self.cancel = cancel
@@ -415,6 +422,14 @@ class GenerationTracker:
     @property
     def text(self):
         return ''.join(self.parts)
+
+    def request_controls(self, payload):
+        """Capture actual controls once, after provider-specific request building."""
+        from .reasoning_labels import request_reasoning_controls
+        self.reasoning_controls = request_reasoning_controls(payload, self.client.last_metrics)
+        if self.reasoning_controls:
+            self.client.last_metrics['agent_request_controls'] = dict(self.reasoning_controls)
+        self.publish(force=True)
 
     def accept(self, text):
         if not isinstance(text, str) or not text:
@@ -494,6 +509,8 @@ class GenerationTracker:
                     'reasoning_characters': self.reasoning_characters, 'activity': self.activity,
                     'context_capacity': metrics.get('agent_context_capacity'),
                     'finish_reason': self.reason}
+        if self.reasoning_controls:
+            snapshot['reasoning_controls'] = dict(self.reasoning_controls)
         if self.context.get('argument_recovery') is True:
             snapshot['argument_recovery'] = True
         for source, target in (('agent_prompt_tokens', 'prompt_tokens'),
@@ -513,7 +530,8 @@ class GenerationTracker:
                 return
             from .generation_stream import live_stream
             live_stream.status(self.identifier, model=self.model, phase=self.context.get('phase', 'generation'),
-                               state=self.state, activity=self.activity)
+                               state=self.state, activity=self.activity,
+                               reasoning_controls=self.reasoning_controls)
             now = time.monotonic()
             if not callable(self.callback) or (not force and now - self.last_notification < .25):
                 return
@@ -625,7 +643,8 @@ def progress_text(progress, elapsed_seconds=None):
              'idle_agenda_decision': 'Choose tool + inputs',
              'idle_agenda_arguments': 'Preparing agenda step', 'idle_capability_planning': 'Planning a capability',
              'idle_read_continuation': 'Choosing whether to read the next saved page',
-             'visual_decision': 'Choosing next action',
+             'visual_decision': 'Choosing next action', 'fast_controller': 'Fast controller',
+             'vision_observer': 'Reading image',
              'generation': 'Generating', 'execution': 'Running tool'}.get(progress.get('phase'), 'Working')
     if progress.get('argument_recovery') is True:
         phase = 'Correcting tool input'

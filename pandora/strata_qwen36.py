@@ -101,9 +101,9 @@ def prepare_tokenizer():
     return tokenizer_files(folder=folder, model_path=model_path)
 
 
-def validate_health(health, *, context, alias):
+def validate_health(health, *, context, alias, native_vision_enabled=True):
     # Upstream uses family=None for the ordinary Qwen template (arch=qwen35moe).
-    expected = {'max_context': context, 'model': alias, 'family': None, 'images': True,
+    expected = {'max_context': context, 'model': alias, 'family': None, 'images': native_vision_enabled,
                 'api_key': True, 'loaded': True, 'service': 'strata'}
     if any(key not in health or health[key] != value for key, value in expected.items()):
         raise ValueError('Strata Qwen3.6 loaded with unexpected model, context, vision or authentication settings.')
@@ -112,10 +112,12 @@ def validate_health(health, *, context, alias):
 def build_launch(executable, model_path, *, port, context, run_directory, secret,
                  gpu=True, threads=8, threads_batch=12, projector=None, alias=MODEL_ID,
                  gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None,
-                 vision_gpu_device='cpu', prompt_cache=True):
+                 vision_gpu_device='cpu', prompt_cache=True, native_vision_enabled=True):
     """Use the native qwen35moe engine path; the caller owns the authenticated worker."""
     from .alternative_runtime import RuntimeLaunch, RuntimeUnsupported, _local_file
     from .gpu_devices import memory_snapshot
+    if type(native_vision_enabled) is not bool:
+        raise ValueError('Native vision enablement must be boolean.')
     if not gpu:
         raise RuntimeUnsupported('This Strata Qwen3.6 profile requires a CUDA GPU; select llama.cpp for CPU use.')
     if alias != MODEL_ID:
@@ -135,9 +137,11 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     model_path = _local_file(model_path, 'Model')
     if model_path != _model_path():
         raise ValueError('Strata requires its matching cached Qwen3.6 source weights.')
-    expected_projector = ModelCache().resolve(PROJECTOR_ID) / SPECS[PROJECTOR_ID].required[0]
-    if projector is None or _local_file(projector, 'Projector') != expected_projector.resolve():
-        raise ValueError('Strata requires its matching cached Qwen3.6 vision projector.')
+    expected_projector = None
+    if native_vision_enabled:
+        expected_projector = ModelCache().resolve(PROJECTOR_ID) / SPECS[PROJECTOR_ID].required[0]
+        if projector is None or _local_file(projector, 'Projector') != expected_projector.resolve():
+            raise ValueError('Strata requires its matching cached Qwen3.6 vision projector.')
     tokenizer = tokenizer_files(model_path=model_path)
     run_directory = Path(run_directory).resolve(strict=True)
     if not run_directory.is_dir():
@@ -161,7 +165,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         CUDA_DEVICE_ORDER='PCI_BUS_ID')
     args = ['--native', str(model_path), '--max-context', str(context), '--prefill', 'auto',
             '--mtp', '0', '--kv', KV_FORMAT, '--pool-workers', str(threads),
-            '--expert-vram', f'{expert_vram:.3f}', '--vision']
+            '--expert-vram', f'{expert_vram:.3f}', *(['--vision'] if native_vision_enabled else [])]
     if type(prompt_cache) is not bool:
         raise ValueError('Strata prompt reuse must be explicitly enabled or disabled.')
     if not prompt_cache:
@@ -170,7 +174,8 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     from .strata_vision import build_vision_config
     vision = build_vision_config(executable, model_path, expected_projector,
         threads_batch=threads_batch, vision_gpu_device=vision_gpu_device,
-        reasoning_gpu_device=selected_gpu, vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS)
+        reasoning_gpu_device=selected_gpu, vision_min_tokens=VISION_MIN_TOKENS,
+        vision_max_tokens=VISION_MAX_TOKENS) if native_vision_enabled else {}
     config = {'exe': str(executable), 'cwd': str(executable.parent), 'args': args,
         'tokenizer': str(tokenizer), 'model_name': alias, 'arch': 'qwen35moe',
         'backend': 'cuda', 'threads': threads_batch, 'parallel': 1,
@@ -178,13 +183,13 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         'mcp_servers': {}, 'fit_max_tokens': False,
         'reasoning_close_retry': True,
         'env': {'CUDA_VISIBLE_DEVICES': selected_gpu, 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'},
-        'vision': vision}
+        **({'vision': vision} if native_vision_enabled else {})}
     config_path = run_directory / 'strata-config.json'
     config_path.write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
     source = executable.parent.parent / ('source-' + strata_runtime.VERSION)
     command = (sys.executable, '-s', str(source / 'terminal/serve/server.py'), '--engine', 'strata',
                '--config', str(config_path), '--host', '127.0.0.1', '--port', str(port), '--offline', '--parallel', '1')
-    if vision['gpu']:
+    if vision.get('gpu'):
         command = (sys.executable, '-s', str(Path(__file__).with_name('strata_vision_server.py')),
                    '--source-server', str(source / 'terminal/serve/server.py'), *command[3:])
     return RuntimeLaunch(command, environment, source / 'terminal', f'http://127.0.0.1:{port}', '/health')

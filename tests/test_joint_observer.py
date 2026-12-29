@@ -217,8 +217,9 @@ def test_invalid_joint_evidence_never_reaches_reasoner_or_cache(problem):
     with pytest.raises(LocalServiceError) as error:
         list(composed.stream_structured_chat('text', messages(), threading.Event(), response_schema={}))
     assert error.value.failure_kind == 'observer_response_format'
-    reference_failure = problem in ('bad_reference', 'bad_reference_first', 'duplicate_label', 'empty_label')
-    assert observer.attempts == (2 if reference_failure else 1) and not reasoner.calls
+    correctable = problem in ('missing_image', 'wrong_type', 'bad_reference', 'bad_reference_first',
+                              'duplicate_label', 'empty_label')
+    assert observer.attempts == (2 if correctable else 1) and not reasoner.calls
     assert not composed.perception._comparisons and not composed.perception._observations
     diagnostic = error.value.metrics['agent_schema_diagnostic']
     assert 'PRIVATE' not in str(error.value) + json.dumps(diagnostic)

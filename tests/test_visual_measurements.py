@@ -11,6 +11,7 @@ from pandora.visual_evidence import VisualEvidenceLedger
 from pandora.visual_experience import capture_experience
 from pandora.visual_interaction import VisualSession
 from pandora.visual_predictions import validate_prediction_fields
+from pandora.visual_measurements import validate_measure
 from tests.test_visual_decision import Client, frame
 from tests.test_visual_evidence import frame as small
 from tests.test_visual_interaction import Environment
@@ -48,6 +49,37 @@ def test_ill_typed_or_unbound_tests_rejected_before_mutation(measure):
     with pytest.raises(ValueError):
         ledger.begin_decision('', planned_actions=1, prediction=prediction)
     assert ledger.__dict__ == before
+
+
+@pytest.mark.parametrize('path', [
+    ('prediction', 'measure', 'expr'), ('recall', 'expr'), ('rehearsal', 'measure', 'expr')])
+def test_expected_type_error_identifies_field_without_coercion_or_input_echo(path):
+    test = {'expr': 'count(a!=b)', 'expected': True}
+    before = deepcopy(test)
+    with pytest.raises(ValueError) as failure:
+        validate_measure(test, expr_path=path)
+    detail = failure.value.diagnostic
+    assert detail['path'] == [*path[:-1], 'expected']
+    assert detail['pointer'] == '/' + '/'.join([*path[:-1], 'expected'])
+    assert detail['validator'] == 'measure_expected'
+    assert detail['operation'] == 'count'
+    assert detail['expected_type'] == 'integer' and detail['received_type'] == 'boolean'
+    assert 'coerce' in detail['row_guidance'] and test == before
+    assert 'count(a!=b)' not in str(failure.value)
+
+
+@pytest.mark.parametrize('test,expected_type,received_type', [
+    ({'expr': 'count(a!=b)', 'expected': -1}, 'integer', 'integer'),
+    ({'expr': 'count(a!=b)', 'expected': 1.0}, 'integer', 'number'),
+    ({'expr': 'any(a!=b)', 'expected': 1}, 'boolean', 'integer'),
+    ({'expr': 'box(a!=b)', 'expected': [0, 0, 0, 4]}, ['array', 'null'], 'array'),
+])
+def test_measure_feedback_keeps_range_shape_and_exact_type_validation(test, expected_type, received_type):
+    with pytest.raises(ValueError) as failure:
+        validate_measure(test)
+    detail = failure.value.diagnostic
+    assert detail['expected_type'] == expected_type and detail['received_type'] == received_type
+    assert detail['constraint']
 
 
 @pytest.mark.parametrize(('expr', 'expected', 'observed', 'result'), [

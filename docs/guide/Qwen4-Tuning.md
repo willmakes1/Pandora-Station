@@ -22,7 +22,7 @@ Windows offers **llama.cpp** and **Strata** on supported hardware. Both versions
 
 ## Optional Strata acceleration
 
-On Windows with CUDA, choose **Qwen4 IQ4_XS** and **Strata**. In **Agent Config → Advanced → Runtime and cache**, use **Qwen4 MTP accelerator** to propose up to three tokens at a time, or try **Parallel engine · DFlash2 (experimental)**. DFlash2 takes precedence while enabled. Both require separate local model files. [Prepare the files](https://github.com/willmakes1/Pandora-Station/blob/v2.3.2/docs/QWEN4_STRATA_ACCELERATION.md) before enabling either option.
+On supported Windows CUDA sm86 hardware, choose **Qwen4 IQ4_XS** and **Strata**. In **Agent Config → Advanced → Runtime and cache**, enable **Qwen acceleration (experimental)** after preparing its local DFlash2 files and reviewed core. Standard Strata remains available. Start with **Coordinated prefetch (experimental)** off. [Setup and local build guide](../QWEN4_STRATA_ACCELERATION.md).
 
 ## Tune one setting at a time
 

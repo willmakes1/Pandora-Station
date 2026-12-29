@@ -33,6 +33,33 @@ EXPECTED_GUIDE = 'expected: ' + ', '.join(
     key + '=' + '|'.join(_TYPE_NAMES[t] for t in types) for key, types in _RESULT_TYPES.items())
 
 
+def _expected_error(reduction, value, expr_path):
+    """Locate a semantic type/shape error without guessing the intended test."""
+    path = [*expr_path[:-1], 'expected']
+    pointer = '/' + '/'.join(str(part) for part in path)
+    expression_pointer = '/' + '/'.join(str(part) for part in expr_path)
+    received = {bool: 'boolean', int: 'integer', float: 'number', list: 'array',
+                dict: 'object', str: 'string', type(None): 'null'}.get(type(value), 'unknown')
+    required, constraint = {
+        'count': ('integer', f'0..{MAX_EDGE ** 2}; booleans are not counts'),
+        'any': ('boolean', 'true or false'),
+        'all': ('boolean', 'true or false'),
+        'box': (['array', 'null'], f'[x,y,width,height]: four integers, x/y>=0, width/height>0, '
+                f'x+width and y+height<={MAX_EDGE}; null means no selected pixels'),
+    }[reduction]
+    label = 'array or null' if reduction == 'box' else required
+    error = ValueError(f'Measure {pointer}: {reduction} requires {label} ({constraint}); '
+                       f'received {received}. Check expr and expected together against the intended test.')
+    error.diagnostic = {'category': 'schema_violation', 'phase': 'semantic',
+        'validator': 'measure_expected', 'path': path, 'pointer': pointer,
+        'operation': reduction, 'expected_type': required, 'received_type': received,
+        'constraint': constraint,
+        'row_guidance': f'Check {expression_pointer} and {pointer} together. '
+            'Choose the operation and expected result that express the intended test; '
+            'do not coerce a boolean into a count or guess a value. Preserve unrelated fields.'}
+    return error
+
+
 def validate_measure(test, *, expr_path=('prediction', 'measure', 'expr')):
     """Check types as well as grammar before committing a decision or action."""
     if (type(test) is not dict or not _FIELDS.keys() <= test.keys()
@@ -50,8 +77,7 @@ def validate_measure(test, *, expr_path=('prediction', 'measure', 'expr')):
             and all(type(i) is int for i in value) and min(value[:2]) >= 0 and min(value[2:]) > 0
             and value[0] + value[2] <= MAX_EDGE and value[1] + value[3] <= MAX_EDGE)
     if not valid:
-        raise ValueError('Measure expected: count needs a nonnegative integer, any/all a boolean, '
-                         'box [x,y,width,height] or null for no selected pixels.')
+        raise _expected_error(reduction, value, expr_path)
     return parsed
 
 

@@ -112,8 +112,8 @@ def test_schema_prompt_shortens_optional_syntax_without_dropping_semantics(fixed
     assert 'status: hypothesis|supported|contradicted|retired.' in ordinary
     assert 'status: hypothesis|supported|contradicted|retired.' not in compact
     assert len(ordinary) - len(compact) >= 150
-    for semantic in ('paths are observations, not progress or world effects', 'use session to retain across observations',
-                     'create without id', 'Omit to retain, [] to clear',
+    for semantic in ('paths are observations, not progress or world effects', 'lifetime:session retains across observations',
+                     'Create: omit id; host assigns', 'Omit to retain, [] to clear',
                      'Count only executed steps', 'Recall with actions comes afterward',
                      'Dependencies on new aliases or revisions stay atomic',
                      'recall kind:frames with ids for full images'):
@@ -142,8 +142,9 @@ def test_visual_default_contract_does_not_insert_shared_task_state(workflow, evi
     assert shared_override not in prompt
     assert 'Recall retrieves evidence; with actions it runs afterward.' not in prompt
     if evidence_enabled:
-        assert 'use session to retain across observations' in prompt
-        assert 'Reuse unchanged claims; no memory update is needed without new evidence' in prompt
+        assert ('lifetime:session retains across observations' if workflow == 'compact'
+                else 'use session to retain across observations') in prompt
+        assert 'Reuse unchanged claims' in prompt
     # Isolating visual defaults must not disable shared template resolution.
     from pandora.working_record import task_state_prompt
     assert task_state_prompt() == shared_override

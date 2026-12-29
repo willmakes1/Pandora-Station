@@ -94,6 +94,13 @@ jobs:
           tests/test_dory_lookup_runtime.py tests/test_dory_lookup_draft.py tests/test_dory_lookup_harness.py
           tests/test_dory_q4_lookup_lanes.py tests/test_dory_native_build.py tests/test_dory_native_sources.py
           tests/test_dory_recommended_settings.py
+      - name: Check optional FCM pool and release defaults without models
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: >-
+          python -m pytest -q tests/test_fast_controller_pool.py tests/test_cached_llama_parallel.py
+          tests/test_fcm_runtime_settings.py tests/test_rehearsal_pool.py
+          tests/test_fcm_config_gui.py tests/test_visual_trials_research_rehearsal_view.py
       - name: Compile application and installers
         run: python -m compileall -q pandora distribution/installer scripts/macos_smoke.py
       - name: Check profiles, backups, settings UI and runtime planning

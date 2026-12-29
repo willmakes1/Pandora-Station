@@ -11,12 +11,15 @@ from .config import (DORY_LOOP_CHOICES, DORY_LOOPS_DEFAULT, validate_dory_loops,
                      DORY_DRAFT_WINDOW_CHOICES, DORY_DRAFT_WINDOW_MAX_DEFAULT, validate_dory_draft_window_max,
                      DORY_PARALLEL_WINDOW_CHOICES, DORY_PARALLEL_WINDOW_DEFAULT, validate_dory_parallel_window,
                      LLAMA_BATCH_CHOICES, LLAMA_QWEN4_DEFAULTS, validate_llama_setting, validate_llama_qwen4,
+                     FCM_DEFAULTS, FCM_BOUNDS, validate_fcm_setting, validate_fcm_settings,
                      QWEN4_MTP_DEPTH_CHOICES, STRATA_PREFILL_CHOICES, STRATA_VISION_TOKEN_BOUNDS,
+                     validate_strata_shared_lanes, validate_strata_lane_budget, validate_strata_lane_version,
                      STRATA_VISION_TOKEN_DEFAULT, validate_qwen4_mtp_depth, validate_strata_prefill,
                      validate_strata_vision_tokens, validate_dory_draft_modes, DORY_LANES_DEFAULT, DORY_LOOKAHEAD_DEFAULT)
 from .limits_policy import WORKING_MEMORY_DEFAULTS, WORKING_MEMORY_MAX, validate_working_memory
 
 _VISION_TOKEN_FIELDS = ('agent_strata_vision_min_tokens', 'agent_strata_vision_max_tokens')
+LEGACY_QWEN_LANE_SETTINGS = frozenset({'strata_shared_lanes', 'strata_lane_version', 'strata_lane_budget'})
 
 GROUPS = (
  ('conversation', 'Conversation', 'Receive a user request and compose the current persona and tools.',
@@ -42,9 +45,14 @@ GROUPS = (
   ('character_limits', 'workspace_read_chars', *WORKING_MEMORY_DEFAULTS, *_VISION_TOKEN_FIELDS)),
  ('runtime', 'Runtime and cache', 'Resident model routing and prefix reuse. Model/runtime changes apply on the next load; trials keep their snapshot.',
   ('agent_strata_prompt_cache', 'agent_strata_prefill', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib', 'agent_qwen4_engine',
-   'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS,
+   'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_strata_qwen4_coordinated',
+   'agent_qwen4_mtp_depth', *LLAMA_QWEN4_DEFAULTS,
    'agent_reasoning_effort', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
    'agent_model_engines', 'agent_gpu_layers')),
+ ('fast_controller', 'Fast controller',
+  'Optional local controller on its own device (CPU by default). The main reasoner delegates bounded assignments '
+  'or selects tool arguments for the controller to fill. Planning, reviews and durable memory stay with the main reasoner. '
+  'Off uses the main reasoner alone. Existing trials retain their saved mode.', tuple(FCM_DEFAULTS)),
  ('tools', 'Validate and execute', 'Validate arguments, preserve sandbox permissions, then record actual tool receipts.',
   ('reflection_allow_skills', 'reflection_allow_learning', 'reflection_allow_research', 'reflection_allow_images', 'reflection_allow_knowledge', 'agent_reusable_lessons_enabled', 'agent_improvement_mode')),
  ('assessment', 'Self-assessment', 'Review saved goals and results and choose eligible work. User-parked or archived tasks require explicit reopening; reset retires older task requests while preserving knowledge. These lifecycle checks are code, not editable prompt permissions. A graph edit does not start a task.',
@@ -156,7 +164,8 @@ DESCRIPTIONS = {
  'reflection_max_cycles_per_hour': 'Zero means no configured hourly cap; this does not bypass explicit Pause or sandbox permissions.',
  'agent_qwen4_mtp': 'Use the cached Qwen4 draft head with native llama.cpp.',
  'agent_strata_qwen4_mtp': 'Requires a local Qwen4 draft pack and extra GPU memory. Prepare once with python scripts/prepare_strata_mtp.py.',
- 'agent_strata_qwen4_dflash2': 'Use parallel drafting for Qwen4 IQ4_XS on Windows with the verified Strata engine and DFlash2 pack. MTP and the expert helper stay off while this is enabled. Their saved settings are preserved.',
+ 'agent_strata_qwen4_dflash2': 'Use local DFlash2 and the latest verified core for Qwen4 IQ4_XS on Strata. MTP and the expert helper stay inactive while enabled.',
+ 'agent_strata_qwen4_coordinated': 'Experimental bounded route forecasts and verifier prefix work. Requires ordinary Qwen acceleration and a compatible verified core; exact target routing is preserved. Speed depends on the workload.',
  'agent_qwen4_mtp_depth': 'Maximum tokens proposed together before Qwen4 verifies them. Shared by Strata and llama.cpp.',
  'agent_llama_batch': 'Qwen4 on llama.cpp groups this many prompt tokens in one logical batch.',
  'agent_llama_ubatch': 'Tokens processed together on the device. Smaller values use less working memory. Keep at or below the logical batch.',
@@ -165,6 +174,9 @@ DESCRIPTIONS = {
  'agent_llama_moe_cpu_share': 'Fraction of expert cache misses computed on CPU. Use 0.25 for one quarter. Only applies with the Windows CUDA cache enabled.',
  'agent_llama_n_cpu_moe': 'Number of initial layers whose experts stay on CPU with Windows CUDA. Use 0 for automatic placement. Manual placement disables automatic fitting and the reserve.',
  'agent_reasoning_effort': 'Reasoning level for Qwen4 or for Dory with automatic loop depth.',
+ 'agent_fcm_effort_mode': 'Independent controller effort. User setting only keeps the selected level. Auto starts Off and accepts explicit scoped requests only up to the controller ceiling.',
+ 'agent_fcm_reasoning_effort': 'Controller reasoning level, or ceiling in Auto. Off never permits thinking. Only capabilities supported by the selected controller apply; main reasoner settings stay unchanged.',
+ 'agent_fcm_max_workers': 'Independent controller tasks sharing one resident model. Each task retains its configured context. More concurrent tasks use more cache memory.',
  'dory_loops': 'Dory repeats shared layers for each token. Recommended uses fixed 1; existing saved depths are preserved. Any fixed depth stays unchanged when thinking is switched on or off. Auto uses 1 when reasoning is off, 2 for low or medium and 4 for high or xhigh. Changing depth discards incompatible cached history and can reload the worker.',
  'agent_dory_self_draft': 'Legacy Q8 LoopDraft: propose tokens at one loop, then verify them together at the selected target depth. The target sampler decides the output. Uses extra VRAM; one-loop targets skip neural drafting.',
  'agent_dory_q4_lanes': 'Experimental: parallel continuations share the selected Q4 weights, or Q4 weights derived locally from the selected Q8 model. The selected-depth Q4 target validates output. No speedup or Q8 quality guarantee.',
@@ -191,6 +203,8 @@ ENUMS = {'agent_improvement_mode': ['off', 'propose', 'automatic'], 'agent_qwen4
          'agent_dory_parallel_window': list(DORY_PARALLEL_WINDOW_CHOICES),
          'agent_reasoning_effort': ['low', 'high', 'xhigh'],
          'agent_routine_reasoning_effort': ['low', 'high', 'xhigh', 'off', 'inherit'],
+         'agent_fcm_effort_mode': ['user', 'auto'],
+         'agent_fcm_reasoning_effort': ['off', 'on', 'low', 'high', 'xhigh'],
          'visual_trial_workflow': ['compact', 'standard']}
 BOUNDS = {'agent_context': (1024, 262144), 'agent_reasoning_budget': (0, 131072),
           'agent_route_reasoning_budget': (64, 131072), 'agent_lookup_reasoning_budget': (64, 131072),
@@ -210,15 +224,16 @@ BOUNDS['agent_dory_lookahead'] = (1, 128)
 BOUNDS.update(dict.fromkeys(_VISION_TOKEN_FIELDS, STRATA_VISION_TOKEN_BOUNDS))
 BOUNDS.update(agent_llama_reserve_mib=(0, 16384), agent_llama_moe_cache_mib=(0, 65536),
               agent_llama_moe_cpu_share=(0, 1), agent_llama_n_cpu_moe=(0, 40))
+BOUNDS.update(FCM_BOUNDS)
 WORKER_SETTINGS = {'agent_strata_prompt_cache', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib',
                    'agent_strata_prefill', 'agent_qwen4_mtp_depth', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead',
                    'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window', *LLAMA_QWEN4_DEFAULTS,
                    *_VISION_TOKEN_FIELDS,
                    'agent_qwen4_engine', 'agent_context', 'agent_native_threads', 'agent_native_batch_threads',
-                   'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_model_engines', 'agent_gpu_layers'}
+                   'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_strata_qwen4_coordinated', 'agent_model_engines', 'agent_gpu_layers', *FCM_DEFAULTS}
 FLOAT_SETTINGS = {'agent_temperature', 'agent_top_p', 'agent_min_p', 'agent_llama_moe_cpu_share'}
 TEXT_SETTINGS = {'agent_improvement_mode', 'system_prompt_override', 'conversation_tool_instruction', 'memory_instruction',
-                 'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort', 'agent_routine_reasoning_effort', 'visual_trial_workflow'}
+                 'reflection_instruction', 'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_qwen4_engine', 'agent_reasoning_effort', 'agent_routine_reasoning_effort', 'visual_trial_workflow', 'agent_fcm_model', 'agent_fcm_device', 'agent_fcm_effort_mode', 'agent_fcm_reasoning_effort'}
 
 
 def setting_application(key):
@@ -248,7 +263,9 @@ def _field_schema(key, *, gpu_ids=()):
     if key == 'agent_strata_qwen4_mtp':
         rule.update(default=False, title='Strata · Qwen4 MTP (Experimental)')
     if key == 'agent_strata_qwen4_dflash2':
-        rule.update(default=False, title='Parallel engine · DFlash2 (experimental)')
+        rule.update(default=False, title='Qwen acceleration (experimental)')
+    if key == 'agent_strata_qwen4_coordinated':
+        rule.update(default=False, title='Coordinated prefetch (experimental)')
     if key == 'agent_qwen4_mtp_depth':
         rule.update(type='integer', title='MTP draft depth')
     if key == 'dory_loops':
@@ -281,6 +298,18 @@ def _field_schema(key, *, gpu_ids=()):
     if key == 'visual_trial_workflow':
         from .visual_workflow import WORKFLOW_LABELS
         rule.update(title='Trial workflow', enum_titles=dict(WORKFLOW_LABELS))
+    if key in FCM_DEFAULTS:
+        rule.update(default=FCM_DEFAULTS[key], title={
+            'agent_fcm_enabled': 'Enable fast controller · hybrid',
+            'agent_fcm_device': 'Controller device',
+            'agent_fcm_effort_mode': 'Controller effort mode', 'agent_fcm_reasoning_effort': 'Controller reasoning level / ceiling',
+            'agent_fcm_model': 'Fast controller model', 'agent_fcm_context': 'Controller context · tokens',
+            'agent_fcm_max_tokens': 'Controller output · tokens', 'agent_fcm_threads': 'Controller CPU threads',
+            'agent_fcm_max_workers': 'Max concurrent tasks'}[key])
+    if key == 'agent_fcm_effort_mode':
+        rule['enum_titles'] = {'user': 'User setting only', 'auto': 'Auto'}
+    if key == 'agent_fcm_reasoning_effort':
+        rule['enum_titles'] = {'off': 'Off', 'on': 'On', 'low': 'Low', 'high': 'High', 'xhigh': 'XHigh'}
     if key in _VISION_TOKEN_FIELDS:
         rule['title'] = 'Strata image tokens · ' + ('minimum' if key == _VISION_TOKEN_FIELDS[0] else 'maximum')
     if key in WORKING_MEMORY_DEFAULTS:
@@ -290,16 +319,23 @@ def _field_schema(key, *, gpu_ids=()):
     if key == 'character_limits':
         from .limits_policy import overrides_schema
         rule.update(overrides_schema())
-    if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'}:
+    if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_fcm_device'}:
         rule['enum'] = list(dict.fromkeys(['auto', 'cpu', *gpu_ids]))
     return rule
 
 
-def validate_profile_fields(settings, changes):
+def validate_profile_fields(settings, changes, *, allow_legacy=False):
     """Validate individual fields before paired settings are merged into an import."""
     from jsonschema import Draft202012Validator
     declared = {key for group in GROUPS for key in group[3]}
     for key, value in changes.items():
+        if key in LEGACY_QWEN_LANE_SETTINGS:
+            if not allow_legacy:
+                raise ValueError('Retired Qwen lane control; use Qwen acceleration: ' + key)
+            {'strata_shared_lanes': validate_strata_shared_lanes,
+             'strata_lane_version': validate_strata_lane_version,
+             'strata_lane_budget': validate_strata_lane_budget}[key](value)
+            continue  # Read older packages without making these fields editable again.
         if key not in declared or key not in settings:
             raise ValueError('Undeclared Harness setting: ' + key)
         if key in WORKING_MEMORY_DEFAULTS:
@@ -318,8 +354,10 @@ def validate_profile_fields(settings, changes):
             validate_dory_parallel_window(value)
         if key in LLAMA_QWEN4_DEFAULTS:
             validate_llama_setting(key, value)
+        if key in FCM_DEFAULTS:
+            validate_fcm_setting(key, value)
         rule = _field_schema(key)
-        if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device'}:
+        if key in {'reasoning_gpu_device', 'agent_strata_vision_gpu_device', 'agent_strata_helper_gpu_device', 'agent_fcm_device'}:
             # UUID remains stable if enumeration order changes. Runtime owns availability.
             rule.pop('enum', None)
             rule['pattern'] = r'^(auto|cpu|GPU-[A-Za-z0-9-]+)$'
@@ -346,6 +384,8 @@ def validate_profile_changes(settings, changes):
                                   self_draft=merged.get('agent_dory_self_draft', False))
     if LLAMA_QWEN4_DEFAULTS.keys() & changes.keys():
         validate_llama_qwen4(dict(settings, **changes))
+    if FCM_DEFAULTS.keys() & changes.keys():
+        validate_fcm_settings(dict(settings, **changes))
     if any(key in changes for key in _VISION_TOKEN_FIELDS):
         validate_strata_vision_tokens(*(changes.get(key, settings.get(key, STRATA_VISION_TOKEN_DEFAULT))
                                        for key in _VISION_TOKEN_FIELDS))
@@ -456,9 +496,13 @@ def validate_import_context(settings, changes):
         errors.append('The imported DFlash2 setting requires Qwen4 IQ4_XS on Strata for Windows.')
     if parallel:
         if merged.get('reasoning_gpu_device') == 'cpu':
-            errors.append('The Qwen4 parallel engine requires an NVIDIA reasoning GPU.')
-        warnings.append('Parallel drafting requires the local Strata parallel engine and DFlash2 pack. '
+            errors.append('Qwen acceleration requires an NVIDIA reasoning GPU.')
+        warnings.append('Qwen acceleration uses local DFlash2 and the latest verified core. '
                         'Saved MTP and expert helper preferences stay inactive while it is enabled.')
+    if merged.get('agent_strata_qwen4_coordinated') is True:
+        warnings.append('Coordinated prefetch is experimental and activates only with ordinary DFlash2 on a compatible verified sm86 worker. '
+                        'Unsupported configurations keep ordinary behavior; speed is workload-dependent.'
+                        if parallel else 'Coordinated prefetch stays inactive until compatible Qwen acceleration is enabled.')
     if changes.get('agent_strata_qwen4_mtp'):
         if model not in QWEN4_MODEL_IDS or report['engine'] != 'strata':
             errors.append('The imported Strata MTP setting requires Qwen4 on Strata.')
@@ -520,13 +564,14 @@ def inactive_qwen4_drafting_settings(settings):
     from .cache import QWEN4_MODEL_IDS
     from .model_runtimes import runtime_engine_for
     switches = {'strata': 'agent_strata_qwen4_mtp', 'llama_cpp_qwen4': 'agent_qwen4_mtp'}
-    inactive = {*switches.values(), 'agent_strata_qwen4_dflash2'}
+    inactive = {*switches.values(), 'agent_strata_qwen4_dflash2', 'agent_strata_qwen4_coordinated', *LEGACY_QWEN_LANE_SETTINGS}
     if settings.get('agent_provider') == 'llama_cached' and settings.get('agent_model') in QWEN4_MODEL_IDS:
         try:
             engine = runtime_engine_for(settings)
             if sys.platform == 'win32' and settings['agent_model'] == QWEN4_IQ4_XS_ID and engine == 'strata':
                 inactive.discard('agent_strata_qwen4_dflash2')
                 if settings.get('agent_strata_qwen4_dflash2') is True:
+                    inactive.discard('agent_strata_qwen4_coordinated')
                     return inactive | {'agent_qwen4_mtp_depth', 'agent_strata_helper_gpu_device', 'agent_strata_helper_cache_mib'}
             inactive.discard(switches.get(engine))
         except ValueError:
@@ -572,6 +617,7 @@ def harness_profile(settings):
              [('conversation', 'user_updates'), ('user_updates', 'memory'), ('memory', 'reasoning'), ('reasoning', 'tools'),
               ('reasoning', 'user_updates'), ('tools', 'user_updates'),
               ('runtime', 'reasoning'), ('tools', 'assessment'), ('assessment', 'memory'),
+              ('fast_controller', 'reasoning'), ('fast_controller', 'visual'),
               ('limits', 'tools'),
               ('assessment', 'read_continuation'), ('read_continuation', 'tools'), ('read_continuation', 'memory'),
               ('runtime', 'visual'), ('visual_frame', 'visual_evidence'), ('visual_evidence', 'visual_compare'),
@@ -582,6 +628,8 @@ def harness_profile(settings):
     # State reconciliation and focused reviews share the current decision;
     # these edges do not schedule additional inference stages.
     conditions = {
+        ('fast_controller', 'reasoning'): 'Bounded assignments return to the main reasoner for review; all normal validation still applies.',
+        ('fast_controller', 'visual'): 'The reasoner and optional text controller share current observation evidence. A vision observer supplies text when a controller needs it.',
         ('assessment', 'read_continuation'): 'Only an unchanged assessed goal with an eligible successful pinned read.',
         ('read_continuation', 'tools'): 'The model chose the next saved page; rebind the receipt and validate normally.',
         ('read_continuation', 'memory'): 'The model declined paging or needs deeper planning; no action has run.',

@@ -13,7 +13,7 @@ import platform
 import shutil
 import subprocess
 
-from .cache import QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, QWEN4_MODEL_IDS, SPECS
+from .cache import LFM25_MODEL_ID, QWEN4_IQ4_XS_ID, QWEN4_MODEL_ID, QWEN4_MODEL_IDS, SPECS
 
 GIB = 1024 ** 3
 DEFAULT_VM_DISK_GIB = 32
@@ -21,6 +21,7 @@ DEFAULT_WORKSPACE_QUOTA_BYTES = 400_000_000_000
 CORE_MODELS = (
     'qwen35-9b-q4', 'qwen35-9b-projector-f16',
     QWEN4_MODEL_ID, QWEN4_IQ4_XS_ID, 'qwen4-projector-f16',
+    LFM25_MODEL_ID,
     'dreamshaper-8', 'hunyuan3d-2mv',
 )
 
@@ -136,6 +137,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     400 GB accounting quota are separate. This records a future provisioning
     preference; it does not resize any existing filesystem.
     """
+    from .config import FCM_DEFAULTS, STRATA_LANE_VERSION_DEFAULT
     if type(vm_disk_gib) is not int or vm_disk_gib < 1:
         raise ValueError('VM artifact disk size must be a positive whole number of GiB.')
     if type(workspace_quota_bytes) is not int or workspace_quota_bytes < vm_disk_gib * GIB:
@@ -155,6 +157,8 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     reasoner = QWEN4_MODEL_ID if large else 'qwen35-9b-q4'
     projector = 'qwen4-projector-f16' if large else 'qwen35-9b-projector-f16'
     selected = {reasoner, projector, 'dreamshaper-8'} if not portable else set()
+    if not portable:
+        selected.add(FCM_DEFAULTS['agent_fcm_model'])
     mesh_supported = bool(primary and primary['total_mib'] >= 12288 and ram >= 16 * GIB)
     if include_mesh and mesh_supported and not portable:
         selected.add('hunyuan3d-2mv')
@@ -173,14 +177,19 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
     image_gpu = (secondary or primary or {}).get('uuid', 'auto' if primary else 'cpu')
     vision_gpu = secondary.get('uuid', 'auto') if secondary else 'cpu'
     settings = {
+        **deepcopy(FCM_DEFAULTS),
         'agent_provider': 'llama_cached', 'agent_model': reasoner,
         'agent_context': 65536, 'enable_thinking': True,
+        'agent_reasoning_effort': 'high', 'agent_fcm_enabled': not portable,
         'agent_reasoning_budget': 65536,
         'agent_temperature': 1.0, 'agent_top_p': 0.95,
         'agent_top_k': 20, 'agent_min_p': 0.0,
         'agent_qwen4_engine': 'strata' if strata_supported(hardware, primary) else 'llama_cpp_qwen4', 'agent_qwen4_mtp': False,
         'agent_strata_qwen4_mtp': False,
         'agent_strata_qwen4_dflash2': False,
+        'agent_strata_qwen4_coordinated': False,
+        'strata_shared_lanes': False,
+        'strata_lane_version': STRATA_LANE_VERSION_DEFAULT,
         'agent_model_engines': {}, 'agent_cpu': not bool(primary),
         'agent_native_threads': threads, 'agent_native_batch_threads': threads,
         'reasoning_gpu_device': reasoning_gpu,
@@ -196,6 +205,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         'agent_steering_l14': 0.0, 'agent_steering_l13': 0.0,
         'coding_specialist_enabled': False, 'reflection_enabled': False,
         'agent_strata_helper_gpu_device': 'cpu', 'agent_strata_helper_cache_mib': 3072,
+        'agent_fcm_device': 'cpu',
         'agent_strata_vision_devices': {},
     }
     external_model = None
@@ -239,6 +249,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         warnings.append('RAM is unknown or below 16 GiB; start with the small model and short context. Smaller models may be less reliable at tools and complex tasks.')
     if portable:
         warnings.append('Install Ollama locally, review the linked model size, then run the displayed pull command only if you approve. Setup does not download it or start a model.')
+        warnings.append('Fast controller is off for this Ollama profile; packaged cached-controller setup is not used.')
         warnings.append('Speech, image and mesh models are optional. Start with the reasoner; Blender/CAD execution does not require a mesh-generation model.')
         if system != 'Windows':
             warnings.append('Use the platform-appropriate Pandora installation and sandbox. Windows Strata/llama.cpp binary packages are not offered as a native runtime here; Ollama or an external llama.cpp server provides local inference.')

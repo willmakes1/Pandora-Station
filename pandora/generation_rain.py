@@ -13,7 +13,8 @@ from PyQt6.QtGui import (QColor, QFont, QFontMetricsF, QLinearGradient, QPainter
                         QTextCharFormat, QTextLayout, QTextOption)
 from PyQt6.QtWidgets import QMenu, QSizePolicy, QToolButton, QWidget
 
-from .generation_stream import live_stream
+from .generation_stream import generation_source_label, live_stream
+from .reasoning_labels import generation_effort_label
 
 _TOKENS = re.compile(r'#[^\n]*|"[^"\n]*"|\x27[^\x27\n]*\x27|\b[^\W\d]\w*\b|\b\d+(?:\.\d+)?\b|[^\w\s]|\s+')
 _KEYWORDS = set('and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield'.split())
@@ -27,6 +28,7 @@ _SOURCES = {'reasoning': ('Think', QColor('#c3a6ff')),
             'output': ('Gen', _BLUE),
             'team': ('Team', QColor('#53dac8')),
             'peer': ('Peer', QColor('#b0baff')),
+            'source': ('Source', QColor('#78c9cc')),
             'system': ('System', _NOTICE)}
 
 
@@ -51,11 +53,13 @@ class GenerationRain(QWidget):
         self._status = {}
         self._team_active = False
         self._last_key = None
+        self._last_generation = None
         self._hover = self._paused = self._collapsed = False
         self._observed_window = None
         self.setObjectName('generationRain')
         self.setAccessibleName('Live local model generation waterfall')
-        self.setToolTip('Think shows local reasoning. Gen shows raw generated text, which can include invented errors. '
+        self.setToolTip('The header and Source rows identify the active role and local model. '
+                        'Think shows local reasoning. Gen shows raw generated text, which can include invented errors. '
                         'System shows failures detected by the app.\n'
                         'Hover to freeze the display. Right-click for controls. '
                         'The readout keeps up to 32K characters in memory while visible.')
@@ -181,6 +185,7 @@ class GenerationRain(QWidget):
             self._source.clear()
             self._source_characters = 0
             self._last_key = None
+            self._last_generation = None
             self.stream.take()
         self._sync_activity()
 
@@ -248,7 +253,8 @@ class GenerationRain(QWidget):
                     # QTextLayout uses UTF-16 positions, including for emoji.
                     item.length = len(token.encode('utf-16-le')) // 2
                     item.format = QTextCharFormat()
-                    item.format.setForeground(_NOTICE if source['channel'] == 'system' else self._color(token))
+                    item.format.setForeground(_SOURCES[source['channel']][1]
+                        if source['channel'] in ('system', 'source') else self._color(token))
                     formats.append(item)
                     offset += item.length
                 layout.setFormats(formats)
@@ -283,6 +289,15 @@ class GenerationRain(QWidget):
         # The mailbox already bounds this batch. Reflow once per poll, and reuse
         # unchanged logical-line layouts between tokens and animation frames.
         for identifier, channel, text in chunks:
+            if channel in ('reasoning', 'output') and identifier != self._last_generation:
+                source = status.get('sources', {}).get(identifier, {})
+                label = generation_source_label(source)
+                effort = generation_effort_label(source)
+                if label and effort != '—':
+                    label += ' · Effort: ' + effort
+                if label:
+                    self._append(identifier, 'source', label, reflow=False)
+                self._last_generation = identifier
             self._append(identifier, channel, text, reflow=False)
         if chunks:
             self._reflow()
@@ -322,6 +337,14 @@ class GenerationRain(QWidget):
             return 'TEAM ACTIVE', _SOURCES['team'][1]
         return 'IDLE', _DIM
 
+    def _header_title(self, available):
+        title = generation_source_label(self._status) or 'STREAM'
+        effort = generation_effort_label(self._status)
+        if effort != '—':
+            title += ' · Effort: ' + effort
+        return QFontMetricsF(self._header_font, self).elidedText(
+            title, Qt.TextElideMode.ElideRight, max(0, int(available)))
+
     def _visible_rows(self):
         # Keep the newest lines at the top and the tail of oversize lines
         # visible. Read each wrapped line from beginning to end within that tail.
@@ -344,7 +367,7 @@ class GenerationRain(QWidget):
         state, color = self._display_state()
         metrics = QFontMetricsF(self._header_font, self)
         available = self.width() - 70 - metrics.horizontalAdvance(state)
-        title = 'MODEL STREAM' if metrics.horizontalAdvance('MODEL STREAM') <= available else 'STREAM'
+        title = self._header_title(available)
         if metrics.horizontalAdvance(title) <= available:
             painter.setPen(_WHITE)
             painter.drawText(QPointF(29, 20), title)

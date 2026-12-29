@@ -1,7 +1,7 @@
 """Model-specific runtime choices; no discovery, downloads or inference."""
 import sys
 
-from .cache import is_dory_model, QWEN4_MODEL_ID, QWEN4_MODEL_IDS
+from .cache import is_dory_model, QWEN4_MODEL_ID, QWEN4_MODEL_IDS, LFM25_MODEL_ID
 from .vision_defaults import GEMMA_IDS
 
 QWEN36_MODEL_ID = 'qwen36-35b-a3b-q4'
@@ -26,6 +26,8 @@ def runtime_choices(model):
                  'llama.cpp · native Metal / CPU'),)
     if model in GEMMA_IDS:
         return (('auto', 'llama.cpp · Gemma profile'),)
+    if model == LFM25_MODEL_ID:
+        return (('auto', 'llama.cpp · LFM2 · local CPU / GPU'),)
     if model in QWEN4_MODEL_IDS:
         choices = (
             ('llama_cpp_qwen4', 'llama.cpp · Qwen4 native'),
@@ -64,6 +66,10 @@ def runtime_engine_for(settings, model=None):
 
 
 def runtime_tooltip(model):
+    if model == LFM25_MODEL_ID:
+        return ('LFM2.5-350M runs its official cached Q8_0 GGUF through the local llama.cpp server. '
+                'It is text-only; the publisher documents a 32,768-token context. No remote inference or automatic '
+                'download is used. The local llama.cpp build must support the LFM2 architecture.')
     if is_dory_model(model):
         return ('The Dory CUDA engine runs on a single NVIDIA GPU with Q8 KV. '
                 'The llama.cpp graph is available directly or through Strata. '

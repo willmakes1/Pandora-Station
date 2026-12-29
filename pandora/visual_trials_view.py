@@ -16,8 +16,9 @@ from .llamampere_runtime import MODEL_ID as MODEL_27B
 from .config import DATA
 from .visual_level_stats import compare_levels, derive_level_results
 from .vision_defaults import (OBSERVER_CONTEXT, GEMMA_ID, GEMMA_IDS, GOOGLE_GEMMA_ID, native_observer_is_redundant,
-                              observer_temperature, observer_performance)
+                              observer_temperature, observer_performance, controller_requires_observer)
 from .visual_workflow import WORKFLOW_LABELS, validate_workflow
+from .reasoning_labels import generation_effort_label, workflow_reasoning_label
 
 MODEL_9B = 'qwen35-9b-q4'
 OFFICIAL_ENVIRONMENTS = 'official-server-catalog'
@@ -243,6 +244,7 @@ class VisualTrialsView(QDialog):
     resume_projects_requested = pyqtSignal()
     vision_defaults_changed = pyqtSignal(dict)
     workflow_changed = pyqtSignal(str)
+    rehearsal_preview_changed = pyqtSignal(bool)
 
     def __init__(self, parent=None, *, current_model=MODEL_27B):
         super().__init__(parent)
@@ -271,6 +273,14 @@ class VisualTrialsView(QDialog):
         self._running = False
         self._trial_hold = False
         self._practice_options = None
+        self._rehearsal_state = {}
+        self._rehearsal_preview = None
+        self._rehearsal_preview_fcm_enabled = False
+        self._rehearsal_preview_model_label = ''
+        self._rehearsal_preview_max_workers = 2
+        self._rehearsal_preview_live = False
+        self._rehearsal_preview_run_id = None
+        self._rehearsal_preview_episode_id = None
         self.setObjectName('visualTrials')
         self.setStyleSheet('''
             QDialog#visualTrials { background: #0b1019; color: #edf2fa; }
@@ -400,6 +410,25 @@ class VisualTrialsView(QDialog):
             'Carrying experience is a learning experiment, not independent attempts.')
         self.seed = QSpinBox()
         self.seed.setRange(0, 2147483647)
+        self.research_rehearsal = QCheckBox('Research rehearsal')
+        self.research_rehearsal.setToolTip('Let the main reasoner and fast controller try bounded hypotheses in an '
+            'isolated replay branch. Branch actions do not advance the live game. Research rehearsal is not '
+            'official evaluation and is unavailable in Competition protocol and Offline rehearsal modes.')
+        self.research_rehearsal_required = QCheckBox('Rehearse each decision')
+        self.research_rehearsal_required.setToolTip('Require the main reasoner to assign a rehearsal with each '
+            'eligible action decision while the branch is idle. Harley chooses the test. '
+            'New assignments use available task slots; vision, formatting and controller-only calls do not start tests. '
+            'Off leaves rehearsal optional. Applies to the next trial batch.')
+        # New local-practice GUI runs use rehearsal. Historical/API TrialConfig
+        # defaults stay off; opening this view never starts a trial or rewrites one.
+        self.research_rehearsal.setChecked(False)
+        self.research_rehearsal_required.setChecked(False)
+        self.rehearsal_preview_enabled = QCheckBox('Show rehearsal window')
+        self.rehearsal_preview_enabled.setChecked(True)
+        self.rehearsal_preview_enabled.setToolTip('Show existing isolated-branch frames in a separate window '
+            'during local trials with the fast controller enabled. No extra captures or model calls. '
+            'Close a tab to dismiss its branch, or the window to dismiss shown branches. '
+            'Turning this off disables automatic windows; work continues.')
         self.run_button = QPushButton('Run trials')
         self.run_button.setProperty('primary', True)
         self.run_button.setToolTip('Start a new trial batch with these settings. Project work is held while the trials run; saved projects and results remain available.')
@@ -489,7 +518,7 @@ class VisualTrialsView(QDialog):
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self.advanced_toggle.setCheckable(True)
-        self.advanced_toggle.setToolTip('Workflow, move cutoff, seed and observer settings. Collapsing this section keeps its values.')
+        self.advanced_toggle.setToolTip('Workflow, research rehearsal, move cutoff, seed and observer settings. Collapsing this section keeps its values.')
         settings_actions = QHBoxLayout()
         settings_actions.addWidget(self.advanced_toggle)
         settings_actions.addStretch()
@@ -511,12 +540,15 @@ class VisualTrialsView(QDialog):
         advanced.addWidget(self._field('Image detail', self.observer_image_tokens), 3, 0, 1, 2)
         advanced.addWidget(self._field('Observer output budget', self.observer_max_tokens), 4, 0)
         advanced.addWidget(self._field('Observer CPU threads', self.observer_threads), 4, 1)
+        advanced.addWidget(self.research_rehearsal, 5, 0)
+        advanced.addWidget(self.research_rehearsal_required, 5, 1)
         self.setup_summary = self._label('')
         self.setup_summary.setWordWrap(True)
         self.setup_summary.setProperty('muted', True)
         self.setup_summary.setToolTip('Hardware, engine, model and inference settings are saved with each run. '
             'Changing display tabs does not change a run or its protocol.')
-        advanced.addWidget(self.setup_summary, 5, 0, 1, 2)
+        advanced.addWidget(self.rehearsal_preview_enabled, 6, 0, 1, 2)
+        advanced.addWidget(self.setup_summary, 7, 0, 1, 2)
         self.advanced_panel.hide()
         self.advanced_toggle.toggled.connect(self._toggle_advanced)
         form.addWidget(self.advanced_panel)
@@ -565,12 +597,47 @@ class VisualTrialsView(QDialog):
         activity_title = self._label('Latest decision')
         activity_title.setProperty('muted', True)
         decision_layout.addWidget(activity_title)
+        reasoning_row = QHBoxLayout()
+        reasoning_row.setSpacing(12)
+        self.decision_effort = self._label('Effort: —')
+        self.decision_followup = self._label('Next: —')
+        for field in (self.decision_effort, self.decision_followup):
+            field.setProperty('muted', True)
+            field.setWordWrap(True)
+            field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            reasoning_row.addWidget(field, 1)
+        self.decision_effort.setToolTip('Requested inference effort recorded for this accepted decision; '
+            'not inferred from the model’s wording. A dash means unavailable.')
+        self.decision_followup.setToolTip('Workflow instruction for the next pass. Reconsider requests '
+            'another pass; it does not select HIGH effort. Raw model output is unchanged.')
+        self._reasoning_decision_id = None
+        self._reasoning_actual = False
+        decision_layout.addLayout(reasoning_row)
         self.action = self._label('')
         self.action.setWordWrap(True)
         self.action.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.action.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.action.setToolTip('The selected action or checkpoint, public explanation, and available prediction/outcome records. Model reports remain unverified. This display does not modify the agent request or its memory.')
         decision_layout.addWidget(self.action)
+        self.rehearsal_panel, rehearsal_layout = self._panel()
+        rehearsal_layout.setContentsMargins(8, 6, 8, 6)
+        rehearsal_layout.setSpacing(4)
+        rehearsal_title = self._label('Research rehearsal · isolated branch')
+        rehearsal_title.setProperty('muted', True)
+        rehearsal_layout.addWidget(rehearsal_title)
+        self.rehearsal_status = self._label('No rehearsal yet')
+        self.rehearsal_status.setWordWrap(True)
+        self.rehearsal_status.setToolTip('Enabled means available to request. The main reasoner chooses '
+            'whether to assign an isolated test; enabling it does not start a branch automatically.')
+        rehearsal_layout.addWidget(self.rehearsal_status)
+        self.rehearsal_details = self._label('')
+        self.rehearsal_details.setWordWrap(True)
+        self.rehearsal_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.rehearsal_details.setToolTip('Public hypothesis and result from the isolated branch. '
+            'These observations are separate from the live game and its score.')
+        rehearsal_layout.addWidget(self.rehearsal_details)
+        self.rehearsal_panel.hide()
+        decision_layout.addWidget(self.rehearsal_panel)
         decision_layout.addStretch()
         decision_scroll.setWidget(decision_content)
         side.addWidget(decision_scroll, 1)
@@ -653,6 +720,9 @@ class VisualTrialsView(QDialog):
         self.observer_max_tokens.valueChanged.connect(self._vision_control_changed)
         self.observer_threads.valueChanged.connect(self._vision_control_changed)
         self.episodes.valueChanged.connect(self._update_setup_summary)
+        self.research_rehearsal.toggled.connect(self._refresh_control_modes)
+        self.research_rehearsal_required.toggled.connect(self._update_setup_summary)
+        self.rehearsal_preview_enabled.toggled.connect(self._rehearsal_preview_toggled)
         for label in (self.status, self.counters, self.level_progress, self.totals, self.hold):
             label.setMinimumWidth(0)
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -708,6 +778,7 @@ class VisualTrialsView(QDialog):
         self.protocol_note.setText(
             'Official service · ARC_API_KEY required · no local fallback' if mode is True else
             'Cached games · offline rehearsal · not an official submission' if mode == 'rehearsal' else
+            'Cached games · research rehearsal · not official evaluation' if self.research_rehearsal.isChecked() else
             'Cached games · local evaluation')
         carry = not mode and bool(self.learning.currentData())
         self.memory_note.setText(
@@ -715,14 +786,24 @@ class VisualTrialsView(QDialog):
             'Fresh between attempts · evidence within an attempt is retained.')
         native = all(self._catalog_rows.get(identifier, {}).get('native_vision', True)
                      for identifier in tuple(self.model.currentData() or ()))
-        vision = ('separate observer + reasoner' if self.observer_enabled.isChecked() else
+        vision = ('built-in observer · shared model' if self._shared_native_observer() else
+                  'separate observer + reasoner' if self.observer_enabled.isChecked() else
                   'native model' if native else 'observer required')
+        settings = getattr(self, '_vision_settings', {})
+        controller = ('Fast controller: ' + str(settings.get('agent_fcm_model', '')) + '\n'
+                      if settings.get('agent_fcm_enabled') and any(
+                          identifier != settings.get('agent_fcm_model')
+                          for identifier in tuple(self.model.currentData() or ())) else '')
         self.setup_summary.setText(
             f'{self.mode.currentText()}\n\n'
             f'Workflow: {self.workflow.currentText()}\n'
+            + (('Research rehearsal: isolated branch · each eligible decision\n'
+                if self.research_rehearsal_required.isChecked() else 'Research rehearsal: isolated branch\n')
+                if self.research_rehearsal.isChecked() else '') +
             f'{1 if mode else self.episodes.value()} full attempts / model\n'
             f'{"Carry notes + feedback" if carry else "Fresh attempts"}\n\n'
             'Model inference: local\n'
+            f'{controller}'
             f'Vision: {vision}\n'
             f'Environment: {"online service" if mode is True else "local cache"}\n\n'
             'Project work pauses during trials.\nRun trials starts a new batch.')
@@ -791,21 +872,42 @@ class VisualTrialsView(QDialog):
             self.status.setText('Local practice · no trials start automatically')
         self._refresh_control_modes()
 
+    def _shared_native_observer(self):
+        identifiers = tuple(self.model.currentData() or ())
+        observer = self.observer_model.currentData()
+        return bool(self.observer_enabled.isChecked() and identifiers == (observer,)
+                    and self._catalog_rows.get(observer, {}).get('native_vision')
+                    and controller_requires_observer(self._vision_settings, identifiers))
+
     def _refresh_control_modes(self):
         competition = bool(self.mode.currentData())
+        if competition:
+            self.research_rehearsal.setChecked(False)
+            self.research_rehearsal_required.setChecked(False)
+        self.research_rehearsal.setEnabled(not self._running and not competition)
+        self.research_rehearsal_required.setEnabled(
+            not self._running and not competition and self.research_rehearsal.isChecked())
+        self.rehearsal_preview_enabled.setEnabled(
+            self._rehearsal_preview_fcm_enabled and not competition and self.research_rehearsal.isChecked())
+        if not self.rehearsal_preview_enabled.isEnabled() and self._rehearsal_preview is not None:
+            self._rehearsal_preview.reset()
         self.mode.setEnabled(not self._running)
         self.workflow.setEnabled(not self._running)
         self.model.setEnabled(not self._running)
         self.model_engine.setEnabled(not self._running and len(self.model.currentData() or ()) == 1)
         self.observer_enabled.setEnabled(not self._running)
         self.observer_model.setEnabled(not self._running and self.observer_enabled.isChecked())
-        self.observer_device.setEnabled(not self._running and self.observer_enabled.isChecked())
-        self.observer_context.setEnabled(not self._running and self.observer_enabled.isChecked())
-        self.observer_temperature.setEnabled(not self._running and self.observer_enabled.isChecked())
-        self.observer_image_tokens.setEnabled(not self._running and self.observer_enabled.isChecked()
+        shared_observer = self._shared_native_observer()
+        observer_controls = not self._running and self.observer_enabled.isChecked() and not shared_observer
+        self.observer_device.setEnabled(observer_controls)
+        self.observer_context.setEnabled(observer_controls)
+        self.observer_temperature.setEnabled(observer_controls)
+        self.observer_image_tokens.setEnabled(observer_controls
                                              and self.observer_model.currentData() in GEMMA_IDS)
-        self.observer_max_tokens.setEnabled(not self._running and self.observer_enabled.isChecked())
-        self.observer_threads.setEnabled(not self._running and self.observer_enabled.isChecked())
+        self.observer_max_tokens.setEnabled(observer_controls)
+        self.observer_threads.setEnabled(observer_controls)
+        if shared_observer:
+            self.vision_description.setText('Uses main model settings · vision placement follows the engine configuration.')
         self.recommended_vision_button.setEnabled(not self._running and bool(self.model.currentData()))
         ollama_observer = str(self.observer_model.currentData() or '').startswith('ollama:')
         self.observer_device.setItemText(0, 'Ollama service default' if ollama_observer else 'App image GPU')
@@ -838,7 +940,8 @@ class VisualTrialsView(QDialog):
         observer_ready = native
         if self.observer_enabled.isChecked():
             observer_ready = (bool(observer) and observer.get('available', True) and observer.get('native_vision', True)
-                              and (device in ('auto', 'cpu') or any(row['uuid'] == device for row in self._observer_devices)))
+                              and (shared_observer or device in ('auto', 'cpu')
+                                   or any(row['uuid'] == device for row in self._observer_devices)))
         self.run_button.setEnabled(not self._running and available and observer_ready)
         self.seed.setToolTip('The online server controls the seed.' if online else 'Local environment seed.')
         self._update_setup_summary()
@@ -850,6 +953,9 @@ class VisualTrialsView(QDialog):
         values = dict(model_ids=tuple(self.model.currentData()), competition_mode=competition,
                     visual_workflow=self.workflow.currentData(),
                     competition_rehearsal=rehearsal,
+                    research_rehearsal=self.research_rehearsal.isChecked() and not constrained,
+                    research_rehearsal_required=(self.research_rehearsal_required.isChecked()
+                        and self.research_rehearsal.isChecked() and not constrained),
                     environment_ids=(OFFICIAL_ENVIRONMENTS if competition else
                                      REHEARSAL_ENVIRONMENTS if rehearsal else self.environment.currentData(),),
                     repetitions=1 if constrained else self.episodes.value(),
@@ -1021,6 +1127,14 @@ class VisualTrialsView(QDialog):
             self.tabs.setCurrentWidget(self.watch_page)
         self._running = running
         if not running:
+            self._rehearsal_preview_live = False
+            self._rehearsal_preview_episode_id = None
+            if self._rehearsal_preview is not None:
+                self._rehearsal_preview.end_run()
+            if (not self._rehearsal_state and self.rehearsal_status.text().startswith('Enabled · ')
+                    and self.rehearsal_status.text().endswith('waiting for assignment')):
+                self.rehearsal_status.setText(self.rehearsal_status.text().replace(
+                    'waiting for assignment', 'no assignment recorded'))
             if self._pending_environment_catalog is not None:
                 rows, self._pending_environment_catalog = self._pending_environment_catalog, None
                 self.set_catalog(rows)
@@ -1066,7 +1180,35 @@ class VisualTrialsView(QDialog):
         self.counters.clear()
         self.clock.clear()
         self.action.clear()
+        self._reasoning_decision_id = None
+        self._reasoning_actual = False
+        self.decision_effort.setText('Effort: —')
+        self.decision_followup.setText('Next: —')
         self.totals.clear()
+        self._reset_rehearsal_display()
+
+    def _reset_rehearsal_display(self, config=None, *, saved=False):
+        """Display recorded run configuration, never infer it from current controls."""
+        self._rehearsal_state = {}
+        self._rehearsal_preview_live = False
+        self._rehearsal_preview_run_id = None
+        self._rehearsal_preview_episode_id = None
+        if self._rehearsal_preview is not None:
+            self._rehearsal_preview.reset()
+        self.rehearsal_details.clear()
+        if config is None:
+            label = 'No rehearsal yet'
+        elif config.get('competition_mode') or config.get('competition_rehearsal'):
+            label = 'Unavailable for this protocol'
+        elif config.get('research_rehearsal') is True:
+            label = 'Enabled · ' + ('each decision · ' if config.get('research_rehearsal_required') is True else '')
+            label += 'no assignment recorded' if saved else 'waiting for assignment'
+        elif config.get('research_rehearsal') is False:
+            label = 'Disabled for this run'
+        else:
+            label = 'Availability not recorded'
+        self.rehearsal_status.setText(label)
+        self.rehearsal_panel.setVisible(config is not None)
 
     def set_catalog(self, rows):
         if self._running:
@@ -1135,8 +1277,125 @@ class VisualTrialsView(QDialog):
         self._update_engine_choices()
         self._apply_vision_defaults()
 
+    def _show_rehearsal(self, event):
+        """Keep branch evidence in its own bounded display, outside live metrics."""
+        if event.get('status') in ('queued', 'scheduled'):
+            self._rehearsal_state = {}
+        state = self._rehearsal_state
+        for key in ('status', 'question', 'result', 'reason', 'replayed_actions', 'branch_actions'):
+            if key in event:
+                state[key] = event[key]
+        status = state.get('status')
+        label = status.capitalize() if status in ('queued', 'scheduled', 'replaying', 'running',
+            'completed', 'cancelled', 'failed', 'error', 'invalid', 'unavailable', 'busy', 'closed',
+            'checkpoint', 'handoff') else 'Updated'
+        result = state.get('result')
+        if result in ('matched', 'mismatched', 'inconclusive'):
+            label += ' · ' + result
+        self.rehearsal_status.setText(label)
+        details = []
+        for key, caption in (('question', 'Question'), ('reason', 'Reason')):
+            value = state.get(key)
+            if isinstance(value, str) and value:
+                details.append(caption + ': ' + value[:600] + ('…' if len(value) > 600 else ''))
+        counts = []
+        for key, caption in (('replayed_actions', 'Replayed'), ('branch_actions', 'Branch')):
+            value = state.get(key)
+            if type(value) is int and value >= 0:
+                counts.append(f'{caption}: {value} actions')
+        if counts:
+            details.append(' · '.join(counts))
+        self.rehearsal_details.setText('\n'.join(details))
+        self.rehearsal_panel.show()
+
+    def set_rehearsal_preview_preferences(self, enabled=True, *, fcm_enabled=False, model_label='', max_workers=2):
+        """Apply display preferences without editing run/model settings or emitting saves."""
+        if type(enabled) is not bool or type(fcm_enabled) is not bool:
+            raise ValueError('Rehearsal preview preferences must be explicit booleans.')
+        if type(max_workers) is not int or not 1 <= max_workers <= 8:
+            raise ValueError('Rehearsal preview task capacity must be from 1 to 8.')
+        self._rehearsal_preview_fcm_enabled = fcm_enabled
+        self._rehearsal_preview_max_workers = max_workers
+        self._rehearsal_preview_model_label = model_label[:160] if isinstance(model_label, str) else ''
+        blocker = QSignalBlocker(self.rehearsal_preview_enabled)
+        self.rehearsal_preview_enabled.setChecked(enabled)
+        del blocker
+        if self._rehearsal_preview is not None:
+            self._rehearsal_preview.set_model_label(self._rehearsal_preview_model_label)
+            self._rehearsal_preview.set_max_workers(max_workers)
+            if not enabled or not fcm_enabled:
+                self._rehearsal_preview.reset()
+        self._refresh_control_modes()
+
+    def _rehearsal_preview_toggled(self, enabled):
+        if not enabled and self._rehearsal_preview is not None:
+            self._rehearsal_preview.reset()
+        self.rehearsal_preview_changed.emit(enabled)
+
+    def observe_rehearsal_preview(self, event):
+        """Consume an ephemeral, latest-only frame event; saved history never calls this."""
+        if (not isinstance(event, dict) or not self._rehearsal_preview_live
+                or not self._rehearsal_preview_fcm_enabled or not self.rehearsal_preview_enabled.isChecked()):
+            return
+        if (self._rehearsal_preview_run_id is not None
+                and event.get('run_id') != self._rehearsal_preview_run_id):
+            return
+        if (self._rehearsal_preview_episode_id is None
+                or event.get('episode_id') != self._rehearsal_preview_episode_id):
+            return
+        if self._rehearsal_preview is None:
+            from .rehearsal_preview import RehearsalPreview
+            self._rehearsal_preview = RehearsalPreview(TrialFrame, self.parentWidget() or self,
+                max_workers=self._rehearsal_preview_max_workers)
+            self._rehearsal_preview.set_model_label(self._rehearsal_preview_model_label)
+        self._rehearsal_preview.observe(event)
+
+    def _show_reasoning(self, event):
+        """Separate accepted workflow instructions from actual inference metadata."""
+        identity = event.get('decision_id')
+        if identity is None or identity != self._reasoning_decision_id:
+            self.decision_effort.setText('Effort: —')
+            self.decision_followup.setText('Next: —')
+            self._reasoning_actual = False
+        self._reasoning_decision_id = identity
+        metrics = event.get('metrics')
+        metrics = metrics if isinstance(metrics, dict) else {}
+        actual = bool(event.get('reasoning_controls') or metrics.get('agent_request_controls')
+            or any(key in metrics for key in ('agent_reasoning_effort', 'agent_dory_loops'))
+            or type(event.get('thinking_enabled')) is bool)
+        effort = generation_effort_label(event)
+        if effort != '—' and (actual or not self._reasoning_actual):
+            self.decision_effort.setText('Effort: ' + effort)
+            self._reasoning_actual = actual
+        if 'next_reasoning' in event:
+            self.decision_followup.setText('Next: ' + workflow_reasoning_label(event['next_reasoning']))
+
     def observe(self, event):
+        if event.get('type') == 'rehearsal' or event.get('kind') == 'rehearsal':
+            self._show_rehearsal(event)
+            return
         kind = event.get('type')
+        episode_id = event.get('episode_id')
+        if kind in ('preparing', 'observation') and isinstance(episode_id, str) and episode_id:
+            if episode_id != self._rehearsal_preview_episode_id and self._rehearsal_preview is not None:
+                self._rehearsal_preview.reset()
+            self._rehearsal_preview_episode_id = episode_id
+        elif kind == 'episode_finished' and episode_id == self._rehearsal_preview_episode_id:
+            self._rehearsal_preview_episode_id = None
+            if self._rehearsal_preview is not None:
+                self._rehearsal_preview.end_run()
+        if kind in ('decision', 'checkpoint'):
+            self._show_reasoning(event)
+        elif kind == 'started':
+            config = event.get('config')
+            self._reset_rehearsal_display(config if isinstance(config, dict) else {})
+            self._rehearsal_preview_live = (isinstance(config, dict) and config.get('research_rehearsal') is True
+                and not config.get('competition_mode') and not config.get('competition_rehearsal'))
+            self._rehearsal_preview_run_id = event.get('run_id')
+            self._reasoning_decision_id = None
+            self._reasoning_actual = False
+            self.decision_effort.setText('Effort: —')
+            self.decision_followup.setText('Next: —')
         if kind == 'preparing':
             self.status.setText(str(event.get('message') or 'Preparing trial'))
         if kind in ('started', 'recovery_succeeded'):
@@ -1387,6 +1646,11 @@ class VisualTrialsView(QDialog):
         if not isinstance(levels, list) or summary.get('status') == 'running':
             levels = derive_level_results(events)
         self.clear_results()
+        config = summary.get('config')
+        self._reset_rehearsal_display(config if isinstance(config, dict) else {}, saved=True)
+        for event in events:
+            if event.get('type') == 'rehearsal':
+                self._show_rehearsal(event)
         for row in summary['results']:
             self.observe({'type':'episode_finished', **{key:row.get(key, '') for key in
                 ('model_id', 'environment_id', 'episode')}, 'result':row})

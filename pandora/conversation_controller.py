@@ -99,11 +99,14 @@ class ConversationControllerMixin:
 
     def initialize_conversation_tools(self):
         self._conversation_image_receipts = {}
+        self._conversation_fcm = None
 
     def reset_conversation_tools(self):
         # Accepted image jobs have their own cancellation and lifetime. A chat
         # interruption only prevents tool calls that have not yet been accepted.
-        pass
+        controller = getattr(self, '_conversation_fcm', None)
+        if controller is not None:
+            controller.reset()
 
     def conversation_instruction(self, settings):
         if not settings.get('conversation_tools_enabled', True):
@@ -361,6 +364,8 @@ class ConversationControllerMixin:
                         epoch, available if budget.remaining and not force_reply else [],
                         terminal_report=workspace_progress.unresolved_report() or terminal_report or inspection_failure,
                         project_image_binding=project_image_binding,
+                        **({'controller_task': {'original_request': original_request, 'current_request': request}}
+                           if settings.get('agent_fcm_enabled') is True else {}),
                         **({'turn_review': turn_review} if turn_review else {}),
                         **({'completion': completion} if completion is not None else {}))
                     call = yield from with_verified_prefix(choice, reply_prefix)
@@ -735,21 +740,48 @@ class ConversationControllerMixin:
                                 'Give a concise [reply] using the results; do not call another tool.'})
 
     def _stream_conversation_choice(self, client, settings, messages, cancel, epoch, actions, *, terminal_report=None, completion=None,
-                                    project_image_binding=None, turn_review=None):
+                                    project_image_binding=None, turn_review=None, controller_task=None):
+        observe = getattr(type(client), 'observe_receipts', None)
+        if callable(observe):
+            observe(client, messages)
+        from .config import FCM_DEFAULTS
+        owned = getattr(self, '_conversation_fcm', None)
+        if owned is not None and (settings.get('agent_fcm_enabled') is not True
+                or settings.get('agent_model') == settings.get('agent_fcm_model', FCM_DEFAULTS['agent_fcm_model'])):
+            owned.close()
+        if cancel.is_set() or epoch != self.chat_epoch or getattr(self, '_closed', False):
+            return None
+        # The main model always chooses the next operation. A controller may
+        # receive one argument pass only after that validated selection.
+        try:
+            return (yield from self._stream_main_conversation_choice(client, settings, messages, cancel, epoch, actions,
+                terminal_report=terminal_report, completion=completion,
+                project_image_binding=project_image_binding, turn_review=turn_review,
+                **({'controller_task': controller_task} if controller_task is not None else {})))
+        finally:
+            if (settings.get('agent_fcm_enabled') is True
+                    and settings.get('agent_model') != settings.get('agent_fcm_model', FCM_DEFAULTS['agent_fcm_model'])
+                    and not all(callable(getattr(type(client), name, None))
+                                for name in ('stream_route', 'stream_tool', 'stream_reply'))):
+                if not isinstance(getattr(client, 'last_metrics', None), dict):
+                    client.last_metrics = {}
+                client.last_metrics.update(agent_fcm_route='main', agent_fcm_calls=0,
+                                           agent_fcm_reason='main_route_selection_unavailable')
+
+    def _stream_main_conversation_choice(self, client, settings, messages, cancel, epoch, actions, *, terminal_report=None, completion=None,
+                                         project_image_binding=None, turn_review=None, controller_task=None):
         """Model-selected routing when supported; compatible one-pass fallback.
 
         Stop as soon as one complete, validated tool object arrives. Waiting for
         the model to invent a post-tool reply wastes latency and risks false
         completion claims. Closing the stream releases its model request lock.
         """
-        observe = getattr(type(client), 'observe_receipts', None)
-        if callable(observe):
-            observe(client, messages)
         if all(callable(getattr(type(client), name, None)) for name in ('stream_route', 'stream_tool', 'stream_reply')):
             return (yield from self._stream_routed_choice(client, settings, messages, cancel, epoch, actions,
                                                         terminal_report=terminal_report, completion=completion,
                                                         **({'turn_review': turn_review} if turn_review else {}),
-                                                        project_image_binding=project_image_binding))
+                                                        project_image_binding=project_image_binding,
+                                                        controller_task=controller_task))
         from .conversation_tools import reply_context
         working = reply_context(messages) if not actions else messages
         # The compatibility client retains one system message when bounding
@@ -822,7 +854,7 @@ class ConversationControllerMixin:
                     'Do not append a reply to a tool call or claim an unexecuted action succeeded.'}]
 
     def _stream_routed_choice(self, client, settings, messages, cancel, epoch, actions, *, terminal_report=None, completion=None,
-                              project_image_binding=None, turn_review=None):
+                              project_image_binding=None, turn_review=None, controller_task=None):
         from .conversation_router import routing_messages, validate_route, scoped_routing_for_model
         from .operation_routes import route_choices, resolve_route, validate_operation_binding, PAYLOAD_MODE_ROUTES, MORE_TOOLS
         from .routing_effort import routine_selection
@@ -1000,6 +1032,17 @@ class ConversationControllerMixin:
             from .tool_reconsideration import SelectionReconsideration
             started = time.perf_counter()
             try:
+                if not task_edit:
+                    from .fast_controller_conversation import propose_conversation_call
+                    call, controller_metrics = propose_conversation_call(self, client, settings, messages,
+                        cancel, epoch, actions, selected=selected, operation=operation, payload_mode=payload_mode,
+                        terminal_report=terminal_report, completion=completion,
+                        project_image_binding=project_image_binding, turn_review=turn_review, task=controller_task)
+                    stage_metrics.update(controller_metrics)
+                    if cancel.is_set() or epoch != self.chat_epoch or getattr(self, '_closed', False):
+                        return None
+                    if call is not None:
+                        return call
                 for attempt in range(2):
                     working = build_routing_messages(messages, actions, selected=selected, catalog=catalog,
                                                      creator_context=creator, scoped_prohibitions=scope_policy,

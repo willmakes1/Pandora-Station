@@ -38,6 +38,28 @@ def _constraint(value, source, *, conditional=False):
             'kind': 'derived' if conditional else 'pinned'}
 
 
+def strata_parallel_asset_recipe():
+    """Conditional asset pins only; never inspect an installation or a running worker."""
+    from . import strata_runtime as strata
+    return {
+        'selection': 'Resolved and verified at worker launch; not observed by this recipe.',
+        'ordinary_parallel_worker': {
+            'optional': {'engine_component': 'qwen4-lanes-v3', 'source_commit': strata.SHARED_LANES_COMMIT,
+                         'binary_pin': strata.SHARED_LANES_V3_PIN.name,
+                         'condition': 'Installed verified worker on Windows sm86, with Shared Lanes disabled.',
+                         'shared_lanes': False, 'environment': strata.parallel_core_env()},
+            'fallback': {'engine_component': 'strata-q4-lite',
+                         'expected_executable_sha256': strata.PARALLEL_EXE_SHA256,
+                         'expected_receipt_sha256': strata.PARALLEL_RECEIPT_SHA256}},
+        'dflash2_pack': {
+            'optional': {'source': strata.PARALLEL_AGENT_SOURCE, 'revision': strata.PARALLEL_AGENT_REVISION,
+                         'expected_size': strata.PARALLEL_AGENT_PACK['size'],
+                         'expected_sha256': strata.PARALLEL_AGENT_PACK['sha256'],
+                         'condition': 'Optimized ordinary worker or Shared Lanes V3, with an installed agent drafter verified at launch.'},
+            'fallback': {'expected_sha256': strata.PARALLEL_PACK_SHA256,
+                         'condition': 'Optional agent drafter is absent or the selected worker uses the original draft path.'}}}
+
+
 def runtime_tuning_manifest(settings, *, env=None):
     """Return a safe recipe and fingerprint; this result is never applied as knobs."""
     from .cache import is_dory_model, is_dory_q4_model, QWEN4_IQ4_XS_ID, QWEN4_MODEL_IDS, SPECS
@@ -80,6 +102,7 @@ def runtime_tuning_manifest(settings, *, env=None):
             settings.get('agent_strata_prefill', STRATA_PREFILL_DEFAULT))
         if model == QWEN4_IQ4_XS_ID and sys.platform == 'win32':
             values['agent_strata_qwen4_dflash2'] = _boolean(settings, 'agent_strata_qwen4_dflash2')
+            values['agent_strata_qwen4_coordinated'] = _boolean(settings, 'agent_strata_qwen4_coordinated')
     dflash2 = values.get('agent_strata_qwen4_dflash2', False)
     if family == 'qwen4' and engine == 'llama.cpp':
         values.update(validate_llama_qwen4(settings))
@@ -238,10 +261,12 @@ def runtime_tuning_manifest(settings, *, env=None):
         versions['frontend'] = strata_runtime.VERSION
         if dflash2:
             versions.update(frontend_source_commit=strata_runtime.SOURCE_COMMIT,
-                frontend_archive_sha256=strata_runtime.ARCHIVE_SHA256, engine_component='strata-q4-lite',
+                frontend_archive_sha256=strata_runtime.ARCHIVE_SHA256, engine_component='conditional DFlash2 worker',
                 engine=strata_runtime.PARALLEL_ENGINE_VERSION, engine_release=strata_runtime.PARALLEL_VERSION,
-                receipt_sha256=strata_runtime.PARALLEL_RECEIPT_SHA256, executable_sha256=strata_runtime.PARALLEL_EXE_SHA256,
-                dflash2_pack_sha256=strata_runtime.PARALLEL_PACK_SHA256, draft_vocab_sha256=strata_runtime.MTP_VOCAB_SHA256)
+                base_receipt_sha256=strata_runtime.PARALLEL_RECEIPT_SHA256,
+                base_executable_sha256=strata_runtime.PARALLEL_EXE_SHA256,
+                base_dflash2_pack_sha256=strata_runtime.PARALLEL_PACK_SHA256,
+                parallel_assets=strata_parallel_asset_recipe(), draft_vocab_sha256=strata_runtime.MTP_VOCAB_SHA256)
         else:
             versions.update(engine=strata_runtime.ENGINE_VERSION, source_commit=strata_runtime.SOURCE_COMMIT,
                             archive_sha256=strata_runtime.ARCHIVE_SHA256)
@@ -268,10 +293,21 @@ def runtime_tuning_manifest(settings, *, env=None):
             checkpoint = strata_runtime.prompt_cache_every(environment)
             mtp = values.get('agent_strata_qwen4_mtp', False)
             depth = values['agent_qwen4_mtp_depth'] if mtp else None
-            spec = strata_runtime.PARALLEL_SPEC if dflash2 else depth + 1 if mtp else 2
+            # Current preferences use one acceleration switch. Legacy lane fields belong to frozen trial snapshots.
+            spec = (strata_runtime.PARALLEL_SPEC if dflash2
+                    else depth + 1 if mtp else 2)
             effective.update(mtp_enabled=mtp, mtp_max_draft_tokens=depth, spec_tokens=spec, strata_dflash2=dflash2,
                              speculation='DFlash2' if dflash2 else 'MTP' if mtp else 'suffix/prompt lookup',
                              spec_min_p=0.5 if mtp else None, coupled_draft=mtp)
+            coordinated_requested = values.get('agent_strata_qwen4_coordinated', False)
+            effective['coordinated_prefetch'] = {'requested': coordinated_requested,
+                'effective': None if dflash2 and coordinated_requested else False,
+                'status': 'requires_verified_worker' if dflash2 and coordinated_requested else 'inactive'}
+            if coordinated_requested:
+                constraints['coordinated_prefetch'] = _constraint('Ordinary DFlash2, Windows CUDA sm86, verified worker capability',
+                    'strata_runtime.coordinated_files', conditional=True)
+                notes.append('Coordinated prefetch uses bounded route forecasts and verifier prefixes with exact target routing. '
+                             'Worker capability is checked at load; activation is observed per request. Unsupported workers keep ordinary DFlash2. Speed is workload-dependent.')
             if dflash2:
                 effective.update(draft_fallback='none', draft_tap='block-input', draft_conf=strata_runtime.PARALLEL_CONF,
                                  lookup_chain=strata_runtime.PARALLEL_LOOKUP_CHAIN,
@@ -279,6 +315,9 @@ def runtime_tuning_manifest(settings, *, env=None):
                 constraints['gpu_required'] = _constraint('NVIDIA CUDA', 'Strata Qwen4 parallel engine on Windows')
                 notes.append('DFlash2 requires the local parallel engine, draft pack and vocabulary. '
                              'Saved MTP and expert helper preferences stay inactive while parallel drafting is enabled.')
+                notes.append('Ordinary parallel drafting can use the installed verified sm86 worker without Shared Lanes. '
+                             'An installed verified agent drafter can replace the stock draft pack. '
+                             'Absent optional components use their stock fallbacks; selected assets are not probed here.')
             effective.update(prompt_reuse=cache, conversation_cache_mib=strata_runtime.CONVERSATION_CACHE_MIB if cache else 0,
                              checkpoint_every_tokens=checkpoint if cache else 0)
             constraints.update(conversation_cache_mib=_constraint(strata_runtime.CONVERSATION_CACHE_MIB if cache else 0, 'strata_runtime.prompt_cache_args'),

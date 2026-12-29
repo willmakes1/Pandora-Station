@@ -24,11 +24,14 @@ from .cache import is_dory_model, is_dory_q4_model, QWEN4_IQ4_XS_ID
 
 
 PROFILE_KEYS = ('agent_provider', 'agent_model', 'agent_context', 'enable_thinking',
+    'agent_fcm_enabled', 'agent_fcm_model', 'agent_fcm_context', 'agent_fcm_max_tokens', 'agent_fcm_threads', 'agent_fcm_device',
+    'agent_fcm_effort_mode', 'agent_fcm_reasoning_effort', 'agent_fcm_max_workers',
     'agent_reasoning_budget', 'agent_reasoning_effort', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget',
     'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature', 'agent_top_p',
     'agent_top_k', 'agent_min_p', 'agent_native_threads', 'agent_native_batch_threads',
     'agent_gpu_layers', 'agent_cpu', 'agent_model_variant', 'agent_keep_alive',
-    'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2',
+    'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_strata_qwen4_coordinated',
+    'strata_shared_lanes', 'strata_lane_version', 'strata_lane_budget',
     'agent_model_engines', 'agent_strata_vision_gpu_device',
     'agent_qwen4_mtp_depth', 'agent_strata_prefill', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead',
     'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
@@ -61,6 +64,8 @@ PROMPT_KEYS = ('system_prompt_override', 'conversation_tool_instruction', 'voice
     'creator_mission')
 PARAMETER_KEYS = ('traits', 'persona_sliders', 'voice_sliders')
 RUNTIME_OPTION_KEYS = ('threads_batch', 'gpu_reserve_mib', 'runtime_engine', 'mtp_enabled', 'strata_dflash2', 'vision_gpu_device', 'prompt_cache',
+                       'strata_coordinated',
+                       'strata_shared_lanes', 'strata_lane_version', 'strata_lane_budget',
                        'vision_min_tokens', 'vision_max_tokens', 'mtp_depth', 'strata_prefill',
                        'reasoning_effort', 'helper_gpu_device', 'helper_cache_mib', 'dory_loops', 'dory_self_draft', 'dory_lookup_draft', 'dory_q4_lanes', 'dory_lane_count', 'dory_lookahead',
                        'dory_draft_tokens', 'dory_adaptive_draft', 'dory_draft_window_max', 'dory_parallel_draft', 'dory_parallel_window')
@@ -390,22 +395,28 @@ def _strata_prompt_cache(settings, options):
     return bool(options.get('prompt_cache', settings.get('agent_strata_prompt_cache', False)))
 
 
-def _strata_parallel_runtime(row):
+def _strata_parallel_runtime(row, options, device):
     """Record the optional native engine separately from the original server and vision runtime."""
     from . import strata_runtime as strata
+    from .cache import CacheMissing
+    from .config import (STRATA_LANE_BUDGET_DEFAULT, validate_strata_lane_budget,
+                         STRATA_LANE_VERSION_DEFAULT, validate_strata_lane_version)
+    from .harness_runtime_manifest import strata_parallel_asset_recipe
     executable, pack = strata.parallel_paths()
     row['runtime_attestation'] = {
         'frontend': row['runtime_attestation'], 'version': strata.PARALLEL_VERSION,
-        'engine_component': 'strata-q4-lite', 'engine_version': strata.PARALLEL_ENGINE_VERSION,
-        'expected_receipt_sha256': strata.PARALLEL_RECEIPT_SHA256,
-        'expected_executable_sha256': strata.PARALLEL_EXE_SHA256,
-        'expected_dflash2_pack_sha256': strata.PARALLEL_PACK_SHA256,
+        'engine_component': 'conditional DFlash2 worker', 'engine_version': strata.PARALLEL_ENGINE_VERSION,
+        'stock_receipt_sha256': strata.PARALLEL_RECEIPT_SHA256,
+        'stock_executable_sha256': strata.PARALLEL_EXE_SHA256,
+        'stock_dflash2_pack_sha256': strata.PARALLEL_PACK_SHA256,
+        'parallel_assets': strata_parallel_asset_recipe(),
+        'asset_selection': 'unobserved; expected pins and local file metadata do not attest a running worker',
         'draft_vocab_sha256': strata.MTP_VOCAB_SHA256}
     row['runtime_version'] = {'version': strata.PARALLEL_VERSION, 'frontend': strata.VERSION,
-        'source': 'Pinned DFlash2 recipe. File metadata only. Worker verifies the engine and pack at launch.'}
+        'source': 'Conditional DFlash2 recipe and stock fallback file metadata. Selected engine and pack are not observed.'}
     row['frontend_executable'] = row.pop('executable')
     row['cuda_build_label'] = 'strata-q4-lite CUDA 12'
-    for key, path in (('executable', executable), ('dflash2_pack', pack)):
+    for key, path in (('stock_executable', executable), ('stock_dflash2_pack', pack)):
         try:
             if not path.is_file():
                 raise FileNotFoundError
@@ -413,6 +424,9 @@ def _strata_parallel_runtime(row):
         except OSError as exc:
             row[key] = _unknown(exc)
             row.update(_unknown(exc))
+    for key in ('executable', 'dflash2_pack'):
+        row[key] = {'status': 'unobserved',
+                    'reason': 'Conditional asset selection is verified at worker launch, which this capture did not observe.'}
     try:
         if strata.draft_vocabulary() is None:
             raise FileNotFoundError
@@ -425,6 +439,40 @@ def _strata_parallel_runtime(row):
         lookup_chain=strata.PARALLEL_LOOKUP_CHAIN,
         gpu_required=True, expert_helper_selector='cpu', expert_helper_budget_mib=0,
         expert_helper_note='Parallel drafting disables the expert helper.')
+    coordinated = options.get('strata_coordinated') is True
+    row['launch_policy'].update(strata_coordinated_requested=coordinated, strata_coordinated=False)
+    if coordinated and options.get('strata_shared_lanes') is not True:
+        try:
+            _, coordinated_digest = strata.coordinated_files(device)
+        except CacheMissing as exc:
+            row['launch_policy']['coordinated_note'] = str(exc)
+        else:
+            row['launch_policy'].update(strata_coordinated=True, coordinated_worker_sha256=coordinated_digest,
+                coordinated_note='Eligible verified recipe at capture; running-worker activation was not observed.')
+    # Frozen pre-lane trials must retain their original recipe even if the
+    # operator has since enabled Shared Lanes for new generations.
+    if options.get('strata_shared_lanes') is not True:
+        return
+    policy = row['launch_policy']
+    version = validate_strata_lane_version(options.get('strata_lane_version', STRATA_LANE_VERSION_DEFAULT))
+    budget = validate_strata_lane_budget(options.get('strata_lane_budget', STRATA_LANE_BUDGET_DEFAULT))
+    policy.update(strata_shared_lanes_requested=True, strata_shared_lanes=False,
+                  strata_lane_version=version, strata_lane_budget=budget)
+    if not strata.shared_lanes_supported(device):
+        policy['shared_lanes_note'] = 'Standard DFlash2 selected. No supported sm86 reasoning GPU in the snapshot.'
+        return
+    try:
+        worker, digest = strata.shared_lanes_files(version=version)
+    except CacheMissing:
+        policy['shared_lanes_note'] = 'Standard DFlash2 selected. Optional component absent.'
+        return
+    row['base_executable'] = row['stock_executable']
+    row['executable'] = _file_identity(worker)
+    attestation = row['runtime_attestation']
+    attestation['base_executable_sha256'] = attestation['stock_executable_sha256']
+    attestation.update(engine_component=f'qwen4-lanes-v{version}', expected_executable_sha256=digest)
+    row['runtime_version']['source'] = f'Shared Lanes V{version} on Strata DFlash2. Local worker hash verified.'
+    policy.update(strata_shared_lanes=True, spec_tokens=strata.SHARED_LANES_SPEC, lookup_chain=0)
 
 
 def _runtime(context):
@@ -570,7 +618,7 @@ def _runtime(context):
                         vision_min_tokens=vision_min, vision_max_tokens=vision_max,
                         seed='request-scoped', **_strata_vision_policy(settings, options, inventory))
                     if dflash2:
-                        _strata_parallel_runtime(row)
+                        _strata_parallel_runtime(row, options, selected)
             elif is_dory_model(model):
                 from . import dory_runtime
                 engine = options.get('runtime_engine', 'auto')

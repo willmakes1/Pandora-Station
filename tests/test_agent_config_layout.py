@@ -13,6 +13,7 @@ from pandora.gui import MainWindow
 def window(monkeypatch):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr('pandora.gpu_devices.gpu_inventory', lambda **kwargs: [])
+    monkeypatch.setattr('pandora.cached_llama.cached_models', lambda: [])
     widget = MainWindow()
     yield widget
     widget.close()
@@ -30,7 +31,7 @@ def test_basic_controls_and_all_detailed_controls_have_reachable_pages(window):
                   window.agent_context):
         assert basic.isAncestorOf(field)
     for field in (window.agent_qwen4_engine, window.agent_qwen4_mtp, window.agent_strata_qwen4_mtp,
-                  window.agent_strata_qwen4_dflash2, window.agent_strata_prompt_cache,
+                  window.agent_strata_qwen4_dflash2, window.agent_strata_qwen4_coordinated, window.agent_strata_prompt_cache,
                   window.agent_strata_vision_gpu_device, window.coding_specialist_enabled,
                   window.coding_specialist_model, window.fast_spoken_replies, window.reasoning_gpu_device,
                   window.speech_gpu_device, window.studio_gpu_device, window.image_gpu_device,
@@ -123,7 +124,11 @@ def test_parallel_engine_preserves_strata_preferences_and_only_applies_to_iq4_xs
     window.apply_settings(dict(agent_provider='llama_cached', agent_model=QWEN4_IQ4_XS_ID,
                                agent_qwen4_engine='strata', **preferences))
     parallel = window.agent_strata_qwen4_dflash2
+    coordinated = window.agent_strata_qwen4_coordinated
     assert config.DEFAULTS['agent_strata_qwen4_dflash2'] is False
+    assert config.DEFAULTS['agent_strata_qwen4_coordinated'] is False
+    assert not coordinated.isChecked() and coordinated.property('nextTurnPreference')
+    assert coordinated.isHidden() and not coordinated.isEnabled()
     assert not parallel.isChecked() and parallel.property('nextTurnPreference')
     if window._platform_name != 'win32':
         assert parallel.isHidden() and not parallel.isEnabled()
@@ -132,6 +137,8 @@ def test_parallel_engine_preserves_strata_preferences_and_only_applies_to_iq4_xs
     mtp, depth = window.agent_strata_qwen4_mtp, window.agent_qwen4_mtp_depth
     helper, cache = window.agent_strata_helper_gpu_device, window.agent_strata_helper_cache_mib
     parallel.click()
+    assert not coordinated.isHidden() and coordinated.isEnabled()
+    coordinated.setChecked(True)
     assert mtp.isHidden() and depth.isHidden() and window.agent_qwen4_mtp_depth_label.isHidden()
     assert not helper.isEnabled() and not cache.isEnabled()
     assert window.agent_strata_vision_gpu_device.isEnabled()
@@ -141,15 +148,19 @@ def test_parallel_engine_preserves_strata_preferences_and_only_applies_to_iq4_xs
     config.save_settings(submitted[0])
     saved = config.load_settings()
     assert saved['agent_strata_qwen4_dflash2'] is True
+    assert saved['agent_strata_qwen4_coordinated'] is True
     assert {key: saved[key] for key in preferences} == preferences
     parallel.click()
+    assert coordinated.isHidden() and not coordinated.isEnabled() and coordinated.isChecked()
     assert mtp.isEnabled() and mtp.isChecked() and depth.isEnabled() and depth.currentData() == 2
     assert helper.isEnabled() and cache.isEnabled()
     window.apply_settings(saved)
     assert parallel.isChecked() and mtp.isHidden() and not helper.isEnabled()
+    assert coordinated.isChecked() and coordinated.isEnabled()
     model = window.agent_tab_model
     model.setCurrentIndex(model.findData(QWEN4_MODEL_ID))
     assert parallel.isHidden() and not parallel.isEnabled()
+    assert coordinated.isHidden() and not coordinated.isEnabled()
     assert mtp.isEnabled() and depth.isEnabled() and helper.isEnabled()
     model.setCurrentIndex(model.findData(QWEN4_IQ4_XS_ID))
     assert parallel.isEnabled() and parallel.isChecked() and not helper.isEnabled()
@@ -157,6 +168,40 @@ def test_parallel_engine_preserves_strata_preferences_and_only_applies_to_iq4_xs
     engine.setCurrentIndex(engine.findData('llama_cpp_qwen4'))
     assert parallel.isHidden() and window.agent_qwen4_mtp.isEnabled()
     assert window.settings()['agent_context'] == 98304
+
+
+@pytest.mark.parametrize('selected_version', [1, 2, 3])
+def test_qwen_acceleration_retires_legacy_controls_on_load_and_save(window, tmp_path, monkeypatch, selected_version):
+    from pandora import config
+    from pandora.cache import QWEN4_IQ4_XS_ID
+    from pandora.cached_llama import cached_runtime_options
+    monkeypatch.setattr(config, 'DATA', tmp_path)
+    window.set_cached_agent_models([QWEN4_IQ4_XS_ID])
+    legacy = dict(agent_provider='llama_cached', agent_model=QWEN4_IQ4_XS_ID,
+                  agent_context=98304, agent_qwen4_engine='strata', reasoning_gpu_device='auto',
+                  agent_strata_qwen4_dflash2=True, strata_shared_lanes=True,
+                  strata_lane_version=selected_version, strata_lane_budget=64)
+    window.apply_settings(legacy)
+    control = window.agent_strata_qwen4_dflash2
+    assert control.text() == 'Qwen acceleration (experimental)'
+    assert control.isChecked() and control.toolTip() and control.property('nextTurnPreference')
+    assert window.agent_sections.advanced_scroll.isAncestorOf(control)
+    assert not any(hasattr(window, k) for k in ('strata_shared_lanes', 'strata_lane_version', 'strata_lane_budget'))
+    submitted = []
+    window.save_agent_requested.connect(submitted.append)
+    window.save_agent_button.click()
+    config.save_settings(submitted[0])
+    saved = config.load_settings()
+    assert saved['agent_strata_qwen4_dflash2'] and not saved['strata_shared_lanes']
+    assert saved['agent_context'] == 98304
+    if window._platform_name == 'win32':
+        options = cached_runtime_options(saved)
+        assert options['strata_dflash2']
+        assert not any(k in options for k in ('strata_shared_lanes', 'strata_lane_version', 'strata_lane_budget'))
+        control.click()
+        assert not cached_runtime_options(window.settings()).get('strata_dflash2')
+        control.click()
+        assert cached_runtime_options(window.settings())['strata_dflash2']
 
 
 @pytest.mark.parametrize('model', ['qwen4-35b-a3b-q4', 'qwen4-35b-a3b-iq4-xs'])

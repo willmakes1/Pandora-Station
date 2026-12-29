@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from collections import deque
 import json
 import threading
 import time
@@ -60,6 +61,13 @@ class VisualSession:
         self.checkpoint_callback = None
         self._closed = self._uncertain = False
         self._operation = threading.Lock()
+        self.rehearsal = None
+        self._rehearsal_required = False
+        self.rehearsal_callback = None
+        self._rehearsal_events = deque(maxlen=8)
+        self._rehearsal_pending = []
+        self._rehearsal_premise = 0
+        self._rehearsal_session = uuid.uuid4().hex
 
     def start(self):
         if self._closed or self.state is not None:
@@ -71,6 +79,59 @@ class VisualSession:
         finally:
             self.environment_seconds += time.perf_counter() - started
         return self.state
+
+    def enable_rehearsal(self, *, callback=None, competition=False, required=False, preview_callback=None):
+        """Enable only on an initialized adapter declaring isolated replay support."""
+        from .rehearsal_environment import get_rehearsal_capabilities
+        from .rehearsal_runtime import RehearsalService
+        if type(required) is not bool:
+            raise ValueError('Rehearse each decision must be an explicit boolean.')
+        if self._closed or self.state is None or self.total_actions or self.rehearsal is not None:
+            raise ValueError('Enable research rehearsal before the first live action.')
+        capability = get_rehearsal_capabilities(self.environment, competition=competition)
+        if not capability['available']:
+            raise ValueError(capability['reason'])
+        self.rehearsal_callback = callback
+        self.rehearsal = RehearsalService(self.environment, self.state,
+            proposer=getattr(self.planner, 'rehearsal_proposer', None),
+            callback=self._rehearsal_events.append, preview_callback=preview_callback)
+        self.planner.rehearsal_enabled = True
+        self._rehearsal_required = self.planner.rehearsal_required = required
+        self.planner.rehearsal_controller_effort_policy = deepcopy(self.rehearsal.controller_effort_policy)
+
+    def _refresh_rehearsal(self):
+        if self.rehearsal is None:
+            return
+        self._rehearsal_pending.extend(self.rehearsal.drain())
+        self._rehearsal_pending = self._rehearsal_pending[-self.rehearsal.report_limit:]
+        reports, images = [], []
+        for value in self._rehearsal_pending:
+            row = {key: deepcopy(value[key]) for key in (
+                'scope', 'request_id', 'branch_id', 'origin', 'question', 'expected', 'status',
+                'result', 'reason', 'measurement', 'completed', 'accepted_runs', 'failure_category',
+                'model_assessment') if key in value}
+            origin = row.get('origin', {})
+            row['context_at_delivery'] = ('same_checkpoint' if
+                origin.get('action_count') == self.total_actions
+                and origin.get('premise_revision') == str(self._rehearsal_premise)
+                else 'historical_branch_recheck_before_live_use')
+            reports.append(row)
+            if value.get('keyframes'):
+                images.append((value['request_id'], deepcopy(value['keyframes'])))
+        self.planner.rehearsal_context = {'status': self.rehearsal.status, 'reports': reports,
+            'capacity': self.rehearsal.capacity, 'active_tasks': self.rehearsal.active_tasks,
+            'adaptive_controller_available': callable(self.rehearsal.proposer)}
+        self.planner.rehearsal_images = images
+        self.flush_rehearsal_events()
+
+    def flush_rehearsal_events(self):
+        while self._rehearsal_events:
+            event = self._rehearsal_events.popleft()
+            if self.rehearsal_callback is not None:
+                try:
+                    self.rehearsal_callback(event)
+                except Exception as exc:
+                    self.rehearsal_display_error = type(exc).__name__
 
     def export_learning_checkpoint(self):
         """Carry actual session-end feedback, never an uncertain world state."""
@@ -106,6 +167,15 @@ class VisualSession:
                 raise ValueError('This attempt has ended; close it before starting another.')
             if cancel.is_set():
                 return None
+            self._refresh_rehearsal()
+            # The decision must satisfy the authority advertised at its start.
+            # A branch finishing during inference must not add a new obligation.
+            rehearsal_context = getattr(self.planner, 'rehearsal_context', None) or {}
+            from .rehearsal_contract import assignment_capacity
+            rehearsal_capacity = assignment_capacity(rehearsal_context)
+            rehearsal_required = (self.rehearsal is not None and self._rehearsal_required
+                and (rehearsal_capacity > 0 if rehearsal_capacity is not None else
+                     (rehearsal_context.get('status') or {}).get('status') not in ('replaying', 'running')))
             self.last_sequence_receipts = []
             inference_started = time.perf_counter()
             deferred_memory = None
@@ -168,6 +238,9 @@ class VisualSession:
                     try:
                         self.evidence.validate_recall(recall)
                     except (ValueError, KeyError, TypeError) as exc:
+                        receipt = getattr(self.planner, 'last_receipt', None)
+                        if isinstance(receipt, dict) and isinstance(getattr(exc, 'diagnostic', None), dict):
+                            receipt['response_validation'] = deepcopy(exc.diagnostic)
                         raise VisualDecisionError(str(exc)) from exc
                 validate_followup(decision, followup_choices(getattr(self.planner, 'client', None)))
                 if decision.get('memory_commit', 'atomic') not in ('atomic', 'independent'):
@@ -181,6 +254,23 @@ class VisualSession:
                     validate_preview(decision, validator, available=getattr(self.planner, 'supports_evidence_recall', False))
                 except ValueError as exc:
                     raise VisualDecisionError(str(exc)) from exc
+                controller_turn = getattr(getattr(self.planner, 'fast_controller_bridge', None), 'last_route', None) == 'controller'
+                if rehearsal_required and actions and not controller_turn and 'rehearsal' not in decision:
+                    raise VisualDecisionError('Rehearse each decision is enabled: include a rehearsal assignment with main actions when capacity is available; choose a useful test.')
+                if 'rehearsal' in decision:
+                    from .rehearsal_contract import validate_rehearsal_request
+                    if (self.rehearsal is None or not actions or 'preview' in decision
+                            or controller_turn):
+                        raise VisualDecisionError('Only an enabled main action decision may request rehearsal.')
+                    try:
+                        validate_rehearsal_request(decision['rehearsal'], initial_schema,
+                            controller_effort_policy=self.rehearsal.controller_effort_policy,
+                            max_assignments=rehearsal_capacity)
+                    except ValueError as exc:
+                        receipt = getattr(self.planner, 'last_receipt', None)
+                        if isinstance(receipt, dict) and isinstance(getattr(exc, 'diagnostic', None), dict):
+                            receipt['response_validation'] = deepcopy(exc.diagnostic)
+                        raise VisualDecisionError(str(exc)) from exc
                 initial_epoch = deepcopy(self.state.get('observation_epoch'))
                 for action in actions:
                     if cancel.is_set():
@@ -235,6 +325,23 @@ class VisualSession:
                 prediction=decision.get('prediction'), outcome_review=decision.get('outcome_review'),
                 planned_actions=len(actions), deferred_memory=deferred_memory)
             self.evidence.commit_inspection(recall)
+            if belief_updates or decision.get('outcome_review'):
+                self._rehearsal_premise += 1
+            rehearsal_submission = None
+            if self.rehearsal is not None:
+                if getattr(getattr(self.planner, 'fast_controller_bridge', None), 'last_route', None) != 'controller':
+                    self._rehearsal_pending.clear()
+                if 'rehearsal' in decision:
+                    scheduled = self.rehearsal.submit(decision['rehearsal'], self.state,
+                        origin={'session_id': self._rehearsal_session, 'decision_id': evidence_decision,
+                                'frame_id': self.evidence.current_frame_id, 'action_count': self.total_actions,
+                                'premise_revision': str(self._rehearsal_premise)}, cancel=cancel)
+                    rehearsal_submission = scheduled
+                    self.planner.last_receipt['rehearsal_submission'] = scheduled
+                    if scheduled['status'] != 'scheduled':
+                        rows = decision['rehearsal'] if isinstance(decision['rehearsal'], list) else [decision['rehearsal']]
+                        self._rehearsal_events.append(dict(scheduled, question='; '.join(row['question'] for row in rows)))
+                    self.flush_rehearsal_events()
             saved_decision = self.evidence.lookup('decisions', ids=[evidence_decision])['items'][0]
             revision_ids = [row['revision_id'] for row in saved_decision.get('belief_updates', [])]
             belief_revisions = (self.evidence.lookup('belief_revisions', ids=revision_ids,
@@ -250,6 +357,17 @@ class VisualSession:
                     committed[key] = deepcopy(saved_decision[key])
                     self.planner.last_receipt[key] = deepcopy(saved_decision[key])
             self.last_evidence_commit = deepcopy(committed)
+            if (rehearsal_required and rehearsal_submission is not None
+                    and rehearsal_submission['status'] not in ('scheduled', 'busy')):
+                if cancel.is_set():
+                    return None
+                # Keep validated memory, but required scheduling cannot silently
+                # degrade to optional. Results themselves remain asynchronous.
+                self.correction = ('Required rehearsal could not be scheduled ('
+                    + rehearsal_submission['status'] + '). No live actions ran. '
+                    'Review rehearsal availability before retrying.')
+                self.inference_failures += 1
+                raise VisualInferenceError(RuntimeError(self.correction))
             if not actions:
                 self.recalled_evidence = deepcopy(recall)
                 self.notes, self.correction = decision['notes'], ''
@@ -304,6 +422,8 @@ class VisualSession:
                     elapsed = time.perf_counter() - environment_started
                     self.environment_seconds += elapsed
                 self.state = state
+                if self.rehearsal is not None:
+                    self.rehearsal.record(action, state)
                 self.notes = decision['notes']
                 self.correction = ''
                 self.recent.append({'action':deepcopy(action), 'observation':previous})
@@ -405,11 +525,26 @@ class VisualSession:
                     **({'recall_after_execution': deepcopy(recall)} if recall is not None and completed else {}),
                     'sequence_receipts':self.last_sequence_receipts}
         finally:
-            self._operation.release()
+            try:
+                self.flush_rehearsal_events()
+            finally:
+                self._operation.release()
 
     def close(self):
         if not self._closed:
             self._closed = True
+            if self.rehearsal is not None:
+                try:
+                    self.rehearsal.close()
+                    self.flush_rehearsal_events()
+                except Exception as exc:
+                    self.close_error = str(exc)
+                finally:
+                    self.planner.rehearsal_enabled = False
+                    self._rehearsal_required = self.planner.rehearsal_required = False
+                    self.planner.rehearsal_controller_effort_policy = None
+                    self.planner.rehearsal_context = None
+                    self.planner.rehearsal_images = []
             try:
                 self.environment.close()
             except Exception as exc:

@@ -10,6 +10,44 @@ from tests.test_strata_tools import FakeClient, MODEL, delta, request_schema
 from tests.test_visual_decision import ACTION_SCHEMA, frame
 
 
+@pytest.mark.parametrize('workflow', ['standard', 'compact'])
+@pytest.mark.parametrize('location', ['prediction', 'rehearsal'])
+def test_wrong_measure_result_retries_with_precise_intent_preserving_feedback(workflow, location):
+    field = {'expected': 'A generic observable result.',
+             'measure': {'expr': 'count(a!=b)', 'expected': True}}
+    if location == 'rehearsal':
+        field.update(question='Does this change the observation?', actions=[{'id': 'ACTION1'}], max_actions=1)
+    draft = dict(actions=[{'id': 'ACTION1'}], notes='', reason='Inspect.', **{location: field})
+    client = FakeClient(events=[delta(json.dumps(draft), finish='stop'), '[DONE]'])
+    adapter = CachedVisualDecisionAdapter(client, MODEL, workflow=workflow)
+    adapter.rehearsal_enabled = location == 'rehearsal'
+    image = frame()
+    ledger = VisualEvidenceLedger()
+    ledger.start(image)
+    before = deepcopy(ledger._rows)
+    sampling = deepcopy(client.sampling)
+    args = dict(action_schema=ACTION_SCHEMA, goal='Inspect.', evidence_ledger=ledger)
+    with pytest.raises(VisualDecisionError) as error:
+        adapter.decide(image, **args)
+    detail = deepcopy(adapter.last_receipt['response_validation'])
+    assert detail['pointer'] == f'/{location}/measure/expected'
+    assert detail['operation'] == 'count' and detail['received_type'] == 'boolean'
+    assert adapter.last_receipt['action_selected'] is False
+    assert ledger._rows == before and len(client.requests) == 1
+    # The stub model chooses a boolean query instead; the host never converts true to 1.
+    field['measure']['expr'] = 'any(a!=b)'
+    client.events = [delta(json.dumps(draft), finish='stop'), '[DONE]']
+    result = adapter.decide(image, correction=str(error.value), **args)
+    packet = json.JSONDecoder().raw_decode(client.requests[-1][1]['messages'][1]['content'][0]['text'])[0]
+    focus = packet['correction_focus']
+    assert focus['fields'][0]['pointer'] == f'/{location}/measure/expected'
+    assert focus['fields'][0]['expected_type'] == 'integer'
+    assert focus['fields'][0]['operation'] == 'count'
+    assert f'/{location}/measure/expr and /{location}/measure/expected together' in focus['instruction']
+    assert result[location]['measure'] == {'expr': 'any(a!=b)', 'expected': True}
+    assert client.sampling == sampling and ledger._rows == before and len(client.requests) == 2
+
+
 @pytest.mark.parametrize('expr', ['count(a==#123456)', 'count(#123456)'])
 def test_bad_color_expression_retries_only_the_reported_field(expr):
     draft = dict(actions=[{'id': 'ACTION1'}], notes='', reason='Inspect.',

@@ -11,6 +11,7 @@ For action selection we send one finite text menu and check the entire name
 against the effective schema. This is a host-side gate, not a decoder mask.
 """
 from copy import deepcopy
+from contextlib import contextmanager
 import ast
 from functools import lru_cache
 import json
@@ -436,6 +437,21 @@ class StrataToolClient(QwenReasonedToolClient):
         super().__init__(*args, **kwargs)
         self.reasoning_effort = reasoning_effort
 
+    @contextmanager
+    def _open(self, path, payload=None, timeout=None, *, cancel=None):
+        observed = None
+        log = getattr(self, '_coordinated_log_path', None)
+        if log is not None and path == '/v1/chat/completions' and payload is not None:
+            from .strata_runtime import coordinated_request_probe
+            observed = coordinated_request_probe(log)
+            self.generation_runtime_metrics['agent_strata_coordinated_effective'] = False
+        try:
+            with super()._open(path, payload, timeout, cancel=cancel) as response:
+                yield response
+        finally:
+            if observed is not None:
+                self.generation_runtime_metrics['agent_strata_coordinated_effective'] = observed()
+
     def _completion_request(self, payload, cancel):
         if 'grammar' in payload:
             raise LocalServiceError('Strata requires a typed JSON schema; raw GBNF is unsupported.',
@@ -655,6 +671,11 @@ class StrataToolClient(QwenReasonedToolClient):
                 failure = LocalServiceError('Strata returned invalid structured data; no action was emitted.',
                                             failure_kind='response_format')
                 failure.public_response = raw
+                # This is a host rejection after a successful provider stop,
+                # not an unfinished stream or an upstream transport failure.
+                # Consumers may request one scoped correction without treating
+                # the rejected content as validated evidence or an action.
+                failure.response_complete = True
                 if route:
                     failure.route_labels = tuple(labels)
                 failure.response_validation = validation

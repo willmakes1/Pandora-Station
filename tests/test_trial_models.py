@@ -214,12 +214,14 @@ def test_composed_manifest_records_both_models_without_changing_context():
     rows = [{'id': config.model_ids[0], 'name': 'Text', 'native_vision': False, 'engines': [('auto', 'llama.cpp')]},
             {'id': config.visual_observer_model, 'name': 'Vision', 'native_vision': True, 'engines': [('auto', 'llama.cpp')]}]
     with ExitStack() as resources:
-        factory = TrialPlannerFactory({'agent_context': 98304}, config, resources, catalog=rows)
+        factory = TrialPlannerFactory({'agent_context': 98304, 'agent_fcm_enabled': True,
+            'agent_fcm_model': 'lfm2-350m-q8', 'agent_fcm_max_workers': 3}, config, resources, catalog=rows)
         profile = factory.profile(config.model_ids[0])
     assert profile['agent_context'] == 98304
     assert profile['model_system']['mode'] == 'observer_plus_reasoner'
     assert profile['model_system']['observer'] == config.visual_observer_model
     assert profile['model_system']['external_memory_input'] is False
+    assert profile['model_system']['fast_controller']['max_workers'] == 3
 
 
 def test_ollama_native_vision_converts_images_and_requires_completed_local_response(monkeypatch):

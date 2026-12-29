@@ -4,9 +4,9 @@
 
 **Local AI agents for coding, research and design**
 
-[![Release v2.3.2](assets/docs/release.svg)](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.2) [![Download for Windows with WSL2](assets/docs/windows.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.2/Pandora-Station-Windows-v2.3.2.zip) [![Download for macOS 13+](assets/docs/macos.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.2/Pandora-Station-macOS-v2.3.2.zip)
+[![Release v2.3.3](assets/docs/release.svg)](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.3) [![Download for Windows with WSL2](assets/docs/windows.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.3/Pandora-Station-Windows-v2.3.3.zip) [![Download for macOS 13+](assets/docs/macos.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.3/Pandora-Station-macOS-v2.3.3.zip)
 
-[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What’s new](docs/guide/Release-v2.3.2.md)
+[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What’s new](docs/guide/Release-v2.3.3.md)
 
 </div>
 
@@ -20,7 +20,7 @@ Give **HarleyQwen** a project, follow the tool calls and inspect the result as i
 | --- | --- |
 | [Windows x64 + WSL2](docs/guide/Installation.md) | Extract the Windows ZIP and open `Pandora.cmd`. |
 | [macOS 13+ · Apple silicon and Intel](docs/guide/macOS.md) | Install native Python 3.12. In the extracted folder, run `bash Pandora.command setup`. |
-| [Source ZIP](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.2/Pandora-Station-Source-v2.3.2.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
+| [Source ZIP](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.3/Pandora-Station-Source-v2.3.3.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
 
 Choose a local model in **Models → Setup**. Downloads are separate. Upgrading? [Back up your agent first](docs/guide/Agent-Profiles.md).
 
@@ -42,8 +42,9 @@ Use [Kanban](docs/guide/Harness-Quickstart.md) to connect tools, review memory s
 
 ## Run and compare local models
 
-- **[Qwen4](docs/guide/Qwen4-Tuning.md)** · Run with llama.cpp or try Strata on Windows. Optional MTP and experimental DFlash2 acceleration are available for IQ4_XS.
+- **[Qwen4](docs/guide/Qwen4-Tuning.md)** · Run with llama.cpp or Strata. Optional experimental Qwen acceleration supports IQ4_XS on Windows CUDA.
 - **[Dory 2.0](docs/guide/Dory2-Engine.md)** · Our Windows CUDA engine supports adjustable loop depth, prompt reuse, Lookup Drafting and Shared Q4 lanes.
+- **[Fast controller · experimental](docs/guide/Fast-Controller.md)** · Delegate bounded tasks to a cached local model such as Liquid LFM2.5-350M. Disabled by default.
 - **[ARC-AGI trials](docs/guide/ARC-Benchmarks.md)** · Compare settings, observations, actions and outcomes across runs.
 
 <details>

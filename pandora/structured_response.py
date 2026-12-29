@@ -81,6 +81,34 @@ def _branch_shape(schema, root, *, properties=True):
     return result
 
 
+def _structural_form(branches, root, value):
+    """Select only a uniquely compatible form from observed structure.
+
+    Missing required fields are the error to explain, not a reason to select a
+    different operation. Compare only shared, present fields whose explicit
+    type/tag/cardinality constraints differ. A field absent from another form
+    cannot discriminate it: that would misreport an invalid update ID as an
+    unwanted create-field. Unknown or overlapping shapes remain alternatives.
+    """
+    from jsonschema import Draft202012Validator
+    forms = [_resolve_schema_node(branch, root) for branch in branches]
+    if not all(isinstance(form, dict) for form in forms):
+        return None
+    selectors = [_branch_shape(form, root, properties=False) for form in forms]
+    if isinstance(value, dict):
+        properties = [form.get('properties', {}) for form in forms]
+        if all(isinstance(fields, dict) for fields in properties):
+            for key in set(value).intersection(*properties):
+                rules = [_branch_shape(fields[key], root, properties=False) for fields in properties]
+                if all(rule == rules[0] for rule in rules):
+                    continue
+                for selector, rule in zip(selectors, rules):
+                    selector.setdefault('properties', {})[key] = rule
+    matches = [i for i, selector in enumerate(selectors)
+               if Draft202012Validator(selector).is_valid(value)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _closed_form_for_keys(branches, root, value, *, exclusive=False):
     """Find the relevant closed form for a rejected object.
 
@@ -161,8 +189,9 @@ def schema_diagnostics(value, schema, *, max_errors=8):
                 # A single available form is unambiguous even if the error
                 # itself (e.g. an invalid enum) fails the shape comparison.
                 exclusive = item.validator == 'oneOf'
-                form = (0 if len(branches) == 1 else
-                        _closed_form_for_keys(branches, schema, item.instance, exclusive=exclusive))
+                form = 0 if len(branches) == 1 else _structural_form(branches, schema, item.instance)
+                if form is None:
+                    form = _closed_form_for_keys(branches, schema, item.instance, exclusive=exclusive)
                 matches = [form] if form is not None else [
                     i for i, branch in enumerate(branches)
                     if not exclusive and Draft202012Validator(_branch_shape(branch, schema)).is_valid(item.instance)]

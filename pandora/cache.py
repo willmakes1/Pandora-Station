@@ -31,6 +31,7 @@ DORY2_MODEL_ID = 'nemotron-dory2-4b-q8-0'
 DORY2_Q4_MODEL_ID = 'nemotron-dory2-4b-q4-k-m'
 DORY2_Q4_MODEL_IDS = frozenset({DORY2_Q4_MODEL_ID})
 DORY2_MODEL_IDS = frozenset({DORY2_MODEL_ID, *DORY2_Q4_MODEL_IDS})
+LFM25_MODEL_ID = 'lfm25-350m-q8-0'
 
 
 def is_dory_model(model_id):
@@ -42,6 +43,13 @@ def is_dory_q4_model(model_id):
 
 
 CATALOG = (
+    ModelSpec(LFM25_MODEL_ID, 'LFM2.5-350M · Q8_0 · text',
+              'LiquidAI/LFM2.5-350M-GGUF',
+              ('LFM2.5-350M-Q8_0.gguf',),
+              '0.379 GB · official Liquid AI instruction-tuned weights · 32K context · local llama.cpp',
+              revision='657e078c94084481950a2d555a941481f715536b',
+              files=(('LFM2.5-350M-Q8_0.gguf', 379217632,
+                      'be036a757295e550098b85e13f6af2735d0fa73b41e1156a40c7d8e8e32a5766'),)),
     ModelSpec(QWEN4_MODEL_ID, 'Qwen4-35B-A3B · UD-Q4_K_M · vision',
               'unsloth/Qwen4-35B-A3B-GGUF',
               ('UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf',

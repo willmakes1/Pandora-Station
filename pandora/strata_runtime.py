@@ -90,10 +90,10 @@ def cleanup_directory(directory, *, timeout=3.):
             time.sleep(.05)
 
 
-def validate_health(health, *, context, alias):
+def validate_health(health, *, context, alias, native_vision_enabled=True):
     """A listening HTTP server alone does not prove the intended model loaded."""
     expected = {'max_context': context, 'model': alias, 'family': 'qwen4',
-                'images': True, 'api_key': True, 'loaded': True, 'service': 'strata'}
+                'images': native_vision_enabled, 'api_key': True, 'loaded': True, 'service': 'strata'}
     if any(health.get(key) != value for key, value in expected.items()):
         raise ValueError('Strata loaded with unexpected model, context, vision or authentication settings.')
 
@@ -319,12 +319,107 @@ PARALLEL_PACK_SHA256 = 'f20f22aee50d2887aa8e9fbdb43b9f47f3df094962b5b437bb6a6808
 PARALLEL_SPEC = 6
 PARALLEL_CONF = 0.35
 PARALLEL_LOOKUP_CHAIN = 2
+SHARED_LANES_SPEC = 16
+SHARED_LANES_COMMIT = 'eb6613fa60b2cf8ce565bd240950988ff67baf22'
+SHARED_LANES_PIN = Path(__file__).resolve().parents[1] / 'assets/runtime/qwen4-lanes-sm86.json'
+
+
+def shared_lanes_supported(device):
+    return sys.platform == 'win32' and bool(device) and device.get('compute_capability') == '8.6'
+
+
+SHARED_LANES_V2_PIN = SHARED_LANES_PIN.with_name('qwen4-lanes-v2-sm86.json')
+SHARED_LANES_V3_PIN = SHARED_LANES_PIN.with_name('qwen4-lanes-v3-sm86.json')
+
+
+def shared_lanes_pin(version):
+    from .config import validate_strata_lane_version
+    return {1: SHARED_LANES_PIN, 2: SHARED_LANES_V2_PIN, 3: SHARED_LANES_V3_PIN}[validate_strata_lane_version(version)]
+
+
+def parallel_core_env():
+    """Exact acceleration paths; native guards retain unsupported-device fallbacks."""
+    return dict(STRATA_POOL_DEP='1', STRATA_FUSE_HITS='1', STRATA_SM86_Q8_PAIR='1',
+                STRATA_VERIFY_DIRECT_ROWS='1', STRATA_VERIFY_SPLIT_PLE='1')
+
+
+def shared_lanes_env(version, budget):
+    """Keep launched settings and exported workflow recipes in sync."""
+    from .config import validate_strata_lane_version, validate_strata_lane_budget
+    version = validate_strata_lane_version(version)
+    env = dict(PANDORA_QWEN_LANES=str(validate_strata_lane_budget(budget)),
+               STRATA_RTX30_Q4_EXACT='1', STRATA_RTX30_Q4_TREE='1')
+    if version >= 2:
+        env['PANDORA_QWEN_LANES_V2'] = '1'
+    if version == 3:
+        env.update(PANDORA_QWEN_LANES_V3='1', STRATA_DF2_KV_FUSE='1', STRATA_EXP_MODE='8',
+                   **parallel_core_env())
+    return env
+
+
+def shared_lanes_path(version=1):
+    from .config import validate_strata_lane_version
+    return ROOT / 'strata' / f'qwen4-lanes-v{validate_strata_lane_version(version)}' / 'strata.exe'
+
+
+def shared_lanes_files(*, version=1):
+    """Only a separately pinned local build may supplement the stock engine."""
+    exe = shared_lanes_path(version) if version != 1 else shared_lanes_path()
+    folder = exe.parent
+    if not folder.exists() and not folder.is_symlink():
+        raise CacheMissing('Optional Shared Lanes component absent.')
+    try:
+        pin_file = shared_lanes_pin(version)
+        pin = json.loads(pin_file.read_text(encoding='utf-8'))
+        if (folder.resolve(strict=True) != folder.absolute() or set(folder.iterdir()) != {exe}
+                or exe.is_symlink() or exe.stat().st_nlink != 1
+                or pin.get('version', 1) != version or pin['commit'] != SHARED_LANES_COMMIT or pin['rows'] != SHARED_LANES_SPEC):
+            raise ValueError('Unrecognized Shared Lanes component.')
+        _inventory(folder, {exe.name: pin}, {exe.name})
+        return exe.resolve(strict=True), pin['sha256']
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError('Shared Lanes verification failed. Disable Qwen acceleration or reinstall its local build.') from exc
 
 
 def parallel_paths():
     """For diagnostics only. Launchers must use parallel_files()."""
     root = ROOT / 'strata' / 'qwen4-parallel-v1'
     return root / 'engine' / 'strata.exe', root / 'qwen4-dflash2.pack'
+
+
+def coordinated_files(card):
+    """Return only a verified compatible core explicitly advertising this feature."""
+    if not shared_lanes_supported(card):
+        raise CacheMissing('Coordinated prefetch requires Windows CUDA sm86.')
+    worker, digest = shared_lanes_files(version=3)
+    pin = json.loads(shared_lanes_pin(3).read_text(encoding='utf8'))
+    if pin.get('sha256') != digest:
+        raise ValueError('Qwen acceleration pin changed during verification.')
+    capabilities = pin.get('capabilities', [])
+    if not isinstance(capabilities, list) or 'coordinated_prefetch' not in capabilities:
+        raise CacheMissing('This local Qwen acceleration worker does not support coordinated prefetch.')
+    return worker, digest
+
+
+def coordinated_request_probe(log):
+    """Observe only this request's native activation marker, retaining no text."""
+    log = Path(log)
+    try:
+        offset = log.stat().st_size
+    except OSError:
+        return lambda: False
+
+    def observed():
+        try:
+            with log.open('rb') as stream:
+                stream.seek(offset)
+                # Activation is a request-start fact. A bounded read also keeps
+                # unavailable or unexpectedly verbose logs out of inference.
+                lines = stream.read(64 * 1024).splitlines()
+            return b'strata coordinated: active' in (line.strip() for line in lines)
+        except OSError:
+            return False
+    return observed
 
 
 def parallel_files(*, folder=None):
@@ -358,27 +453,66 @@ def parallel_files(*, folder=None):
             raise ValueError('Unexpected draft marker.')
         return _inside(component, 'strata.exe'), _inside(base, pack)
     except (OSError, KeyError, TypeError, ValueError) as exc:
-        raise CacheMissing('The local Qwen4 parallel engine is missing or changed. Disable Parallel engine '
+        raise CacheMissing('The local Qwen4 parallel engine is missing or changed. Disable Qwen acceleration '
                            'in Agent Config or run scripts/prepare_strata_parallel.py with verified local files.') from exc
 
 
-def parallel_args(pack, vocab):
+PARALLEL_AGENT_SOURCE = 'dari-ai/Qwen4-35B-A3B-DFlash2-Agent'
+PARALLEL_AGENT_REVISION = '3c4b6387b3e90fd0bf0cf4b1fbb0a6ae4d26d8f9'
+PARALLEL_AGENT_PACK = {'size': 222655488, 'sha256': '4ef02f1339e2f248b48de1855f681a19e08db375939928b701462802c7aa31a7'}
+PARALLEL_AGENT_INPUTS = {
+    'model.safetensors': {'size': 790326328, 'sha256': 'c2f9f5cf51477acd210f79da64de2cba8053b784979bc8e3d4995cefc96e8b39'},
+    'config.json': {'size': 2071, 'sha256': 'a4c2da2f9d899b8c67761200f10ec2bd51e571e10bd1734207c6fa411cdc1288'},
+}
+
+
+def parallel_agent_draft_path():
+    return SHARED_DATA / 'models' / 'qwen4-dflash2-agent' / 'draft.pack'
+
+
+def parallel_agent_draft(stock):
+    """Use the prepared local agent drafter; absence keeps the original pack.
+
+    Selection happens once at launch. An installed but changed pack fails
+    verification. No network access, conversion or per-token check occurs here.
+    """
+    pack = parallel_agent_draft_path()
+    if not pack.exists() and not pack.is_symlink():
+        return stock
+    try:
+        if (pack.parent.resolve(strict=True) != pack.parent.absolute() or pack.is_symlink()
+                or not pack.is_file() or pack.stat().st_nlink != 1):
+            raise ValueError('Unexpected agent draft cache link.')
+        _inventory(pack.parent, {pack.name: PARALLEL_AGENT_PACK}, {pack.name})
+        return pack.resolve(strict=True)
+    except (OSError, TypeError, ValueError) as exc:
+        raise ValueError('Agent draft verification failed. Reinstall the prepared local pack, '
+                         'or remove draft.pack to use the original drafter.') from exc
+
+
+def parallel_args(pack, vocab, *, shared_lanes=False):
     if vocab is None:
         raise CacheMissing('The parallel engine requires the verified local Strata draft vocabulary.')
-    return ['--spec', str(PARALLEL_SPEC), '--draft', 'dflash2', '--draft-model', str(pack),
+    return ['--spec', str(SHARED_LANES_SPEC if shared_lanes else PARALLEL_SPEC), '--draft', 'dflash2', '--draft-model', str(pack),
             '--draft-fallback', 'none', '--draft-tap', 'block-input', '--mtp-draft-vocab', str(vocab),
-            '--draft-conf', str(PARALLEL_CONF), '--lookup-chain', str(PARALLEL_LOOKUP_CHAIN)]
+            '--draft-conf', str(PARALLEL_CONF), *(['--draft-cap', str(SHARED_LANES_SPEC)] if shared_lanes else
+                                               ['--lookup-chain', str(PARALLEL_LOOKUP_CHAIN)])]
 
 
-def validate_parallel_start(metrics, log):
+def validate_parallel_start(metrics, log, *, budget=None, version=1):
     """Once per worker. An engine can accept the flags and still disable drafting."""
     engine = metrics.get('engine') if isinstance(metrics, dict) else None
     with Path(log).open('rb') as f:
         lines = f.read(1024 * 1024).splitlines()
+    if budget is not None:
+        sampling = 'probability' if version in (2, 3) else 'depth'
+        marker = f'strata serve: Pandora Shared Lanes v{version} budget={budget} rows={SHARED_LANES_SPEC} target-sampling={sampling}'
+        if marker.encode('ascii') not in lines:
+            raise ValueError('Strata did not confirm Shared Lanes. Start a new trial with Qwen acceleration.')
     if (not isinstance(engine, dict) or engine.get('drafting') != 'dflash2' or engine.get('drafting_note')
             or not any(line.startswith(b'strata serve: DFlash2 drafter on (') and
                        b'no MTP layer is loaded' in line for line in lines)):
-        raise ValueError('Strata did not activate DFlash2. Disable Parallel engine to use the standard worker.')
+        raise ValueError('Strata did not activate DFlash2. Disable Qwen acceleration to use the standard worker.')
 
 
 def _ranked_cache(primary, model_id, context, plan):
@@ -410,14 +544,25 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
                  gpu_reserve_mib=1024, env=None, mtp_enabled=False, mtp=None, mtp_depth=QWEN4_MTP_DEPTH_DEFAULT,
                  vision_gpu_device='cpu', prompt_cache=True, strata_prefill=STRATA_PREFILL_DEFAULT,
                  vision_min_tokens=VISION_MIN_TOKENS, vision_max_tokens=VISION_MAX_TOKENS,
-                 helper_gpu_device='cpu', helper_cache_mib=3072, strata_dflash2=False):
+                 helper_gpu_device='cpu', helper_cache_mib=3072, strata_dflash2=False,
+                 strata_shared_lanes=False, strata_lane_budget=16, strata_lane_version=1, strata_coordinated=False,
+                 native_vision_enabled=True):
     """Prepare an authenticated offline server; caller cleans run_directory."""
     from .alternative_runtime import RuntimeLaunch, RuntimeUnsupported, _local_file
+    if type(native_vision_enabled) is not bool:
+        raise ValueError('Native vision enablement must be boolean.')
     if not gpu:
         raise RuntimeUnsupported('This verified Strata profile requires a CUDA GPU; select llama.cpp for CPU use.')
     if type(strata_dflash2) is not bool or (strata_dflash2 and (
             sys.platform != 'win32' or alias != QWEN4_IQ4_XS_ID or mtp_enabled or helper_gpu_device != 'cpu')):
         raise RuntimeUnsupported('DFlash2 needs Windows, Qwen4 IQ4_XS and one reasoning GPU without MTP.')
+    from .config import validate_strata_shared_lanes, validate_strata_lane_budget, validate_strata_lane_version, validate_strata_coordinated
+    validate_strata_coordinated(strata_coordinated)
+    if validate_strata_shared_lanes(strata_shared_lanes):
+        validate_strata_lane_budget(strata_lane_budget)
+        validate_strata_lane_version(strata_lane_version)
+        if not strata_dflash2:
+            raise RuntimeUnsupported('Shared Lanes requires the Qwen4 parallel engine.')
     if type(mtp_enabled) is not bool or mtp_enabled != (mtp is not None):
         raise ValueError('Strata MTP requires explicit opt-in and the matching cached Qwen4 sidecar.')
     if mtp_enabled:
@@ -444,9 +589,11 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     model_dir = cache.resolve(model_id).resolve()
     if _local_file(model_path, 'Model') != (model_dir / SPECS[model_id].required[0]).resolve():
         raise ValueError('Strata requires its matching cached Qwen4 source weights.')
-    expected_projector = cache.resolve(PROJECTOR_ID) / SPECS[PROJECTOR_ID].required[0]
-    if projector is None or _local_file(projector, 'Projector') != expected_projector.resolve():
-        raise ValueError('Strata requires its matching cached Qwen4 vision projector.')
+    expected_projector = None
+    if native_vision_enabled:
+        expected_projector = cache.resolve(PROJECTOR_ID) / SPECS[PROJECTOR_ID].required[0]
+        if projector is None or _local_file(projector, 'Projector') != expected_projector.resolve():
+            raise ValueError('Strata requires its matching cached Qwen4 vision projector.')
     ple_names = [p for p in SPECS[model_id].required if p.endswith('00002-of-00002.gguf')]
     if len(ple_names) != 1:
         raise ValueError('The registered Qwen4 PLE shard is ambiguous.')
@@ -456,7 +603,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     if not run_directory.is_dir():
         raise ValueError('Strata needs an owned local runtime directory.')
     environment = {k: v for k, v in (os.environ if env is None else env).items()
-        if not k.upper().startswith(('LLAMA_ARG_', 'STRATA_', 'PYTHON')) and k.upper() != 'LLAMA_API_KEY'}
+        if not k.upper().startswith(('LLAMA_ARG_', 'STRATA_', 'PANDORA_QWEN_LANES', 'PYTHON')) and k.upper() != 'LLAMA_API_KEY'}
     selected_gpu = environment.get('CUDA_VISIBLE_DEVICES')
     if not selected_gpu or ',' in selected_gpu:
         raise ValueError('Strata requires one explicitly selected CUDA device.')
@@ -476,10 +623,36 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         '--prefill', str(strata_prefill), '--max-context', str(context), '--kv', 'int8',
         '--ple-io', 'ram', '--pool-workers', str(threads), '--vram-reserve-mib', str(gpu_reserve_mib),
         *prompt_cache_args(prompt_cache, checkpoint_every)]
+    coordinated_active = False
     if strata_dflash2:
         parallel_exe, pack = parallel_files()
         vocab = draft_vocabulary()
-        args.extend(parallel_args(pack, vocab))
+        stock_folder = parallel_exe.parent
+        optimized_parallel = False
+        from .gpu_devices import gpu_inventory
+        card = next((c for c in gpu_inventory() if c['uuid'].lower() == selected_gpu.lower()), None)
+        if strata_shared_lanes:
+            if not shared_lanes_supported(card):
+                raise RuntimeUnsupported('This Shared Lanes component requires Windows CUDA sm86.')
+            parallel_exe, _ = shared_lanes_files(version=strata_lane_version) if strata_lane_version != 1 else shared_lanes_files()
+        elif shared_lanes_supported(card):
+            # Reuse the verified current worker's exact kernels with ordinary
+            # DFlash2. A missing optional build falls back; changed bytes fail.
+            try:
+                parallel_exe, _ = shared_lanes_files(version=3)
+                optimized_parallel = True
+            except CacheMissing:
+                pass
+        if optimized_parallel or (strata_shared_lanes and strata_lane_version == 3):
+            pack = parallel_agent_draft(pack)
+        if strata_coordinated and optimized_parallel and not strata_shared_lanes:
+            try:
+                coordinated_worker, _ = coordinated_files(card)
+            except CacheMissing:
+                pass
+            else:
+                coordinated_active = coordinated_worker == parallel_exe
+        args.extend(parallel_args(pack, vocab, shared_lanes=strata_shared_lanes))
     else:
         # Strata counts the anchor token in its verification window.
         args.extend(['--spec', str(1 + mtp_depth) if mtp_enabled else '2'])
@@ -489,7 +662,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
     vision = build_vision_config(executable, derived / 'trunk40.gguf', expected_projector,
         threads_batch=threads_batch, vision_gpu_device=vision_gpu_device,
         reasoning_gpu_device=selected_gpu, allow_shared=True, qwen4_reader=True,
-        vision_min_tokens=vision_min_tokens, vision_max_tokens=vision_max_tokens)
+        vision_min_tokens=vision_min_tokens, vision_max_tokens=vision_max_tokens) if native_vision_enabled else {}
     reader_mib = vision_reserve_mib(vision_max_tokens)
     if plan['helper'] and vision.get('gpu') and vision['env']['CUDA_VISIBLE_DEVICES'].lower() == plan['helper'].lower():
         plan = helper_plan(selected_gpu, plan['helper'], helper_cache_mib, derived,
@@ -514,7 +687,7 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
         # The reader's default minimum of 8 turns a 64x64 input into only
         # 9 image tokens. Preserve spatial detail through encoder preprocessing;
         # this changes neither source pixels nor the action coordinate space.
-        'vision': vision}
+        **({'vision': vision} if native_vision_enabled else {})}
     ranked = _ranked_cache(selected_gpu, model_id, context, plan)
     if ranked:
         args[args.index('--expert-profile') + 1] = str(ranked)
@@ -528,20 +701,31 @@ def build_launch(executable, model_path, *, port, context, run_directory, secret
             # Batch the proposal projections and fuse their postprocessing on
             # the measured Ampere path. No expert skipping or lower target precision.
             config['env'].update(STRATA_PLE_BATCH='1', STRATA_DF_PLE='1')
+        if strata_shared_lanes:
+            config['env'].update(shared_lanes_env(strata_lane_version, strata_lane_budget))
+        elif optimized_parallel:
+            config['env'].update(parallel_core_env())
+        if coordinated_active:
+            config['env']['STRATA_COORDINATED_PREFETCH'] = '1'
         config.update(exe=str(parallel_exe), cwd=str(parallel_exe.parent),
-                      lib_dirs=[str(parallel_exe.parent), str(executable.parent)],
+                      lib_dirs=list(dict.fromkeys([str(parallel_exe.parent), str(stock_folder), str(executable.parent)])),
                       drafting='dflash2', dflash2={'pack': str(pack), 'tap': 'block-input'},
-                      user_args=['--spec', str(PARALLEL_SPEC), '--draft-conf', str(PARALLEL_CONF),
+                      user_args=['--spec', str(SHARED_LANES_SPEC if strata_shared_lanes else PARALLEL_SPEC),
+                                 *(['--draft-cap', str(SHARED_LANES_SPEC)] if strata_shared_lanes else []),
+                                 '--draft-conf', str(PARALLEL_CONF),
                                  '--mtp-draft-vocab', str(vocab)])
     elif mtp_enabled:
         config['drafting'] = 'mtp'
         config['env']['STRATA_SPEC_MIN_TEMP'] = '0.7'
+    # Explicit launch state, independent of inherited shell feature switches.
+    config['coordinated_prefetch'] = {'requested': strata_coordinated, 'eligible': coordinated_active}
+    env.pop('STRATA_COORDINATED_PREFETCH', None)
     config_path = run_directory / 'strata-config.json'
     config_path.write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
     source = executable.parent.parent / ('source-' + VERSION)
     command = (sys.executable, '-s', str(source / 'terminal/serve/server.py'), '--engine', 'strata',
         '--config', str(config_path), '--host', '127.0.0.1', '--port', str(port), '--offline', '--parallel', '1')
-    if vision['gpu']:
+    if vision.get('gpu'):
         command = (sys.executable, '-s', str(Path(__file__).with_name('strata_vision_server.py')),
                    '--source-server', str(source / 'terminal/serve/server.py'), *command[3:])
     return RuntimeLaunch(command, environment, source / 'terminal', f'http://127.0.0.1:{port}', '/health')

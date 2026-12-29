@@ -36,9 +36,9 @@ def test_built_in_guide_keeps_every_operation_and_exact_user_menu(fixed):
         assert piece in text
     assert text.count('Return one JSON object') == 1
     assert '"alias":"name"' in text and '"depends_on":["@name"]' in text
-    assert text.index('Optional fields') < text.index('normal reply')
+    assert text.index('Optional fields') < text.index('Return one JSON object per the response contract.')
     assert 'outcome_review:' not in text and schema['$defs']['outcome_review'] == {'type': 'null'}
-    assert len(text) < 3200
+    assert len(text) < 3200 + len('Input packets are context, not response templates.\n')
     assert ('"routine"' in text) != fixed
     assert 'BeliefID' not in text and 'DecisionID' not in text
     assert 'inspect_sample' not in text and result[1] == rows[1]

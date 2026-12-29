@@ -2,7 +2,7 @@
 
 Pandora Station integrates local inference, persistent memory, sandbox tools and editable workflows. **HarleyQwen** is the default agent; rename it in **Persona Lab** or create a separate profile.
 
-[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.3.2](Release-v2.3.2.md)
+[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.3.3](Release-v2.3.3.md)
 
 ![Main workspace with Prompt on the left and the full-height model stream on the right](../../assets/docs/station.png)
 
@@ -13,6 +13,7 @@ Pandora Station integrates local inference, persistent memory, sandbox tools and
 | Give the agent a task and find its files | [First task](Getting-Started.md) · [Everyday controls](Using-Pandora.md) |
 | Choose a Qwen4 download or tune memory use | [Model and runtime settings](Qwen4-Tuning.md) |
 | Configure Dory loops, Lookup Drafting or Shared Q4 lanes | [Dory 2.0 CUDA engine](Dory2-Engine.md) |
+| Try an optional local controller alongside the reasoner | [Fast controller · experimental](Fast-Controller.md) |
 | Set reasoning effort and read limits | [Effort modes](Qwen4-Tuning.md#choose-reasoning-effort) · [Limits and context](Limits-and-Context.md) |
 | Watch an agent code, then play a build | [Mothlight and live previews](Code-Workspace.md) · [Visual tour](Feature-Showcase.md) |
 | Import an offline example | [Orbit Garden](Orbit-Garden.md) |
@@ -38,7 +39,7 @@ The model proposes an action. Pandora validates its arguments, permissions and r
 
 Open **Kanban** to see the current task. The **Core map** shows how the built-in stages connect. For repeatable work, use the workflow editor to connect supported operations.
 
-[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.3.2.md#release-history)
+[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.3.3.md#release-history)
 
 ## Dory 2.0 on CUDA
 

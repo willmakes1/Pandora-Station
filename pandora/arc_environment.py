@@ -108,6 +108,12 @@ class _Transport:
                 pass
         _finish_worker(self.process)
 
+    def abort(self):
+        """Interrupt an owned worker without waiting for its request lock."""
+        if self.process.poll() is None:
+            with suppress(OSError):
+                self.process.kill()
+
 
 def catalog():
     try:
@@ -135,20 +141,61 @@ def checked_catalog(environment_ids=()):
 
 
 class ArcEnvironment:
-    def __init__(self,game_id,seed=0,*,competition_rehearsal=False):
+    def __init__(self,game_id,seed=0,*,competition_rehearsal=False,transport_factory=None,defer_open=False):
         if type(competition_rehearsal) is not bool:
             raise ValueError('Competition rehearsal must be an explicit boolean.')
+        if type(defer_open) is not bool:
+            raise ValueError('Deferred initialization must be an explicit boolean.')
         self.competition_rehearsal = competition_rehearsal
+        self.game_id, self.seed = game_id, seed
         self._started = self._closed = False
         self.final_score = None
-        self._transport = _Transport()
+        self._transport_factory = transport_factory or _Transport
+        self._transport = self._transport_factory()
+        self._initial = None
+        if not defer_open:
+            self._open()
+
+    def _open(self):
+        if self._initial is not None:
+            return
+        if self._closed:
+            raise ValueError('This environment is closed.')
         try:
-            self._initial = _with_observation_epoch(self._transport.call({'op':'open','game_id':game_id,'seed':seed,
-                **({'competition_rehearsal': True} if competition_rehearsal else {})}))
+            self._initial = _with_observation_epoch(self._transport.call({'op':'open','game_id':self.game_id,'seed':self.seed,
+                **({'competition_rehearsal': True} if self.competition_rehearsal else {})}))
         except Exception:
+            self._closed = True
             self._transport.close();raise
+        metadata = self._initial.get('adapter_metadata', {})
+        canonical = self._initial.get('game_id') or metadata.get('game_id')
+        if isinstance(canonical, str) and canonical:
+            self.game_id = canonical
+
+    def rehearsal_capabilities(self):
+        """Only ordinary offline runs declare isolated replay support today."""
+        available = not self._closed and not self.competition_rehearsal
+        return {'isolated_copy': available, 'reset': available, 'replay': available,
+                'competition': False,
+                'reason': ('The current competition rehearsal protocol does not permit branches.'
+                           if self.competition_rehearsal else
+                           'The source environment is closed.' if self._closed else '')}
+
+    def create_rehearsal_environment(self):
+        """Open a new worker using the same public game/version and seed.
+
+        No engine state crosses this boundary. The rehearsal service must prove
+        equivalence by checking the public result of every replayed action.
+        """
+        if not self.rehearsal_capabilities()['isolated_copy']:
+            raise ValueError(self.rehearsal_capabilities()['reason'])
+        # Construction owns a transport but performs no blocking request. The
+        # replay service can therefore cancel this adapter before reset opens it.
+        return ArcEnvironment(self.game_id, self.seed, transport_factory=self._transport_factory,
+                              defer_open=True)
 
     def reset(self):
+        self._open()
         if self.competition_rehearsal:
             if self._started or self._closed:
                 raise ValueError('Rehearsal initializes once; use a model RESET action for a level reset.')
@@ -157,9 +204,11 @@ class ArcEnvironment:
         return _with_observation_epoch(self._transport.call({'op':'reset'}))
 
     def observe(self):
+        self._open()
         return _with_observation_epoch(self._transport.call({'op':'observe'}))
 
     def step(self,action:dict,request_id:str):
+        self._open()
         return _with_observation_epoch(self._transport.call({'op':'step','action':action,'request_id':request_id}))
 
     def close(self):
@@ -173,6 +222,12 @@ class ArcEnvironment:
                 self.final_score = {'status':'unavailable', 'score_percent':None,
                     'reason':'Offline rehearsal finalization could not be confirmed.'}
         self._transport.close()
+
+    def cancel(self):
+        """Cancel only this adapter's worker; close still owns final cleanup."""
+        abort = getattr(self._transport, 'abort', None)
+        if callable(abort):
+            abort()
 
     def __enter__(self):
         return self

@@ -23,6 +23,8 @@ Model inference stays local in all three modes. The online environment service i
 
 The compact Watch strip shows level, inputs, inference time and elapsed time. Resize the window as needed; Advanced setup options remain accessible by scrolling.
 
+The optional **[Fast controller](Fast-Controller.md)** is experimental and disabled by default. Local practice can use isolated **Research rehearsal** branches with separate preview tabs. Branching is disabled in Competition and Offline rehearsal protocols; local research results are not official submissions.
+
 Fresh attempts clear working evidence between full attempts. **Carry notes + feedback** retains the agent's own experience within the same model/game batch; it is a learning experiment, not independent repetition. Memory remains isolated across models and environments. Trials pin their configuration and template snapshot. Project work pauses during trials and resumes only when requested.
 
 Choose **Set up → Advanced → Workflow** before starting a batch. **Compact** is the default. **Standard** keeps the longer instructions and conventional observer path. Both use the same action checks and scoring rules. To edit prompts, open **Kanban → Visual trials → Visual decision**. Saved runs record the workflow for comparison.

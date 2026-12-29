@@ -61,7 +61,8 @@ def _ids(defs, key, field, prefix):
 
 
 @lru_cache(maxsize=8)
-def _visual_contract(beliefs, reviews, fixed):
+def _visual_contract(beliefs, reviews, fixed, delegated=False, rehearsed=False,
+                     rehearsal_effort=False, rehearsal_required=False, max_assignments=None):
     """Cache only host contract text and ID menus, never images, notes or goals."""
     from .visual_response_schema import evidence_response_schema
     from .visual_workflow import _built_in_prompt, INSPECTION_GUIDE, NEW_BELIEF_ROW, REVISED_BELIEF_ROW
@@ -119,24 +120,44 @@ def _visual_contract(beliefs, reviews, fixed):
     if inspect != INSPECTION_SCHEMA or replay != REPLAY_SCHEMA:
         raise ValueError('Unexpected inspection fields')
     lines = [
-        'Optional fields (? optional, | alternatives):',
+        'Optional fields ({} one object; [] array; ? optional; | alternatives; omit unused fields):',
         'prediction: ' + render(defs['prediction_value']) + ' with actions',
-        *(['outcome_review: ' + render(defs['outcome_review_value']) + ' only for an executed prediction'] if reviews else []),
+        *(['outcome_review: ' + render(defs['outcome_review_value']) + ' only for an executed prediction; '
+           'copy an exact eligible DecisionID, never invent one or use the current/unreviewable decision.'] if reviews else []),
         'belief_updates: [' + fields(create, 'alias') + ']',
-        'New: host assigns id. ' + NEW_BELIEF_ROW + ' Optional unique "alias":"name" for "depends_on":["@name"] in this reply.'
+        'New: host assigns id; omit id. ' + NEW_BELIEF_ROW + ' Optional unique bare "alias":"name" for "depends_on":["@name"] in this reply.'
         + ('\nRevise: add id:BeliefID, no alias. ' + REVISED_BELIEF_ROW +
-           ' Replace bN with the existing ID. Omit revision.' if beliefs else '')
+           ' Copy the exact existing ID from BeliefID; never allocate or increment bN. Omit revision.' if beliefs else '')
         + ' "plan" belongs in kind only.',
         'recall: choose one. Records accept offset and limit (1..100). Bundle images come from that page.',
         fields(records, *paging, *defaults), fields(search, *paging, *defaults), fields(bundles, *paging),
         INSPECTION_GUIDE,
         "expr: count|box|any|all(mask). Compare a,b or quoted '#rrggbb'/'#rrggbbaa' with == !=. ~ & | ( ) shift(mask,dx,dy). "
-        'prediction.measure: expr, expected, each? only. each:true pauses on mismatch or uncertainty.',
+        'measure: expected follows expr type; omit rather than null. each:true pauses on mismatch or uncertainty.',
         'memory_commit: ' + render(defs['memory_commit']) + ' (default atomic)',
         'next_reasoning: ' + render(defs['next_reasoning']),
         'actions:[] needs recall, nonempty belief_updates, '
         + ('outcome_review, ' if reviews else '') + 'or next_reasoning:"deep". '
         'Preview alone uses actions:[], preview (nonempty action array), notes and reason.']
+    if rehearsal_required:
+        lines[0] = 'Response fields ({} one object; [] array; ? optional; | alternatives; omit unused optional fields):'
+    if delegated:
+        from .controller_delegation import delegation_schema
+        # Render the canonical extension, naming its dynamic operation enum
+        # once through the existing action menu. No task data enters this cache.
+        contract = delegation_schema({'type': 'object', 'properties': {'id': {'const': 'operation'}},
+                                      'required': ['id']})
+        operation = contract['properties']['allowed_operations']['items']
+        lines.insert(1, 'controller: ' + _shape(contract, {id(operation): 'ActionID'})
+            + '. ActionID is an exact operation identifier from action_schema. '
+              'Optional bounded main assignment; not with preview.')
+    if rehearsed:
+        from .rehearsal_contract import REHEARSAL_GUIDANCE, REHEARSAL_EFFORT_GUIDANCE, REHEARSAL_REQUIRED_GUIDANCE
+        guidance = REHEARSAL_REQUIRED_GUIDANCE if rehearsal_required else REHEARSAL_GUIDANCE
+        if max_assignments is not None:
+            guidance += (f' rehearsal accepts one assignment object or an array of 1..{max_assignments} independent assignments. '
+                         'Capacity is a ceiling, not a target; do not manufacture tests to fill it.')
+        lines.insert(1, guidance + (' ' + REHEARSAL_EFFORT_GUIDANCE if rehearsal_effort else ''))
     # Keep the ordinary reply together, after the reference. Only live ID
     # menus vary as the archive grows. Never append a second output directive.
     prompt = _built_in_prompt(fixed, True, True, reference='\n'.join(lines) + '\n\n')
@@ -148,11 +169,15 @@ def decision_contract(content, messages, schema):
     defs = schema.get('$defs')
     if not isinstance(defs, dict) or 'belief_create' not in defs or 'action_item' not in defs:
         return None
-    from .visual_workflow import _built_in_prompt
+    from .visual_workflow import _built_in_prompt, _REPLY, required_action_fields, required_action_guidance
     fixed = content == _built_in_prompt(True, True, True)
     if not fixed and content != _built_in_prompt(False, True, True):
         return None
-    if len(messages) != 2 or messages[1].get('role') != 'user':
+    # Observer reports and handoff context are retained verbatim, outside the
+    # cacheable system contract. Additional authoritative instructions retain
+    # full-schema presentation, just like an edited initial system prompt.
+    if (len(messages) < 2 or messages[1].get('role') != 'user'
+            or any(row.get('role') not in ('user', 'assistant') for row in messages[2:])):
         return None
     try:
         body = messages[1]['content']
@@ -160,10 +185,49 @@ def decision_contract(content, messages, schema):
         packet, _ = json.JSONDecoder().raw_decode(text)
         if _json(packet['action_schema']) != _json(defs['action_item']):
             return None
+        delegated = 'controller' in defs
+        rehearsed = 'rehearsal' in defs
+        effort_policy = None
+        max_assignments = None
+        rehearsal_required = 'rehearsal' in required_action_fields(schema)
+        if rehearsed:
+            from .rehearsal_contract import _checked_effort_policy, assignment_capacity
+            rehearsal_context = packet.get('rehearsal') or {}
+            if not isinstance(rehearsal_context, dict):
+                return None
+            effort_policy = _checked_effort_policy(rehearsal_context.get('controller_effort_policy'))
+            max_assignments = assignment_capacity(rehearsal_context)
+            reported_required = rehearsal_context.get('assignment_required', False)
+            if type(reported_required) is not bool or reported_required != rehearsal_required:
+                return None
         expected, guide = _visual_contract(_ids(defs, 'belief_revise', 'id', 'b'),
-            _ids(defs, 'outcome_review_value', 'decision_id', 'd'), fixed)
+            _ids(defs, 'outcome_review_value', 'decision_id', 'd'), fixed, delegated, rehearsed,
+            bool(effort_policy and effort_policy['allowed_requests']), rehearsal_required, max_assignments)
+        expected = json.loads(expected)
+        if delegated:
+            from .visual_response_schema import with_controller_delegation
+            # Compare the entire effective schema against the exact supported
+            # extension. Never strip unknown/custom fields to force a match.
+            expected = with_controller_delegation(expected, defs['action_item'])
+        if rehearsed:
+            from .rehearsal_contract import with_rehearsal_schema
+            expected = with_rehearsal_schema(expected, defs['action_item'],
+                controller_effort_policy=effort_policy, require_assignment=rehearsal_required,
+                max_assignments=max_assignments)
+        # Normalize only the shared live action menu. Embedded rehearsal action
+        # rules remain exact, so a narrower/custom nested schema cannot disappear.
         actual = {**schema, '$defs': dict(defs, action_item={})}
-        return guide if _json(actual) == expected else None
+        if _json(actual) != _json(expected):
+            return None
+        if rehearsal_required:
+            required_guide = required_action_guidance(schema)
+            shape = packet.get('response_shape', {})
+            # The ordinary adapter also serves native grammar and custom
+            # prompts. Retain its example there; show the identical example
+            # here only when it is not already present in the current packet.
+            if not isinstance(shape, dict) or required_guide not in str(shape.get('rehearsal', '')):
+                guide = guide.replace(_REPLY, required_guide + '\n' + _REPLY)
+        return guide
     except (ValueError, KeyError, TypeError, IndexError, RecursionError):
         return None
 

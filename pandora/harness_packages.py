@@ -11,13 +11,14 @@ import json
 from pathlib import Path
 import re
 from .cache import is_dory_model, is_dory_q4_model
-from .config import LLAMA_QWEN4_DEFAULTS
+from .config import LLAMA_QWEN4_DEFAULTS, FCM_DEFAULTS
 from .limits_policy import WORKING_MEMORY_DEFAULTS
+from .harness_profiles import LEGACY_QWEN_LANE_SETTINGS
 
 FORMAT = 'pandora-harness'
 VERSION = 1
 MAX_PACKAGE_BYTES = 32 * 1024**2
-_QWEN_RUNTIME_SETTINGS = frozenset({'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_qwen4_mtp_depth',
+_QWEN_RUNTIME_SETTINGS = frozenset({'agent_qwen4_engine', 'agent_qwen4_mtp', 'agent_strata_qwen4_mtp', 'agent_strata_qwen4_dflash2', 'agent_strata_qwen4_coordinated', 'agent_qwen4_mtp_depth',
     'agent_strata_prompt_cache', 'agent_strata_helper_cache_mib', 'agent_strata_vision_min_tokens',
     'agent_strata_vision_max_tokens', 'agent_strata_prefill', *LLAMA_QWEN4_DEFAULTS})
 PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_enabled',
@@ -28,8 +29,8 @@ PORTABLE_SETTINGS = frozenset({'conversation_tools_enabled', 'memory_context_ena
     'agent_context', 'agent_reasoning_budget', 'agent_route_reasoning_budget', 'agent_lookup_reasoning_budget',
     'agent_routine_reasoning_effort', 'agent_max_tokens', 'agent_temperature',
     'agent_top_p', 'agent_top_k', 'agent_min_p', 'dory_loops', 'agent_dory_self_draft', 'agent_dory_lookup_draft', 'agent_dory_plain_q4', 'agent_dory_q4_lanes', 'agent_dory_lane_count', 'agent_dory_lookahead', 'agent_dory_draft_tokens', 'agent_dory_adaptive_draft', 'agent_dory_draft_window_max', 'agent_dory_parallel_draft', 'agent_dory_parallel_window',
-    *_QWEN_RUNTIME_SETTINGS,
-    'agent_reasoning_effort', 'visual_trial_workflow', 'character_limits', 'workspace_read_chars'})
+    *_QWEN_RUNTIME_SETTINGS, *FCM_DEFAULTS,
+    'agent_reasoning_effort', 'visual_trial_workflow', 'character_limits', 'workspace_read_chars'}) - {'agent_fcm_device'}
 TEMPLATE_MODULES = frozenset({'visual_decision', 'visual_workflow', 'visual_evidence', 'structured_response', 'schema_correction',
     'blender_scene_contract', 'design_contract', 'document_contract', 'fabrication_contract',
     'action_sequences', 'workspace_sequences', 'planning_reasoning', 'idle_evidence', 'prompt_layout',
@@ -343,11 +344,11 @@ def _validate_entry(item, settings, templates, *, scan_content=True):
         validate_workflow(value.get('graph'))
     elif kind == 'setting':
         from .harness_profiles import validate_profile_fields
-        if ident not in PORTABLE_SETTINGS:
+        if ident not in PORTABLE_SETTINGS | LEGACY_QWEN_LANE_SETTINGS:
             raise ValueError('This setting is personal, machine-specific, or unsupported.')
         # The combined minimum and maximum are checked by _context_check
         # after the package (and later the selected subset) is assembled.
-        validate_profile_fields(settings, {ident: value})
+        validate_profile_fields(settings, {ident: value}, allow_legacy=True)
     elif kind == 'template':
         from .harness_templates import _validate
         if not isinstance(value, dict) or set(value) != {'id', 'value', 'source_hash'} or value['id'] != ident:
@@ -436,7 +437,10 @@ def _preview_package(memory, settings, package, digest, *, scan_content=True):
             seen.add(entry['id'])
             prior = by_id.get(entry['id'])
             status = 'new' if prior is None else 'identical' if _same_definition(prior, entry) else 'conflict'
-            if entry['kind'] == 'setting' and status != 'identical':
+            retired = entry['kind'] == 'setting' and entry['id'].partition(':')[2] in LEGACY_QWEN_LANE_SETTINGS
+            if retired:
+                status = 'excluded'
+            elif entry['kind'] == 'setting' and status != 'identical':
                 status = 'recommended'
                 policy[entry['id'].partition(':')[2]] = entry['value']
             if entry['kind'] == 'template' and prior is None:
@@ -444,7 +448,8 @@ def _preview_package(memory, settings, package, digest, *, scan_content=True):
                 overrides.append(dict(entry['value'], expected_revision=local_template.get('override_revision', 0)))
             result = dict(entry, status=status, current_value=prior['value'] if prior else None,
                           current_revision=prior['source_revision'] if prior else None,
-                          reason='Existing definitions are never replaced.' if status == 'conflict' else '')
+                          reason='Retired Qwen lane control. Preserved in this package for reference; not applied. Use Qwen acceleration.'
+                          if retired else 'Existing definitions are never replaced.' if status == 'conflict' else '')
             if status == 'conflict': conflicts.append(entry['id'])
         except (ValueError, KeyError, TypeError) as exc:
             result = {'id': entry.get('id', 'invalid') if isinstance(entry, dict) else 'invalid',
