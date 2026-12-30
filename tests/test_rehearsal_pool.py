@@ -334,13 +334,21 @@ def test_terminal_callback_may_close_service_without_joining_its_own_pool_thread
 
 def test_cancelling_one_assignment_does_not_cancel_its_peer_or_origin():
     pool, origin_cancel, entered = BoundedTaskPool(2), threading.Event(), threading.Event()
+    running = {}
+    def status_changed(event):
+        if event['status'] == 'scheduled':
+            running[event['request_id']] = threading.Event()
+        elif event['status'] == 'running':
+            running[event['request_id']].set()
     live = Environment()
     live.factory_options = {'step_gate': entered}
-    service = RehearsalService(live, state(0), proposer=Proposer(pool))
+    service = RehearsalService(live, state(0), proposer=Proposer(pool), callback=status_changed)
     try:
         result = submit(service, [ASSIGNMENT, ASSIGNMENT], cancel=origin_cancel)
         first, second = [service._jobs[key] for key in result['request_ids']]
         assert entered.wait(2)
+        # The peer can enter first; wait for this assignment before cancelling it.
+        assert running[first['id']].wait(2)
         assert service.cancel(first['id'])
         first['handle'].future.result(2)
         assert not origin_cancel.is_set()

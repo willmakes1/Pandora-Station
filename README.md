@@ -4,9 +4,9 @@
 
 **Local AI agents for coding, research and design**
 
-[![Release v2.3.3](assets/docs/release.svg)](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.3) [![Download for Windows with WSL2](assets/docs/windows.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.3/Pandora-Station-Windows-v2.3.3.zip) [![Download for macOS 13+](assets/docs/macos.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.3/Pandora-Station-macOS-v2.3.3.zip)
+[![Release v2.3.4](assets/docs/release.svg)](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.4) [![Download for Windows with WSL2](assets/docs/windows.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.4/Pandora-Station-Windows-v2.3.4.zip) [![Download for macOS 13+](assets/docs/macos.svg)](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.4/Pandora-Station-macOS-v2.3.4.zip)
 
-[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What’s new](docs/guide/Release-v2.3.3.md)
+[Quick start](docs/guide/Getting-Started.md) · [Visual tour](docs/guide/Feature-Showcase.md) · [Wiki](https://github.com/willmakes1/Pandora-Station/wiki) · [What’s new](https://github.com/willmakes1/Pandora-Station/releases/tag/v2.3.4)
 
 </div>
 
@@ -20,7 +20,7 @@ Give **HarleyQwen** a project, follow the tool calls and inspect the result as i
 | --- | --- |
 | [Windows x64 + WSL2](docs/guide/Installation.md) | Extract the Windows ZIP and open `Pandora.cmd`. |
 | [macOS 13+ · Apple silicon and Intel](docs/guide/macOS.md) | Install native Python 3.12. In the extracted folder, run `bash Pandora.command setup`. |
-| [Source ZIP](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.3/Pandora-Station-Source-v2.3.3.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
+| [Source ZIP](https://github.com/willmakes1/Pandora-Station/releases/download/v2.3.4/Pandora-Station-Source-v2.3.4.zip) | [Run from source](docs/guide/Installation.md#run-from-source) or [explore the code](docs/guide/Agent-Guide.md). |
 
 Choose a local model in **Models → Setup**. Downloads are separate. Upgrading? [Back up your agent first](docs/guide/Agent-Profiles.md).
 
