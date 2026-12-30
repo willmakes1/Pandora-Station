@@ -1,6 +1,6 @@
 # Pandora Station v0.2.1
 
-> **Archived release.** These notes describe an earlier version. [Install v2.0.0](Release-v2.0.0.md#downloads) · [Release history](Release-v2.0.0.md#release-history)
+> **Archived release.** These notes describe an earlier version. [Install the current release](Installation.md) · [Release history](Release-v2.3.4.md#release-history)
 
 **macOS installation support**, with the same desktop workspace, memory and visual Harness.
 

@@ -1,6 +1,6 @@
 # Pandora Station v1.1.0
 
-> **Archived release.** These notes describe an earlier version. [Install v2.0.0](Release-v2.0.0.md#downloads) · [Release history](Release-v2.0.0.md#release-history)
+> **Archived release.** These notes describe an earlier version. [Install the current release](Installation.md) · [Release history](Release-v2.3.4.md#release-history)
 
 A clearer workspace and more reliable private-agent recovery. Your existing agents, models and saved work remain separate from the public application package.
 
@@ -16,7 +16,7 @@ The starter profile is neutral and inactive until you use it. Optional speech, o
 
 ## Downloads
 
-For current packages and setup instructions, use the [v2.0.0 download guide](Release-v2.0.0.md#downloads).
+For current packages and setup instructions, use the [current installation guide](Installation.md).
 
 ### Research maintenance patch — December 14, 2026
 

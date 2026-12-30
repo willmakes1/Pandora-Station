@@ -1,6 +1,6 @@
 # Pandora Station v1.2.0
 
-> **Archived release.** These notes describe an earlier version. [Install v2.0.0](Release-v2.0.0.md#downloads) · [Release history](Release-v2.0.0.md#release-history)
+> **Archived release.** These notes describe an earlier version. [Install the current release](Installation.md) · [Release history](Release-v2.3.4.md#release-history)
 
 A practical update for building, inspecting and sharing local agent work.
 
@@ -14,11 +14,11 @@ A practical update for building, inspecting and sharing local agent work.
 
 ## Downloads
 
-For current packages and setup instructions, use the [v2.0.0 download guide](Release-v2.0.0.md#downloads).
+For current packages and setup instructions, use the [current installation guide](Installation.md).
 
 ## Maintenance update
 
-The v1.2.1 patch followed this release with changes to tool execution, research and visual previews. [Use v2.0.0 for new installations](Release-v2.0.0.md#downloads).
+The v1.2.1 patch followed this release with changes to tool execution, research and visual previews. [Use the current release for new installations](Installation.md).
 
 ## Checks and scope
 

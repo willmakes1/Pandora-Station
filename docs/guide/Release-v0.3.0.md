@@ -1,6 +1,6 @@
 # Pandora Station v0.3.0
 
-> **Archived release.** These notes describe an earlier version. [Install v2.0.0](Release-v2.0.0.md#downloads) · [Release history](Release-v2.0.0.md#release-history)
+> **Archived release.** These notes describe an earlier version. [Install the current release](Installation.md) · [Release history](Release-v2.3.4.md#release-history)
 
 Pandora Station v0.3.0 updates the desktop workbench, hardware setup and agent tools. HarleyQwen remains a customizable starter template; public packages start with neutral defaults and no private project data.
 
@@ -14,7 +14,7 @@ Pandora Station v0.3.0 updates the desktop workbench, hardware setup and agent t
 
 ### Downloads
 
-For current packages and setup instructions, use the [v2.0.0 download guide](Release-v2.0.0.md#downloads).
+For current packages and setup instructions, use the [current installation guide](Installation.md).
 
 ### Installation and updates
 

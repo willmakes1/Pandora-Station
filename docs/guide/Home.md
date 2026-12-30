@@ -2,7 +2,7 @@
 
 Pandora Station integrates local inference, persistent memory, sandbox tools and editable workflows. **HarleyQwen** is the default agent; rename it in **Persona Lab** or create a separate profile.
 
-[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.3.3](Release-v2.3.3.md)
+[**Install on Windows**](Installation.md) · [**Install on Mac**](macOS.md) · [First session](Getting-Started.md) · [What's new in 2.3.4](Release-v2.3.4.md)
 
 ![Main workspace with Prompt on the left and the full-height model stream on the right](../../assets/docs/station.png)
 
@@ -39,7 +39,7 @@ The model proposes an action. Pandora validates its arguments, permissions and r
 
 Open **Kanban** to see the current task. The **Core map** shows how the built-in stages connect. For repeatable work, use the workflow editor to connect supported operations.
 
-[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.3.3.md#release-history)
+[Harness reference](Harness.md) · [Development guide](Agent-Guide.md) · [Release history](Release-v2.3.4.md#release-history)
 
 ## Dory 2.0 on CUDA
 
