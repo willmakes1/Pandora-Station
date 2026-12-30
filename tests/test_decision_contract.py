@@ -38,7 +38,7 @@ def test_built_in_guide_keeps_every_operation_and_exact_user_menu(fixed):
     assert '"alias":"name"' in text and '"depends_on":["@name"]' in text
     assert text.index('Optional fields') < text.index('Return one JSON object per the response contract.')
     assert 'outcome_review:' not in text and schema['$defs']['outcome_review'] == {'type': 'null'}
-    assert len(text) < 3200 + len('Input packets are context, not response templates.\n')
+    assert len(text) < 3500
     assert ('"routine"' in text) != fixed
     assert 'BeliefID' not in text and 'DecisionID' not in text
     assert 'inspect_sample' not in text and result[1] == rows[1]
@@ -116,6 +116,82 @@ def test_prompt_guide_still_validates_every_element_before_yielding():
         with pytest.raises(LocalServiceError):
             emitted.extend(client.stream_structured_chat(MODEL, rows, Event(), response_schema=schema))
         assert emitted == []
+
+
+@pytest.mark.parametrize('presentation', ['compact', 'full_schema'])
+@pytest.mark.parametrize('framing', ['duplicate', 'appended_field', 'tool_markup'])
+def test_single_object_boundary_keeps_ambiguous_output_rejected(presentation, framing):
+    from pandora.decision_contract import OBJECT_RESPONSE_FRAMING
+    rows, schema = request()
+    if presentation == 'full_schema':
+        rows[0]['content'] += ' Custom source guidance.'
+    valid = dict(actions=[{'id': 'inspect_sample'}], notes='', reason='Inspect the sample.')
+    public = json.dumps(valid)
+    raw = {
+        'duplicate': public + '\n\n' + public,
+        'appended_field': public + ',"belief_updates":[]}',
+        'tool_markup': '<tool_call>\n<function=recall>\n</function>\n</tool_call>',
+    }[framing]
+    client = FakeClient(raw)
+    emitted = []
+    with pytest.raises(LocalServiceError):
+        emitted.extend(client.stream_structured_chat(MODEL, rows, Event(), response_schema=schema))
+    assert emitted == []
+    prompt = client.requests[0][1]['messages'][0]['content']
+    assert prompt.count(OBJECT_RESPONSE_FRAMING) == 1
+    assert 'tools' not in client.requests[0][1]
+    accepted = FakeClient(json.dumps(dict(valid, belief_updates=[])))
+    result = ''.join(accepted.stream_structured_chat(MODEL, rows, Event(), response_schema=schema))
+    assert json.loads(result) == dict(valid, belief_updates=[])
+
+
+@pytest.mark.parametrize('available', [0, 2])
+@pytest.mark.parametrize('with_actions', [False, True])
+@pytest.mark.parametrize('delegated', [False, True])
+def test_rehearsal_review_contract_is_compact_and_keeps_exact_references(available, with_actions, delegated):
+    from pandora.rehearsal_contract import with_rehearsal_schema
+    from pandora.rehearsal_findings import with_rehearsal_review_schema
+    rows, schema = request()
+    packet, _ = json.JSONDecoder().raw_decode(rows[1]['content'])
+    action = packet['action_schema']
+    packet['rehearsal'] = {
+        'capacity': {'maximum': 2, 'active': 2 - available, 'available': available},
+        'assignment_required': bool(available),
+        'reports': [{'request_id': 'branch-new'}],
+        'findings': [{'request_id': 'branch-retained'}],
+    }
+    rows[1]['content'] = json.dumps(packet)
+    if delegated:
+        from pandora.visual_response_schema import with_controller_delegation
+        schema = with_controller_delegation(schema, action)
+    schema = with_rehearsal_schema(schema, action, require_assignment=bool(available),
+                                  max_assignments=available)
+    schema = with_rehearsal_review_schema(schema, ['branch-new', 'branch-retained'])
+    before = deepcopy((rows, schema))
+    guide = _schema_prompt_messages(rows, schema)[0]['content']
+    assert 'JSON Schema:\n' not in guide
+    assert 'rehearsal_review:' in guide and 'unverified branch evidence' in guide
+    assert 'RehearsalID = "branch-new"|"branch-retained"' in guide
+    assert (rows, schema) == before
+    response = dict(actions=[{'id': 'inspect_sample'}] if with_actions else [], notes='', reason='',
+        rehearsal_review=[{'request_id': 'branch-retained', 'disposition': 'needs_confirmation',
+                           'finding': 'The earlier sample differed; inspect the current sample.'}])
+    if with_actions and available:
+        response['rehearsal'] = {'question': 'Does the sample remain visible?',
+            'actions': [{'id': 'inspect_sample'}], 'expected': 'The sample is visible.', 'max_actions': 1}
+    client = FakeClient(json.dumps(response))
+    assert json.loads(''.join(client.stream_structured_chat(MODEL, rows, Event(),
+                                                          response_schema=schema))) == response
+    invalid = deepcopy(response)
+    invalid['rehearsal_review'][0]['request_id'] = 'unseen-branch'
+    emitted = []
+    with pytest.raises(LocalServiceError):
+        emitted.extend(FakeClient(json.dumps(invalid)).stream_structured_chat(
+            MODEL, rows, Event(), response_schema=schema))
+    assert emitted == []
+    changed = deepcopy(schema)
+    changed['$defs']['rehearsal_review']['items']['properties']['finding']['maxLength'] = 12
+    assert 'JSON Schema:\n' in _schema_prompt_messages(rows, changed)[0]['content']
 
 
 def test_workspace_sequence_shares_only_builtin_receipt_bindings():

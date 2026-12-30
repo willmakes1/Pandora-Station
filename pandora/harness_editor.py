@@ -43,6 +43,16 @@ def _label(value):
     return str(value).replace('_', ' ').strip().capitalize()
 
 
+def _node_title(data):
+    if data.get('title'):
+        return data['title']
+    parameters = data.get('parameters', {})
+    if parameters.get('operation') == 'controller_task':
+        from .controller_workflows import task_label
+        return task_label(parameters)
+    return _label(parameters.get('operation', data['kind']))
+
+
 class _WrappedLabel(QLabel):
     """Keep scroll-pane prose tall enough after the inspector changes width."""
     def _fit_text(self):
@@ -223,7 +233,7 @@ class _Node(QGraphicsObject):
         painter.drawRoundedRect(QRectF(0, 0, self.WIDTH, self.HEIGHT), 9, 9)
         painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(color)
         painter.drawRoundedRect(QRectF(0, 0, 5, self.HEIGHT), 2, 2)
-        title = self.data.get('title') or _label(self.data.get('parameters', {}).get('operation', self.data['kind']))
+        title = _node_title(self.data)
         font = QFont('Segoe UI', 10); font.setBold(True); painter.setFont(font); painter.setPen(QColor('#F0F4FB'))
         painter.drawText(QRectF(14, 11, self.WIDTH-25, 26), Qt.AlignmentFlag.AlignLeft,
                          painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, self.WIDTH-25))
@@ -580,7 +590,11 @@ class HarnessEditor(QDialog):
         entries = [('checkpoint', 'Checkpoint', 'Yield control and save progress before continuing.'),
                    ('branch', 'Branch', 'Choose true or false from an existing operation receipt.')]
         entries.extend((name, _label(name), row.get('purpose', '')) for name, row in sorted(WORKSPACE_REGISTRY.items())
-                       if name not in {'harness', 'action_sequence'})
+                       if name not in {'harness', 'action_sequence', 'controller_task'})
+        if 'controller_task' in WORKSPACE_REGISTRY:
+            from .controller_workflows import TASK_PRESETS
+            entries.extend(('controller_task:' + role, title, purpose + ' Uses the local controller task operation.')
+                           for role, (title, purpose) in TASK_PRESETS.items())
         for name, title, purpose in entries:
             item = QListWidgetItem(title); item.setData(Qt.ItemDataRole.UserRole, name)
             item.setData(Qt.ItemDataRole.UserRole+1, purpose); item.setToolTip(purpose)
@@ -760,6 +774,13 @@ class HarnessEditor(QDialog):
 
     def add_node(self, operation, position=None):
         from .workspace_registry import WORKSPACE_REGISTRY
+        preset = None
+        if operation.startswith('controller_task:'):
+            from .controller_workflows import TASK_PRESETS, task_payload
+            role = operation.partition(':')[2]
+            if role not in TASK_PRESETS:
+                return
+            operation, preset = 'controller_task', task_payload(role)
         if not self.can_rewire or operation not in {'checkpoint', 'branch', *WORKSPACE_REGISTRY} or operation in {'harness', 'action_sequence'}:
             return
         if not self._apply_form():
@@ -771,6 +792,9 @@ class HarnessEditor(QDialog):
         row = {'id': f'n{number}', 'kind': operation if operation in {'checkpoint', 'branch'} else 'operation',
                'parameters': {} if operation in {'checkpoint', 'branch'} else {'operation': operation},
                'position': [pos.x(), pos.y()]}
+        if operation == 'controller_task':
+            from .controller_workflows import task_payload
+            row['parameters']['payload'] = json.dumps(preset or task_payload())
         if operation == 'branch':
             source = next((node['id'] for node in self.graph['nodes'] if node['kind'] == 'operation'), '')
             row['condition'] = {'source': source, 'pointer': '/result/ok', 'operator': 'truthy'}
@@ -816,7 +840,7 @@ class HarnessEditor(QDialog):
             self._clear_form()
             return
         data = item.data
-        self.node_title.setText(data.get('title') or _label(data.get('parameters', {}).get('operation', data['kind'])))
+        self.node_title.setText(_node_title(data))
         self._changing = True; self.entry.setChecked(self.graph.get('start') == data['id']); self._changing = False
         self.entry.setVisible(self.mode == 'workflow'); self.entry.setEnabled(self.can_rewire)
         description = data.get('description', '')
@@ -864,7 +888,7 @@ class HarnessEditor(QDialog):
         self.node_scope.setText(scope)
         self.node_scope.setStyleSheet(f'color:{COLORS[category]};')
         self._clear_form()
-        if data['kind'] == 'operation' and values.get('operation') in {'research', 'market_research'}:
+        if data['kind'] == 'operation' and values.get('operation') in {'research', 'market_research', 'controller_task'}:
             from .phase_workflow_ui import PayloadForm
             try:
                 self.form = PayloadForm(values['operation'], values, readonly=self.readonly)
@@ -884,15 +908,30 @@ class HarnessEditor(QDialog):
                 readonly=self.readonly)
             if nested:
                 self.bindings_form.table.setToolTip(
+                    'Use Value for typed payload fields. Keep the mode fixed. '
+                    'Fresh controller sources and tasks come from run inputs; collect IDs can link an earlier receipt.'
+                    if operation == 'controller_task' else
                     'Use Value for individual payload fields. Keep the mode fixed. '
                     'A whole payload or ranking policy can only come from a run input.')
             self.details_layout.addWidget(self.bindings_form)
+            if values.get('operation') == 'controller_task' and hasattr(self.form, 'mode'):
+                self.form.mode.currentIndexChanged.connect(self._controller_mode_changed)
         if data['id'] == 'visual' and 'visual_trial_workflow' in self.form.fields:
             self.form.fields['visual_trial_workflow'][0].currentIndexChanged.connect(self._update_workflow_scope)
         self._update_workflow_scope()
         # Initial selection is deferred until the pane has a viewport width.
         # Apply its height-for-width immediately, before the first paint/capture.
         self.details_layout.activate()
+
+    def _controller_mode_changed(self, *_):
+        from .harness_bindings import payload_binding_names
+        if self.selected is None or self.form is None or self.bindings_form is None:
+            return
+        try:
+            parameters = {'operation': 'controller_task', **self.form.values()}
+        except (ValueError, TypeError):
+            return
+        self.bindings_form.set_parameter_names(['payload', *payload_binding_names(parameters)])
 
     def _apply_form(self):
         if self.selected is None or self.form is None or self.readonly:

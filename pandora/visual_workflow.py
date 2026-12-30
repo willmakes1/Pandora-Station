@@ -10,6 +10,7 @@ import re
 from .prompt_layout import visual_json
 from .visual_inspection import INSPECT_SIGNATURES
 from .visual_measurements import EXPECTED_GUIDE, REPLAY_SCHEMA
+from .decision_contract import OBJECT_RESPONSE_FRAMING
 
 WORKFLOW_LABELS = {'compact': 'Compact (default)', 'standard': 'Standard (fallback)'}
 
@@ -63,7 +64,7 @@ _REPLY = """Input packets are context, not response templates.
 Return one JSON object per the response contract.
 "actions" (ordered array of action_schema objects), "notes" (string: finding or question), "reason" (string: evidence and expected effect).
 Omit private reasoning.
-"""
+""" + OBJECT_RESPONSE_FRAMING + '\n'
 _CORE = _GOAL + _REPLY
 _EVIDENCE = """Omit unused optional fields; null only where allowed. Reuse unchanged claims.
 Pixels and paths are observations, not progress or world effects. Label hypotheses. Boxes: top-left x,y,w,h. Runs repeat count times.
@@ -212,7 +213,7 @@ def workflow_metadata(value):
     value = validate_workflow(value)
     scope = ('Lossless measured scenes and on-demand inspection with unchanged action validation and reasoning settings.'
              if value == 'compact' else 'Visual request presentation only; same actions, evidence, validation and thinking policy.')
-    return {'id': value, 'version': 20 if value == 'compact' else 13, 'title': WORKFLOW_LABELS[value],
+    return {'id': value, 'version': 21 if value == 'compact' else 13, 'title': WORKFLOW_LABELS[value],
             'scope': scope}
 
 

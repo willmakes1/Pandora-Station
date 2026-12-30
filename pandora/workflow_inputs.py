@@ -42,6 +42,14 @@ def _default(rule, parameters, field, encoding):
         # A typed visual request replaces the preview node's full payload.
         field, encoding = 'payload', 'json'
     value = parameters.get(field, rule.get('default', _MISSING))
+    if parameters.get('operation') == 'controller_task' and field.startswith('payload.'):
+        # Typed controller bindings retain their public example in the literal
+        # payload. Show that saved value; never inspect receipts or prior runs.
+        try:
+            payload = json.loads(parameters.get('payload', ''))
+            value = payload.get(field.removeprefix('payload.'), value) if isinstance(payload, dict) else value
+        except (ValueError, TypeError):
+            pass
     if value is _MISSING:
         return value
     if encoding == 'json':

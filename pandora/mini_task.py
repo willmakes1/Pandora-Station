@@ -116,6 +116,33 @@ def execute_mini_task(params, *, activity_id, cancel, controller=None, client=No
                 'execution_scope': 'read_only_benchmark_metadata', 'correctness_verified': False,
                 'actor': 'harley-pc', 'request_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
                 'session_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:benchmark-reports'))}
+    if params['operation'] == 'controller_task':
+        from .controller_jobs import execute_controller_job
+        if controller is None:
+            raise RuntimeError('Controller tasks need the active local application.')
+        def controller_check():
+            if cancel.is_set() or getattr(controller, '_closed', False):
+                raise RuntimeError('Controller task interrupted.')
+            if getattr(controller, '_group_mode', 'awake') != 'awake':
+                raise PermissionError('Controller work is paused.')
+            if callable(authorize):
+                authorize()
+        def controller_dispatch(step, child_id):
+            controller_check()
+            result = execute_mini_task(step, activity_id=child_id, cancel=cancel, controller=controller,
+                client=client, store=store, config_path=config_path, authorize=authorize,
+                invocation_source=invocation_source, parent_activity_id=parent_activity_id or activity_id)
+            from .sequence_activity import record_sequence_step
+            return record_sequence_step(getattr(controller, 'memory', None), child_id, step, result,
+                parent_request_activity_id=activity_id, parent_activity_id=parent_activity_id)
+        result = execute_controller_job(params['payload'], host=controller, dispatch=controller_dispatch,
+            cancel=cancel, invocation=activity_id, check=controller_check)
+        result = dict(result, mode=json.loads(params['payload'])['mode'])
+        return {'ok': result.get('status') in {'completed', 'running', 'review', 'cancelled'},
+                'operation': 'controller_task', 'result': result, 'correctness_verified': False,
+                'execution_scope': 'local_controller_existing_permissions', 'actor': 'harley-pc',
+                'request_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:mini-task:' + activity_id)),
+                'session_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'pandora:controller-tasks'))}
     if params['operation'] == 'harness':
         from .harness_workflows import execute_harness
         memory = getattr(controller, 'memory', None)

@@ -11,10 +11,12 @@ from jsonschema import Draft202012Validator
 MAX_CONTROLLER_STEPS = 4
 _DISCRIMINATORS = ('id', 'operation', 'kind', 'type', 'name')
 CONTROLLER_GUIDANCE = (
-    'Optional controller delegates a known, bounded next step after this decision: '
+    'Optional top-level controller delegates live continuation after this decision: '
     '{goal, allowed_operations:[exact action IDs], expected_outcome, return_when:[conditions], max_steps:1..4}. '
     'max_steps counts controller decision batches. Give observable completion/return conditions. '
-    'Keep discovery, replanning and durable findings with the main reasoner; omit controller when these are needed. '
+    'Delegate a repeatable subtask when its premises and next checks are clear. '
+    'Keep discovery, replanning and durable findings with the main reasoner. '
+    'rehearsal.controller delegates only inside its isolated branch. '
     'No delegation means the main reasoner keeps control.')
 
 

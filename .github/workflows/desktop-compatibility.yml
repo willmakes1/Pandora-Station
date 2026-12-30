@@ -101,6 +101,8 @@ jobs:
           python -m pytest -q tests/test_fast_controller_pool.py tests/test_cached_llama_parallel.py
           tests/test_fcm_runtime_settings.py tests/test_rehearsal_pool.py
           tests/test_fcm_config_gui.py tests/test_visual_trials_research_rehearsal_view.py
+          tests/test_rehearsal_findings.py tests/test_visual_measurement_correction.py
+          tests/test_visual_expression_diagnostics.py tests/test_schema_semantic_correction.py
       - name: Compile application and installers
         run: python -m compileall -q pandora distribution/installer scripts/macos_smoke.py
       - name: Check profiles, backups, settings UI and runtime planning

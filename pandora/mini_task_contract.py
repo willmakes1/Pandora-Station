@@ -198,6 +198,12 @@ def _validate_mini_task(params, *, recorded=False):
         if not isinstance(params['payload'], str) or not isinstance(json.loads(params['payload']), dict):
             raise ValueError('Benchmark report payload must be a JSON object encoded as text.')
         return params
+    if operation == 'controller_task':
+        from .controller_job_contract import validate_request
+        if not isinstance(params['payload'], str):
+            raise ValueError('Controller payload must be a JSON object encoded as text.')
+        validate_request(params['payload'])
+        return params
     if operation == 'harness':
         import json
         from .harness_workflows import validate_request

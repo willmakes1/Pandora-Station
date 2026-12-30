@@ -157,6 +157,23 @@ class VisualControllerBridge:
         self.controller_notes = None
         self.controller.reset()
 
+    @staticmethod
+    def _rehearsal_needs_review(rehearsal):
+        """Defer ordinary findings until the finite assignment returns control.
+
+        This only reads existing receipts. A failed or unresolved execution,
+        mismatched test or controller handoff still requires the main reasoner.
+        Completed observations remain pending with the caller for later review.
+        """
+        for report in rehearsal.get('reports') or ():
+            if (not isinstance(report, dict) or report.get('status') != 'completed'
+                    or report.get('completed') is not True
+                    or report.get('result') not in ('matched', 'observed', 'inconclusive')
+                    or (report.get('measurement') or {}).get('result') == 'mismatched'
+                    or (report.get('model_assessment') or {}).get('handoff')):
+                return True
+        return False
+
     def _main_required(self):
         """Use existing execution/review signals; no extra model or pixel scan."""
         if self.force_main:
@@ -165,10 +182,6 @@ class VisualControllerBridge:
             return 'initial_main_decision'
         if self.data is None or self.delegation is None:
             return 'main_assignment_required'
-        if (self.data.get('rehearsal') or {}).get('assignment_required'):
-            return 'rehearsal_assignment_required'
-        if (self.data.get('rehearsal') or {}).get('reports'):
-            return 'rehearsal_report_ready'
         if self.delegation['remaining'] <= 0:
             return 'assignment_review_due'
         if self.data.get('action_schema') != self.delegation['action_schema']:
@@ -198,6 +211,12 @@ class VisualControllerBridge:
         repeat = self.data.get('repetition_feedback') or {}
         if repeat.get('recurring_transitions') or repeat.get('unchanged_operation_tail'):
             return 'repeated_transition_review'
+        if self._rehearsal_needs_review(self.data.get('rehearsal') or {}):
+            return 'rehearsal_report_ready'
+        # Rehearse-each-decision applies when the main reasoner plans. It must
+        # not revoke an already validated, bounded controller assignment merely
+        # because a background slot became free. The adapter keeps the full
+        # required-rehearsal schema for every main fallback.
         return None
 
     def reject(self, detail=None):

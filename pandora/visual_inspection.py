@@ -11,7 +11,7 @@ import re
 import string
 
 from .vision_messages import MAX_EDGE
-from .visual_expression import COLOR_EXAMPLE, parse_measure_field
+from .visual_expression import COLOR_EXAMPLE, MEASURE_EXPRESSION_GUIDANCE, parse_measure_field
 
 
 _NAME = r'^[A-Za-z][A-Za-z0-9_-]{0,31}$'
@@ -29,7 +29,7 @@ INSPECTION_SCHEMA = {
         'box': {'type': 'array', 'items': {'type': 'integer', 'minimum': 0, 'maximum': MAX_EDGE},
                 'minItems': 4, 'maxItems': 4},
         'expr': {'type': 'string', 'minLength': 1, 'maxLength': 256,
-                 'description': "Measure only. count|box|any|all(mask) using a,b == != '#rrggbb' or '#rrggbbaa', ~ & | ( ) shift(mask,dx,dy)."},
+                 'description': 'Measure only. ' + MEASURE_EXPRESSION_GUIDANCE},
         'name': {'type': 'string', 'pattern': _NAME},
         'save_as': {'type': 'string', 'pattern': _NAME},
         'offset': {'type': 'integer', 'minimum': 0, 'maximum': MAX_EDGE ** 2},

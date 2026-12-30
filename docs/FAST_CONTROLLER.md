@@ -43,6 +43,8 @@ The main reasoner keeps control unless it explicitly delegates a bounded assignm
 
 The host ends an assignment when its batch allowance expires, available operations change, execution fails, or existing evidence-review/repetition signals require the main reasoner. Completion and semantic uncertainty can also trigger a controller handoff. Controller notes are temporary execution notes; they cannot replace the main plan or durable memory. Only a validated main decision can renew the assignment.
 
+A valid assignment can continue while **Rehearse each decision** is enabled. That setting applies when the main reasoner chooses new live actions. A routine branch report can wait for the assignment's bounded review point; a failed test or other required review still returns control. Enabling FCM alone does not create an assignment.
+
 With shared built-in vision, the main model receives the **original current images**. A known main-model turn skips the separate description pass; a controller turn gets one textual observation. A handoff after that observation includes both the original images and the observer report. Explicitly separate observers remain selected, and text-only reasoners use their validated descriptions.
 
 A rejected controller proposal returns to the main model against the same frozen evidence. The full effective schema, reference checks, action permissions and execution checkpoints remain authoritative. Multiple ordered actions are supported. Neither model executes commands directly. A completed, schema-invalid observer response gets one correction with the same images and exact contract; incomplete or cancelled responses do not enter that correction path.
@@ -55,7 +57,8 @@ For ordinary conversation tools, the main reasoner selects the exact operation. 
 
 - The model stays resident in its own local worker; switching controller settings does not replace Qwen's or Dory's worker.
 - Parallel tasks have separate guidance, request cancellation and results while sharing weights. The pool admits only explicit assignments up to its capacity, with no unbounded queue or automatic recursive spawning. Native llama.cpp can batch concurrent requests; model loading and worker replacement remain serialized.
-- Background tasks show compact status, results and rehearsal previews. Their token streams do not overwrite the foreground reasoning stream or create a second transcript.
+- Foreground controller calls get priority at free inference slots. A waiting background call gets a turn after two foreground admissions; active inference is never interrupted. Admission uses notifications, not a polling thread.
+- Background tasks show compact status, results and rehearsal previews. Existing completion receipts record fixed/adaptive assignment type, actual controller-call count and execution timing. Their token streams do not create a second transcript, and timing counters stay out of model context.
 - Visual sessions load the controller first, without generating text, so subsequent loaders fit against its actual GPU occupancy. A shared native vision reader retains its required startup allowance. An external observer disables the main worker's unused native reader for that session. Load failures remain explicit; context and device choices are not silently changed.
 - The stable output contract is kept in the system prefix. Host scope identifiers and freshness checks stay outside model text.
 - Visual controller proposals use a small action/notes/reason contract. Archive edits and broader planning stay with the main reasoner.
@@ -68,16 +71,48 @@ For ordinary conversation tools, the main reasoner selects the exact operation. 
 
 The shared pool is independent of ARC and of the selected main/controller models. `FastControllerPool.submit(ControllerRequest(...))` runs a scoped, schema-validated text task and returns a cancellable handle with a future. Data-only tasks use the caller's exact result schema: include nullable values or an explicit uncertainty status where evidence can be missing. Action proposals retain the existing handoff contract. Host adapters can use `submit_batch` for all-or-none admission of independent jobs; the pool does not grant tools or permissions. Callers retain responsibility for checking evidence references, freshness and any proposed action before using a result. Results are owned by callers, not accumulated in a second memory database.
 
-ARC rehearsal is the first multi-task execution adapter. Existing conversation tool-argument delegation stays single-call. Useful next adapters include:
+### Evidence tasks and explicit tests
 
-| Workflow | Small independent assignments | Required isolation |
-| --- | --- | --- |
-| Coding | Triage separate logs, propose tests, review a saved diff | Read-only snapshots; patches reviewed before applying |
-| Research | Extract source facts, compare records, flag missing fields | Source references and timestamps retained |
-| Interactive software | Try separate input sequences and report outcomes | Separate application sessions or resettable environments |
-| Asset work | Check dimensions, naming and export manifests | File metadata or validated visual descriptions |
+The registered `controller_task` operation reuses this pool for ordinary work. The main reasoner supplies the task and exact source references. Sources are supported, permission-checked read operations or terminal Activity records containing actual host tool receipts; task arguments cannot supply their own evidence bodies. The host freezes the selected text and provenance before inference. Raw images require an existing observer report.
 
-These additional workflow adapters are not automatically enabled. They can reuse the pool without adding ARC instructions or granting workers access to the live application. The text-only controller still requires a vision observer for image-dependent tasks.
+| Role | Bounded result |
+| --- | --- |
+| `source_facts` | Exact stated facts from sources |
+| `run_diagnostics` | Recorded commands, failed tests and error text; no inferred root cause or generated fix |
+| `compare_records` | Cited comparisons, with conflicts retained |
+| `artifact_check` | Recorded artifact metadata and validation outcomes |
+| `test_outcome` | Recorded test outcomes, without declaring the whole project correct |
+| `inspect` | Other explicit observations and requested checks |
+
+Each task names its `source_ids`, objective and requested `fields` or `checks`. The model returns one result containing an item for every requested label. Known fields must be verbatim extracts; checks use `pass` or `fail` with evidence. Unknowns remain null, and conflicting records retain both sources. The host validates the complete schema and every source reference, resolves each unique exact quote, then adds its revision and character span. Missing, invented or ambiguous quotations reject the result. `verification: references_only` means the references were checked; it does not prove a tag's meaning or overall correctness.
+
+The wrapper's modes are:
+
+- **`run`**: read the declared sources, submit the specified tasks and return their results.
+- **`prepare`**: start those same explicit read-only support tasks and return a session job ID. The main reasoner can continue independently authorized work.
+- **`collect` / `cancel`**: retrieve or cancel that job by its observed ID. There is no automatic polling or speculative tool discovery.
+- **`test`**: execute a main-authored scenario of 1–4 supported operations through the normal dispatcher, comparing specified receipt JSON pointers with exact expected values. The controller summarizes the observed checks; it does not invent or authorize actions. A failed step or check stops the scenario. Passing checks establish only those specified observations.
+
+For example, this is the JSON body of `controller_task.payload` for a source containing `Release: 2.1`:
+
+```json
+{
+  "mode": "run",
+  "sources": [{"id": "source", "read": {"operation": "read", "path": "input.txt"}}],
+  "tasks": [{"id": "release", "role": "source_facts", "objective": "Extract the stated release.",
+             "source_ids": ["source"], "fields": ["release"]}]
+}
+```
+
+The host reads `input.txt` using the existing permissions. A supported answer can extract `2.1` from `Release: 2.1`; absent evidence remains unknown. Read-only controller support cannot write code, edit artifacts or operate the live app. Effects in `test` mode are the main-authored operations and remain subject to existing permissions and checkpoints.
+
+### Preparation, reuse and workflow editing
+
+`prepare` provides explicit anticipation: only named tasks and sources are prepared, with no new work on ordinary turns. Collect within the originating task/turn; a new chat turn, cancellation, project replacement, changed controller settings or restart invalidates pending work. Sources are captured tool-receipt snapshots, not a promise that the underlying file or website is still current. Refresh the source before a decision that requires current data. A bounded in-memory cache keys validated results by the complete request, source snapshots/provenance, model and settings. An identical job in the same scope can return its saved result without another generation. A new direct read has new receipt provenance and is treated as fresh work. There is no disk cache, extra reasoning transcript, repair loop or automatic memory promotion.
+
+In the existing **Harness workflow editor → Blocks**, **Source facts**, **Run diagnostics**, **Compare records** and **Artifact check** are presets for ordinary `controller_task` nodes. The inspector provides the mode selector, Sources/Tasks controls and existing input/receipt bindings. A collect node can bind the ID from a prepare receipt. The **Phase starters** catalog includes **Source facts** and **Run diagnostics** as drafts with fresh source/task inputs and a review checkpoint; saving a draft never starts it.
+
+Repeated successful sequences containing a controller `run` step may produce a reusable draft only when they end in a separate existing deterministic check. The draft retains operation structure and bindings, while project-specific sources and task contents become fresh inputs. Controller pass labels alone do not establish a reusable procedure. Review, save and activate through the existing workflow lifecycle before running it. These paths add no controller settings and preserve the main reasoner's planning and memory ownership.
 
 - Model: `user_data/models/lfm25-350m-q8-0/LFM2.5-350M-Q8_0.gguf` (379,217,632 bytes).
 - Source: official `LiquidAI/LFM2.5-350M-GGUF`, pinned revision and SHA-256 in `pandora/cache.py`.
@@ -92,5 +127,7 @@ Upstream references: [Liquid's model card and license](https://huggingface.co/Li
 ## Isolated research rehearsal
 
 In **Trials → Advanced**, enable **Research rehearsal** for a local-practice run. The main reasoner can assign bounded tests to a replayed copy while live work continues. FCM follow-ups share existing local workers and retain separate assignment state. See [Rehearsal](REHEARSAL.md) for scope, scheduling and adapter requirements.
+
+Adaptive branches receive the test question, expected observation and a frozen copy of selected main notes and beliefs. Successful exploratory runs report **Observation collected**. Explicit measurements report matched or mismatched; neither a completed run nor controller prose proves a hypothesis. The optional `rehearsal_review` records whether a shown finding was used, rejected or needs confirmation. Retained findings remain bounded, labelled with their branch origin and separate from live evidence.
 
 The compact response formatter recognizes the exact built-in delegation and rehearsal schemas. Unknown custom schemas retain their full contract. New beliefs omit `id` and receive a host-assigned ID; revisions must copy an existing ID and omit `alias`. Validation is unchanged.

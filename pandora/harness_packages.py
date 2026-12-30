@@ -43,7 +43,8 @@ _BLOCKED_KEYS = frozenset({'agenda_id', 'project_id', 'session_id', 'speaker_id'
     'access_token', 'private_key', 'wallet', 'wallet_address', 'ssh', 'credentials'})
 _BLOCKED_KEYS |= frozenset({'task_id', 'from_run_id', 'active_run_id', 'credential_id',
                           'candidate_id', 'assessment_id', 'phase_state', 'run_inputs'})
-WORKFLOW_FEATURES = {'phase_guidance': 1, 'parameter_bindings': 1, 'workflow_lifecycle': 1, 'workspace_resources': 1}
+WORKFLOW_FEATURES = {'phase_guidance': 1, 'parameter_bindings': 1, 'workflow_lifecycle': 1,
+                     'workspace_resources': 1, 'controller_tasks': 1}
 _PATH_KEYS = frozenset({'path', 'before_path', 'source_path', 'output_path', 'scene_input', 'reference_path',
     'scene_path', 'file', 'filename', 'required_files'})
 _PERSONAL_ACTIONS = frozenset({'update_agenda', 'update_knowledge', 'remove_knowledge', 'remove_artifact',
@@ -84,11 +85,12 @@ def legacy_harness_modes(contract, fingerprint):
 def _scan(value, path=''):
     issues = []
     dynamic_paths = set()
+    dynamic_identities = set()
     binding_metadata = set()
     placeholders = {'__input__', '__input__.py', '__input__.json', '__input__.pdf',
                     '__input__.docx', '__input__.xlsx', '__input__.pptx'}
     def visit(item, pointer, key=''):
-        if key.casefold() in _BLOCKED_KEYS and item not in (None, '', [], {}):
+        if key.casefold() in _BLOCKED_KEYS and item not in (None, '', [], {}) and pointer not in dynamic_identities:
             issues.append({'code': 'bound_identity_or_secret_field', 'path': pointer})
         if key in _PATH_KEYS and item not in (None, '', '.', [], {}) and pointer not in dynamic_paths | binding_metadata:
             issues.append({'code': 'fixed_project_file_reference', 'path': pointer})
@@ -113,6 +115,25 @@ def _scan(value, path=''):
                 from .harness_bindings import binding_schema
                 from jsonschema import Draft202012Validator
                 validator = Draft202012Validator(binding_schema())
+                binding = item['bindings'].get('payload.sources')
+                if (item['parameters'].get('operation') == 'controller_task' and isinstance(binding, dict)
+                        and binding.get('source') == 'inputs' and not list(validator.iter_errors(binding))):
+                    try:
+                        payload = json.loads(item['parameters'].get('payload', ''))
+                    except (ValueError, TypeError):
+                        payload = {}
+                    sources = payload.get('sources', []) if isinstance(payload, dict) else []
+                    for number, source in enumerate(sources if isinstance(sources, list) else []):
+                        if not isinstance(source, dict):
+                            continue
+                        prefix = pointer + f'/parameters/payload/encoded_json/sources/{number}'
+                        # Only exact neutral examples are portable. Binding a
+                        # real filename or activity ID never makes it public.
+                        if source.get('activity_id') == '__input__':
+                            dynamic_identities.add(prefix + '/activity_id')
+                        read = source.get('read')
+                        if isinstance(read, dict) and isinstance(read.get('path'), str) and read['path'] in placeholders:
+                            dynamic_paths.add(prefix + '/read/path')
                 for field, binding in item['bindings'].items():
                     if (field in _PATH_KEYS and isinstance(binding, dict) and not list(validator.iter_errors(binding))
                             and binding.get('source') in ('inputs', 'receipt')):
@@ -232,6 +253,9 @@ def _requirements(items):
                 workflow_features['workspace_resources'] = 1
             if any(n.get('bindings') for n in value['graph']['nodes']):
                 workflow_features['parameter_bindings'] = 1
+            if any(n.get('kind') == 'operation' and n.get('parameters', {}).get('operation') == 'controller_task'
+                   for n in value['graph']['nodes']):
+                workflow_features['controller_tasks'] = 1
             operations.update(n['parameters']['operation'] for n in value['graph']['nodes'] if n['kind'] == 'operation')
         elif item['kind'] == 'skill':
             javascript |= 'code' in value

@@ -11,6 +11,10 @@ from .vision_messages import MAX_EDGE
 
 
 COLOR_EXAMPLE = "count(a=='#123456')"
+MEASURE_EXPRESSION_GUIDANCE = (
+    "count(mask), box(mask), any(mask), all(mask). Parentheses required; mask is a pixel condition. "
+    "Compare a,b or quoted '#rrggbb'/'#rrggbbaa' with == !=; include a frame. "
+    "~ & | ( ) shift(mask,dx,dy).")
 
 
 def parse_measure_field(expr, path):
@@ -18,8 +22,15 @@ def parse_measure_field(expr, path):
     try:
         return parse_measure(expr)
     except ValueError as exc:
-        exc.diagnostic = {'category': 'schema_violation', 'validator': 'measure_expression',
-                          'path': list(path), 'pointer': '/' + '/'.join(path)}
+        from .structured_response import json_pointer
+        pointer, parser_message = json_pointer(path), str(exc)
+        exc.diagnostic = {**getattr(exc, 'diagnostic', {}),
+            'category': 'schema_violation', 'phase': 'semantic', 'validator': 'measure_expression',
+            'path': list(path), 'pointer': pointer, 'parser_message': parser_message,
+            'row_guidance': MEASURE_EXPRESSION_GUIDANCE +
+                ' Preserve the intended test; do not invent a pixel condition or substitute a different measurement.'}
+        exc.args = (f'Measure {pointer}: {parser_message} '
+                    'A measurement needs a function call with a pixel condition.',)
         raise
 
 
@@ -32,7 +43,8 @@ def parse_measure(expr):
     if type(expr) is not str or not 1 <= len(expr) <= 256 or not expr.isascii():
         raise ValueError('Measure expr requires 1-256 ASCII characters.')
     tokens = _TOKEN.findall(expr)
-    if len(tokens) > 64:
+    token_count = len(tokens)
+    if token_count > 64:
         raise ValueError('Measure expr exceeds 64 tokens.')
     arity = 2 if 'b' in tokens else 1
     tokens.reverse()
@@ -45,7 +57,15 @@ def parse_measure(expr):
 
     def take(*choices):
         if not tokens or (choices and tokens[-1] not in choices):
-            raise ValueError('Expected ' + (' or '.join(choices) if choices else 'a measurement operand') + '.')
+            error = ValueError('Expected ' + (' or '.join(choices) if choices else 'a measurement operand') + '.')
+            # Rescan for a zero-based source location only on failure. Successful
+            # parsing keeps the same bounded token list and no diagnostic work.
+            index = token_count - len(tokens)
+            offset = next((match.start() for i, match in enumerate(_TOKEN.finditer(expr)) if i == index), len(expr))
+            error.diagnostic = {'token_index': index, 'character_offset': offset}
+            if choices:
+                error.diagnostic['expected_tokens'] = list(choices)
+            raise error
         return tokens.pop()
 
     def operand():

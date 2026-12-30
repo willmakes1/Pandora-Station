@@ -283,7 +283,6 @@ def test_assignment_expires_without_controller_self_escalation():
     {'previous_execution': {'status': 'failed'}},
     {'prediction_review': {'needs_review': True}},
     {'repetition_feedback': {'recurring_transitions': [{'count': 3}]}},
-    {'rehearsal': {'assignment_required': True}},
 ])
 def test_existing_review_signals_return_control_before_fcm_inference(signal):
     planner, bridge, main, observer, controller, frame = make(ControllerDecision('act', GOOD))
@@ -359,20 +358,101 @@ def test_deferred_memory_cannot_authorize_controller_assignment():
     assert bridge.delegation is None and not hasattr(controller, 'guidance')
 
 
-def test_required_rehearsal_routes_main_and_busy_branch_keeps_delegated_path():
+def test_required_rehearsal_preserves_valid_delegation_until_review():
     planner, bridge, main, observer, controller, frame = make(ControllerDecision('act', GOOD))
     planner.rehearsal_enabled = planner.rehearsal_required = True
     planner.rehearsal_context = {'status': {'status': 'idle'}}
     rehearsal = {'question': 'Does inspecting leave the panel available?',
                  'actions': [{'id': 'inspect'}], 'expected': 'The panel remains available.', 'max_actions': 1}
     main.response = dict(DELEGATED, rehearsal=rehearsal)
+    for _ in range(3):
+        planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    assert len(main.calls) == 1 and len(controller.requests) == 2
+    assert planner.last_receipt['fast_controller']['route'] == 'controller'
+    planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    assert len(main.calls) == 2 and len(controller.requests) == 2
+    assert planner.last_receipt['metrics']['agent_fcm_escalation'] == 'assignment_review_due'
+
+
+def test_delegated_rehearsal_turn_still_checks_custom_schema(monkeypatch):
+    from pandora import harness_templates
+    planner, bridge, main, observer, controller, frame = make(ControllerDecision('act', GOOD))
+    planner.rehearsal_enabled = planner.rehearsal_required = True
+    planner.rehearsal_context = {'capacity': {'maximum': 2, 'active': 0, 'available': 2}}
+    main.response = dict(DELEGATED, rehearsal={
+        'question': 'Does the panel remain available?', 'actions': [{'id': 'inspect'}],
+        'expected': 'The panel remains available.', 'max_actions': 1})
+    planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    monkeypatch.setattr(harness_templates, 'compile_schema', lambda schema: {
+        'allOf': [schema, {'properties': {'actions': {'maxItems': 1}}}]})
+    main.response = dict(main.response, actions=[{'id': 'inspect'}])
+    result = planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    assert result['actions'] == [{'id': 'inspect'}]
+    assert len(controller.requests) == 1 and len(main.calls) == 2
+    assert bridge.last_route == 'main'
+    assert planner.last_receipt['fast_controller']['rejected']
+
+
+def test_required_rehearsal_remains_required_after_controller_handoff():
+    planner, bridge, main, observer, controller, frame = make(
+        ControllerDecision('escalate', reason='Uncertain current panel.'))
+    planner.rehearsal_enabled = planner.rehearsal_required = True
+    planner.rehearsal_context = {'status': {'status': 'idle'}}
+    rehearsal = {'question': 'Does inspecting leave the panel available?',
+                 'actions': [{'id': 'inspect'}], 'expected': 'The panel remains available.', 'max_actions': 1}
+    main.response = dict(DELEGATED, rehearsal=rehearsal)
+    planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    main.response = GOOD
+    with pytest.raises(VisualDecisionError, match='rehearsal assignment'):
+        planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    assert len(main.calls) == 2 and len(controller.requests) == 1
+    assert bridge.last_route == 'main'
+
+
+@pytest.mark.parametrize('result', ['observed', 'inconclusive', 'matched'])
+def test_completed_rehearsal_findings_wait_for_bounded_delegation_review(result):
+    planner, bridge, main, observer, controller, frame = make(ControllerDecision('act', GOOD))
+    planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    report = {'status': 'completed', 'completed': True, 'result': result,
+              'measurement': {'result': 'inconclusive' if result != 'matched' else 'matched'},
+              'request_id': 'branch-one', 'question': 'Is the panel available?'}
+    prepare = bridge.prepare
+    def with_report(data, **kwargs):
+        data['rehearsal'] = {'assignment_required': True, 'reports': [deepcopy(report)]}
+        prepare(data, **kwargs)
+    bridge.prepare = with_report
     for _ in range(2):
         planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
-    assert len(main.calls) == 2 and not controller.requests
-    assert planner.last_receipt['metrics']['agent_fcm_escalation'] == 'rehearsal_assignment_required'
-    planner.rehearsal_context = {'status': {'status': 'running'}}
+    assert len(main.calls) == 1 and len(controller.requests) == 2
+    assert bridge.data['rehearsal']['reports'] == [report]
     planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
-    assert len(main.calls) == 2 and len(controller.requests) == 1
+    assert len(main.calls) == 2 and len(controller.requests) == 2
+    assert planner.last_receipt['metrics']['agent_fcm_escalation'] == 'assignment_review_due'
+
+
+@pytest.mark.parametrize('report', [
+    {'status': 'completed', 'completed': True, 'result': 'mismatched'},
+    {'status': 'completed', 'completed': True, 'result': 'inconclusive',
+     'measurement': {'result': 'mismatched'}},
+    {'status': 'completed', 'completed': True, 'result': 'inconclusive',
+     'model_assessment': {'handoff': 'Uncertain observation.'}},
+    {'status': 'checkpoint', 'completed': False, 'result': 'inconclusive'},
+    {'status': 'error', 'completed': False, 'result': 'inconclusive'},
+    {'status': 'invalid', 'completed': False, 'result': 'inconclusive'},
+    {'status': 'completed', 'completed': False, 'result': 'inconclusive'},
+    {},
+])
+def test_rehearsal_failure_or_uncertainty_still_returns_to_main(report):
+    planner, bridge, main, observer, controller, frame = make(ControllerDecision('act', GOOD))
+    planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    prepare = bridge.prepare
+    def with_report(data, **kwargs):
+        data['rehearsal'] = {'reports': [deepcopy(report)]}
+        prepare(data, **kwargs)
+    bridge.prepare = with_report
+    planner.decide(frame, action_schema=SCHEMA, goal='Inspect.')
+    assert len(main.calls) == 2 and not controller.requests
+    assert planner.last_receipt['metrics']['agent_fcm_escalation'] == 'rehearsal_report_ready'
 
 
 @pytest.mark.parametrize('effort', ['off', 'low'])

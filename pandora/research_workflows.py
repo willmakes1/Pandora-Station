@@ -197,6 +197,8 @@ def general_starters(identifier=''):
                       'edges': [{'source': a['id'], 'target': b['id'], 'port': 'next'} for a, b in zip(nodes, nodes[1:])]}})
     if not identifier or identifier == 'work_interactive':
         result.append(_interactive_starter())
+    from .controller_workflows import controller_starters
+    result.extend(controller_starters(identifier))
     return result
 
 

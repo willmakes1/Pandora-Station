@@ -65,7 +65,7 @@ def test_live_actions_continue_while_branch_waits_and_reports_keep_preaction_ori
         assert report['origin']['frame_id'] == 'f1' and report['origin']['decision_id'] == 'd1'
         assert report['context_at_delivery'] == 'historical_branch_recheck_before_live_use'
         assert report['accepted_runs'] == [{'action': ACTION, 'count': 1}]
-        assert report['result'] == 'inconclusive'
+        assert report['result'] == 'observed'
         assert environment.children[0].actions == [ACTION]
         assert session.total_actions == session.moves == 1
         assert session.evidence.lookup('transitions')['total'] == 1
@@ -103,6 +103,10 @@ def test_completed_report_survives_invalid_and_controller_turn_until_main_accept
         assert session._rehearsal_pending == []
         session.step(threading.Event())
         assert planner.calls[-1]['reports'] == []
+        finding, = planner.calls[-1]['findings']
+        assert finding['request_id'] == report[0]['request_id']
+        assert finding['disposition'] == 'unreviewed' and finding['verified'] is False
+        assert finding['context_at_delivery'] == 'historical_branch_recheck_before_live_use'
         assert len(environment.actions) == session.total_actions == 4
         assert session.evidence.lookup('beliefs')['total'] == 0
     finally:

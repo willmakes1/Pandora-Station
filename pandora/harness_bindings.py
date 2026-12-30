@@ -13,10 +13,13 @@ PAYLOAD_FIELDS = ('payload.run_id', 'payload.expected_revision', 'payload.task_i
 _POLICY_INPUT = 'payload.policy'
 _VISUAL_INPUT = 'visual_request'
 _VISUAL_MODES = ('observe', 'interact', 'test', 'replay')
-_PAYLOAD_TARGETS = (*PAYLOAD_FIELDS, _POLICY_INPUT, _VISUAL_INPUT)
+_CONTROLLER_INPUTS = ('payload.sources', 'payload.tasks', 'payload.steps', 'payload.checks', 'payload.objective')
+_PAYLOAD_TARGETS = (*PAYLOAD_FIELDS, _POLICY_INPUT, _VISUAL_INPUT, *_CONTROLLER_INPUTS)
 
 
 def payload_input_schema(field):
+    if field in _CONTROLLER_INPUTS:
+        return {'type': 'string', 'minLength': 1} if field == 'payload.objective' else {'type': 'array', 'minItems': 1}
     if field == _VISUAL_INPUT:
         return {'type': 'object',
                 'description': 'Use a ready native run_id. Choose observe, interact with actions, test with path and '
@@ -33,13 +36,17 @@ def payload_input_schema(field):
 def payload_binding_names(parameters):
     """Offer only fields already present in this node's literal template."""
     operation = parameters.get('operation')
-    if operation not in ('research', 'market_research', 'project'):
+    if operation not in ('research', 'market_research', 'project', 'controller_task'):
         return []
     try:
         payload = _payload(parameters)
     except (ValueError, TypeError, RecursionError):
         return []
     mode = payload['mode']
+    if operation == 'controller_task':
+        keys = {'run': ('sources', 'tasks'), 'prepare': ('sources', 'tasks'),
+                'collect': ('id',), 'cancel': ('id',), 'test': ('objective', 'steps', 'checks')}.get(mode, ())
+        return ['payload.' + key for key in keys if key in payload]
     if operation == 'project':
         keys = {'launch': ('expected_revision',), 'status': ('run_id',), 'logs': ('run_id',),
                 'observe': ('run_id',)}.get(mode, ())
@@ -105,6 +112,19 @@ def _payload(parameters):
 def _set_input(parameters, field, value):
     key = field.removeprefix('payload.')
     payload = _payload(parameters)
+    if parameters['operation'] == 'controller_task':
+        from .controller_job_contract import request_schema
+        from jsonschema import Draft202012Validator
+        branch = next((item for item in request_schema()['oneOf']
+                       if item['properties']['mode']['const'] == payload['mode']), None)
+        if branch is None or field not in payload_binding_names(parameters):
+            raise ValueError('Controller binding must preserve its literal mode and declared fields.')
+        error = next(Draft202012Validator(branch['properties'][key]).iter_errors(value), None)
+        if error:
+            raise ValueError(f'Invalid controller input {field}: {error.message}')
+        payload[key] = deepcopy(value)
+        parameters['payload'] = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        return
     if field == _VISUAL_INPUT:
         # Only explicit run inputs may choose how to exercise the current
         # preview. The ordinary project validator still checks the full call.
@@ -148,6 +168,11 @@ def _record_kind(origin, pointer):
 def _payload_witness(key, operation, dest, source, origin, pointer):
     """Match producer and consumer contracts before any operation dispatch."""
     mode = dest['mode']
+    if operation == source == 'controller_task':
+        if (key == 'id' and mode in ('collect', 'cancel') and origin['mode'] in ('run', 'prepare')
+                and pointer == '/result/id'):
+            return '0' * 32
+        raise ValueError('Use the exact controller job id from a run/prepare receipt.')
     if operation == source == 'project':
         from .project_contract import project_path
         if (key == 'run_id' and mode in ('status', 'logs', 'observe')
@@ -219,7 +244,7 @@ def resolve_payload_bindings(parameters, references, *, preflight, template=Fals
                 (value < 1 if type(witness) is int else not value)):
             raise ValueError(f'Missing or invalid {target} from {pointer}.')
         dest[key] = value
-        if parameters['operation'] != 'project':
+        if parameters['operation'] not in ('project', 'controller_task'):
             result = receipt.get('result', {})
             if not result.get('task_id') or result['task_id'] != dest.get('task_id'):
                 raise ValueError('Bound receipts must belong to the same research workspace.')
@@ -271,6 +296,8 @@ def validate_bindings(node, index):
                     raise ValueError(f"{node['id']}: visual_request must be the only link and come from run inputs.")
                 _set_input(dict(node['parameters']), field, _payload(node['parameters']))
                 continue
+            if field in _CONTROLLER_INPUTS and binding['source'] != 'inputs':
+                raise ValueError('Controller source/task/scenario definitions must come from explicit run inputs.')
             if binding['source'] == 'inputs':
                 parameters = dict(node['parameters'])
                 _set_input(parameters, field, _payload(parameters).get(field.removeprefix('payload.')))

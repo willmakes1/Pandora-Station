@@ -30,11 +30,29 @@ def test_new_install_uses_hardware_profile_without_writes(monkeypatch, tmp_path)
     assert settings['sampling_revision'] == 1
 
 
+def test_new_windows_gpu_install_keeps_controller_and_web_disabled(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, 'DATA', tmp_path)
+    monkeypatch.setattr(portable_setup, 'detect_hardware', lambda root: {
+        'platform': 'Windows', 'architecture': 'AMD64',
+        'cpu_logical_threads': 16, 'cpu_physical_cores': 8,
+        'ram_bytes': 64 * portable_setup.GIB,
+        'gpus': [{'total_mib': 12288, 'uuid': 'gpu-fixture'}]})
+    settings = config.load_settings()
+    assert settings['agent_provider'] == 'llama_cached'
+    assert settings['agent_fcm_enabled'] is False
+    assert settings['agent_web_access_enabled'] is False
+    assert settings['agent_web_interaction_enabled'] is False
+    assert settings['agent_web_allow_all_domains'] is False
+    assert settings['agent_web_allowed_sites'] == []
+    assert not (tmp_path / 'settings.json').exists()
+
+
 def test_saved_install_does_not_probe_or_recommend(monkeypatch, tmp_path):
     monkeypatch.setattr(config, 'DATA', tmp_path)
     monkeypatch.setattr(portable_setup, 'detect_hardware',
                         lambda *args: (_ for _ in ()).throw(AssertionError('Existing owner was probed')))
     saved = {'user_title': 'Owner', 'speech_models_enabled': True, 'owner_email_enabled': True,
+             'agent_fcm_enabled': True,
              'memory_buffer_pool_mib': 16384, 'agent_model': 'cached-owner-model',
              'agent_temperature': 0.7, 'sampling_revision': 1,
              'autonomous_decisions': True, 'reflection_enabled': True,

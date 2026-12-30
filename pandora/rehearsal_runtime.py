@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from copy import deepcopy
+import json
 import threading
 import time
 import uuid
@@ -40,6 +41,20 @@ def _origin(value):
         raise ValueError('A rehearsal origin must identify its public checkpoint.')
     return {key: deepcopy(value[key]) for key in _ORIGIN_FIELDS
             if key in value and type(value[key]) in (str, int, bool, type(None))}
+
+
+def _context(value):
+    """Freeze caller-selected public memory outside the model's assignment schema."""
+    if value is None:
+        return {}
+    if (not isinstance(value, dict) or set(value) - {'notes', 'beliefs'}
+            or not isinstance(value.get('notes', ''), str)
+            or not isinstance(value.get('beliefs', []), (list, tuple))):
+        raise ValueError('Rehearsal context requires host-selected notes and beliefs.')
+    from .fast_controller import _contains_pixels
+    if _contains_pixels(value):
+        raise ValueError('Rehearsal memory context must be text evidence.')
+    return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
 
 
 class _TaskGroup:
@@ -127,7 +142,7 @@ class RehearsalService:
         callback = self.callback
         if callable(callback):
             try:
-                callback(deepcopy(value))
+                callback(dict(deepcopy(value), emitted_at=time.time()))
             except Exception:
                 # A display consumer cannot grant actions or fail the live turn.
                 pass
@@ -153,7 +168,7 @@ class RehearsalService:
         except Exception:
             pass  # Display failures never affect action authority, reports or accounting.
 
-    def submit(self, assignment, current_state, *, origin, cancel):
+    def submit(self, assignment, current_state, *, origin, cancel, context=None):
         """Snapshot the accepted prefix before live actions can move onward."""
         try:
             public = public_checkpoint(current_state)
@@ -161,6 +176,7 @@ class RehearsalService:
                 controller_effort_policy=self.controller_effort_policy,
                 max_assignments=self.pool.capacity['maximum'])
             origin = _origin(origin)
+            context = _context(context)
         except (ValueError, TypeError, KeyError):
             return {'status': 'invalid', 'reason': 'The rehearsal assignment or public origin is invalid.'}
         with self._lock:
@@ -195,7 +211,7 @@ class RehearsalService:
                         job['runner'] = threading.current_thread()
                     try:
                         self._run(job['assignment'], deepcopy(prefix), deepcopy(public), deepcopy(origin),
-                                  linked, job['id'], job['proposer'])
+                                  linked, job['id'], job['proposer'], context=context)
                     finally:
                         job['finished'].set()
                 workers.append(work)
@@ -234,7 +250,7 @@ class RehearsalService:
                 job['runner'] = threading.current_thread()
                 try:
                     self._run(job['assignment'], deepcopy(prefix), deepcopy(public), deepcopy(origin),
-                              stopped, job['id'], job['proposer'])
+                              stopped, job['id'], job['proposer'], context=context)
                 finally:
                     job['finished'].set()
             handle.future.add_done_callback(finished)
@@ -283,7 +299,9 @@ class RehearsalService:
                        'reason': reason, 'replayed_actions': replayed, 'branch_actions': 0,
                        'keyframes': [deepcopy(frame)]})
 
-    def _run(self, assignment, journal, checkpoint, origin, cancel, request_id, proposer=None):
+    def _run(self, assignment, journal, checkpoint, origin, cancel, request_id, proposer=None, *, context=None):
+        started = time.perf_counter()
+        replay_finished = None
         request = None
         branch = None
         first = deepcopy(checkpoint['observation'])
@@ -309,6 +327,7 @@ class RehearsalService:
                           first, role='origin')
             branch = request.open()
             state = branch.reset()
+            replay_finished = time.perf_counter()
             self._progress('running', assignment, request_id,
                            'Evaluating the isolated branch.', first, request.replayed_actions)
             self._preview('running', assignment, request_id, branch.branch_id, origin,
@@ -321,7 +340,7 @@ class RehearsalService:
             each = bool(measure and measure.get('each'))
             stopped = False
             while not stopped:
-                for action in actions:
+                for action_index, action in enumerate(actions):
                     if cancel.is_set():
                         raise RehearsalCancelled('The rehearsal branch was cancelled.')
                     before = public_checkpoint(state)['observation']
@@ -341,6 +360,10 @@ class RehearsalService:
                     if (state.get('terminal') or state['action_schema'] != initial_schema
                             or state.get('observation_epoch') != initial_epoch):
                         status, reason = 'checkpoint', 'The branch reached a terminal or changed environment checkpoint.'
+                        # A boundary after the final selected action completes
+                        # that sequence. Evaluate its endpoint without granting
+                        # another action in the changed environment.
+                        complete = action_index + 1 == len(actions)
                         stopped = True
                         break
                 if stopped:
@@ -365,10 +388,14 @@ class RehearsalService:
                             'remaining_actions': remaining,
                             'steps_remaining': controller['max_steps'] - adaptive_steps,
                             'measurement': deepcopy(measured)}
+                if context:
+                    feedback['origin_context'] = deepcopy(context)
+                if assessment:
+                    feedback['previous_controller_note_unverified'] = deepcopy(assessment)
+                adaptive_steps += 1
                 proposal = proposer(public_checkpoint(state), deepcopy(assignment), feedback, cancel)
                 if cancel.is_set():
                     raise RehearsalCancelled('The rehearsal branch was cancelled.')
-                adaptive_steps += 1
                 if (isinstance(proposal, dict) and set(proposal) == {'handoff'}
                         and isinstance(proposal['handoff'], str) and proposal['handoff'].strip()):
                     assessment = {'verified': False, 'handoff': proposal['handoff'][:4000]}
@@ -423,27 +450,45 @@ class RehearsalService:
                               receipt['after']['observation'], role='current',
                               actions=receipt['index'] + 1, replayed=replayed, action=receipt['action'])
             keyframes = [first] if first == final else [first, final]
+            # Exploration produces public observations, not a verified claim.
+            # Keep the measurement result separate from execution success.
+            result = ('observed' if not assignment.get('measure') and count
+                      and status in ('completed', 'checkpoint', 'handoff') else measured['result'])
+            ended = time.perf_counter()
+            timing = {'total_seconds': ended - started,
+                      'replay_seconds': (replay_finished or ended) - started,
+                      'branch_seconds': ended - replay_finished if replay_finished is not None else 0.0}
             report = {'scope': 'rehearsal', 'request_id': request_id,
                       'branch_id': request.branch_id if request is not None else request_id,
                       'origin': origin, 'question': assignment['question'], 'expected': assignment['expected'],
-                      'status': status, 'result': measured['result'], 'reason': reason,
+                      'status': status, 'result': result, 'reason': reason,
                       'measurement': {**deepcopy(assignment.get('measure', {})), **measured}, 'completed': complete,
                       'replayed_actions': replayed, 'branch_actions': count,
                       'accepted_runs': _accepted_runs(receipts),
-                      'adaptive_steps': adaptive_steps, 'keyframes': keyframes}
+                      'adaptive_steps': adaptive_steps, 'keyframes': keyframes,
+                      'assignment_mode': 'adaptive' if assignment.get('controller') else 'fixed',
+                      'timing': timing, 'measurement_reason': measured.get('reason', '')}
+            controller_calls = getattr(proposer, 'inference_calls', None)
+            if not assignment.get('controller'):
+                controller_calls = 0
+            if type(controller_calls) is int:
+                report['controller_calls'] = controller_calls
             if failure_category is not None:
                 report['failure_category'] = failure_category
             if assessment is not None:
                 report['model_assessment'] = assessment
             event = {key: deepcopy(report[key]) for key in
                      ('status', 'question', 'result', 'reason', 'replayed_actions', 'branch_actions', 'keyframes',
-                      'request_id', 'branch_id')}
+                      'request_id', 'branch_id', 'assignment_mode', 'adaptive_steps', 'timing',
+                      'measurement_reason', 'completed')}
+            if 'controller_calls' in report:
+                event['controller_calls'] = report['controller_calls']
             with self._lock:
                 self._stats['replay_actions'] += replayed
                 self._stats['branch_actions'] += count
                 self._reports.append(report)
                 self._status = {'status': 'closed' if self._closed else status,
-                                'question': assignment['question'], 'result': measured['result']}
+                                'question': assignment['question'], 'result': result}
             self._publish(event)
             self._preview(status, assignment, request_id, branch_id, origin, final,
                           role='final', actions=count, replayed=replayed,

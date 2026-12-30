@@ -7,6 +7,7 @@ the ordinary harness must still validate references and commit the proposal.
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 import json
 import threading
@@ -146,6 +147,9 @@ class FastController:
         with self._lock:
             self._generation += 1
             self._guidance = None
+        pool = getattr(self, 'pool', None)
+        if pool is not None:
+            pool._wake_waiters()
 
     def set_guidance(self, *, scope, version, text, premise_revisions=None, observation_revision=None):
         """Retain public guidance only after the main decision is validated.
@@ -168,6 +172,9 @@ class FastController:
             self._generation += 1
             self._guidance = dict(scope=scope, version=version, text=text,
                 premise_revisions=premises, observation_revision=observation_revision)
+        pool = getattr(self, 'pool', None)
+        if pool is not None:
+            pool._wake_waiters()
 
     def _applicable_guidance(self, request):
         with self._lock:
@@ -199,9 +206,15 @@ class FastController:
         if type(result_only) is not bool:
             raise TypeError('Result-only mode must be an explicit boolean.')
         cancel = cancel if cancel is not None else threading.Event()
+        pool = getattr(self, 'pool', None)
+        if pool is not None:
+            from .action_sequences import LinkedCancellation
+            cancel = LinkedCancellation(pool._stop, cancel)
         with self._lock:
             self._generation += 1
             generation = self._generation
+        if pool is not None:
+            pool._wake_waiters()
         started = time.perf_counter()
         self.last_metrics = {}
 
@@ -216,6 +229,7 @@ class FastController:
             return ControllerDecision(route, response, reason)
 
         stream = None
+        lease = ExitStack()
         inference_started = False
         try:
             if not current():
@@ -275,6 +289,15 @@ class FastController:
                 return result('escalate', 'controller_context_budget')
             messages = [{'role': 'system', 'content': system},
                         {'role': 'user', 'content': content}]
+            if pool is not None:
+                from .fast_controller_pool import FCMPoolBusy
+                try:
+                    acquired = lease.enter_context(pool.inference(cancel,
+                        priority=getattr(self, '_inference_priority', 'foreground'), is_current=current))
+                except FCMPoolBusy:
+                    return result('escalate', 'controller_pool_busy')
+                if not acquired or not current():
+                    return result('cancelled', 'request_no_longer_current')
             self.client.last_metrics = {}
             inference_started = True
             structured = getattr(self.client, 'stream_controller_response', None)
@@ -337,6 +360,12 @@ class FastController:
             self.last_metrics['agent_fcm_error'] = type(exc).__name__
             return result('escalate', 'controller_request_failed')
         finally:
-            close = getattr(stream, 'close', None)
-            if callable(close):
-                close()
+            # One existing receipt field distinguishes a model call from a
+            # pre-inference handoff. No stream text or periodic metric is kept.
+            self.last_metrics['agent_fcm_inference_started'] = inference_started and stream is not None
+            try:
+                close = getattr(stream, 'close', None)
+                if callable(close):
+                    close()
+            finally:
+                lease.close()

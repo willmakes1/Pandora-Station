@@ -230,6 +230,39 @@ def test_cancel_between_observer_and_controller_prevents_controller_call():
     result = proposer(state, {'controller': PLAN}, {'scope': 'rehearsal', 'branch_id': 'branch-a'}, threading.Event())
     assert result == {'handoff': 'Cancelled.'}
     assert len(observer.server.calls) == 1 and not small.server.calls and not main.server.calls
+    assert proposer.inference_calls == 0
+
+
+def test_frozen_branch_premises_use_existing_controller_packet_without_duplication():
+    bridge, main, observer, small, state = bridge_fixture()
+    proposer = RehearsalProposer(bridge, InferencePriority())
+    context = {'notes': 'Original task premise.',
+               'beliefs': [{'id': 'b1', 'claim': 'The earlier square was blue.', 'verified': False}]}
+    feedback = {'scope': 'rehearsal', 'branch_id': 'branch-a', 'origin_context': deepcopy(context),
+                'previous_controller_note_unverified': {'notes': 'Possible movement.', 'verified': False}}
+    assignment = {'controller': PLAN, 'question': 'Does the square remain visible?',
+                  'expected': 'The square remains visible.'}
+    before = deepcopy((assignment, feedback))
+    assert proposer(state, assignment, feedback, threading.Event()) == ACTION
+    packet = json.loads(small.server.calls[-1]['messages'][-1]['content'])
+    assert packet['beliefs'] == context['beliefs'] and packet['notes'] == context['notes']
+    assert 'origin_context' not in packet['feedback']
+    assert packet['feedback']['previous_controller_note_unverified']['verified'] is False
+    guidance = json.loads(packet['planner_guidance']['text'])
+    assert guidance['question'] == assignment['question'] and guidance['expected'] == assignment['expected']
+    assert 'Live note only.' not in json.dumps(packet)
+    assert proposer.inference_calls == 1 and (assignment, feedback) == before
+    assert not main.server.calls
+
+
+def test_context_handoff_does_not_count_as_model_inference():
+    bridge, main, observer, small, state = bridge_fixture()
+    proposer = RehearsalProposer(bridge, InferencePriority())
+    proposer.controller.max_input_chars = 1
+    result = proposer(state, {'controller': PLAN}, {'scope': 'rehearsal', 'branch_id': 'branch-a'},
+                      threading.Event())
+    assert result == {'handoff': 'controller_context_budget'}
+    assert proposer.inference_calls == 0 and not small.server.calls
 
 
 def test_optional_wiring_does_not_start_a_provider_or_replace_live_objects():
@@ -276,6 +309,7 @@ def test_runtime_feedback_carries_the_actual_branch_id_into_adaptive_controller_
         assert not service._worker.is_alive()
         report, = service.drain()
         assert report['status'] == 'completed' and report['adaptive_steps'] == 1
+        assert report['controller_calls'] == 1 and report['assignment_mode'] == 'adaptive'
         assert report['branch_actions'] == 2 and report['scope'] == 'rehearsal'
         packet = json.loads(small.server.calls[-1]['messages'][-1]['content'])
         assert packet['feedback']['branch_id'] == report['branch_id']
@@ -284,6 +318,9 @@ def test_runtime_feedback_carries_the_actual_branch_id_into_adaptive_controller_
         assert packet['feedback']['branch_actions'] == 1
         assert packet['feedback']['remaining_actions'] == 2
         assert packet['feedback']['steps_remaining'] == 1
+        guidance = json.loads(packet['planner_guidance']['text'])
+        assert guidance['question'] == assignment['question']
+        assert guidance['expected'] == assignment['expected']
         assert not live.actions and not live.closed and not main.server.calls
         assert len(live.children) == 1 and live.children[0].closed
     finally:

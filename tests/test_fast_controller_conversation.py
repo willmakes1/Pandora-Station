@@ -168,7 +168,7 @@ def test_payload_mode_is_bound_to_the_main_selection(monkeypatch):
 @pytest.mark.parametrize('selected,operation', [
     ('update_agenda', None), ('update_knowledge', None), ('adjust_self', None), ('journal', None),
     ('test_skill', None), ('code_assist', None), ('mini_task', 'harness'), ('mini_task', 'lesson'),
-    ('mini_task', 'action_sequence'),
+    ('mini_task', 'action_sequence'), ('mini_task', 'controller_task'),
 ])
 def test_durable_authority_and_plans_stay_with_main(monkeypatch, selected, operation):
     env = setup(monkeypatch, [])

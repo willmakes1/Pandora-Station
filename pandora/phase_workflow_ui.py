@@ -25,23 +25,28 @@ class PayloadForm(QWidget):
     """Inner JSON request modes use normal schema controls, not a quoted blob."""
     def __init__(self, operation, values, *, readonly=False, parent=None):
         super().__init__(parent)
-        from .research_tools import payload_schema
         self.operation, self.readonly = operation, readonly
         self.layout = QVBoxLayout(self); self.layout.setContentsMargins(0, 0, 0, 0)
-        self.mode = QComboBox(); self.mode.setAccessibleName('Research mode')
+        self.mode = QComboBox(); self.mode.setAccessibleName('Controller mode' if operation == 'controller_task' else 'Research mode')
         self.mode.setToolTip('Choose this node’s operation. Saving only edits the workflow; Run executes it.')
-        self.schema = payload_schema(operation)
+        if operation == 'controller_task':
+            from .workspace_registry import operation_schema
+            self.schema = operation_schema(operation)['properties']['payload']['contentSchema']
+        else:
+            from .research_tools import payload_schema
+            self.schema = payload_schema(operation)
         self.variants = self.schema.get('oneOf', self.schema.get('anyOf', []))
         self.drafts = {}; self.form = None; self.active = ''
         initial = json.loads(values.get('payload') or '{}')
         if not isinstance(initial, dict):
-            raise ValueError('Research payload must be a JSON object.')
+            raise ValueError('Operation payload must be a JSON object.')
+        self.initial, self.initial_text = deepcopy(initial), values.get('payload')
         for variant in self.variants:
             name = variant['properties']['mode']['const']
             self.mode.addItem(name.replace('_', ' ').title(), name)
         initial_mode = initial.get('mode') or self.mode.itemData(0)
         if self.mode.findData(initial_mode) < 0:
-            raise ValueError('Unknown saved research mode; inspect the request before editing.')
+            raise ValueError('Unknown saved operation mode; inspect the request before editing.')
         self.drafts[initial_mode] = initial
         self.mode.setCurrentIndex(self.mode.findData(initial_mode))
         self.mode.setEnabled(not readonly); self.layout.addWidget(self.mode)
@@ -60,13 +65,33 @@ class PayloadForm(QWidget):
         self.active = self.mode.currentData()
         schema = deepcopy(next(v for v in self.variants if v['properties']['mode']['const'] == self.active))
         schema['properties'].pop('mode'); schema['required'] = [v for v in schema.get('required', []) if v != 'mode']
+        if self.operation == 'controller_task':
+            hints = {
+                'sources': ('Sources', 'JSON list of source aliases with a read-only workspace request or a saved activity ID. '
+                            'The host reads the evidence when this step runs; source text is not pasted here.'),
+                'tasks': ('Tasks', 'JSON list of task IDs, roles, objectives, source_ids and requested fields or checks. '
+                          'Use source aliases declared above. Unknowns and conflicts stay visible in the result.'),
+                'id': ('Prepared job ID', 'The observed ID from a prior prepare receipt. Use a receipt binding to collect that job.'),
+                'steps': ('Test steps', 'JSON list of exact authorized workspace operations to execute. The controller does not invent actions.'),
+                'checks': ('Expected results', 'JSON list of zero-based step numbers, receipt JSON pointers and exact expected values.'),
+            }
+            for key, (title, description) in hints.items():
+                if key in schema['properties']:
+                    schema['properties'][key].update(title=title, description=description)
+            if self.active in ('collect', 'cancel'):
+                schema['properties']['id']['default'] = '0' * 32
+                schema['properties']['id']['description'] += ' The zero ID is only a draft placeholder; replace it or bind the prepare receipt.'
         draft = {k: v for k, v in self.drafts.get(self.active, {}).items() if k != 'mode'}
         self.form = _ValueForm(schema, draft, readonly=self.readonly)
         self.fields = self.form.fields
         self.layout.addWidget(self.form); self.feedback.clear()
 
     def values(self):
-        return {'payload': json.dumps({'mode': self.active, **self.form.values()}, ensure_ascii=False, allow_nan=False)}
+        value = {'mode': self.active, **self.form.values()}
+        if (self.initial_text and json.dumps(value, sort_keys=True, allow_nan=False)
+                == json.dumps(self.initial, sort_keys=True, allow_nan=False)):
+            return {'payload': self.initial_text}
+        return {'payload': json.dumps(value, ensure_ascii=False, allow_nan=False)}
 
 
 class BindingEditor(QWidget):
@@ -88,6 +113,18 @@ class BindingEditor(QWidget):
             button = QPushButton(title); button.setEnabled(not readonly); button.clicked.connect(callback); buttons.addWidget(button)
         layout.addLayout(buttons)
         for name, value in bindings.items(): self.add(name, value)
+
+    def set_parameter_names(self, names):
+        """Refresh typed destinations without discarding a user's existing links."""
+        self.names = list(names)
+        for row in range(self.table.rowCount()):
+            target = self.table.cellWidget(row, 0)
+            previous = target.currentText()
+            target.clear(); target.addItems(self.names)
+            if previous and target.findText(previous) < 0:
+                target.addItem(previous)
+            if previous:
+                target.setCurrentText(previous)
 
     def add(self, name='', value=None):
         value = value or {}; row = self.table.rowCount(); self.table.insertRow(row)

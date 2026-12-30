@@ -75,6 +75,7 @@ class RehearsalProposer:
         self.priority = priority
         self._scope = None
         self._borrowed_ready = False
+        self.inference_calls = 0
 
     def fork(self):
         """Independent guidance, request metrics and vision cache for one branch."""
@@ -100,8 +101,13 @@ class RehearsalProposer:
         scope = str(feedback['branch_id'])
         if self._scope != scope:
             self.controller.reset()
+            self.inference_calls = 0
+            guidance = deepcopy(plan)
+            for key in ('question', 'expected'):
+                if key in assignment:
+                    guidance[key] = assignment[key]
             self.controller.set_guidance(scope=scope, version=1,
-                text=json.dumps(plan, separators=(',', ':'), ensure_ascii=False))
+                text=json.dumps(guidance, separators=(',', ':'), ensure_ascii=False))
             self._scope = scope
         schema = restricted_action_schema(state['action_schema'], plan)
         parts = [{'type': 'text', 'text': 'Current isolated rehearsal observation.'}, image]
@@ -130,16 +136,23 @@ class RehearsalProposer:
         if transformed is None or cancel.is_set():
             return {'handoff': 'Cancelled.'}
         observation = visual_observation(transformed)
+        feedback = deepcopy(feedback)
+        memory = feedback.pop('origin_context', {})
         request = ControllerRequest(scope=scope, revision=identity['rgba_sha256'],
             objective=plan['goal'], observation=observation,
             response_schema=controller_action_schema(schema), action_affordances=schema,
-            feedback=deepcopy(feedback), require_guidance=True,
+            beliefs=deepcopy(memory.get('beliefs', ())), notes=memory.get('notes', ''),
+            feedback=feedback, require_guidance=True,
             reasoning_effort=assignment.get('controller_effort'),
             instructions='Isolated rehearsal only. Follow the assigned question and stop conditions. '
+                         'Notes and beliefs are frozen premises from the branch origin. '
                          'Report uncertainty; these observations do not describe the live environment.')
-        # The pool owns task admission and the controller server owns sequence
-        # admission. Its separate worker does not hold the shared vision lease.
-        verdict = self.controller.propose(request, cancel, is_current=lambda: not cancel.is_set())
+        # The shared pool admits this background call at an inference boundary;
+        # its separate worker does not hold the shared vision lease.
+        try:
+            verdict = self.controller.propose(request, cancel, is_current=lambda: not cancel.is_set())
+        finally:
+            self.inference_calls += int(self.controller.last_metrics.get('agent_fcm_inference_started') is True)
         if verdict.route != 'act':
             return {'handoff': verdict.reason or 'Controller returned control.'}
         return deepcopy(verdict.response)

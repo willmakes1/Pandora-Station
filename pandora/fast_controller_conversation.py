@@ -260,7 +260,7 @@ def propose_conversation_call(host, client, settings, messages, cancel, epoch, a
     # require main-authored content. The workspace family is refined by its
     # exact selected operation; an action sequence would delegate a new plan.
     if (selected in (LEARNING_ACTIONS - {'mini_task', 'remove_artifact', 'compare_plan'}) | {'journal', 'test_skill'}
-            or selected == 'mini_task' and operation in {'harness', 'lesson', 'action_sequence'}):
+            or selected == 'mini_task' and operation in {'harness', 'lesson', 'action_sequence', 'controller_task'}):
         return None, {'agent_fcm_route': 'main', 'agent_fcm_reason': 'main_authority_required', 'agent_fcm_calls': 0}
     boundary = getattr(host, 'conversation_user_update_boundary', None)
     if callable(boundary):

@@ -66,6 +66,7 @@ class VisualSession:
         self.rehearsal_callback = None
         self._rehearsal_events = deque(maxlen=8)
         self._rehearsal_pending = []
+        self._rehearsal_findings = []
         self._rehearsal_premise = 0
         self._rehearsal_session = uuid.uuid4().hex
 
@@ -118,9 +119,18 @@ class VisualSession:
             reports.append(row)
             if value.get('keyframes'):
                 images.append((value['request_id'], deepcopy(value['keyframes'])))
+        findings = deepcopy(self._rehearsal_findings)
+        for row in findings:
+            origin = row.get('origin', {})
+            row['context_at_delivery'] = ('same_checkpoint' if
+                origin.get('action_count') == self.total_actions
+                and origin.get('premise_revision') == str(self._rehearsal_premise)
+                else 'historical_branch_recheck_before_live_use')
         self.planner.rehearsal_context = {'status': self.rehearsal.status, 'reports': reports,
             'capacity': self.rehearsal.capacity, 'active_tasks': self.rehearsal.active_tasks,
             'adaptive_controller_available': callable(self.rehearsal.proposer)}
+        if findings:
+            self.planner.rehearsal_context['findings'] = findings
         self.planner.rehearsal_images = images
         self.flush_rehearsal_events()
 
@@ -246,7 +256,8 @@ class VisualSession:
                 if decision.get('memory_commit', 'atomic') not in ('atomic', 'independent'):
                     raise VisualDecisionError('memory_commit must be atomic or independent.')
                 if (not isinstance(actions, list) or not actions and recall is None and not belief_updates and 'preview' not in decision
-                        and not decision.get('outcome_review') and decision.get('next_reasoning') != 'deep'):
+                        and not decision.get('outcome_review') and not decision.get('rehearsal_review')
+                        and decision.get('next_reasoning') != 'deep'):
                     raise VisualDecisionError('Select a nonempty action sequence.')
                 initial_schema, validator = _validator(self.state['action_schema'])
                 from .visual_experience_adapter import validate_preview
@@ -255,6 +266,15 @@ class VisualSession:
                 except ValueError as exc:
                     raise VisualDecisionError(str(exc)) from exc
                 controller_turn = getattr(getattr(self.planner, 'fast_controller_bridge', None), 'last_route', None) == 'controller'
+                rehearsal_reviews = []
+                if 'rehearsal_review' in decision:
+                    from .rehearsal_findings import validate_reviews
+                    try:
+                        if self.rehearsal is None or controller_turn or 'preview' in decision:
+                            raise ValueError('Only the main reasoner may review enabled rehearsal findings.')
+                        rehearsal_reviews = validate_reviews(decision['rehearsal_review'], rehearsal_context)
+                    except ValueError as exc:
+                        raise VisualDecisionError(str(exc)) from exc
                 if rehearsal_required and actions and not controller_turn and 'rehearsal' not in decision:
                     raise VisualDecisionError('Rehearse each decision is enabled: include a rehearsal assignment with main actions when capacity is available; choose a useful test.')
                 if 'rehearsal' in decision:
@@ -330,12 +350,21 @@ class VisualSession:
             rehearsal_submission = None
             if self.rehearsal is not None:
                 if getattr(getattr(self.planner, 'fast_controller_bridge', None), 'last_route', None) != 'controller':
+                    from .rehearsal_findings import retain_findings
+                    self._rehearsal_findings = retain_findings(self._rehearsal_findings,
+                        self._rehearsal_pending, rehearsal_reviews, limit=self.rehearsal.report_limit)
                     self._rehearsal_pending.clear()
+                    if rehearsal_reviews:
+                        self.planner.last_receipt['rehearsal_review'] = deepcopy(rehearsal_reviews)
                 if 'rehearsal' in decision:
+                    bridge_data = getattr(getattr(self.planner, 'fast_controller_bridge', None), 'data', None) or {}
+                    branch_context = {'notes': decision['notes'],
+                        'beliefs': deepcopy((bridge_data.get('working_memory') or {}).get('items', []))}
                     scheduled = self.rehearsal.submit(decision['rehearsal'], self.state,
                         origin={'session_id': self._rehearsal_session, 'decision_id': evidence_decision,
                                 'frame_id': self.evidence.current_frame_id, 'action_count': self.total_actions,
-                                'premise_revision': str(self._rehearsal_premise)}, cancel=cancel)
+                                'premise_revision': str(self._rehearsal_premise)}, cancel=cancel,
+                        context=branch_context)
                     rehearsal_submission = scheduled
                     self.planner.last_receipt['rehearsal_submission'] = scheduled
                     if scheduled['status'] != 'scheduled':
@@ -545,6 +574,8 @@ class VisualSession:
                     self.planner.rehearsal_controller_effort_policy = None
                     self.planner.rehearsal_context = None
                     self.planner.rehearsal_images = []
+                    self._rehearsal_pending.clear()
+                    self._rehearsal_findings.clear()
             try:
                 self.environment.close()
             except Exception as exc:

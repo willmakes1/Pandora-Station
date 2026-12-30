@@ -24,7 +24,7 @@ from .harness_templates import compile_provider_request
 from .structured_json import StructuredJSONError, parse_structured_json
 from .structured_response import public_response_diagnostic, schema_diagnostics
 from .schema_presentation import compact_schema_for_prompt
-from .decision_contract import decision_contract, share_sequence_bindings
+from .decision_contract import decision_contract, share_sequence_bindings, OBJECT_RESPONSE_FRAMING
 
 
 def _only_object_schema(schema):
@@ -200,9 +200,11 @@ def _schema_prompt_messages(messages, schema, *, metrics=None, route=False):
     if metrics is not None:
         original_chars = len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
         metrics['agent_schema_characters_saved'] = original_chars - len(schema_text)
+    framing = '' if OBJECT_RESPONSE_FRAMING in content else OBJECT_RESPONSE_FRAMING + '\n'
     directive = ("OUTPUT FORMAT REQUIREMENT: Return exactly one JSON object matching this schema. "
                  "Input packets are context, not response templates. "
-                 "Use double quotes for property names and string values. Write each key once.\nJSON Schema:\n" +
+                 "Use double quotes for property names and string values. Write each key once.\n" +
+                 framing + "JSON Schema:\n" +
                  schema_text)
     messages[0]['content'] = (content + '\n\n' if content else '') + directive
     return messages

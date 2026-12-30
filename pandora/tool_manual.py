@@ -120,6 +120,20 @@ def workspace_operation_manual(operation, actions, *, policy=None, foreground=Fa
                 'fees, age, alternative settlement terms and uncertain estimates explicit. This tool never places trades, '
                 'adds an agenda, or enters a visual benchmark. Read research.phases in the workflow library for handoffs.'}
         guide['verification'] = extra['research_permissions']['guidance'] + ' ' + guide['verification']
+    if operation == 'controller_task':
+        from .controller_job_contract import request_schema
+        extra['payload_schema'] = request_schema()
+        guide = {'use_when': 'Delegate a small evidence task to the enabled local controller. '
+                 'run waits for results; prepare starts bounded work and returns an id; collect reads it without polling; cancel stops it. '
+                 'Supply source aliases with either exact saved Activity ids or approved read operations, and tasks with role, objective, source_ids and fields/checks. '
+                 'Use saved source receipts to reuse unchanged inspections. Unknown evidence stays unknown. '
+                 'test executes only explicitly supplied steps, checks exact receipt values and returns compact controller findings. '
+                 'Browser and native-preview interaction uses the existing dedicated session, permissions and ownership checks; it does not clone the application. '
+                 'Save these operations as ordinary Kanban workflow nodes. Find Controller starters under harness list kind=templates.',
+                 'verification': 'Quoted references are checked against source snapshots; semantic claims remain model judgments. '
+                 'Only the specified deterministic receipt checks are verified. No project completion or memory promotion is implied. '
+                 'Collect within the originating task/turn; new chat turns, reset/restart or changed scope/settings expire prepared results. '
+                 'Sources are captured receipts; refresh when current data is required. No model download or hosted inference.'}
     if operation == 'harness':
         from .harness_workflows import harness_request_schema
         from .harness_phases import workflow_phase_schema

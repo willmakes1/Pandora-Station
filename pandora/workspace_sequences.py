@@ -292,6 +292,13 @@ def review_checkpoint(receipt):
     result = receipt.get('result')
     if not isinstance(result, dict):
         return None
+    if receipt.get('operation') == 'controller_task':
+        if result.get('status') in {'review', 'unknown', 'invalid', 'stale'}:
+            return 'Review unresolved controller evidence before continuing.'
+        if result.get('mode') == 'collect' and result.get('status') == 'running':
+            return 'Controller work is still running; collect its result at a later decision boundary.'
+        if result.get('checks_passed') is False:
+            return 'Review the failed observable check before continuing.'
     for key in ('inputs_current', 'arithmetic_reproducible', 'full_fill', 'found'):
         if result.get(key) is False:
             return f'Review {key}=false before continuing.'

@@ -7,6 +7,11 @@ from functools import lru_cache
 import json
 
 
+OBJECT_RESPONSE_FRAMING = (
+    'Keep all top-level fields inside this single object. Finish after its closing brace. '
+    'No repeated object, text outside it, or tool-call markup.')
+
+
 def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
 
@@ -62,7 +67,8 @@ def _ids(defs, key, field, prefix):
 
 @lru_cache(maxsize=8)
 def _visual_contract(beliefs, reviews, fixed, delegated=False, rehearsed=False,
-                     rehearsal_effort=False, rehearsal_required=False, max_assignments=None):
+                     rehearsal_effort=False, rehearsal_required=False, max_assignments=None,
+                     rehearsal_reviews=()):
     """Cache only host contract text and ID menus, never images, notes or goals."""
     from .visual_response_schema import evidence_response_schema
     from .visual_workflow import _built_in_prompt, INSPECTION_GUIDE, NEW_BELIEF_ROW, REVISED_BELIEF_ROW
@@ -116,6 +122,7 @@ def _visual_contract(beliefs, reviews, fixed, delegated=False, rehearsed=False,
     for key in ('support', 'counter'):
         names[id(create['properties'][key]['items'])] = 'f/o/t/d ID'
     from .visual_inspection import INSPECTION_SCHEMA
+    from .visual_expression import MEASURE_EXPRESSION_GUIDANCE
     from .visual_measurements import REPLAY_SCHEMA
     if inspect != INSPECTION_SCHEMA or replay != REPLAY_SCHEMA:
         raise ValueError('Unexpected inspection fields')
@@ -132,12 +139,13 @@ def _visual_contract(beliefs, reviews, fixed, delegated=False, rehearsed=False,
         'recall: choose one. Records accept offset and limit (1..100). Bundle images come from that page.',
         fields(records, *paging, *defaults), fields(search, *paging, *defaults), fields(bundles, *paging),
         INSPECTION_GUIDE,
-        "expr: count|box|any|all(mask). Compare a,b or quoted '#rrggbb'/'#rrggbbaa' with == !=. ~ & | ( ) shift(mask,dx,dy). "
+        'expr: ' + MEASURE_EXPRESSION_GUIDANCE + ' '
         'measure: expected follows expr type; omit rather than null. each:true pauses on mismatch or uncertainty.',
         'memory_commit: ' + render(defs['memory_commit']) + ' (default atomic)',
         'next_reasoning: ' + render(defs['next_reasoning']),
         'actions:[] needs recall, nonempty belief_updates, '
-        + ('outcome_review, ' if reviews else '') + 'or next_reasoning:"deep". '
+        + ('outcome_review, ' if reviews else '')
+        + ('rehearsal_review, ' if rehearsal_reviews else '') + 'or next_reasoning:"deep". '
         'Preview alone uses actions:[], preview (nonempty action array), notes and reason.']
     if rehearsal_required:
         lines[0] = 'Response fields ({} one object; [] array; ? optional; | alternatives; omit unused optional fields):'
@@ -150,7 +158,8 @@ def _visual_contract(beliefs, reviews, fixed, delegated=False, rehearsed=False,
         operation = contract['properties']['allowed_operations']['items']
         lines.insert(1, 'controller: ' + _shape(contract, {id(operation): 'ActionID'})
             + '. ActionID is an exact operation identifier from action_schema. '
-              'Optional bounded main assignment; not with preview.')
+              'Delegates live follow-up after these actions when its goal, premises and return conditions are clear. '
+              'rehearsal.controller applies only to its isolated branch. Omit with preview.')
     if rehearsed:
         from .rehearsal_contract import REHEARSAL_GUIDANCE, REHEARSAL_EFFORT_GUIDANCE, REHEARSAL_REQUIRED_GUIDANCE
         guidance = REHEARSAL_REQUIRED_GUIDANCE if rehearsal_required else REHEARSAL_GUIDANCE
@@ -158,6 +167,14 @@ def _visual_contract(beliefs, reviews, fixed, delegated=False, rehearsed=False,
             guidance += (f' rehearsal accepts one assignment object or an array of 1..{max_assignments} independent assignments. '
                          'Capacity is a ceiling, not a target; do not manufacture tests to fill it.')
         lines.insert(1, guidance + (' ' + REHEARSAL_EFFORT_GUIDANCE if rehearsal_effort else ''))
+    if rehearsal_reviews:
+        from .rehearsal_findings import review_schema
+        contract = review_schema(rehearsal_reviews)
+        key = contract['items']['properties']['request_id']
+        menus.append('RehearsalID = ' + _shape(key, {}))
+        lines.insert(1, 'rehearsal_review: ' + _shape(contract, {id(key): 'RehearsalID'})
+            + '. Use a shown request ID once; state the finding and conditions. '
+              'Findings remain unverified branch evidence. Omit unchanged reviews.')
     # Keep the ordinary reply together, after the reference. Only live ID
     # menus vary as the archive grows. Never append a second output directive.
     prompt = _built_in_prompt(fixed, True, True, reference='\n'.join(lines) + '\n\n')
@@ -190,6 +207,15 @@ def decision_contract(content, messages, schema):
         effort_policy = None
         max_assignments = None
         rehearsal_required = 'rehearsal' in required_action_fields(schema)
+        rehearsal_reviews = ()
+        if 'rehearsal_review' in defs:
+            from .rehearsal_findings import known_requests
+            rehearsal_context = packet.get('rehearsal') or {}
+            if not isinstance(rehearsal_context, dict):
+                return None
+            rehearsal_reviews = tuple(known_requests(rehearsal_context))
+            if not rehearsal_reviews:
+                return None
         if rehearsed:
             from .rehearsal_contract import _checked_effort_policy, assignment_capacity
             rehearsal_context = packet.get('rehearsal') or {}
@@ -202,7 +228,8 @@ def decision_contract(content, messages, schema):
                 return None
         expected, guide = _visual_contract(_ids(defs, 'belief_revise', 'id', 'b'),
             _ids(defs, 'outcome_review_value', 'decision_id', 'd'), fixed, delegated, rehearsed,
-            bool(effort_policy and effort_policy['allowed_requests']), rehearsal_required, max_assignments)
+            bool(effort_policy and effort_policy['allowed_requests']), rehearsal_required, max_assignments,
+            rehearsal_reviews)
         expected = json.loads(expected)
         if delegated:
             from .visual_response_schema import with_controller_delegation
@@ -214,6 +241,9 @@ def decision_contract(content, messages, schema):
             expected = with_rehearsal_schema(expected, defs['action_item'],
                 controller_effort_policy=effort_policy, require_assignment=rehearsal_required,
                 max_assignments=max_assignments)
+        if rehearsal_reviews:
+            from .rehearsal_findings import with_rehearsal_review_schema
+            expected = with_rehearsal_review_schema(expected, rehearsal_reviews)
         # Normalize only the shared live action menu. Embedded rehearsal action
         # rules remain exact, so a narrower/custom nested schema cannot disappear.
         actual = {**schema, '$defs': dict(defs, action_item={})}

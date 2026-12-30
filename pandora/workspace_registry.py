@@ -170,6 +170,8 @@ WORKSPACE_REGISTRY.update({
                       'purpose': 'read or compare saved benchmark metrics and configuration for optional self-improvement evaluation; list/read/compare, no game images, notes, hints, model execution or agenda changes'},
  'harness': {'required': ('payload',), 'optional': (), 'host_only': True,
              'purpose': 'share versioned Kanban tasks and workflow graphs with the user; inspect, edit, fork, archive or restore history; ordinary tool permissions and pinned execution checkpoints remain in force'},
+ 'controller_task': {'required': ('payload',), 'optional': (), 'host_only': True,
+                     'purpose': 'Run or prepare local controller evidence tasks; collect cited results, cancel work or check an explicitly selected interactive scenario. Existing permissions and validation apply.'},
  'action_sequence': {'required': ('payload',), 'optional': (), 'host_only': True,
                      'purpose': 'preview steps against saved observations or execute chosen workspace operations in order without model calls between them. Durable checkpoints, status and continuation preserve completed steps with no fixed operation-count limit.'},
  'visual_interact': {'required': ('command',), 'optional': ('environment','goal','interaction_id'), 'host_only': True,
@@ -280,6 +282,14 @@ def operation_schema(operation):
     if operation == 'benchmark_report':
         return {'type': 'object', 'properties': {'operation': {'const': 'benchmark_report'},
                 'payload': {'type': 'string', 'description': 'JSON: {mode:list,offset?:0,limit?:20}, {mode:read,id:observed-run-id}, or {mode:compare,baseline:observed-run-id,candidate:observed-run-id}.'}},
+                'required': ['operation', 'payload'], 'additionalProperties': False}
+    if operation == 'controller_task':
+        payload = {'type': 'string', 'contentMediaType': 'application/json',
+                   'description': 'JSON controller request. run/prepare use sources and tasks; collect/cancel use the returned id. test runs only the supplied steps and exact receipt checks. Read tool_help controller_task for a selected mode.'}
+        if __package__:
+            from .controller_job_contract import request_schema
+            payload['contentSchema'] = request_schema()
+        return {'type': 'object', 'properties': {'operation': {'const': operation}, 'payload': payload},
                 'required': ['operation', 'payload'], 'additionalProperties': False}
     if operation == 'harness':
         payload = {'type': 'string', 'contentMediaType': 'application/json',

@@ -18,9 +18,11 @@ REHEARSAL_GUIDANCE = (
     'Optional rehearsal tests a question on a separate local branch while live work continues: '
     '{question, actions:[current action objects], expected, max_actions:1..64, measure?, controller?}. '
     'Consider it when uncertain action consequences would benefit from an isolated test; it is not required. '
+    'Question names the uncertainty affecting the next decision; expected names the observable distinction. '
     'Use at least one proposed action and an explicit total action allowance. '
     'Optional measure uses the existing {expr, expected, each?} public pixel test; '
     'optional controller uses the existing bounded controller assignment for adaptive follow-ups. '
+    'Without a measure, a completed test collects observations; it does not confirm the expected outcome. '
     'Rehearsal results describe that branch and its origin, not the current live state. '
     'Model assessments remain unverified; branch references cannot support live archive claims.')
 REHEARSAL_EFFORT_GUIDANCE = (

@@ -92,7 +92,8 @@ def test_fixed_rehearsal_scoped_public_result_without_prose_truth():
     service.close()
     assert report['scope'] == 'rehearsal'
     assert report['origin'] == {'frame_id': 'f1', 'decision_id': 'd1'}
-    assert report['result'] == 'inconclusive' and report['measurement']['reason'] == 'no_measure'
+    assert report['result'] == 'observed' and report['measurement']['reason'] == 'no_measure'
+    assert report['measurement']['result'] == 'inconclusive'
     assert report['status'] == 'completed' and report['completed']
     assert report['branch_actions'] == 1 and report['replayed_actions'] == 0
     assert report['accepted_runs'] == [{'action': ACTION, 'count': 1}]
@@ -100,9 +101,14 @@ def test_fixed_rehearsal_scoped_public_result_without_prose_truth():
     assert 'PRIVATE' not in repr(report) and 'observation_epoch' not in repr(report)
     assert live.actions == [] and live.close_count == live.cancel_count == 0
     assert live.children[0].actions == [ACTION] and live.children[0].close_count == 1
-    assert set(events[0]) == {'status', 'question', 'request_id'}
+    assert set(events[0]) == {'status', 'question', 'request_id', 'emitted_at'}
     assert set(events[1]) == {'status', 'question', 'result', 'reason', 'replayed_actions', 'branch_actions', 'keyframes',
-                              'request_id', 'branch_id'}
+                              'request_id', 'branch_id', 'emitted_at'}
+    assert events[-1]['assignment_mode'] == 'fixed' and events[-1]['controller_calls'] == 0
+    assert events[-1]['adaptive_steps'] == 0 and events[-1]['measurement_reason'] == 'no_measure'
+    assert events[0]['emitted_at'] <= events[-1]['emitted_at']
+    assert report['timing']['total_seconds'] >= report['timing']['replay_seconds'] >= 0
+    assert report['timing']['branch_seconds'] >= 0
     assert [event['status'] for event in events] == ['scheduled', 'replaying', 'running', 'completed']
     assert service.stats == {'jobs': 1, 'replay_actions': 0, 'branch_actions': 1}
 
@@ -124,6 +130,45 @@ def test_frozen_prefix_survives_later_live_advancement_and_busy_request():
     assert report['origin'] == {'frame_id': 'f2', 'accepted_actions': 1}
     assert report['keyframes'] == [state(1)['observation'], state(2)['observation']]
     assert len(live.actions) == 2 and len(live.children[0].actions) == 2
+
+
+def test_adaptive_memory_is_host_selected_frozen_and_not_a_proposal_field():
+    gate, seen = threading.Event(), []
+    live = Environment()
+    live.factory_options = {'reset_gate': gate}
+    def propose(public, assignment, feedback, cancel):
+        seen.append(deepcopy(feedback))
+        return {'handoff': 'Return the collected observations.'}
+    service = RehearsalService(live, state(0), proposer=propose)
+    context = {'notes': 'Original public premise.', 'beliefs': [{'id': 'b1', 'claim': 'Public claim.'}]}
+    try:
+        assert service.submit(dict(ASSIGNMENT, controller=PLAN), state(0),
+            origin={'frame_id': 'f1'}, cancel=threading.Event(), context=context)['status'] == 'scheduled'
+        context['notes'] = 'Later live note.'
+        context['beliefs'][0]['claim'] = 'Later live claim.'
+        gate.set()
+        report = finish(service)
+        assert seen[0]['origin_context'] == {
+            'notes': 'Original public premise.', 'beliefs': [{'id': 'b1', 'claim': 'Public claim.'}]}
+        assert 'timing' not in seen[0] and 'controller_calls' not in seen[0]
+        assert 'origin_context' not in report  # No duplicate retained memory or event payload.
+        assert submit(service, dict(ASSIGNMENT, origin_context=context))['status'] == 'invalid'
+    finally:
+        gate.set()
+        service.close()
+
+
+def test_invalid_host_memory_cannot_admit_a_branch():
+    live = Environment()
+    service = RehearsalService(live, state(0))
+    try:
+        for context in ({'notes': 1}, {'beliefs': {'hidden': 'state'}}, {'notes': 'data:image/png;base64,AAAA'},
+                        {'notes': '', 'raw_environment': {}}):
+            assert service.submit(ASSIGNMENT, state(0), origin={}, cancel=threading.Event(),
+                                  context=context)['status'] == 'invalid'
+        assert not live.children and service.stats['jobs'] == 0
+    finally:
+        service.close()
 
 
 @pytest.mark.parametrize(('expected', 'result'), [(True, 'matched'), (False, 'mismatched')])
@@ -171,6 +216,27 @@ def test_host_checkpoint_stops_without_exposing_private_status(checkpoint):
     assert 'observation_epoch' not in repr(report) and 'arc_scoring' not in repr(report)
 
 
+@pytest.mark.parametrize('checkpoint', ['terminal', 'schema', 'epoch'])
+def test_final_requested_action_at_checkpoint_still_evaluates_endpoint(checkpoint):
+    states = [state(n) for n in range(3)]
+    if checkpoint == 'terminal':
+        states[1]['terminal'] = True
+    elif checkpoint == 'schema':
+        states[1]['action_schema']['title'] = 'changed'
+    else:
+        states[1]['observation_epoch'] = 1
+    live = Environment()
+    live.factory_options = {'states': states}
+    service = RehearsalService(live, state(0), proposer=lambda *a: pytest.fail('No action after boundary'))
+    submit(service, dict(ASSIGNMENT, controller=PLAN, measure={'expr': 'any(a!=b)', 'expected': True}))
+    report = finish(service)
+    service.close()
+    assert report['status'] == 'checkpoint' and report['completed']
+    assert report['result'] == 'matched' and report['measurement']['observed'] is True
+    assert report['branch_actions'] == 1 and report['adaptive_steps'] == 0
+    assert live.children[0].actions == [ACTION] and live.actions == []
+
+
 def test_adaptive_proposer_public_state_action_history_and_step_allowance():
     calls = []
 
@@ -187,10 +253,12 @@ def test_adaptive_proposer_public_state_action_history_and_step_allowance():
     assert len(calls) == report['adaptive_steps'] == 2
     assert report['branch_actions'] == 3
     assert report['model_assessment']['verified'] is False
-    assert report['result'] == 'inconclusive'
+    assert report['result'] == 'observed'
     assert [call[2]['remaining_actions'] for call in calls] == [3, 2]
     assert all(call[2]['branch_id'] == report['branch_id'] for call in calls)
     assert calls[1][2]['accepted_runs'] == [{'action': ACTION, 'count': 2}]
+    assert calls[1][2]['previous_controller_note_unverified'] == {
+        'verified': False, 'notes': 'A hypothesis.', 'reason': 'Check the next panel.'}
 
 
 def test_effort_authority_is_revalidated_before_creating_any_branch():
@@ -234,7 +302,8 @@ def test_adaptive_handoff_unverified_and_cannot_turn_prose_into_success():
     submit(service, dict(ASSIGNMENT, controller=PLAN))
     report = finish(service)
     service.close()
-    assert report['status'] == 'handoff' and report['result'] == 'inconclusive'
+    assert report['status'] == 'handoff' and report['result'] == 'observed'
+    assert report['measurement']['result'] == 'inconclusive'
     assert report['model_assessment'] == {'verified': False, 'handoff': 'I proved success.'}
 
 

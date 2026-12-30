@@ -1,5 +1,6 @@
 """Bounded admission and independent state; no native worker or model loads."""
 from concurrent.futures import CancelledError
+from copy import copy
 import json
 import threading
 
@@ -163,4 +164,224 @@ def test_background_tasks_do_not_take_over_foreground_generation_stream():
     job, = pool.submit_batch([lambda _: _PRIVATE_GENERATION.get()], scope='background')
     assert job.future.result(2) is True
     assert not _PRIVATE_GENERATION.get()
+    pool.close()
+
+
+class AdmissionClient:
+    """Only explicit test events release fake inference; no model is loaded."""
+    model_id = 'admission-fixture'
+
+    def __init__(self):
+        self.last_metrics = {}
+        self.server = object()
+        self.entered, self.release, self.calls = {}, {}, []
+
+    def request(self, name):
+        self.entered[name], self.release[name] = threading.Event(), threading.Event()
+        return ControllerRequest(scope=name, revision='1', objective='Return the value',
+            observation={'value': name}, response_schema={
+                'type': 'object', 'properties': {'value': {'type': 'string'}},
+                'required': ['value'], 'additionalProperties': False})
+
+    def stream_structured_text(self, model, messages, cancel, *, response_schema):
+        name = json.loads(messages[-1]['content'])['observation']['value']
+        self.calls.append(name)
+        self.entered[name].set()
+        assert self.release[name].wait(3), 'Test did not release fake inference.'
+        yield json.dumps({'value': name})
+
+
+def _admission_wait_events(monkeypatch, pool):
+    waiting = {}
+    original = pool._admission._condition.wait
+    def wait(timeout=None):
+        assert timeout is None  # Admission has no polling timer.
+        waiting.setdefault(threading.current_thread().name, threading.Event()).set()
+        return original(timeout)
+    monkeypatch.setattr(pool._admission._condition, 'wait', wait)
+    return waiting
+
+
+def _proposal_thread(controller, request, waiting, results, *, cancel=None):
+    waiting[request.scope] = threading.Event()
+    worker = threading.Thread(name=request.scope, daemon=True,
+        target=lambda: results.setdefault(request.scope, controller.propose(request, cancel)))
+    worker.start()
+    return worker
+
+
+def test_foreground_precedes_waiting_background_but_one_slot_background_gets_a_turn(monkeypatch):
+    client = AdmissionClient()
+    source = FastController(client, client.model_id)
+    pool = FastControllerPool(source, 1)
+    waiting = _admission_wait_events(monkeypatch, pool)
+    results, workers = {}, []
+    def start(name, priority):
+        controller = source if name == 'foreground-1' else pool.new_controller(priority=priority)
+        workers.append(_proposal_thread(controller, client.request(name), waiting, results))
+    try:
+        start('occupied', 'background')
+        assert client.entered['occupied'].wait(2)
+        start('background', 'background')
+        assert waiting['background'].wait(2)
+        start('foreground-1', 'foreground')
+        assert waiting['foreground-1'].wait(2)
+        assert client.calls == ['occupied']  # The running request is not preempted.
+        client.release['occupied'].set()
+        assert client.entered['foreground-1'].wait(2)
+        assert not client.entered['background'].is_set()
+        start('foreground-2', 'foreground')
+        assert waiting['foreground-2'].wait(2)
+        client.release['foreground-1'].set()
+        assert client.entered['foreground-2'].wait(2)
+        start('foreground-3', 'foreground')
+        assert waiting['foreground-3'].wait(2)
+        client.release['foreground-2'].set()
+        assert client.entered['background'].wait(2)
+        assert not client.entered['foreground-3'].is_set()
+        client.release['background'].set()
+        assert client.entered['foreground-3'].wait(2)
+    finally:
+        for release in client.release.values():
+            release.set()
+        for worker in workers:
+            worker.join(3)
+        pool.close()
+    assert all(not worker.is_alive() for worker in workers)
+    assert client.calls == ['occupied', 'foreground-1', 'foreground-2', 'background', 'foreground-3']
+    assert all(result.route == 'act' for result in results.values())
+    assert len(results) == 5 and not pool._admission._waiting and pool._admission._active == 0
+
+
+def test_cancel_waiting_task_wakes_without_polling_and_never_calls_provider(monkeypatch):
+    client = AdmissionClient()
+    source = FastController(client, client.model_id)
+    pool = FastControllerPool(source, 1)
+    waiting = _admission_wait_events(monkeypatch, pool)
+    results = {}
+    foreground = _proposal_thread(source, client.request('foreground'), waiting, results)
+    try:
+        assert client.entered['foreground'].wait(2)
+        waiting['Pandora controller task'] = threading.Event()
+        handle = pool.submit(client.request('cancelled'))
+        assert waiting['Pandora controller task'].wait(2)
+        assert handle.cancel()
+        assert handle.future.result(2).route == 'cancelled'
+        assert client.calls == ['foreground'] and not client.entered['cancelled'].is_set()
+        assert pool.capacity['available'] == 1 and not pool._admission._waiting
+    finally:
+        client.release['foreground'].set()
+        foreground.join(3)
+        pool.close()
+
+
+def test_external_cancellation_is_checked_at_boundary_and_reset_wakes_waiters(monkeypatch):
+    client = AdmissionClient()
+    source = FastController(client, client.model_id)
+    pool = FastControllerPool(source, 1)
+    waiting = _admission_wait_events(monkeypatch, pool)
+    results, cancel = {}, threading.Event()
+    active = _proposal_thread(source, client.request('active'), waiting, results)
+    background = pool.new_controller()
+    workers = [active]
+    try:
+        assert client.entered['active'].wait(2)
+        workers.append(_proposal_thread(background, client.request('reset'), waiting, results))
+        assert waiting['reset'].wait(2)
+        background.reset()
+        workers[-1].join(2)
+        assert results['reset'].route == 'cancelled' and not client.entered['reset'].is_set()
+        workers.append(_proposal_thread(background, client.request('external'), waiting, results, cancel=cancel))
+        assert waiting['external'].wait(2)
+        cancel.set()
+        client.release['active'].set()
+        workers[-1].join(2)
+        assert results['external'].route == 'cancelled' and not client.entered['external'].is_set()
+    finally:
+        for release in client.release.values():
+            release.set()
+        for worker in workers:
+            worker.join(3)
+        pool.close()
+
+
+def test_copy_keeps_shared_admission_and_nested_proposal_fails_without_deadlock():
+    client = AdmissionClient()
+    source = FastController(client, client.model_id)
+    pool = FastControllerPool(source, 1)
+    background = copy(pool.new_controller())
+    assert copy(source).pool is background.pool is pool
+    assert background._inference_priority == 'background'
+    with pool.inference(threading.Event()) as acquired:
+        assert acquired
+        result = background.propose(client.request('nested'))
+        assert result.route == 'escalate' and result.reason == 'controller_pool_busy'
+    assert client.calls == [] and pool._admission._active == 0
+    pool.close()
+
+
+def test_inference_waiters_are_bounded_and_close_drains_active_and_waiting_calls(monkeypatch):
+    client = AdmissionClient()
+    source = FastController(client, client.model_id)
+    pool = FastControllerPool(source, 1)
+    waiting = _admission_wait_events(monkeypatch, pool)
+    results, workers = {}, []
+    closed = threading.Event()
+    def close():
+        pool.close()
+        closed.set()
+    try:
+        workers.append(_proposal_thread(source, client.request('active'), waiting, results))
+        assert client.entered['active'].wait(2)
+        for name in ('one', 'two'):
+            workers.append(_proposal_thread(pool.new_controller(), client.request(name), waiting, results))
+            assert waiting[name].wait(2)
+        denied = pool.new_controller().propose(client.request('overflow'))
+        assert denied.route == 'escalate' and denied.reason == 'controller_pool_busy'
+        assert client.calls == ['active'] and len(pool._admission._waiting) == 2
+        closer = threading.Thread(name='close', target=close, daemon=True)
+        waiting['close'] = threading.Event()
+        workers.append(closer)
+        closer.start()
+        assert waiting['close'].wait(2)
+        assert not closed.is_set()  # Resources cannot close under active inference.
+        for worker in workers[1:3]:
+            worker.join(2)
+        assert results['one'].route == results['two'].route == 'cancelled'
+        client.release['active'].set()
+        assert closed.wait(2)
+    finally:
+        for release in client.release.values():
+            release.set()
+        for worker in workers:
+            worker.join(3)
+        pool.close()
+    assert results['active'].route == 'cancelled'
+    assert client.calls == ['active'] and not pool._admission._waiting and pool._admission._active == 0
+
+
+def test_provider_close_error_still_releases_inference_lease():
+    class ClosingClient:
+        model_id = 'closing-fixture'
+        last_metrics = {}
+        def stream_structured_text(self, model, messages, cancel, *, response_schema):
+            try:
+                yield 'not text' * 100
+            finally:
+                raise RuntimeError('synthetic stream close failure')
+    source = FastController(ClosingClient(), 'closing-fixture', max_output_chars=1)
+    pool = FastControllerPool(source, 1)
+    with pytest.raises(RuntimeError, match='stream close failure'):
+        source.propose(AdmissionClient().request('close'))
+    assert pool._admission._active == 0 and not pool._admission._waiting
+    pool.close()
+
+
+@pytest.mark.parametrize('priority', ['urgent', None, True])
+def test_invalid_inference_priority_has_no_task_or_provider_effect(priority):
+    client = AdmissionClient()
+    pool = FastControllerPool(FastController(client, client.model_id))
+    with pytest.raises(ValueError, match='priority'):
+        pool.submit(client.request('invalid'), priority=priority)
+    assert pool.capacity['active'] == 0 and not client.calls
     pool.close()

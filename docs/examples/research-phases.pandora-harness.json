@@ -1,21 +1,24 @@
 {
   "format": "pandora-harness",
   "format_version": 1,
-  "host_version": "2.0.1",
+  "host_version": "2.3.3",
   "requirements": {
     "workflow_features": {
       "phase_guidance": 1,
-      "parameter_bindings": 1
+      "parameter_bindings": 1,
+      "workflow_lifecycle": 1,
+      "controller_tasks": 1
     },
     "workspace_operations": {
       "audit_project": "ae28fc6956dd3d12e732a3f874746cb19b9f26435a45ba861cb71da37de8f08a",
+      "controller_task": "01cea731c4da2117a535cb92aeacb280ea78362a0e5f15fbc53cb93e5e0efbd7",
       "document_build": "10345a1d80e0f1b90bd3ce44095cb90ec7260d2f4c270bd9e072c904d7ddd73b",
       "document_inspect": "3af9f7b8c323a2c4c3eeec34d7fc303ff7384d88d061f02358271926ae55be1f",
       "inspect_artifact": "a656c6beeef0806b1d90d5e77570955daaf7320b643aa0a0574128b451c75d46",
       "library": "6d8581d09d5e364e5b002b8d62837433787b46c8454fdae4b88d4b341674fda5",
       "market_research": "0e399a4982f65bc7da21ed5aefacef5e41aa14b7b000ad61e1627022c6b9e04c",
       "project": "3c0de1c9493c4676bd45c9af95dc05ea97d141d1c801b5d63ba6c69206bf5bf9",
-      "research": "8c4211d92dcb9d61cb293590a2a2c8522a089f864f774546f81fb776d9055d60",
+      "research": "a9ec2dd92278826bd05f33330acfce1cb53427661b090998e00b69012816c7f2",
       "review_artifact": "bc1261c2fa026ba89968490c7f21a6d975bf8c229124f5c0655d402eedc577ff",
       "run_python": "612cd9036c2a4c25570b2eac753cec3150aee88b7cb38d21b76782e10b085835"
     },
@@ -999,9 +1002,143 @@
           ]
         }
       }
+    },
+    {
+      "id": "workflow:work_source_facts",
+      "kind": "workflow",
+      "name": "Source facts",
+      "source_revision": 3,
+      "content_sha256": "352bf0d6f252b01d2956f8c1b28be8107d2498fc54a208ccc2f26b4ea341453e",
+      "value": {
+        "id": "work_source_facts",
+        "title": "Source facts",
+        "lifecycle": "draft",
+        "description": "Extract requested facts from host-read sources with exact citations. Supply fresh sources and tasks, then review the result.",
+        "graph": {
+          "phase": {
+            "id": "work_source_facts",
+            "title": "Source facts",
+            "guidance": "Supply host-readable source references and the bounded fields to inspect. Review exact citations, unknowns and conflicts. Controller labels are evidence summaries; use an independent deterministic check before claiming correctness or task completion. Save and activate a reviewed draft through the existing workflow controls before running.",
+            "completion_criteria": [
+              "Every reported observation retains its source reference.",
+              "Unknowns and conflicts are explicit; completion claims have independent checks."
+            ]
+          },
+          "start": "inspect",
+          "nodes": [
+            {
+              "id": "inspect",
+              "kind": "operation",
+              "title": "Source facts",
+              "position": [
+                0,
+                0
+              ],
+              "parameters": {
+                "operation": "controller_task",
+                "payload": "{\"mode\": \"run\", \"sources\": [{\"id\": \"source\", \"read\": {\"operation\": \"read\", \"path\": \"__input__\"}}], \"tasks\": [{\"id\": \"task\", \"role\": \"source_facts\", \"objective\": \"Extract requested facts from host-read sources with exact citations.\", \"source_ids\": [\"source\"], \"fields\": [\"finding\"]}]}"
+              },
+              "bindings": {
+                "payload.sources": {
+                  "source": "inputs",
+                  "pointer": "/sources"
+                },
+                "payload.tasks": {
+                  "source": "inputs",
+                  "pointer": "/tasks"
+                }
+              }
+            },
+            {
+              "id": "review",
+              "kind": "checkpoint",
+              "title": "Review cited result",
+              "position": [
+                340,
+                0
+              ],
+              "description": "Inspect the references and limitations before deciding the next step."
+            }
+          ],
+          "edges": [
+            {
+              "source": "inspect",
+              "target": "review",
+              "port": "next"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "workflow:work_run_diagnostics",
+      "kind": "workflow",
+      "name": "Run diagnostics",
+      "source_revision": 3,
+      "content_sha256": "e654d7c96e73d7f6e2d98a3395ab4d10b282ae16ec9988498686ccdfaefb5dc0",
+      "value": {
+        "id": "work_run_diagnostics",
+        "title": "Run diagnostics",
+        "lifecycle": "draft",
+        "description": "Label observed run diagnostics and preserve their supporting evidence. Supply fresh sources and tasks, then review the result.",
+        "graph": {
+          "phase": {
+            "id": "work_run_diagnostics",
+            "title": "Run diagnostics",
+            "guidance": "Supply host-readable source references and the bounded fields to inspect. Review exact citations, unknowns and conflicts. Controller labels are evidence summaries; use an independent deterministic check before claiming correctness or task completion. Save and activate a reviewed draft through the existing workflow controls before running.",
+            "completion_criteria": [
+              "Every reported observation retains its source reference.",
+              "Unknowns and conflicts are explicit; completion claims have independent checks."
+            ]
+          },
+          "start": "inspect",
+          "nodes": [
+            {
+              "id": "inspect",
+              "kind": "operation",
+              "title": "Run diagnostics",
+              "position": [
+                0,
+                0
+              ],
+              "parameters": {
+                "operation": "controller_task",
+                "payload": "{\"mode\": \"run\", \"sources\": [{\"id\": \"source\", \"activity_id\": \"__input__\"}], \"tasks\": [{\"id\": \"task\", \"role\": \"run_diagnostics\", \"objective\": \"Label observed run diagnostics and preserve their supporting evidence.\", \"source_ids\": [\"source\"], \"fields\": [\"finding\"]}]}"
+              },
+              "bindings": {
+                "payload.sources": {
+                  "source": "inputs",
+                  "pointer": "/sources"
+                },
+                "payload.tasks": {
+                  "source": "inputs",
+                  "pointer": "/tasks"
+                }
+              }
+            },
+            {
+              "id": "review",
+              "kind": "checkpoint",
+              "title": "Review cited result",
+              "position": [
+                340,
+                0
+              ],
+              "description": "Inspect the references and limitations before deciding the next step."
+            }
+          ],
+          "edges": [
+            {
+              "source": "inspect",
+              "target": "review",
+              "port": "next"
+            }
+          ]
+        }
+      }
     }
   ],
   "runtime_tuning": {},
   "notice": "Reusable phase starters only. Review before import. No task data, settings, permissions, model weights or host implementations are included; nothing executes on import.",
-  "content_sha256": "637b14fcfca7835c285e6cf83659319c601b0c5e9b0cec627017391ccf9e9a8c"
+  "content_sha256": "8330ae3aa69b85de4092732cf89786bec153806100fdfdde891b3ebda60e64d6"
 }

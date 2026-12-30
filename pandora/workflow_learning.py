@@ -50,11 +50,16 @@ def _draft(plan):
             return None
         operation = step['operation']
         params = _resolve_step(step, i, plan['steps'])
-        nested = operation == 'research'
+        nested = operation in ('research', 'controller_task')
         if not nested and operation not in _LOCAL:
             return None
         data = json.loads(params['payload']) if nested else params
-        if nested and data['mode'] not in ('read', 'rank', 'verify'):
+        if operation == 'research' and data['mode'] not in ('read', 'rank', 'verify'):
+            return None
+        # An extraction is reusable only inside a sequence that ends with a
+        # separate deterministic check. Preparation/ticket control and authored
+        # test programs need their own reviewed workflow; never infer one here.
+        if operation == 'controller_task' and data['mode'] != 'run':
             return None
         bindings = {}
         for key in sorted(data):
@@ -71,6 +76,13 @@ def _draft(plan):
                 continue
             if key == 'path':
                 placeholder = {'geometry_check': 'shape.stl', 'browser_test': 'index.html'}.get(operation, 'input.txt')
+            elif operation == 'controller_task' and key in ('sources', 'tasks'):
+                if key == 'sources':
+                    placeholder = [{'id': 'source', 'read': {'operation': 'read', 'path': '__input__'}}]
+                else:
+                    placeholder = [dict(id=f'task_{number}', role=task['role'],
+                        objective='Inspect the requested evidence.', source_ids=['source'], fields=['finding'])
+                        for number, task in enumerate(data[key], 1)]
             elif nested and key in ('task_id', 'id', 'expected_revision', 'policy'):
                 if key == 'expected_revision':
                     placeholder = 1

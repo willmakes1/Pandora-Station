@@ -1282,7 +1282,8 @@ class VisualTrialsView(QDialog):
         if event.get('status') in ('queued', 'scheduled'):
             self._rehearsal_state = {}
         state = self._rehearsal_state
-        for key in ('status', 'question', 'result', 'reason', 'replayed_actions', 'branch_actions'):
+        for key in ('status', 'question', 'result', 'reason', 'replayed_actions', 'branch_actions',
+                    'assignment_mode', 'controller_calls', 'timing'):
             if key in event:
                 state[key] = event[key]
         status = state.get('status')
@@ -1292,6 +1293,8 @@ class VisualTrialsView(QDialog):
         result = state.get('result')
         if result in ('matched', 'mismatched', 'inconclusive'):
             label += ' · ' + result
+        elif result == 'observed':
+            label += ' · observation collected'
         self.rehearsal_status.setText(label)
         details = []
         for key, caption in (('question', 'Question'), ('reason', 'Reason')):
@@ -1305,6 +1308,10 @@ class VisualTrialsView(QDialog):
                 counts.append(f'{caption}: {value} actions')
         if counts:
             details.append(' · '.join(counts))
+        if state.get('assignment_mode') in ('fixed', 'adaptive'):
+            details.append('Fixed action sequence' if state['assignment_mode'] == 'fixed' else 'Adaptive controller task')
+        if type(state.get('controller_calls')) is int:
+            details.append(f"Controller calls: {state['controller_calls']}")
         self.rehearsal_details.setText('\n'.join(details))
         self.rehearsal_panel.show()
 

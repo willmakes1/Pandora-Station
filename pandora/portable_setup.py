@@ -180,7 +180,7 @@ def build_setup_plan(hardware, *, include_mesh=True, vm_disk_gib=DEFAULT_VM_DISK
         **deepcopy(FCM_DEFAULTS),
         'agent_provider': 'llama_cached', 'agent_model': reasoner,
         'agent_context': 65536, 'enable_thinking': True,
-        'agent_reasoning_effort': 'high', 'agent_fcm_enabled': not portable,
+        'agent_reasoning_effort': 'high',
         'agent_reasoning_budget': 65536,
         'agent_temperature': 1.0, 'agent_top_p': 0.95,
         'agent_top_k': 20, 'agent_min_p': 0.0,

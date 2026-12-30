@@ -516,7 +516,8 @@ class TrialRunner:
             evidence = {key: deepcopy(step.get(key, receipt.get(key))) for key in
                 ('evidence_decision_id', 'belief_revisions', 'batch_feedback',
                  'prediction', 'outcome_review', 'prediction_execution', 'prediction_review', 'deferred_memory',
-                 'decision_support', 'next_reasoning', 'preview', 'path_check', 'preflight', 'spatial_summary')
+                 'decision_support', 'next_reasoning', 'preview', 'path_check', 'preflight', 'spatial_summary',
+                 'rehearsal_review')
                 if step.get(key, receipt.get(key)) is not None}
             self._event({'type': 'checkpoint', **identity, 'decision_id': decision_id,
                 'execution': {key: sequence[key] for key in
