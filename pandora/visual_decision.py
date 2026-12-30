@@ -1212,7 +1212,8 @@ class CachedVisualDecisionAdapter:
                 data['correction_focus'] = {
                     'fields': [{key: deepcopy(error[key]) for key in ('pointer', 'validator', 'allowed_values',
                                 'missing_fields', 'extra_fields', 'allowed_fields', 'expected_type', 'received_type', 'enum_field_mismatch',
-                                'constraint', 'received_characters', 'operation') if key in error}
+                                'constraint', 'received_characters', 'operation', 'syntax_issue', 'parser_message',
+                                'received_token', 'token_index', 'character_offset', 'expected_tokens') if key in error}
                                for error in validation.get('errors', [validation])],
                     'instruction': validation.get('row_guidance') or
                     'Correct the reported fields. Preserve unaffected decisions. Use values allowed for each field.'}
@@ -1225,6 +1226,28 @@ class CachedVisualDecisionAdapter:
                         + (validation.get('row_guidance') or
                            'Use the allowed fields at each reported location, not input/state fields.')
                         + ' The rejected output was not applied.')
+                short_correction = previous_receipt.get('schema_correction', {})
+                repeated = previous_receipt.get('schema_correction_skipped') == 'identical_failed_response_and_schema'
+                if (validation.get('validator') == 'measure_expression' and
+                        (repeated or short_correction.get('attempted') and not short_correction.get('accepted'))):
+                    # Replaying the same rejected draft with the same seed can
+                    # reproduce it verbatim. Keep the stable prefix and sampling;
+                    # report the actual recovery outcome in this retry only.
+                    data.pop('rejected_response', None)
+                    focus = data['correction_focus']
+                    focus['recovery'] = 'repeated_rejected_response' if repeated else 'short_correction_failed'
+                    focus['instruction'] = (
+                        ('The response repeated a previously rejected field. ' if repeated else
+                         'The isolated field correction did not produce an accepted replacement. ')
+                        + 'Select a fresh decision from the current evidence and response schema. '
+                        'Do not reuse the rejected draft. Choose any measurement from your intended test; '
+                        'do not invent operands or substitute a syntax example for the test. '
+                        + (validation.get('row_guidance') or '')
+                        + ' Nothing from the rejected output was applied.')
+                    from .schema_correction import compact_correction_diagnostic
+                    failure = compact_correction_diagnostic(previous_receipt.get('schema_correction_failure'))
+                    if failure:
+                        focus['correction_failure'] = failure
         if temporal is not None:
             data['temporal_frames'] = temporal_identity
             data['control_coordinates'] = 'Action coordinates refer to the final current image, never the contact-sheet layout.'

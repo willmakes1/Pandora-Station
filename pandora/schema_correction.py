@@ -57,6 +57,16 @@ _SEMANTIC_CORRECTION_PROMPT = (
 )
 
 
+def compact_correction_diagnostic(detail):
+    """Keep public host-validation facts, not correction output or reasoning."""
+    if not isinstance(detail, dict):
+        return {}
+    return {key: deepcopy(detail[key]) for key in (
+        'category', 'phase', 'validator', 'path', 'pointer', 'syntax_issue',
+        'parser_message', 'received_token', 'token_index', 'character_offset',
+        'expected_tokens', 'expected_type', 'received_type', 'operation') if key in detail}
+
+
 def schema_correction_fingerprint(public_response, schema):
     """Identify exact rejected public bytes and the complete schema together."""
     payload = json.dumps([public_response, schema], sort_keys=True, ensure_ascii=False,
@@ -467,6 +477,7 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
     except StructuredJSONError:
         return None
     proposed = None
+    semantic_diagnostic = {}
     if semantic_correction is not None:
         if (dependency_cycle is not None or group_confirmation is not None
                 or type(semantic_correction) is not tuple or len(semantic_correction) != 4):
@@ -488,8 +499,8 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
             return None
         try:
             validate(deepcopy(original))
-        except ValueError:
-            pass
+        except ValueError as exc:
+            semantic_diagnostic = compact_correction_diagnostic(getattr(exc, 'diagnostic', None))
         else:
             return None
         plan = [{'path': list(path), 'pointer': json_pointer(path), 'value_schema': deepcopy(value_schema)}]
@@ -543,6 +554,8 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
         prompt += ' A sibling match explains the mistake. Change only the listed field, never its sibling.'
     if semantic_correction is not None:
         packet['guidance'] = guidance
+        if semantic_diagnostic:
+            packet['validation'] = semantic_diagnostic
         prompt = _SEMANTIC_CORRECTION_PROMPT
     elif proposed is not None:
         # Supply just the affected public fields, never replay actions, prompts
@@ -574,9 +587,11 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
     stream = None
     started = time.perf_counter()
 
-    def failure(category, message):
+    def failure(category, message, diagnostic=None):
         exc = LocalServiceError(message, failure_kind='response_format')
-        exc.response_validation = {'category': category, 'phase': 'schema_correction', 'repairable': False}
+        detail = {'path': list(path), 'pointer': json_pointer(path)} if semantic_correction is not None else {}
+        detail.update(compact_correction_diagnostic(diagnostic))
+        exc.response_validation = dict(detail, category=category, phase='schema_correction', repairable=False)
         return exc
 
     try:
@@ -646,8 +661,9 @@ def repair_schema_response(client, model, public_response, schema, cancel, *, pr
         if semantic_correction is not None:
             try:
                 validate(deepcopy(candidate))
-            except ValueError:
-                raise failure('semantic_violation', 'Schema correction did not satisfy the trusted semantic validator.') from None
+            except ValueError as exc:
+                raise failure('semantic_violation', 'Schema correction did not satisfy the trusted semantic validator.',
+                              getattr(exc, 'diagnostic', None)) from None
         receipt['accepted'] = True
         receipt['result_sha256'] = hashlib.sha256(json.dumps(candidate, ensure_ascii=False, allow_nan=False,
             separators=(',', ':')).encode('utf-8', errors='surrogatepass')).hexdigest()

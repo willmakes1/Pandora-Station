@@ -62,13 +62,15 @@ def test_bad_color_expression_retries_only_the_reported_field(expr):
     with pytest.raises(VisualDecisionError) as failure:
         adapter.decide(image, **args)
     assert adapter.last_receipt['action_selected'] is False
-    assert "count(a=='#123456')" in str(failure.value)
+    assert 'hexadecimal color literals must be quoted' in str(failure.value)
     draft['prediction']['measure']['expr'] = "count(a=='#123456')"
     client.events = [delta(json.dumps(draft), finish='stop'), '[DONE]']
     assert adapter.decide(image, correction=str(failure.value), **args)['prediction'] == draft['prediction']
     packet = json.loads(client.requests[-1][1]['messages'][1]['content'][0]['text'].split('\n', 1)[0])
-    assert packet['correction_focus']['fields'] == [
-        {'pointer': '/prediction/measure/expr', 'validator': 'measure_expression'}]
+    field = packet['correction_focus']['fields'][0]
+    assert field['pointer'] == '/prediction/measure/expr' and field['validator'] == 'measure_expression'
+    assert field['received_token'] == '#'
+    assert field['syntax_issue'] == 'invalid_operand' and field['parser_message']
     assert not packet['rejected_response_applied'] and ledger._rows == before
 
 

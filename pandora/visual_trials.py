@@ -335,8 +335,14 @@ class TrialRunner:
         # Only the public final response and format metadata belong in this log.
         # Never persist a client reasoning stream, arbitrary receipt fields or images.
         receipt = getattr(planner, 'last_receipt', {}) or {}
-        return {key: receipt[key] for key in ('response_text', 'response_validation', 'current_image', 'metrics')
-                if key in receipt}
+        diagnostic = {key: receipt[key] for key in ('response_text', 'response_validation', 'current_image', 'metrics')
+                      if key in receipt}
+        if receipt.get('schema_correction_failure'):
+            from .schema_correction import compact_correction_diagnostic
+            diagnostic['schema_correction_failure'] = compact_correction_diagnostic(receipt['schema_correction_failure'])
+        if receipt.get('schema_correction_skipped') == 'identical_failed_response_and_schema':
+            diagnostic['schema_correction_skipped'] = receipt['schema_correction_skipped']
+        return diagnostic
 
     @staticmethod
     def _decision_image_inputs(receipt):

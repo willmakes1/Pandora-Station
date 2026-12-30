@@ -12,13 +12,17 @@ from .vision_messages import MAX_EDGE
 
 COLOR_EXAMPLE = "count(a=='#123456')"
 MEASURE_EXPRESSION_GUIDANCE = (
-    "count(mask), box(mask), any(mask), all(mask). Parentheses required; mask is a pixel condition. "
-    "Compare a,b or quoted '#rrggbb'/'#rrggbbaa' with == !=; include a frame. "
-    "~ & | ( ) shift(mask,dx,dy).")
+    "Frame operands are only a (first frame) and b (second frame). "
+    "Compare with == or !=; each comparison includes a frame. "
+    "Colors are quoted '#' plus exactly 6 or 8 hexadecimal digits (0-9, a-f). "
+    "Syntax examples only: `count(a!=b)`, `box(a==a)`, `any(a==a)`, `all(a==a)`, "
+    "`count(a=='#123456')`, `count(a=='#12345678')`, `count(shift(a!=b,1,-1))`. "
+    "Parentheses required. Combine conditions with ~ & | and parentheses. "
+    "Choose the condition from evidence; these examples do not select a test.")
 
 
 def parse_measure_field(expr, path):
-    """Keep the precise field in the correction receipt without echoing the input."""
+    """Keep the precise field and bounded token diagnostic in the correction receipt."""
     try:
         return parse_measure(expr)
     except ValueError as exc:
@@ -29,8 +33,7 @@ def parse_measure_field(expr, path):
             'path': list(path), 'pointer': pointer, 'parser_message': parser_message,
             'row_guidance': MEASURE_EXPRESSION_GUIDANCE +
                 ' Preserve the intended test; do not invent a pixel condition or substitute a different measurement.'}
-        exc.args = (f'Measure {pointer}: {parser_message} '
-                    'A measurement needs a function call with a pixel condition.',)
+        exc.args = (f'Measure {pointer}: {parser_message}',)
         raise
 
 
@@ -55,25 +58,33 @@ def parse_measure(expr):
             return True
         return False
 
+    def failure(message, *, index=None, **detail):
+        # Rescan only on failure. Successful parsing keeps its bounded token list.
+        index = token_count - len(tokens) if index is None else index
+        offset = next((match.start() for i, match in enumerate(_TOKEN.finditer(expr)) if i == index), len(expr))
+        error = ValueError(message)
+        error.diagnostic = {'token_index': index, 'character_offset': offset, **detail}
+        return error
+
     def take(*choices):
         if not tokens or (choices and tokens[-1] not in choices):
-            error = ValueError('Expected ' + (' or '.join(choices) if choices else 'a measurement operand') + '.')
-            # Rescan for a zero-based source location only on failure. Successful
-            # parsing keeps the same bounded token list and no diagnostic work.
-            index = token_count - len(tokens)
-            offset = next((match.start() for i, match in enumerate(_TOKEN.finditer(expr)) if i == index), len(expr))
-            error.diagnostic = {'token_index': index, 'character_offset': offset}
-            if choices:
-                error.diagnostic['expected_tokens'] = list(choices)
-            raise error
+            raise failure('Expected ' + (' or '.join(choices) if choices else 'a measurement operand') + '.',
+                          **({'expected_tokens': list(choices)} if choices else {}))
         return tokens.pop()
 
     def operand():
+        index = token_count - len(tokens)
         token = take()
         if token in ('a', 'b'):
             return token
+        if len(token) < 2 or token[0] not in "'\"" or token[-1] != token[0]:
+            raise failure(f'Invalid measurement operand {token!r}. Only a or b name frames; '
+                          'hexadecimal color literals must be quoted.', index=index,
+                          syntax_issue='invalid_operand', received_token=token)
         if not re.fullmatch(r'#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?', token[1:-1]):
-            raise ValueError(f"Compare frames or quote the hex color, e.g. count(a!=b) or {COLOR_EXAMPLE}.")
+            raise failure(f'Invalid measurement color {token}. Use a quoted # followed by exactly '
+                          '6 or 8 hexadecimal digits (0-9, a-f).', index=index,
+                          syntax_issue='invalid_color', received_token=token)
         rgba = bytes.fromhex(token[2:-1])
         return int.from_bytes(rgba if len(rgba) == 4 else rgba + b'\xff', 'little')
 

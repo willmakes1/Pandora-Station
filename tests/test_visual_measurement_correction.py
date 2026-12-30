@@ -105,6 +105,50 @@ def test_failed_or_unauthorized_patch_is_not_applied_or_repeated(patch):
     assert planner.last_receipt['schema_correction_skipped'] == 'identical_failed_response_and_schema'
 
 
+@pytest.mark.parametrize('patch', [
+    {'corrections': []},
+    {'corrections': [{'pointer': '/rehearsal/measure/expr', 'value': "count(a=='#rrrrbbrr')"}]},
+])
+def test_failed_expression_recovery_changes_retry_context_without_seed_or_prefix_changes(patch):
+    parts = case(expr="count(mask=='#rrrrbbrr')", patch=patch)
+    planner, client, ledger, observation, path = parts
+    before, settings = evidence_state(ledger), deepcopy(client.sampling)
+    args = dict(action_schema=ACTION_SCHEMA, goal='Inspect the panel.', evidence_ledger=ledger)
+    correction = ''
+    for _ in range(2):
+        with pytest.raises(VisualDecisionError) as failure:
+            planner.decide(observation, correction=correction, **args)
+        correction = str(failure.value)
+        assert planner.last_receipt['action_selected'] is False
+    # A fresh decision comes from the fake reasoner, never an automatic host rewrite.
+    client.source['rehearsal']['measure']['expr'] = 'count(a!=b)'
+    result = planner.decide(observation, correction=correction, **args)
+    assert result['rehearsal']['measure']['expr'] == 'count(a!=b)'
+    main_requests = [messages for messages, mode in zip(client.calls, client.modes) if not mode[0]]
+    def packet(messages):
+        content = messages[1]['content']
+        text = content if isinstance(content, str) else content[0]['text']
+        return json.JSONDecoder().raw_decode(text)[0]
+    initial, second, third = map(packet, main_requests)
+    assert 'correction_focus' not in initial
+    assert second['correction_focus']['recovery'] == 'short_correction_failed'
+    assert third['correction_focus']['recovery'] == 'repeated_rejected_response'
+    for retry in (second, third):
+        assert 'rejected_response' not in retry and retry['rejected_response_applied'] is False
+        field = retry['correction_focus']['fields'][0]
+        assert field['pointer'] == path and field['received_token'] == 'mask'
+        assert field['syntax_issue'] == 'invalid_operand'
+    if patch['corrections']:
+        diagnostic = second['correction_focus']['correction_failure']
+        assert diagnostic['category'] == 'semantic_violation' and diagnostic['pointer'] == path
+        assert diagnostic['syntax_issue'] == 'invalid_color'
+    assert main_requests[1] != main_requests[2]
+    assert all(messages[0] == main_requests[0][0] for messages in main_requests)
+    assert client.modes == [(False, True), (True, False), (False, True), (False, True)]
+    assert client.sampling == settings and client.enable_thinking is True
+    assert evidence_state(ledger) == before
+
+
 @pytest.mark.parametrize('finish', ['length', None])
 def test_incomplete_public_response_is_not_repaired(finish):
     parts = case(finish=finish)

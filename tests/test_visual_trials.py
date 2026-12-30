@@ -16,6 +16,19 @@ from pandora.arc_scoring import VERIFIED_SDK_SHA256
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg==')
 
 
+def test_decision_diagnostics_retains_compact_correction_failure_without_private_payload():
+    failure = dict(category='semantic_violation', phase='schema_correction', validator='measure_expression',
+                   pointer='/rehearsal/measure/expr', syntax_issue='invalid_operand', received_token='mask',
+                   token_index=2, character_offset=6)
+    planner = Mock(last_receipt=dict(response_text='public', schema_correction_failure=dict(failure,
+        private_reasoning='PRIVATE', rejected_patch='PRIVATE'),
+        schema_correction_skipped='identical_failed_response_and_schema', private_reasoning='PRIVATE'))
+    diagnostic = TrialRunner._decision_diagnostics(planner)
+    assert diagnostic['schema_correction_failure'] == failure
+    assert diagnostic['schema_correction_skipped'] == 'identical_failed_response_and_schema'
+    assert 'PRIVATE' not in json.dumps(diagnostic)
+
+
 def test_atomic_snapshot_retries_transient_reader_lock_and_uses_unique_temporaries(tmp_path, monkeypatch):
     runner = TrialRunner.__new__(TrialRunner)
     runner.storage = Mock()

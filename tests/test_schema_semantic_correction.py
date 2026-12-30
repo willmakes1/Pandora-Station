@@ -70,6 +70,29 @@ def test_semantic_patch_changes_only_authorized_leaf_and_uses_public_text():
     assert client.last_metrics['agent_prompt_tokens'] == 110
 
 
+def test_semantic_correction_receives_exact_failure_and_retains_failed_replacement_diagnostic():
+    def check(value):
+        token = value['records'][0]['measure']['expr']
+        error = ValueError('Rejected expression.')
+        error.diagnostic = dict(category='schema_violation', phase='semantic', validator='measure_expression',
+            path=list(PATH), pointer=POINTER, syntax_issue='invalid_operand', received_token=token,
+            token_index=2, character_offset=6, parser_message='Unknown operand.', private_detail='PRIVATE')
+        raise error
+
+    client = DirectClient(PATCH)
+    with pytest.raises(LocalServiceError) as caught:
+        correct(client, semantic_correction=(PATH, STRING_SCHEMA, check, GUIDANCE))
+    packet = json.loads(client.requests[0]['messages'][1]['content'])
+    assert packet['validation']['received_token'] == 'count red'
+    assert packet['validation']['pointer'] == POINTER
+    detail = caught.value.response_validation
+    assert detail['category'] == 'semantic_violation' and detail['phase'] == 'schema_correction'
+    assert detail['received_token'] == 'count(red)' and detail['pointer'] == POINTER
+    assert detail['parser_message'] == 'Unknown operand.'
+    assert 'PRIVATE' not in json.dumps(packet) + json.dumps(detail)
+    assert caught.value.public_response == RAW and client.last_metrics['agent_schema_correction']['accepted'] is False
+
+
 @pytest.mark.parametrize('patch', [
     {'corrections': [{'pointer': '/actions/0/id', 'value': 'new-action'}]},
     {'corrections': [{'pointer': '/records/0/ref', 'value': 'r2'}]},
